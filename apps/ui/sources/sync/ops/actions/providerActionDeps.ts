@@ -21,7 +21,7 @@ import { readUiOwnedSessionForAction } from './botTemplateActionDeps';
 import { createUiAccountProviderUsage } from '@/providers/actions/accountProviderUsage';
 
 export function createUiProviderActionExecuteV1(account: LazyActionAccountContext,
-  options?: Readonly<{ onRpcDispatched?: () => void }>,
+  options?: Readonly<{ onRpcDispatched?: () => void; onRpcReadUpdate?: (value: unknown) => void }>,
 ): NonNullable<ActionExecutorDeps['providerActionExecute']> {
   return createProviderActionExecuteV1({
     assertCurrent: context => { context.signal?.throwIfAborted(); account.assertCurrent(); },
@@ -60,6 +60,17 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
             account.accountId, machineId, request.input]),
         } : {}),
         ...(operationTimeoutMs === null ? { operationTimeoutMs: null } : {}),
+        ...(options?.onRpcReadUpdate ? { onContinuation: async value => {
+          if (request.actionId === 'providers.models.projection') {
+            // The coalesced Machine read owns the continuation after its first borrower leaves.
+            account.assertAccountCurrent();
+          } else {
+            signal?.throwIfAborted();
+            account.assertCurrent();
+          }
+          options.onRpcReadUpdate?.(value);
+          return null;
+        } } : {}),
         onDispatched: () => { context.signal?.throwIfAborted(); account.assertCurrent(); options?.onRpcDispatched?.(); },
       });
     }),

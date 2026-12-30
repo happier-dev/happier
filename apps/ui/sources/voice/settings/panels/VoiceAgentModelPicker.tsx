@@ -56,8 +56,9 @@ export function VoiceAgentModelPicker(props: Readonly<{
       if (!selection || 'providerConnectionId' in selection) props.picker.onSelect(selection);
     }}
     declarationContext={providerDeclarationContext(props.machineId, declarationProjection)}
-    providerGroups={projection.data?.groups ?? []}
-    hiddenSources={projection.data?.hiddenSources}
+    providerGroups={projection.shownData?.groups ?? []}
+    hiddenSources={projection.shownData?.hiddenSources}
+    providerProjectionResolving={projection.status === 'pending'}
     hiddenNativeModelKeys={hiddenNativeModelKeys}
     providerProjectionAuthoritative={projection.status === 'success'}
     projectionError={projection.error}

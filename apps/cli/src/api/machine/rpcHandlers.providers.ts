@@ -1,4 +1,5 @@
-import { DaemonProviderModelProjectionRpcRequestV1Schema, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
+import type { z } from 'zod/mini';
+import { DaemonProviderConnectionViewV1Schema, DaemonProviderModelProjectionRpcRequestV1Schema, type DaemonProviderModelProjectionRequestV1 } from '@happier-dev/protocol/rpc/providers';
 import { DaemonProviderModelLoadResponseV1Schema, DaemonProviderConnectionsDescribeRequestV1Schema, DaemonProviderConnectionsDescribeResponseV1Schema, DaemonProviderConnectionMutationRequestV1Schema, DaemonProviderConnectionMutationResponseV1Schema, DaemonProviderProbeRequestV1Schema, DaemonProviderModelsResponseV1Schema, DaemonProviderProbeResponseV1Schema, DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema, DaemonProviderTeamCredentialRequestPolicySupportRequestV1Schema, DaemonProviderTeamCredentialRequestPolicySupportResponseV1Schema, DaemonProviderModelSettingsMutationRequestV1Schema, DaemonProviderModelSettingsMutationResponseV1Schema, DaemonProviderTeamCredentialResourceTestCandidateRequestV1Schema, DaemonProviderTeamCredentialResourceTestCandidateResponseV1Schema, DaemonProviderTeamCredentialBrokerEligibilityRequestV1Schema, DaemonProviderTeamCredentialBrokerEligibilityResponseV1Schema, DaemonProviderBindingStatusRequestV1Schema, DaemonProviderBindingStatusResponseV1Schema, DaemonProviderProfileMigrationPreviewRequestV1Schema, DaemonProviderProfileMigrationPreviewResponseV1Schema, DaemonProviderProfileMigrationConfirmRequestV1Schema, DaemonProviderProfileMigrationConfirmResponseV1Schema, DaemonProviderProfileMigrationConflictConfirmRequestV1Schema, DaemonProviderProfileMigrationConflictConfirmResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { isSocketRpcMachineReadServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -46,7 +47,8 @@ export type MachineProviderRpcServices = Readonly<{
   loadModel(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   cancelModelLoad(input: ProviderModelLoadRequest): Promise<ProviderModelLoadResult>;
   unloadModel(input: ProviderModelUnloadRequest): Promise<ProviderModelLoadResult>;
-  describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal): Promise<DaemonProviderConnectionsDescribeResponseV1>;
+  describeConnections(input: DaemonProviderConnectionsDescribeRequestV1, signal?: AbortSignal,
+    onConnection?: (view: z.input<typeof DaemonProviderConnectionViewV1Schema>) => void): Promise<DaemonProviderConnectionsDescribeResponseV1>;
   mutateConnection(input: DaemonProviderConnectionMutationRequestV1): Promise<DaemonProviderConnectionMutationResponseV1>;
   projectModels: RuntimeProviderModelManagementServices['projectModels'];
   allowsServerOriginSourceRead?: RuntimeProviderModelManagementServices['allowsServerOriginSourceRead'];
@@ -149,7 +151,10 @@ export function registerMachineProviderRpcHandlers(input: Readonly<{
             }) }
           : isSocketRpcMachineReadServerOriginAuthorizationContext(context?.authorization)
             ? await describeSharedConnection(request.connectionId, context?.signal)
-            : await input.services.describeConnections(request, context?.signal);
+            : await input.services.describeConnections(request, context?.signal,
+                context?.sendProviderReadUpdate && !request.connectionId && !request.authoringPreview
+                  ? view => { void context.sendProviderReadUpdate!(view).catch(() => {}); }
+                  : undefined);
       return DaemonProviderConnectionsDescribeResponseV1Schema.parse(result);
     },
   );

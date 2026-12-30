@@ -410,30 +410,6 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
 }>) {
   const now = dependencies.now ?? Date.now;
 
-  async function updateAuthorized(
-    authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
-    transform: (state: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1,
-    operationScope?: ProviderProbeOperationScope,
-  ): Promise<ProviderErrorV1 | null> {
-    try {
-      await dependencies.runtimeStore.update(async (state) => {
-        for (const authorization of authorizations) {
-          const validation = await dependencies.authorization.revalidate?.(
-            authorization.ticket,
-            authorization.request,
-            operationScope,
-          );
-          if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
-        }
-        return transform(state);
-      });
-      return null;
-    } catch (error) {
-      if (error instanceof ProviderProbeCommitAuthorizationError) return error.error;
-      throw error;
-    }
-  }
-
   async function updateTransientEndpointHealthAuthorized(
     authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
     transform: (
@@ -461,7 +437,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
     }
   }
 
-  return {
+  const observationKey = Symbol('committed Provider probe observation');
+  const catalogProbe = {
     async refresh(input: Readonly<{
       connectionId: string;
       machineId: string;
@@ -476,10 +453,35 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       /** One declaration-owned source per managed endpoint used by the catalog. */
       managedSources?: readonly ProviderManagedCatalogSource[];
       contributedCatalogParsers?: ContributedProviderCatalogParserBinding;
-    }>): Promise<ProviderCatalogRefreshResult> {
+    }>, onCommittedObservation?: (state: ProviderRuntimeStateFileV1) => void): Promise<ProviderCatalogRefreshResult> {
       if (input.probes.length === 0) return { status: 'not_supported' };
       const connectionId = ProviderConnectionIdSchema.parse(input.connectionId);
       const machineId = ProviderMachineIdSchema.parse(input.machineId);
+      async function updateAuthorized(
+        authorizations: readonly Readonly<{ ticket: TTicket; request: ProviderProbeAuthorizationRequest }>[],
+        transform: (state: ProviderRuntimeStateFileV1) => ProviderRuntimeStateFileV1,
+        operationScope?: ProviderProbeOperationScope,
+      ): Promise<ProviderErrorV1 | null> {
+        try {
+          const committed = await dependencies.runtimeStore.update(async (state) => {
+            for (const authorization of authorizations) {
+              const validation = await dependencies.authorization.revalidate?.(
+                authorization.ticket,
+                authorization.request,
+                operationScope,
+              );
+              if (validation?.ok === false) throw new ProviderProbeCommitAuthorizationError(validation.error);
+            }
+            return transform(state);
+          }, connectionId);
+          onCommittedObservation?.(committed);
+          return null;
+        } catch (error) {
+          if (error instanceof ProviderProbeCommitAuthorizationError) return error.error;
+          throw error;
+        }
+      }
+
       const contributedParsers = input.contributedCatalogParsers;
       const operationScope = input.operationScope;
       const catalogParsers = contributedParsers?.parsersByFormat;
@@ -1169,6 +1171,20 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
       const staleCommitError = await markFailedCatalogObservation(catalogFingerprint, failedAuthorizations);
       if (staleCommitError) return { status: 'error', error: staleCommitError };
       return { status: 'error', error: lastError };
+    },
+  };
+  return {
+    refresh: (input: Parameters<typeof catalogProbe.refresh>[0]) => catalogProbe.refresh(input),
+    async refreshWithObservation(input: Parameters<typeof catalogProbe.refresh>[0]): Promise<ProviderCatalogRefreshResult> {
+      let committed: ProviderRuntimeStateFileV1 | undefined;
+      const result = await catalogProbe.refresh(input, state => { committed = state; });
+      // Only current joined waiters need these records. Keep them out of wire
+      // responses and the scheduler's retained Retry-After error.
+      if (committed) Object.defineProperty(result, observationKey, { value: committed });
+      return result;
+    },
+    readCommittedObservation(result: ProviderCatalogRefreshResult): ProviderRuntimeStateFileV1 | undefined {
+      return (result as ProviderCatalogRefreshResult & { [observationKey]?: ProviderRuntimeStateFileV1 })[observationKey];
     },
   };
 }

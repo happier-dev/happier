@@ -4854,7 +4854,7 @@ export function useSessionComposerController({
                 agentTargetKey: providerAgentTargetKey,
                 declarationContext,
                 nativeModels: existingSessionNativeModels,
-                providerGroups: providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
+                providerGroups: providerModelProjection.shownData?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
                 hiddenNativeModelKeys: existingSessionHiddenNativeModelKeys,
                 providerProjectionAuthoritative: providerModelProjection.status === 'success',
                 providerProjectionFailed: providerModelProjection.status === 'error',
@@ -4867,7 +4867,7 @@ export function useSessionComposerController({
             }
             : undefined
     ), [boundProviderModel, declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
-        providerAgentTargetKey, providerModelProjection.data, providerModelProjection.status, providersFeatureEnabled]);
+        providerAgentTargetKey, providerModelProjection.data, providerModelProjection.shownData, providerModelProjection.status, providersFeatureEnabled]);
     const cloudOwnerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
     const cloudModelDiscovery = React.useMemo(() => cloudOwnerMetadata && sessionAccountScope
         ? readHomeCloudSessionModelDiscovery(cloudOwnerMetadata, sessionAccountScope) : undefined,
@@ -4935,7 +4935,7 @@ export function useSessionComposerController({
                 })();
                 const savedProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
                 const projectedProviderGroups = providersFeatureEnabled
-                    ? providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS
+                    ? providerModelProjection.shownData?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS
                     : EMPTY_SESSION_MODEL_PROJECTION_GROUPS;
                 // The embedded arm's `allowedModels` narrows the picker through the same model hide
                 // keys the picker already applies; it never adds a model.
@@ -4986,7 +4986,7 @@ export function useSessionComposerController({
                         retryProjection={providersFeatureEnabled ? providerModelProjection.refresh : null}
                         projectionApproval={providersFeatureEnabled ? providerModelProjection.pendingApproval : null}
                         combinedProjection={providersFeatureEnabled
-                            ? providerModelProjection.data?.combinedProjection
+                            ? providerModelProjection.shownData?.combinedProjection
                             : undefined}
                         combinedProjectionRequested={providersFeatureEnabled
                             ? providerModelProjection.combinedProjectionRequested
@@ -5001,7 +5001,7 @@ export function useSessionComposerController({
                         hiddenNativeModelKeys={embeddedModelNarrowing?.hiddenNativeModelKeys ?? existingSessionHiddenNativeModelKeys}
                         // A model-restricted embed offers only its allowed models, so it names no other source.
                         hiddenSources={providersFeatureEnabled && !embeddedModelNarrowing
-                            ? providerModelProjection.data?.hiddenSources
+                            ? providerModelProjection.shownData?.hiddenSources
                             : undefined}
                         sourceBrowse={providersFeatureEnabled && !embeddedModelNarrowing
                             ? existingSessionSourceBrowse
@@ -5068,6 +5068,7 @@ export function useSessionComposerController({
         modelPickerAgentTargetKey,
         providerAgentTargetKey,
         providerModelProjection.data,
+        providerModelProjection.shownData,
         providerModelProjection.error,
         providerModelProjection.loading,
         providerModelProjection.pendingApproval,
@@ -6263,9 +6264,9 @@ export function useSessionComposerController({
         const sessionRouteSources = React.useMemo(() => providersFeatureEnabled && !embedded?.allowedModels && providerAgentTargetKey ? {
             ...existingSessionSourceBrowse,
             agentTargetKey: providerAgentTargetKey,
-            shownSources: providerModelProjection.data?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
-            hiddenSources: providerModelProjection.data?.hiddenSources ?? EMPTY_SESSION_ROUTE_HIDDEN_SOURCES,
-        } : undefined, [embedded?.allowedModels, existingSessionSourceBrowse, providerAgentTargetKey, providerModelProjection.data, providersFeatureEnabled]);
+            shownSources: providerModelProjection.shownData?.groups ?? EMPTY_SESSION_MODEL_PROJECTION_GROUPS,
+            hiddenSources: providerModelProjection.shownData?.hiddenSources ?? EMPTY_SESSION_ROUTE_HIDDEN_SOURCES,
+        } : undefined, [embedded?.allowedModels, existingSessionSourceBrowse, providerAgentTargetKey, providerModelProjection.shownData, providersFeatureEnabled]);
         const isOwnSessionOnSharedMachine = ownsSession && sessionMachineRecord?.isShared === true && !isEmbedWindowContext();
         const sessionStart = session[SESSION_OWNER_METADATA_PROJECTION];
         const sessionEncryptionMode = session.encryptionMode;
@@ -6345,14 +6346,14 @@ export function useSessionComposerController({
                 appliedConnectedAccountBindings,
                 selectedConnectedAccountBinding: visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
                 transitionPending: Boolean(requestedRouteSelection) || (modelSelectionDisposition?.selectionTransitionPending ?? false),
-                sources: providerModelProjection.data?.groups,
+                sources: providerModelProjection.shownData?.groups,
                 teamSources: teamCredentialCatalog.resources.map(resource => ({
                     teamId: resource.teamId, resourceId: resource.id, displayName: teamCredentialCatalog.displayNames[resource.id] ?? t('common.unavailable'),
                     sharerLabel: resource.teamId === null ? resourceSharerLabel(resource) : null,
                 })),
         }), [session.active, modelSelectionDisposition, requestedRouteSelection, providerLaunchBinding, appliedConnectedAccountBindings, confirmedProviderRoute,
             visibleLocalModelTransitionActionRequired?.connectedAccountBinding,
-            providerModelProjection.data?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
+            providerModelProjection.shownData?.groups, teamCredentialCatalog.displayNames, teamCredentialCatalog.resources]);
         const activePoolPin = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata.connectedServices?.multiProviderPoolPinV1;
         const sessionConnectedServicesAuthSwitch = useSessionConnectedServicesAuthSwitch({
             pinnedPool: activePoolPin && sessionAccountLifetime ? { pin: activePoolPin, lifetime: sessionAccountLifetime } : undefined,
@@ -7240,12 +7241,12 @@ export function useSessionComposerController({
             const modelId = armedRequestedSelection.modelId;
             if (isTeamCredentialProviderModelPickerValue(armedRequestedSelection) || 'source' in armedRequestedSelection) return modelId;
             if (armedRequestedSelection.providerConnectionId !== null) {
-                return providerModelProjection.data?.groups
+                return providerModelProjection.shownData?.groups
                     .find(group => group.connectionId === armedRequestedSelection.providerConnectionId)
                     ?.rows.find(row => row.ref.modelId === modelId)?.descriptor.name || modelId;
             }
             return (agentId ? resolveSessionModelLabel(agentId, composerOptionsInput, modelId) : null) ?? modelId;
-        }, [agentId, routeChangeArmed, armedRequestedSelection, composerOptionsInput, providerModelProjection.data?.groups]);
+        }, [agentId, routeChangeArmed, armedRequestedSelection, composerOptionsInput, providerModelProjection.shownData?.groups]);
         const armedRouteSourceLabel = routeChangeArmed && !armedModelOnly
             ? sessionConnectedServicesAuthSwitch.armedRouteSourceLabel
             : null;

@@ -999,6 +999,7 @@ function deferActionPort<T>(create: () => T): () => T {
   actionOperationOpenOutput?: (address: Readonly<{ serverId: string; machineId: string; operationId: string; operation: ActionOperationSnapshotV1 }>) => void | Promise<void>;
   /** Surface-local custody notification, fired only by the admitted Provider RPC transport. */
   onProviderRpcDispatched?: () => void;
+  onProviderRpcReadUpdate?: (value: unknown) => void;
   /** Surface-local notification fired by the admitted SCM terminal just before its Machine RPC, after any in-place confirmation. */
   onScmDispatched?: () => void;
   /** Private native presentation; only the canonical Action policy decides whether to ask. */
@@ -2420,7 +2421,9 @@ function deferActionPort<T>(create: () => T): () => T {
     })
     : undefined;
   const readProviderAction = deferActionPort(() => accountContext
-    ? createUiProviderActionExecuteV1(accountContext, { onRpcDispatched: opts?.onProviderRpcDispatched })
+    ? createUiProviderActionExecuteV1(accountContext, {
+      onRpcDispatched: opts?.onProviderRpcDispatched, onRpcReadUpdate: opts?.onProviderRpcReadUpdate,
+    })
     : undefined);
   const readArtifactAction = deferActionPort(() => accountContext
     ? createUiArtifactAction(accountContext, { onPublicLinkIssued,

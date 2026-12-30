@@ -122,6 +122,7 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
   onConnectionResolved?: (connectionId: string, result: Readonly<{
     evidence: ProviderEndpointDnsEvidence;
     error?: ProviderOperationAbandonedError;
+    lookupFailed?: true;
   }>) => void;
 }>): Promise<ReadonlyMap<string, ProviderEndpointDnsEvidence>> {
   const urlsByConnectionId = new Map<string, readonly ProviderConnectionEndpointUrl[]>();
@@ -140,6 +141,7 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
   const resolveAddresses = input.resolveAddresses ?? resolveProviderAddresses;
   const addressesByHostname = new Map<string, readonly string[]>();
   const errorsByHostname = new Map<string, ProviderOperationAbandonedError>();
+  const failedHostnames = new Set<string>();
   const evidenceByConnectionId = new Map<string, ProviderEndpointDnsEvidence>();
   const pendingHostsByConnectionId = new Map<string, Set<string>>();
   const connectionsByHostname = new Map<string, Set<string>>();
@@ -152,7 +154,11 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
       if (addresses) evidence.set(url.normalizedUrl, addresses);
     }
     evidenceByConnectionId.set(connectionId, evidence);
-    input.onConnectionResolved?.(connectionId, { evidence, ...(error ? { error } : {}) });
+    input.onConnectionResolved?.(connectionId, {
+      evidence,
+      ...(error ? { error } : {}),
+      ...(urls.some(url => failedHostnames.has(url.hostname)) ? { lookupFailed: true } : {}),
+    });
   };
   for (const [connectionId, urls] of urlsByConnectionId) {
     const pendingHosts = new Set(urls.map(url => url.hostname));
@@ -184,9 +190,11 @@ export async function collectProviderConnectionsDnsEvidence(input: Readonly<{
         ) {
           if (!input.onConnectionResolved || input.lifetime.signal?.aborted) throw error;
           errorsByHostname.set(hostname, error);
+        } else {
+          failedHostnames.add(hostname);
         }
-        // Ordinary lookup failure remains absent evidence; the authoritative
-        // connection resolver turns that into its typed endpoint refusal.
+        // Failed lookups supply no destination evidence. The bulk presentation
+        // can also report the transport failure while retaining typed security refusals.
       }
       for (const connectionId of connectionsByHostname.get(hostname) ?? []) {
         const pendingHosts = pendingHostsByConnectionId.get(connectionId)!;

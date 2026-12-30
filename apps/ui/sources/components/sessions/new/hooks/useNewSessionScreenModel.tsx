@@ -2281,6 +2281,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         ? selectedAccountProjection
         : selectedProviderSourceProjection;
     const selectedRouteProviderSources = selectedRouteProjection.data?.groups;
+    const shownSelectedRouteProviderSources = selectedRouteProjection.shownData?.groups;
     const teamCredentialSelectionContextRef = useLatestRef({
         serverId: targetServerId ?? null,
         resources: teamCredentialCatalog.resources,
@@ -2336,16 +2337,16 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: modelMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        shownSources: selectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
-        hiddenSources: selectedProviderSourceProjection.data?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
+        shownSources: shownSelectedRouteProviderSources ?? EMPTY_ROUTE_SOURCES,
+        hiddenSources: selectedProviderSourceProjection.shownData?.hiddenSources ?? EMPTY_ROUTE_SOURCES,
         // The chosen accounts join this read in useNewSessionConnectedServices, which owns them.
         pickerRead: {
             includeSavedConnections: true as const,
             favoriteSelections: favoriteSelectionRefs,
             ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
         },
-    } : undefined, [capabilityServerId, favoriteSelectionRefs, pickerModelSelection, selectedProviderSourceProjection.data?.hiddenSources,
-        providersFeatureEnabled, selectedBackendTargetKey, modelMachineId, selectedRouteProviderSources]);
+    } : undefined, [capabilityServerId, favoriteSelectionRefs, pickerModelSelection, selectedProviderSourceProjection.shownData?.hiddenSources,
+        providersFeatureEnabled, selectedBackendTargetKey, modelMachineId, shownSelectedRouteProviderSources]);
     const hiddenNativeModelKeys = React.useMemo(
         () => hiddenModelVisibilityKeys(
             providerSettingsForProfileIntent,
@@ -3198,7 +3199,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             nativeModels: picker?.nativeModels ?? modelOptions,
             providerGroups: creationProfile?.modelCatalog && !selectedConnectedAccount
                 // A model just chosen keeps the name its list gave it while its own source is still being read.
-                ? picker?.providerGroups ?? [] : selectedRouteProviderSources ?? providerModelProjection.shownData?.groups ?? [],
+                ? picker?.providerGroups ?? [] : shownSelectedRouteProviderSources ?? providerModelProjection.shownData?.groups ?? [],
             hiddenNativeModelKeys,
             providerProjectionAuthoritative: creationProfile?.modelCatalog && !selectedConnectedAccount
                 ? picker?.providerProjectionAuthoritative === true : selectedRouteProjection.status === 'success',
@@ -3218,7 +3219,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         };
     }, [creationModelPickerProps, creationProfile?.modelCatalog, hiddenNativeModelKeys,
         modelOptions, pickerModelSelection, selectedRouteProjection.data, selectedRouteProjection.status,
-        selectedBackendTargetKey, selectedConnectedAccount, selectedRouteProviderSources, providerModelProjection.shownData, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
+        selectedBackendTargetKey, selectedConnectedAccount, shownSelectedRouteProviderSources, providerModelProjection.shownData, teamCredentialCatalog.declarationContext, teamCredentialCatalog.displayNames,
         teamCredentialCatalog.homeNameByTeamId, teamCredentialCatalog.resourceStatusByKey, teamCredentialCatalog.resources,
         teamCredentialCatalog.teamNameById]);
 
@@ -6119,7 +6120,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 ...(readsAccountModelCatalog ? { observeSavedCatalogs: true as const } : {}) } : undefined,
             modelCatalogConnectedServices: readsAccountModelCatalog ? undefined : modelCatalogConnectedServices,
             modelAccountCatalog: readsAccountModelCatalog,
-            selectedProviderModelGroups: selectedRouteProviderSources,
+            selectedProviderModelGroups: shownSelectedRouteProviderSources,
             teamCredentialResources: teamCredentialCatalog.resources,
             teamCredentialDisplayNames: teamCredentialCatalog.displayNames,
             teamNameById: teamCredentialCatalog.teamNameById,

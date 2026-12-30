@@ -1827,6 +1827,79 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(loading.findByTestId('settings-providers-skeleton')).toBeNull();
     });
 
+    it('renders each admitted Machine status before the combined response', async () => {
+        const accountReply = createDeferred<void>();
+        const connectionA = createProviderConnectionViewFixture({ connectionId: 'pc_a', contributionKey: null,
+            role: 'named', displayNameMode: 'custom', displayName: 'Provider A', providerName: 'Provider A' });
+        const connectionB = createProviderConnectionViewFixture({ connectionId: 'pc_b', contributionKey: null,
+            role: 'named', displayNameMode: 'custom', displayName: 'Provider B', providerName: 'Provider B',
+            runtime: { health: 'unreachable', modelCount: 0 } });
+        account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: {
+            status: 'present', revision: 1, content: { t: 'plain', v: ProviderConnectionsCatalogV1Schema.parse({
+                ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+                connections: [connectionA, connectionB].map((row, index) => ProviderConnectionV1Schema.parse({
+                    v: 1, id: row.connectionId, role: row.role, displayNameMode: row.displayNameMode,
+                    displayName: row.displayName, revision: row.revision, createdAt: 1, updatedAt: 1,
+                    source: { kind: 'custom', template: buildCustomProviderTemplate({
+                        ...createCustomProviderDraft('openai-chat'), name: row.providerName,
+                        baseUrl: `https://provider-${index}.example.test/v1`, requiresApiKey: false, catalog: 'manual',
+                    }) },
+                })),
+            }) },
+        }, respondAfter: accountReply.promise });
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const open = () => renderScreen(<ProviderConnectionsSettingsScreen variant="rail" />);
+        const expectStatus = (screen: Awaited<ReturnType<typeof open>>, connectionId: string, label: string | null) => {
+            const row = findConnectionRow(screen, connectionId);
+            expect(row).not.toBeNull();
+            expect(row?.props.subtitle?.props?.label).toBe(label === null ? undefined : `settingsProviders.status.${label}`);
+        };
+        const holdCombinedResponse = (early: typeof connectionA, late: typeof connectionB) => {
+            const observationSent = createDeferred<void>();
+            const release = createDeferred<void>();
+            providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request => {
+                // A Machine row for a revision this Account has not admitted cannot replace B.
+                await request.notifyContinuation({ ...late, revision: late.revision + 1 });
+                await request.notifyContinuation(early);
+                observationSent.resolve();
+                await release.promise;
+                return createProviderConnectionsDescribeFixture({ connections: [early, late] });
+            });
+            return { observationSent, release };
+        };
+
+        const first = holdCombinedResponse(connectionA, connectionB);
+        const screen = await open();
+        try {
+            await React.act(async () => { await first.observationSent.promise; });
+            expect(findConnectionRow(screen, 'pc_a')).toBeNull();
+            await React.act(async () => { accountReply.resolve(); await flushHookEffects(); });
+            await waitForHomeGovernance(() => expectStatus(screen, 'pc_a', null));
+            expectStatus(screen, 'pc_b', 'disabled');
+            expect(providerConnectionReads()).toHaveLength(1);
+        } finally {
+            accountReply.resolve();
+            await React.act(async () => { first.release.resolve(); await flushHookEffects(); });
+        }
+        await waitForHomeGovernance(() => expectStatus(screen, 'pc_b', 'unreachable'));
+        await screen.unmount();
+
+        const next = holdCombinedResponse(
+            { ...connectionA, runtime: { ...connectionA.runtime, health: 'partial', checkedAt: 2 } },
+            { ...connectionB, runtime: { ...connectionB.runtime, health: 'available', modelCount: 3, checkedAt: 2 } },
+        );
+        const reopened = await open();
+        try {
+            await React.act(async () => { await next.observationSent.promise; });
+            await waitForHomeGovernance(() => expectStatus(reopened, 'pc_a', 'partial'));
+            expectStatus(reopened, 'pc_b', 'unreachable');
+            expect(providerConnectionReads()).toHaveLength(2);
+        } finally {
+            await React.act(async () => { next.release.resolve(); await flushHookEffects(); });
+        }
+        await waitForHomeGovernance(() => expectStatus(reopened, 'pc_b', null));
+    });
+
     it('invites a narrow collection with nothing to list the same way as a wide one (lab PI1p)', async () => {
         const query = state.describeReply as { data: { connections: Array<Record<string, unknown>> } };
         query.data.connections = [];

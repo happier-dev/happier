@@ -313,7 +313,7 @@ function FavoriteBackendModelsCollector(props: Readonly<{
         favoriteSelections: providerFavoriteRefs,
         favoriteConnectedAccountModels: connectedFavoriteModels,
     });
-    const providerGroups = providersFeatureEnabled ? providerProjection.data?.groups ?? EMPTY_PROVIDER_GROUPS : EMPTY_PROVIDER_GROUPS;
+    const providerGroups = providersFeatureEnabled ? providerProjection.shownData?.groups ?? EMPTY_PROVIDER_GROUPS : EMPTY_PROVIDER_GROUPS;
     const { groupTitle: connectedAccountTitle, slotTitle: connectedAccountSlotTitle, unavailableReason: connectedAccountUnavailableReason } = useConnectedAccountModelSourceTitle(
         providerGroups, props.capabilityServerId, favoriteTargets,
     );

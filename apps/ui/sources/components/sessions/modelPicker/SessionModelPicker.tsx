@@ -165,7 +165,9 @@ function splitCombinedProjectionGroups(
     groups: readonly SessionModelProjectionGroup[],
     combinedProjection: DaemonProviderCombinedModelProjectionV1 | undefined,
 ) {
-    const savedGroupCount = combinedProjection?.savedConnections.status === 'success'
+    // While the combined read is pending, only completed saved sources supply rows.
+    if (!combinedProjection) return { savedGroups: groups, managedGroups: EMPTY_PROJECTION_GROUPS };
+    const savedGroupCount = combinedProjection.savedConnections.status === 'success'
         ? combinedProjection.savedConnections.groupCount
         : 0;
     return {
@@ -356,10 +358,10 @@ function SessionAccountModelPickerSourceRead({ picker, accountSources, sourceBro
         ...(picker.selected && !('source' in picker.selected) ? { currentSelection: picker.selected } : {}) });
     if (projection.status === 'disabled') return <SessionModelPickerContent {...picker} />;
     return <SessionAccountModelPickerContent picker={picker}
-        accountGroups={projection.data?.groups ?? EMPTY_PROJECTION_GROUPS}
+        accountGroups={projection.shownData?.groups ?? EMPTY_PROJECTION_GROUPS}
         accountStatus={projection.status}
         accountError={projection.error}
-        accountFailures={projection.data?.refreshFailures}
+        accountFailures={projection.refreshFailures}
         accountRefresh={projection.refresh}
         accountLoading={projection.loading}
         accountApproval={projection.pendingApproval} />;

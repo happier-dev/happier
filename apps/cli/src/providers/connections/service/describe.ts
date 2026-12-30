@@ -14,6 +14,7 @@ import {
   getProviderContribution,
   resolveProviderContributionRegistryEntry,
 } from '@/providers/registry/lookup';
+import type { ProviderEndpointDnsEvidence } from '@/providers/registry/types';
 import { readProviderModelNameCatalog } from '@/providers/registry/contributions';
 import { parseProviderError, redactProviderSettingsDiagnostic } from './settings';
 import type {
@@ -60,6 +61,7 @@ type ProviderConnectionDescriptionInput = Readonly<{
   lifetime?: ProviderOperationLifetime;
   admitSavedSecrets?: boolean;
   loadDescribeProjection?: LoadProviderConnectionDescribeProjection;
+  onConnection?: (view: ProviderConnectionView) => void;
 }>;
 
 type ProviderConnectionDiscoveryProjection = Omit<ProviderConnectionDescription, 'localInstallations' | 'localInstallationsStatus'> & Readonly<{
@@ -140,6 +142,8 @@ export async function readProviderConnectionDiscoveryProjection(
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };
   }
   const connectionId = input.connectionId;
+  const onConnection = connectionId === undefined && input.authoringPreview === undefined && !admission.scoped
+    ? input.onConnection : undefined;
   const selected = connectionId !== undefined
     ? settings.connections.filter((connection) => connection.id === connectionId)
     : settings.connections;
@@ -191,14 +195,10 @@ export async function readProviderConnectionDiscoveryProjection(
   }
   let views: ProviderConnectionView[];
   try {
-    const dnsEvidenceByConnectionId = await deps.collectDnsEvidenceForConnections({
-      providerSettings: settings,
-      connectionIds: selected.map(connection => connection.id),
-      machineId: input.machineId,
-      registry,
-      lifetime,
-    });
-    views = await Promise.all(selected.map(async (connection): Promise<ProviderConnectionView> => {
+    const projectConnection = async (
+      connection: (typeof selected)[number],
+      dnsEvidence: ProviderEndpointDnsEvidence,
+    ): Promise<ProviderConnectionView> => {
       const contribution = connection.source.kind === 'contribution'
         ? getProviderContribution(registry, connection.source.contributionKey)
         : null;
@@ -249,7 +249,6 @@ export async function readProviderConnectionDiscoveryProjection(
         return { ...effective, ...providerEndpointPolicySecurityFactsV1(template),
           ...(template.publicHeaderHints ? { publicHeaderHints: template.publicHeaderHints } : {}) };
       };
-      const dnsEvidence = dnsEvidenceByConnectionId.get(connection.id) ?? new Map();
       const resolution = deps.resolveConnection({
         providerSettings: settings,
         connectionId: connection.id,
@@ -440,9 +439,31 @@ export async function readProviderConnectionDiscoveryProjection(
         probeObservationIdentity: runtimeProjection.probeObservationIdentity,
         runtime: gatewayRuntime ? { ...runtimeProjection.summary, gateway: gatewayRuntime } : runtimeProjection.summary,
       };
-    }));
+    };
+    const selectedById = new Map<string, (typeof selected)[number]>(selected.map(connection => [connection.id, connection]));
+    const pendingViews = new Map<string, Promise<ProviderConnectionView>>();
+    await deps.collectDnsEvidenceForConnections({
+      providerSettings: settings,
+      connectionIds: [...selectedById.keys()],
+      machineId: input.machineId,
+      registry,
+      lifetime,
+      onConnectionResolved: (connectionId, { evidence, error }) => {
+        if (error) throw error;
+        const pending = projectConnection(selectedById.get(connectionId)!, evidence).then(view => {
+          if (!lifetime.signal?.aborted) onConnection?.(view);
+          return view;
+        });
+        // Another connection can still be resolving DNS when this view rejects.
+        void pending.catch(() => {});
+        pendingViews.set(connectionId, pending);
+      },
+    });
+    views = await Promise.all(selected.map(connection => pendingViews.get(connection.id)!));
   } finally {
-    await compatibilityProjection?.release();
+    const projection = compatibilityProjection;
+    compatibilityProjection = null;
+    await projection?.release();
   }
 
   const available = admission.scoped ? [] : projectAvailableProviderContributionsV1({

@@ -1572,6 +1572,17 @@ export class RpcHandlerManager {
                     returnTo: returnTo.data, signal: controller.signal,
                     onRequest: async () => { throw new Error('This side of the Action continuation sends requests'); } });
             }
+            const continuesProviderRead = request.continuation === true
+                && source === 'authenticated_home_socket' && diagnostic.callerClass === 'machine_custodian'
+                && (privateMethod === RPC_METHODS.DAEMON_PROVIDERS_MODEL_PROJECTION
+                    || privateMethod === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE);
+            if (continuesProviderRead && request.continuationReturn !== undefined) {
+                const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
+                if (!returnTo.success || !this.socket || !requestId) return await deny('machine_admission');
+                operationContinuation = createSocketRpcContinuation({ socket: this.socket, requestId, method: request.method,
+                    content: rpcContent, returnTo: returnTo.data, signal: controller.signal,
+                    onRequest: async () => { throw new Error('Provider observation only sends updates'); } });
+            }
             if (request.continuation === true && (privateMethod === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ
                 || (privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && request.modelInventoryAccessObserved === true))) {
                 const returnTo = SocketRpcContinuationReturnV1Schema.safeParse(request.continuationReturn);
@@ -1662,6 +1673,8 @@ export class RpcHandlerManager {
                     ? { sendAgentInstallJobUpdate: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_INFERENCE_MODELS_STATUS && operationContinuation
                     ? { sendModelInventoryUpdate: operationContinuation.call } : {}),
+                ...(continuesProviderRead && operationContinuation
+                    ? { sendProviderReadUpdate: operationContinuation.notify } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_CONNECTED_SERVICE_POOL_SELECTION_GET_BATCH_V1 && operationContinuation
                     ? { sendPoolSelectionResult: operationContinuation.call } : {}),
                 ...(privateMethod === RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3 && operationContinuation ? {

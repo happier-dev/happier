@@ -157,9 +157,10 @@ function harness(
     machineId: 'machine-a',
     featureGate: { isEnabled: () => true },
     collectDnsEvidence: async () => dnsEvidence,
-    collectDnsEvidenceForConnections: async ({ connectionIds }) => new Map(
-      connectionIds.map(connectionId => [connectionId, dnsEvidence] as const),
-    ),
+    collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved }) => {
+      for (const id of connectionIds) onConnectionResolved(id, { evidence: dnsEvidence });
+      return new Map(connectionIds.map(id => [id, dnsEvidence] as const));
+    },
     resolveConnection: ({ providerSettings, connectionId, machineId, registry: inputRegistry, dnsEvidence }) =>
       resolveProviderConnectionForMachine({
         providerSettings, connectionId, machineId, registry: inputRegistry,

@@ -16,6 +16,15 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
+export function compareProviderPickerCatalogSources(
+  left: Pick<ProviderConnectionCatalog, 'providerName' | 'connectionName' | 'connectionId'>,
+  right: Pick<ProviderConnectionCatalog, 'providerName' | 'connectionName' | 'connectionId'>,
+): number {
+  return compareText(left.providerName, right.providerName)
+    || compareText(left.connectionName, right.connectionName)
+    || compareText(left.connectionId, right.connectionId);
+}
+
 function sameRef(
   left: ProviderConnectionCatalogRow['ref'],
   right: Readonly<{ agentTargetKey: string; providerConnectionId: string | null; modelId: string }> | undefined,
@@ -64,10 +73,7 @@ export function projectProviderCatalogForPicker(input: Readonly<{
   /** Carry the scoped view when the picker already obtained the catalog on opening. */
   includeBrowsableRows?: boolean;
 }>): ProviderPickerCatalogProjection {
-  const catalogs = [...input.catalogs].sort((left, right) =>
-    compareText(left.providerName, right.providerName)
-    || compareText(left.connectionName, right.connectionName)
-    || compareText(left.connectionId, right.connectionId));
+  const catalogs = [...input.catalogs].sort(compareProviderPickerCatalogSources);
   const hiddenSources: ProviderPickerHiddenSource[] = [];
   const groups = catalogs.flatMap((catalog) => {
       if (input.sourceConnectionId && input.sourceConnectionId !== catalog.connectionId) return [];

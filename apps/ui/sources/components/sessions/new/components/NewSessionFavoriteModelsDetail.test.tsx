@@ -195,10 +195,12 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({ useFeatureEnabled: () => pr
 vi.mock('@/providers/hooks/useProviderModelProjection', () => ({
     useProviderModelProjection: (input: { enabled: boolean; agentTargetKey: string }) => {
         providerProjectionInputs.push(input);
+        const data = input.enabled || retainStaleProviderProjectionDataWhenDisabled
+            ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
+            : null;
         return {
-            data: input.enabled || retainStaleProviderProjectionDataWhenDisabled
-                ? { status: 'success', agentTargetKey: input.agentTargetKey, groups: providerGroupsByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_GROUPS }
-                : null,
+            data,
+            shownData: data,
             error: providerErrorsByTargetKey[input.agentTargetKey] ?? null,
             refreshFailures: input.enabled ? (providerFailuresByTargetKey[input.agentTargetKey] ?? EMPTY_PROVIDER_FAILURES) : EMPTY_PROVIDER_FAILURES,
             loading: false,

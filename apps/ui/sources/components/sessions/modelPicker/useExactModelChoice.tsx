@@ -244,7 +244,8 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
     [providersEnabled, modelVisibilityByRef],
   );
   const savedConnections = projection.data?.combinedProjection?.savedConnections;
-  const providerGroups = providersEnabled ? projection.data?.groups ?? EMPTY_GROUPS : EMPTY_GROUPS;
+  const shownData = projection.shownData;
+  const providerGroups = providersEnabled ? shownData?.groups ?? EMPTY_GROUPS : EMPTY_GROUPS;
   const currentSelectionRecovery = providersEnabled
     ? (savedConnections
       ? (savedConnections.status === 'success' ? projection.data?.currentSelectionRecovery ?? null : null)
@@ -261,9 +262,9 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
   const probe = React.useMemo<SessionModelPickerProps['probe']>(() => mergeOptionPickerProbes([{
     ...nativeCatalog.probe,
     phase: nativeCatalog.probe.phase !== 'idle' ? nativeCatalog.probe.phase
-      : providersEnabled && projection.loading ? projection.data ? 'refreshing' : 'loading' : 'idle',
+      : providersEnabled && projection.loading ? shownData ? 'refreshing' : 'loading' : 'idle',
     ...(nativeCatalog.probe.onRefresh || providersEnabled ? { onRefresh: refreshCatalogs } : {}),
-  }, params.teamModelChoice?.probe]), [nativeCatalog.probe, params.teamModelChoice?.probe, projection.data, projection.loading, providersEnabled, refreshCatalogs]);
+  }, params.teamModelChoice?.probe]), [nativeCatalog.probe, params.teamModelChoice?.probe, shownData, projection.loading, providersEnabled, refreshCatalogs]);
   const presentation = React.useMemo(
     () =>
       buildSessionModelSelectedTriggerPresentation({
@@ -304,7 +305,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       clearOption,
       declarationContext,
       sourceBrowse: { machineId: params.machineId, serverId: params.serverId },
-      hiddenSources: providersEnabled ? projection.data?.hiddenSources : undefined,
+      hiddenSources: providersEnabled ? shownData?.hiddenSources : undefined,
       connectedServices: params.connectedServices,
       includeProviderConnectedAccounts: params.includeProviderConnectedAccounts,
       providerProtocols: params.providerProtocols,
@@ -316,7 +317,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       projectionFailures: providersEnabled ? projection.refreshFailures : undefined,
       retryProjection: providersEnabled ? projection.refresh : null,
       projectionApproval: providersEnabled ? projection.pendingApproval : null,
-      combinedProjection: projection.data?.combinedProjection,
+      combinedProjection: shownData?.combinedProjection,
       combinedProjectionRequested: combinedConnectedServices !== null,
       currentSelectionRecovery,
       hiddenNativeModelKeys,
@@ -350,7 +351,7 @@ function useExactModelChoiceOwner(params: ExactModelChoiceParams, demanded: bool
       providerGroups,
       providerProjectionAuthoritative,
       projection.error,
-      projection.data,
+      shownData,
       projection.refreshFailures,
       projection.refresh,
       projection.pendingApproval,

@@ -80,7 +80,8 @@ function createLane(now: () => number) {
             retryAfter.delete(key);
             retryAfter.delete(result.completedKey ?? key);
             if (delay !== undefined && Number.isFinite(delay) && delay > 0) {
-              retryAfter.set(result.completedKey ?? key, { until: now() + delay, result });
+              // Keep the endpoint's retry outcome without current-waiter observation metadata.
+              retryAfter.set(result.completedKey ?? key, { until: now() + delay, result: { ...result } });
             }
           }
           for (const waiter of admitted.waiters) {

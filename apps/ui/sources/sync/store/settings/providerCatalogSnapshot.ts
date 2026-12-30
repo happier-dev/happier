@@ -30,9 +30,13 @@ const references = new ProviderCatalogReferences();
 type ModelProjection = Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }>;
 type ConnectionModels = Extract<DaemonProviderModelsResponseV1, { status: 'success' }>;
 type ConnectionCheck = Extract<DaemonProviderConnectionsDescribeResponseV1, { status: 'success' }>;
-type ModelDisplay = Readonly<{ kind: 'projection'; value: ModelProjection }>
+type ConnectionCheckRow = ConnectionCheck['connections'][number];
+type ProjectionObservation = Readonly<{ kind: 'projection-observation'; value: ModelProjection; request: number }>;
+type ProjectionDisplay = Readonly<{ kind: 'projection'; value: ModelProjection }> | ProjectionObservation;
+type ModelDisplay = ProjectionDisplay
     | Readonly<{ kind: 'connection-list'; value: ConnectionModels }>
     | Readonly<{ kind: 'connection-check'; value: ConnectionCheck; accountCatalog: ProviderConnectionsCatalogV1 | null; readRequired?: true }>;
+type ModelDisplayPublication = Exclude<ModelDisplay, ProjectionObservation> | Omit<ProjectionObservation, 'request'>;
 type ModelProjectionSnapshot = {
     scope: ServerAccountScope;
     data: ModelDisplay | null;
@@ -110,9 +114,9 @@ export function readProviderCatalogModel(scope: ServerAccountScope | null | unde
 function modelProjectionKey(scope: ServerAccountScope, credentialKey: string, queryKey: string): string {
     return JSON.stringify([serverAccountScopeKeySuffix(scope), credentialKey, queryKey]);
 }
-export function getProviderModelProjectionSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ModelProjection | null {
+export function getProviderModelProjectionSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ProjectionDisplay | null {
     const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
-    return data?.kind === 'projection' ? data.value : null;
+    return data?.kind === 'projection' || data?.kind === 'projection-observation' ? data : null;
 }
 export function getProviderConnectionModelsSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ConnectionModels | null {
     const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
@@ -174,25 +178,55 @@ export function releaseProviderModelProjectionSnapshot(scope: ServerAccountScope
     syncCredentialSubscription();
 }
 /** Each caller revalidates through its own Action; only admitted successes enter the shared display snapshot. */
-export function beginProviderModelProjectionRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ModelProjection) => void {
+export function beginProviderModelProjectionRead(scope: ServerAccountScope, credentialKey: string, queryKey: string) {
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
-    return value => publish({ kind: 'projection', value });
+    return (value: ModelProjection, observedConnectionId?: string) => {
+        if (!observedConnectionId) {
+            publish({ kind: 'projection', value });
+            return;
+        }
+        const previous = getProviderModelProjectionSnapshot(scope, credentialKey, queryKey)?.value;
+        const combined = previous?.combinedProjection;
+        const savedCount = combined
+            ? combined.savedConnections.status === 'success' ? combined.savedConnections.groupCount : 0
+            : previous?.groups.length ?? 0;
+        let groups = previous?.groups.slice(0, savedCount) ?? [];
+        // A failure can report its reason while cached rows stay visible until the inventory settles.
+        if (value.groups.length > 0 || value.hiddenSources?.length) {
+            const index = groups.findIndex(group => group.connectionId === observedConnectionId);
+            const existing = groups.filter(group => group.connectionId === observedConnectionId);
+            const replacements = value.groups.map(group => existing.find(prior => sameStrictJsonValue(prior, group)) ?? group);
+            groups = groups.filter(group => group.connectionId !== observedConnectionId);
+            groups.splice(index < 0 ? groups.length : index, 0, ...replacements);
+        }
+        publish({ kind: 'projection-observation', value: {
+            ...value,
+            groups: [...groups, ...(previous?.groups.slice(savedCount) ?? [])],
+            ...(combined ? { combinedProjection: {
+                ...combined, savedConnections: { status: 'success', groupCount: groups.length },
+            } } : {}),
+            hiddenSources: [...(previous?.hiddenSources ?? []).filter(source => source.connectionId !== observedConnectionId),
+                ...(value.hiddenSources ?? [])],
+            refreshFailures: [...(previous?.refreshFailures ?? []).filter(failure => failure.connectionId !== observedConnectionId),
+                ...(value.refreshFailures ?? [])],
+        } });
+    };
 }
 export function beginProviderConnectionModelsRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ConnectionModels) => void {
     const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
     return value => publish({ kind: 'connection-list', value });
 }
-export function beginProviderConnectionCheckRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ConnectionCheck) => void {
+export function beginProviderConnectionCheckRead(scope: ServerAccountScope, credentialKey: string, queryKey: string) {
+    const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
     const target = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey));
     if (target?.data?.kind === 'connection-check' && target.data.readRequired) {
         const { readRequired: _readRequired, ...data } = target.data;
         target.data = data;
     }
-    const publish = beginModelDisplayRead(scope, credentialKey, queryKey);
     const accountCatalog = getProviderCatalogSnapshot(scope)?.data ?? null;
     // Keys are produced by providerConnectionCheckQueryKey in this module.
     const [, machineId] = JSON.parse(queryKey) as readonly [string, string, string | null];
-    return value => {
+    const complete = (value: ConnectionCheck) => {
         const catalog = getProviderCatalogSnapshot(scope)?.data ?? null;
         const reply = value;
         value = reconcileConnectionCheck(reply, accountCatalog, catalog);
@@ -213,9 +247,7 @@ export function beginProviderConnectionCheckRead(scope: ServerAccountScope, cred
             for (const row of peer.data.value.connections) {
                 const connectionId = row.connectionId;
                 const previous = observations.get(connectionId);
-                if (previous && row.probeObservationIdentity === previous.probeObservationIdentity
-                    && (row.runtime.checkedAt ?? -Infinity) > (previous.runtime.checkedAt ?? -Infinity)
-                    && !sameStrictJsonValue(previous, row)) observations.set(connectionId, row);
+                if (previous && isNewerConnectionCheck(row, previous)) observations.set(connectionId, row);
             }
         }
         value = mergeConnectionChecks(value, observations);
@@ -236,22 +268,43 @@ export function beginProviderConnectionCheckRead(scope: ServerAccountScope, cred
             for (const listener of [...peer.listeners]) listener();
         }
     };
+    return Object.assign(complete, {
+        observeConnection(row: ConnectionCheckRow, accountBasis: ConnectionCheck): void {
+            const catalog = getProviderCatalogSnapshot(scope)?.data;
+            if (!accountCatalog || !catalog || readProviderCatalogConnection(scope, row.connectionId)?.revision !== row.revision
+                || (catalog !== accountCatalog && !sameStrictJsonValue(
+                    connectionCheckAccountFacts(accountCatalog, row.connectionId), connectionCheckAccountFacts(catalog, row.connectionId),
+                ))) return;
+            // Keep the remaining Machine rows and collections while this bulk read is in flight.
+            const previous = target?.data?.kind === 'connection-check' ? target.data.value : null;
+            const value = mergeConnectionChecks(previous ?? { ...accountBasis, connections: [] },
+                new Map([[row.connectionId, row]]), true);
+            if (value !== previous) publish({ kind: 'connection-check', value, accountCatalog: catalog }, 'observation');
+        },
+    });
+}
+
+function isNewerConnectionCheck(row: ConnectionCheckRow, reply: ConnectionCheckRow): boolean {
+    return row.probeObservationIdentity === reply.probeObservationIdentity
+        && (row.runtime.checkedAt ?? -Infinity) > (reply.runtime.checkedAt ?? -Infinity);
 }
 
 function mergeConnectionChecks(current: ConnectionCheck,
-    observations: ReadonlyMap<ProviderConnectionId, ConnectionCheck['connections'][number]>, includeMissing = false,
+    observations: ReadonlyMap<ProviderConnectionId, ConnectionCheckRow>, includeMissing = false,
     accountConnectionIds: ReadonlySet<ProviderConnectionId> | null = null): ConnectionCheck {
     let changed = false;
+    const unmatched = includeMissing ? new Map(observations) : null;
     const connections = current.connections.map(row => {
         const next = observations.get(row.connectionId);
-        if (!next || sameStrictJsonValue(row, next)) return row;
+        if (!next) return row;
+        unmatched?.delete(row.connectionId);
+        if (isNewerConnectionCheck(row, next) || sameStrictJsonValue(row, next)) return row;
         changed = true;
         return next;
     });
-    if (includeMissing) {
-        const retained = new Set(connections.map(row => row.connectionId));
-        for (const [id, row] of observations) {
-            if (retained.has(id) || (accountConnectionIds && !accountConnectionIds.has(id))) continue;
+    if (unmatched) {
+        for (const [id, row] of unmatched) {
+            if (accountConnectionIds && !accountConnectionIds.has(id)) continue;
             connections.push(row);
             changed = true;
         }
@@ -306,15 +359,30 @@ function reconcileConnectionChecks(scope: ServerAccountScope, catalog: ProviderC
         }
     }
 }
-function beginModelDisplayRead(scope: ServerAccountScope, credentialKey: string, queryKey: string): (data: ModelDisplay) => boolean {
+function beginModelDisplayRead(scope: ServerAccountScope, credentialKey: string, queryKey: string):
+    (publication: ModelDisplayPublication, connectionObservation?: 'observation') => boolean {
     const key = modelProjectionKey(scope, credentialKey, queryKey);
     const target = ensureModelProjectionSnapshot(scope, key);
     const request = ++target.requested;
-    return data => {
+    return (publication, connectionObservation) => {
         // A later successful revalidation wins over an older delayed reply.
         // Cancellation/failure of a newer borrower does not discard a still-valid answer.
         if (modelProjections.get(key) !== target || request < target.accepted) return false;
-        target.accepted = request;
+        let data: ModelDisplay;
+        if (publication.kind === 'projection-observation') {
+            // Borrowers of the same Machine read share its observations. Only a published
+            // observation or terminal answer can supersede an earlier observation.
+            if (target.listeners.size === 0 || request === target.accepted
+                || (target.data?.kind === 'projection-observation' && request < target.data.request)) return false;
+            data = { ...publication, request };
+        } else {
+            if (connectionObservation) {
+                if (request !== target.requested || request === target.accepted) return false;
+            } else {
+                target.accepted = request;
+            }
+            data = publication;
+        }
         if (target.data && sameStrictJsonValue(target.data, data)) return true;
         target.data = data;
         for (const listener of [...target.listeners]) listener();

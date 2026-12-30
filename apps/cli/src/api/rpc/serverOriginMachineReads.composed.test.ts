@@ -354,7 +354,10 @@ describe('server-origin Machine reads across the E2EE RPC seam', () => {
                             providerSettings: settings, registry: describeRegistry,
                         }),
                         collectDnsEvidence: async () => dnsEvidence,
-                        collectDnsEvidenceForConnections: async ({ connectionIds }) => new Map(connectionIds.map(id => [id, dnsEvidence])),
+                        collectDnsEvidenceForConnections: async ({ connectionIds, onConnectionResolved }) => {
+                          for (const id of connectionIds) onConnectionResolved(id, { evidence: dnsEvidence });
+                          return new Map(connectionIds.map(id => [id, dnsEvidence] as const));
+                        },
                         resolveConnection: ({ dnsEvidence, ...input }) =>
                             resolveProviderConnectionForMachine({ ...input, dnsEvidenceByEndpointUrl: dnsEvidence }),
                         runtimeSummary: async () => ({ summary: { health: 'not_checked', modelCount: null, checkedAt: null } }),
