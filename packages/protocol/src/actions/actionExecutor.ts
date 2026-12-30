@@ -2263,7 +2263,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         // A signed effect receiver returns its receipt to the deciding Account;
         // that scoped root cannot authorize an unrelated Session input.
         if (context.externalActionExecutionAuthorization) return null;
-        if ((request.status === 'open' && origin.requesterSessionMachineId)
+        if (request.status === 'open'
           || (request.status === 'approved' && !request.execution && isApprovalRequestExecutionApproved(request))) {
           // Accepted/blocking replays can still be waiting on another approval.
           // Only an execution acknowledgement warrants observing its receipt.
@@ -2350,8 +2350,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   /** The computer ran a forwarded decision and answered; the deciding app then sends the result to the Session that asked. */
   async function settleForwardedApprovalDecision(artifactId: string, request: ApprovalRequest,
     context: ActionExecutorContext, forwarded: ActionExecuteResult): Promise<ActionExecuteResult> {
-    if (!forwarded.ok || !hasDeferredApprovalSessionResult(request)
-      || !request.executionOriginV1.requesterSessionMachineId) return forwarded;
+    if (!forwarded.ok || !hasDeferredApprovalSessionResult(request)) return forwarded;
     const settled = await settleApprovalExecutionPublication(artifactId, request, context, forwarded);
     if (settled && 'ok' in settled) return settled;
     return withApprovalResultDeliveryV1(forwarded, settled?.delivery);

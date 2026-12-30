@@ -7349,6 +7349,46 @@ describe('approval HTTP round-trip and CAS arbitration contracts', () => {
     expect(sessionSendMessage).toHaveBeenCalledTimes(1);
   });
 
+  it('returns a forwarded Archive result to the asking Session through its Account', async () => {
+    const artifactId = 'guest-archive';
+    const actionId = 'session.archive';
+    const context: ActionExecutorContext = {
+      surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+      runtimeAccountId: 'guest', serverId: 'home', serverIdentityId: 'srv_home',
+    };
+    const actionArgs = { sessionId: 'archive-target' };
+    let stored = ApprovalRequestV2Schema.parse({
+      v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent' },
+      summary: 'Archive a Session', actionId, actionArgs, approval: { flow: 'deferred', result: 'none' },
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs,
+        context: { ...context, surface: 'agent', authority: 'account_automation', actionRequestId: 'guest-archive-request',
+          actionCaller: { kind: 'session', sessionId: 'asking-session', starterDepth: 0, turnDepth: 0 } },
+        targetSessionId: actionArgs.sessionId }),
+    });
+    const deliveries: Array<{ sessionId: string; localId?: string }> = [];
+    const executor = createExecutor({
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      approvalRequestApprovedReplay: async () => {
+        const execution = { executedAtMs: 2, ok: true as const,
+          result: { success: true, sessionId: actionArgs.sessionId, archivedAt: 2 } };
+        stored = ApprovalRequestV2Schema.parse({ ...stored, status: 'executed', updatedAtMs: 2,
+          decision: { kind: 'approve', decidedAtMs: 2 }, execution });
+        return { ok: true, result: { status: 'executed', execution } };
+      },
+      sessionSendMessage: async ({ context: sender, sessionId, localId }) => {
+        expect(sender.runtimeAccountId).toBe('guest');
+        deliveries.push({ sessionId, ...(localId ? { localId } : {}) });
+        return { status: 'accepted', localId };
+      },
+    });
+    const decide = () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, context);
+    expect(await decide()).toMatchObject({ ok: true, result: { status: 'executed',
+      execution: { ok: true }, delivery: { status: 'accepted', localId: 'approval-result:guest-archive' } } });
+    expect(await decide()).toMatchObject({ ok: true, result: { status: 'executed', delivery: { status: 'accepted' } } });
+    expect(deliveries).toEqual([{ sessionId: 'asking-session', localId: 'approval-result:guest-archive' }]);
+  });
+
   it('skips trailing approvalsGet in settleApprovalExecutionPublication when replay acknowledgement carries terminal execution and non-retryable delivery, while preserving origin checks and incomplete/retryable fallbacks', async () => {
     const createDeferredSessionApproval = (overrides: Record<string, unknown> = {}) => ApprovalRequestV2Schema.parse({
       ...createApprovalRequest('open', { requestedSurface: 'agent' }),
