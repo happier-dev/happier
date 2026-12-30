@@ -40,7 +40,7 @@ import { createHomeSessionPictureUpload, type HomeSessionPictureSubmission } fro
 import { projectRestrictedSpawnPublicationFailureV1, publishRestrictedSpawnSessionV1,
     projectSessionSentSecretsV1, readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRequesterRunTeamCredentialSelectionV1, readRestrictedSpawnTeamSelectionV1,
     type RestrictedSpawnSelectedGrantV1, verifyRestrictedSpawnSessionRecipientV1,
-    loadInstallationKeysV1, loadInstallationRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+    loadInstallationKeysV1, loadInstallationRecipientV1, loadMachineRowRecipientV1, readAuthorizationRecipientV1, readProvenAuthorizationRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, nameSessionInOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import type { SessionSentSecretsV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import {
@@ -101,7 +101,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
+import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, hasRestrictedProjectCopySourceV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
 import { projectPrivateMountedDatabaseReadInputV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
@@ -1592,8 +1592,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let preparedSync: PreparedWorkspaceSyncRequestV1 | undefined;
     const settleSync = async (result: ActionExecuteResult) => preparedSync ? await preparedSync.settle(result) : result;
     /** The other computer opens none of this person's rows, so this device brings the ones of this link. */
-    const prepareSyncRows = async (needsRows: boolean): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
-        if (!needsRows || custody?.accountMode !== 'e2ee'
+    const prepareSyncRows = async (needsRows: boolean, restrictedCopy = false): Promise<Readonly<{ workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }>> => {
+        if (!needsRows || !restrictedCopy && custody?.accountMode !== 'e2ee'
             || !(readsWorkspaceSyncRequestRowsV1(binding.actionId) || projectOpen)) return {};
         const { prepareWorkspaceSyncRequestOnDevice } = await import('@/sync/api/projects/workspaceSyncRequestDevice');
         preparedSync = await prepareWorkspaceSyncRequestOnDevice({ account, actionId: binding.actionId,
@@ -2893,6 +2893,41 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const refused = parseActionExecuteFailure(error);
                 if (refused) return refused;
                 throw error;
+            }
+        } else if (projectOpen?.kind === 'copy_once' && !projectOpen.targetManaged && projectOpen.checkout.kind !== 'managed'
+            && hasRestrictedProjectCopySourceV1(root)) {
+            const sourceRoute = root.workspaceSyncAdmission!.source;
+            try {
+                const [sourceRow, receivingRow] = await Promise.all([
+                    readPublishedMachineAtHome(account, sourceRoute.machineId, params.signal),
+                    admitted?.machine ?? readPublishedMachineAtHome(account, root.machineId, params.signal),
+                ]);
+                const receiver = receivingRow && await loadMachineRowRecipientV1(receivingRow);
+                const source = sourceRow && await loadMachineRowRecipientV1(sourceRow);
+                if (!receiver || receiver.installationId !== root.installationId
+                    || !source || source.installationId !== sourceRoute.installationId) return failure('admission_unavailable');
+                const encrypted = root.accountEncryptionMode === 'e2ee';
+                const sourcePin = encrypted && sourceRow
+                    ? await readOwnSignInExecutorKeyPin(account, sourceRoute.machineId, params.signal, sourceRow) : undefined;
+                if (encrypted && !sourcePin) return failure('requester_account_material_unavailable');
+                const { workspaceSyncRows: rows } = await prepareSyncRows(true, true);
+                if (!rows) return failure('requester_account_material_unavailable');
+                params.signal?.throwIfAborted();
+                executionAuthorization = sealExternalActionRequesterAccountContextV1({ authorization: executionAuthorization,
+                    purpose: { kind: 'external_action' }, ...receiver, randomBytes: getRandomBytes,
+                    executorKeyPin: readOpenedExecutorKeyPin(account, root.machineId),
+                    ...(transportMaterial ? { transportMaterial } : {}),
+                    ...(encrypted ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
+                    restrictedProjectCopy: { request: params.input, rows,
+                        receivingInstallation: { machineId: root.machineId, installationId: receiver.installationId,
+                            installationPublicKey: encodeBase64(receiver.installationPublicKey, 'base64url'),
+                            installationXWingPublicKey: receiver.installationXWingPublicKey,
+                            ...(receiver.installationXWingKeySignature ? { installationXWingKeySignature: receiver.installationXWingKeySignature } : {}) },
+                        source: { ...source, ...sourceRoute, executorKeyPin: sourcePin } },
+                });
+            } catch (error) {
+                if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
+                return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
             }
         } else if (!restrictedWorkflow && !foreignSessionSpawn && !scopedDetachedRun && !plainScopedReview
             && custody && (foreignGuest || wake || params.invocation || sharedCopySource)) {

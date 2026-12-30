@@ -2991,6 +2991,7 @@ describe('source handoff through real daemon controllers', () => {
     ]);
     const ordinaryCarrierReads: string[] = [];
     let transport: Awaited<ReturnType<typeof composeInstalledBindTargetTransport>> | undefined;
+    let requesterAccessCurrent = true;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, separateTargetParent: true, ordinaryTarget: true, withTargetChildRuntime: true,
       requesterOwnsSourceRow: plainRequester,
       ...(oneWayShare ? { nativeCarrierHome: {
@@ -3017,6 +3018,11 @@ describe('source handoff through real daemon controllers', () => {
       },
       callWorkspaceTargetPhase: async (descriptor, context) => {
         if (!transport) throw new Error('The installed TARGET transport is unavailable');
+        if (withdrawn && descriptor.routing.phase === 'release') {
+          expect(transport.observed.prepared).toBe(true);
+          expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+          requesterAccessCurrent = false;
+        }
         return transport.call(descriptor, context);
       },
       readAdditionalHttpPostResponse: async (url, body) => transport?.homeResponse(url, body),
@@ -3074,13 +3080,9 @@ describe('source handoff through real daemon controllers', () => {
         externalActionExecutionAuthorization: authorization, externalActionTarget: authorization.binding.target }, effectActionId: 'projects.open',
         installationId: installedTarget.installationId, method, requestId: 'ready63-source-packet', params,
         workspaceSyncSourceRouting: sourceRouting, privateKey: installedTarget.privateKey }) });
-    let releaseRefused = false;
     transport = await composeInstalledBindTargetTransport(fixture, { operationId, releaseReason: 'copy_committed',
       originalRoot: authorization, sourceRouting, sourceExecution, installedIdentities,
-      ...(withdrawn ? { refuseReleaseAfterCopy: async () => {
-        expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
-        releaseRefused = true;
-      } } : {}) });
+      ...(withdrawn ? { isRequesterAccessCurrent: () => requesterAccessCurrent, onCompletedPrepare: async () => {} } : {}) });
     const handlers = new Map<string, (request: unknown, context?: RpcHandlerContext) => unknown>();
     registerProjectOpenRpcHandlers({ registerHandler(method, handler) {
       handlers.set(method, (request, admitted) => handler(request as Parameters<typeof handler>[0], admitted));
@@ -3114,17 +3116,19 @@ describe('source handoff through real daemon controllers', () => {
     } else {
       expect(result, diagnosis).toMatchObject({ kind: 'materialized' });
       if (withdrawn) {
-        expect(releaseRefused, diagnosis).toBe(true);
-        expect(result, diagnosis).toMatchObject({ copyCleanupFailure: { phase: 'workspace_sync.target.release' } });
-      } else {
-        expect(result, diagnosis).not.toHaveProperty('copyCleanupFailure');
+        expect(requesterAccessCurrent, diagnosis).toBe(false);
+        expect(transport.observed.releaseDestination, diagnosis).toBe(fixture.targetRef.machineId);
+        expect(transport.observed.phaseOutcomes, diagnosis).toContainEqual(expect.objectContaining({
+          phase: 'release', result: { ok: true, released: true },
+        }));
       }
+      expect(result, diagnosis).not.toHaveProperty('copyCleanupFailure');
       expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
     }
     expect(sourceReads).toEqual([]);
     expect(ordinaryCarrierReads).toEqual([]);
     expect(transport.observed.sourceAdmissionChecks).toBe(0);
-    for (const probe of withdrawn ? [fixture.probeSource] : [fixture.probeSource, fixture.probeTarget]) {
+    for (const probe of [fixture.probeSource, fixture.probeTarget]) {
       const loan = await probe();
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();

@@ -311,8 +311,10 @@ export function createSignedRemoteRequesterDriver(
       if (retained.execution.recoverConflictResolutionAtTarget) {
         return retained.execution.recoverConflictResolutionAtTarget(wireRequest, request.signal);
       }
+      const credentials = retained.execution.credentials;
+      if (!credentials) throw compositionError('relationship_not_ready', 'The captured Sync relationship is unavailable');
       return WorkspaceSyncTargetConflictRecoverResultV1Schema.parse(readMachineActionRpcResult(await callExactMachineRpc({
-        credentials: retained.execution.credentials, serverUrl: retained.execution.accountRowsCustody.serverHttpBaseUrl,
+        credentials, serverUrl: retained.execution.accountRowsCustody.serverHttpBaseUrl,
         machineId: request.targetMachineId, method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER,
         request: wireRequest, timeoutMs: null, ...(request.signal ? { signal: request.signal } : {}),
       })));

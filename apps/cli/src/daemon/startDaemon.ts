@@ -242,6 +242,7 @@ import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } fr
 import { startsOnInstalledSignIn } from './sessionEncryption/ownMachineAccountKeys';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
 import { createRequesterAccountOperationContext } from './externalActions/executionAdmission';
+import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { ACTION_OPERATION_RPC_METHODS_V1, ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import type { ProductionDaemonWorkspaceSyncRuntime } from './startup/createProductionDaemonWorkspaceSyncRuntime';
@@ -5071,9 +5072,14 @@ export async function startDaemon(
               },
               callWorkspaceSeedExport: async (descriptor, ingress) => {
                 const client = apiMachineForSessions;
-                const custodianCredentials = await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
-                if (!client || !custodianCredentials) throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
-                return await client.callWorkspaceSyncSeedExport({ ...descriptor, credentials: custodianCredentials,
+                const binding = ingress.callerInputAuthorization?.binding;
+                const restrictedCopy = binding !== undefined && hasRestrictedProjectCopySourceV1(binding);
+                if (restrictedCopy && !client?.hasActiveRestrictedProjectCopy(ingress.callerInputAuthorization)) {
+                  throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
+                }
+                const credentials = restrictedCopy ? undefined : await readStoredCredentialsForServerId(finiteServerId).catch(() => null);
+                if (!client || !restrictedCopy && !credentials) throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
+                return await client.callWorkspaceSyncSeedExport({ ...descriptor, ...(credentials ? { credentials } : {}),
                   context: buildActionExecutorContextForRpc({ ...ingress, serverId: finiteServerId }) });
               },
               readProjectWorkerDependencies: (workspaceRefId, relationshipId) => admission.dependencies({ workspaceRefId,

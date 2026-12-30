@@ -172,6 +172,9 @@ export function createWorkspaceSyncExecutionRegistry(): WorkspaceSyncExecutionRe
     async bindRelationship(operationId, relationshipId, settledPhase) {
       const current = byOperationId.get(operationId);
       if (!current) return;
+      if (!current.execution.credentials) {
+        throw Object.assign(new Error('This private Sync operation cannot retain a relationship'), { code: 'workspace_sync_operation_conflict' });
+      }
       if (current.relationshipId && current.relationshipId !== relationshipId) {
         throw Object.assign(new Error('Private Sync relationship identity changed'), { code: 'workspace_sync_operation_conflict' });
       }

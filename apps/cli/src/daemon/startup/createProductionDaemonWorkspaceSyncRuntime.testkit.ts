@@ -1098,7 +1098,7 @@ export async function composeInstalledBindTargetTransport(
     operationId: string;
     bootstrapOperationId?: string;
     onCompletedPrepare?: () => Promise<void>;
-    refuseReleaseAfterCopy?: () => Promise<void>;
+    isRequesterAccessCurrent?: () => boolean;
     releaseReason?: import('@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas').WorkspaceSyncTargetBootstrapReleaseV1['reason'];
     originalRoot?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1;
     sourceRouting?: import('@happier-dev/protocol/socketRpc').WorkspaceSyncSourceRoutingV1;
@@ -1213,8 +1213,7 @@ export async function composeInstalledBindTargetTransport(
     expect(identity.verifyMachineInstallationProof({ publicKey: signer.publicKey,
       proof: identity.MachineInstallationProofV1Schema.parse(raw.proof), payload: { version: 1,
         machineId: signerMachineId, installationId: signer.installationId, accountId, rpcAdmission: purpose } })).toBe(true);
-    if (b?.target.phase === 'release' && options.refuseReleaseAfterCopy) {
-      await options.refuseReleaseAfterCopy();
+    if (b?.target.phase === 'release' && original && options.isRequesterAccessCurrent?.() === false) {
       return { status: 403, data: { v: 1, ok: false } };
     }
     const destinationMachineId = String(raw.method).slice(0, String(raw.method).indexOf(':'));

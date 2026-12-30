@@ -254,6 +254,60 @@ describe('requester bootstrap installation confidentiality', () => {
     });
   });
 
+  it.each(['plain', 'e2ee'] as const)('carries a one-time Project Copy to the guest source (%s)', mode => {
+    const source = tweetnacl.sign.keyPair();
+    const receiver = tweetnacl.sign.keyPair();
+    const sourceRoute = { machineId: 'source', installationId: 'source-installation' };
+    const receivingInstallation = { machineId: 'receiver', ...installationRecipientAnswerFixture(receiver, 'receiver-installation') };
+    const home = 'home';
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
+      accountId: 'guest', custodianAccountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      serverIdentityId: home, machineId: receivingInstallation.machineId, installationId: receivingInstallation.installationId,
+      accountEncryptionMode: mode, actionId: 'projects.open', requestId: 'copy', restrictedTarget: true,
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: receivingInstallation.machineId },
+      workspaceSyncAdmission: { relationshipId: 'copy-id', sourceWorkspaceRefId: 'src',
+        source: { ...sourceRoute, actorAccountId: 'guest', custodianAccountId: 'guest', role: 'manage', encryptionMode: mode } },
+    } });
+    const from = { id: 'src', serverId: home, machineId: sourceRoute.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+    const to = { id: 'dst', serverId: home, machineId: receivingInstallation.machineId, rootPath: '/guest/copy', createdAtMs: 1 };
+    const rows = { workspaceRefs: [from, to] };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const request = { serverId: home, machineId: to.machineId, source: { kind: 'workspace' as const, workspaceId: from.id,
+      checkout: { serverId: home, workspaceId: from.id, machineId: from.machineId, rootPath: from.rootPath } },
+      materialization: { kind: 'sync' as const, targetPath: to.rootPath, workspaceAction: { kind: 'copy_once' as const,
+        contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } };
+    const contentRoot = tweetnacl.randomBytes(32);
+    const sealed = bootstrap.sealExternalActionRequesterAccountContextV1({ authorization, purpose: { kind: 'external_action' },
+      ...installationRecipientFixture(receiver, receivingInstallation.installationId), randomBytes: tweetnacl.randomBytes,
+      restrictedProjectCopy: { request, rows, receivingInstallation,
+        source: { ...sourceRoute, ...installationRecipientFixture(source, sourceRoute.installationId) } },
+      ...(mode === 'e2ee' ? { accountProofKeys: { contentRoot },
+        transportMaterial: { type: 'dataKey' as const, machineKey: tweetnacl.randomBytes(32) } } : {}),
+    });
+    const receiverInput = { machineId: to.machineId, installationId: receivingInstallation.installationId,
+      serverIdentityId: home, installationXWing: installationXWingFixture(receiver.secretKey) };
+    const receiving = bootstrap.openRestrictedProjectCopyReceiverV1({ authorization: sealed, ...receiverInput });
+    expect(receiving?.rows).toEqual(rows);
+    expect(bootstrap.openExternalActionRequesterAccountContextV1({ ...receiverInput, authorization: sealed,
+      purpose: { kind: 'external_action' } })).toBeNull();
+    if (!receiving) throw new Error('Expected the receiving copy context');
+    const forwarded = { ...authorization, requesterAccountContext: receiving.source };
+    const sourceInput = { ...sourceRoute, serverIdentityId: home, authorization: forwarded,
+      installationXWing: installationXWingFixture(source.secretKey), request };
+    const opened = bootstrap.openRestrictedProjectCopySourceV1(sourceInput);
+    expect(opened).toMatchObject({ rows, receivingInstallation });
+    expect(bootstrap.openRestrictedProjectCopySourceV1({ ...sourceInput, installationXWing: receiverInput.installationXWing })).toBeNull();
+    if (!opened) throw new Error('Expected the source copy context');
+    if (mode === 'e2ee') {
+      expect(verifyRequesterAccountKeyProofV1({ ...opened.provenRequest, accepts: { contentRoot } })).toBe(true);
+      const changed = { ...opened.provenRequest.request, receivingInstallation: { ...receivingInstallation,
+        ...installationRecipientAnswerFixture(tweetnacl.sign.keyPair(), receivingInstallation.installationId) } };
+      expect(verifyRequesterAccountKeyProofV1({ request: changed, proof: opened.provenRequest.proof, accepts: { contentRoot } })).toBe(false);
+    } else {
+      expect(opened.provenRequest.proof).toBeUndefined();
+    }
+  });
+
   it('opens teardown data only for the signed retained copy and recipient installation', () => {
     const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-root', binding: {
       accountId: 'requester', custodianAccountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 },

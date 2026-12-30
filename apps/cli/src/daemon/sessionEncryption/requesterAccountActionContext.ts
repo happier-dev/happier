@@ -136,13 +136,41 @@ export function readRequesterReviewRoles(authorization?: ExternalActionExecution
   return readRequesterReviewKey(authorization)?.reviewRoles ?? readRequesterAccountActionContext(authorization)?.reviewRoles;
 }
 
-const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, WorkspaceSyncRequestRowsV1>();
+type RestrictedCopySourceRecipient = NonNullable<ReturnType<typeof import('@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1').openRestrictedProjectCopySourceV1>>['receivingInstallation'];
+type RestrictedCopySourceSeal = NonNullable<ExternalActionExecutionAuthorizationV1['requesterAccountContext']>;
+type RestrictedCopyProjectRows = NonNullable<ExternalActionRequesterAccountProjectionV1['projectRequestRows']>;
+const codecWorkspaceSyncRows = new WeakMap<ExternalActionExecutionAuthorizationV1, {
+  rows: WorkspaceSyncRequestRowsV1;
+  sourceSeal?: RestrictedCopySourceSeal;
+  projectRows?: RestrictedCopyProjectRows;
+  receivingInstallation?: RestrictedCopySourceRecipient;
+}>();
 /** Pause, resume, flush and Stop send no sign-in, so their rows stay beside the admitted authorization. */
-export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionExecutionAuthorizationV1, rows: WorkspaceSyncRequestRowsV1): void {
-  codecWorkspaceSyncRows.set(authorization, rows);
+export function retainRequesterWorkspaceSyncRows(authorization: ExternalActionExecutionAuthorizationV1,
+  rows: WorkspaceSyncRequestRowsV1, restrictedCopy?: { sourceSeal: RestrictedCopySourceSeal }): void {
+  const sourceWorkspaceRefId = authorization.binding.workspaceSyncAdmission?.sourceWorkspaceRefId;
+  const workspaceRefs = restrictedCopy ? rows.workspaceRefs.map(({ lastOpenedAtMs: _recency, ...ref }) => ref) : [];
+  codecWorkspaceSyncRows.set(authorization, restrictedCopy ? { rows, ...restrictedCopy,
+    projectRows: { sent: { workspaceRefs: workspaceRefs.filter(row => row.id === sourceWorkspaceRefId) }, current: workspaceRefs },
+  } : { rows });
+}
+export function readRestrictedProjectCopySourceSeal(authorization?: ExternalActionExecutionAuthorizationV1): RestrictedCopySourceSeal | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.sourceSeal;
+}
+export function readRestrictedProjectCopyRequestRows(authorization?: ExternalActionExecutionAuthorizationV1):
+  RestrictedCopyProjectRows | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.projectRows;
+}
+export function retainRestrictedProjectCopySourceRecipient(authorization: ExternalActionExecutionAuthorizationV1,
+  receivingInstallation: RestrictedCopySourceRecipient): void {
+  const carrier = codecWorkspaceSyncRows.get(authorization);
+  if (carrier) carrier.receivingInstallation = receivingInstallation;
+}
+export function readRestrictedProjectCopySourceRecipient(authorization?: ExternalActionExecutionAuthorizationV1): RestrictedCopySourceRecipient | undefined {
+  return authorization && codecWorkspaceSyncRows.get(authorization)?.receivingInstallation;
 }
 export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExecutionAuthorizationV1): WorkspaceSyncRequestRowsV1 | undefined {
-  return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
+  return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization)?.rows);
 }
 
 type ApprovedAskRequester = ExternalActionExecutionAuthorizationV1 | AdmittedRequesterSessionBootstrap;

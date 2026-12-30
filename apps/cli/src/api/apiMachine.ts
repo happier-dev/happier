@@ -166,12 +166,12 @@ import { MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/m
 import { WORKFLOW_PROJECT_FILES_COPY_SOURCE_OFFLINE_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { loadInstallationKeysV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { isOwnWorkspaceSyncProjectOpenV1, isWorkspaceSyncPreparationRoot, sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isWorkspaceSyncPreparationRoot, sealRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { randomBytes } from 'node:crypto';
 import { USAGE_SOURCES_INVALIDATION_EVENT_V1, type UsageSourcesInvalidationV1 } from '@happier-dev/protocol/usage/usageSources';
 import { LOCAL_SERVICE_TEMPORARY_PREVIEW_STOPPED_EVENT_V1, type LocalServiceTemporaryPreviewStoppedV1 } from '@happier-dev/protocol/local/services/public/v1';
 import { readAccountIdFromToken, readCredentialEpochFromToken } from '@/cloud/decodeJwtPayload';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows, settleRequesterActionCleanup, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceRecipient, readRestrictedProjectCopySourceSeal, settleRequesterActionCleanup, type RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readHostAdmittedReviewedChildRoleV1, readHostReviewedChildOriginalAuthorizationV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/sessionWorkspaceReturnActionIdsV1';
@@ -802,6 +802,7 @@ type ActiveProjectSourceRequest = {
     binding: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1['binding'];
     resolveEncryption?: import('@/daemon/externalActions/executeExternalAction').ResolveExternalActionEncryption;
     copyTarget?: RpcHandlerContext['projectOpenCopyTarget'];
+    restrictedSourceSeal?: NonNullable<ReturnType<typeof readRestrictedProjectCopySourceSeal>>;
     refCount: number;
 };
 
@@ -822,7 +823,7 @@ type AutomationWorkInvalidation =
 
 type WorkspaceSyncProjectSourceCall = Readonly<{ machineId: string; operationId: string;
     sourceWorkspace: WorkspaceRefV1; context: RpcHandlerContext;
-    credentials: import('@/persistence').StoredCredentials }>;
+    credentials?: import('@/persistence').StoredCredentials }>;
 type WorkspaceSyncMaterializeForOpenCall = Readonly<{ method?: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN; request: OpenProjectInputV1; copyTarget?: RpcHandlerContext['projectOpenCopyTarget'] }>;
 type WorkspaceSyncPrepareBetweenCall = Readonly<{ method: typeof RPC_METHODS.DAEMON_WORKSPACE_SYNC_PREPARE_BETWEEN; request: WorkspaceSyncPrepareBetweenRequestV1 }>;
 
@@ -3375,6 +3376,9 @@ export class ApiMachineClient {
                             return credentials?.token === this.token ? credentials : null;
                         },
                         callWorkspaceSource: async request => {
+                            if (readRestrictedProjectCopySourceSeal(request.context.callerInputAuthorization)) {
+                                return this.callWorkspaceSyncProjectSource(request);
+                            }
                             const credentials = await readStoredCredentialsForServerId(executionRunServerId).catch(() => null);
                             if (!credentials || credentials.token !== this.token || configuration.activeServerId !== executionRunServerId) {
                                 throw Object.assign(new Error('Installed Project SOURCE transport is unavailable'), { code: 'peer_unavailable' });
@@ -5741,13 +5745,16 @@ export class ApiMachineClient {
                 { code: 'workspace_sync_source_admission_unavailable' }), 'notSent');
         }
         const source = admitted.source;
-        const facts = preparation ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
+        const restrictedSourceSeal = readRestrictedProjectCopySourceSeal(authorization);
+        const facts = preparation || restrictedSourceSeal ? undefined : await readWorkspaceSyncChildMachineFacts({ serverId,
             serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl, machineIds: [source.machineId], purpose: 'admitted_mapping',
             relationshipId: admitted.relationshipId,
             authorization, effectActionId: authorization.binding.actionId, signal: input.context.signal })
             .catch(error => { throw markRpcRequestDisposition(error, 'notSent'); });
         const address = facts ? resolveWorkspaceSyncTransportAddress({ namespace: input.sourceWorkspace, childMachines: facts }) : undefined;
-        if (!preparation && (!address?.ok || address.address.machineId !== input.machineId)) {
+        if (restrictedSourceSeal ? preparation || admitted.child || source.machineId !== input.machineId
+            || !isWorkspaceSyncPreparationRoot(authorization, input.request, source)
+            : !input.credentials || !preparation && (!address?.ok || address.address.machineId !== input.machineId)) {
             throw markRpcRequestDisposition(Object.assign(new Error('Original Project SOURCE controller is unavailable'),
                 { code: 'peer_unavailable' }), 'notSent');
         }
@@ -5763,6 +5770,9 @@ export class ApiMachineClient {
             ? readRequesterAccountActionTransportContext(authorization)?.resolveEncryption
             : undefined;
         const copyTarget = !preparation && syncAction?.kind === 'copy_once' && 'copyTarget' in input ? input.copyTarget : undefined;
+        if (restrictedSourceSeal && !copyTarget) {
+            throw markRpcRequestDisposition(Object.assign(new Error('Project copy target is unavailable'), { code: 'peer_unavailable' }), 'notSent');
+        }
         let activeRequest: ActiveProjectSourceRequest | undefined;
         if (requesterResolveEncryption || copyTarget) {
             const existing = this.activeProjectSourceRequests.get(authorization.token);
@@ -5770,7 +5780,7 @@ export class ApiMachineClient {
                 existing.refCount += 1;
                 activeRequest = existing;
             } else if (!existing) {
-                activeRequest = { binding: authorization.binding, resolveEncryption: requesterResolveEncryption, copyTarget, refCount: 1 };
+                activeRequest = { binding: authorization.binding, resolveEncryption: requesterResolveEncryption, copyTarget, restrictedSourceSeal, refCount: 1 };
                 this.activeProjectSourceRequests.set(authorization.token, activeRequest);
             }
         }
@@ -5779,7 +5789,8 @@ export class ApiMachineClient {
                 machineId: input.machineId, context, credentials: input.credentials, request: input.request,
                 originalMachineId: this.machine.id, accountServerId: serverId, requireCurrentAdmission: true,
                 signedEffectActionId: authorization.binding.actionId, method: input.method ?? RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN,
-                ...(!preparation && address?.ok && address.address.installationId ? { physicalEndpointInstallationId: address.address.installationId } : {}),
+                physicalEndpointInstallationId: restrictedSourceSeal ? source.installationId
+                    : !preparation && address?.ok ? address.address.installationId : undefined,
                 routing: { workspaceSyncSourceRouting }, signal: input.context.signal,
             });
             return preparation ? WorkspaceSyncPrepareBetweenResultV1Schema.parse(result) : ProjectOpenSyncMaterializationResultV1Schema.parse(result);
@@ -6039,12 +6050,17 @@ export class ApiMachineClient {
         }));
     }
 
+    hasActiveRestrictedProjectCopy(authorization?: import('@happier-dev/protocol/actions/externalActionApi').ExternalActionExecutionAuthorizationV1): boolean {
+        const active = authorization && this.activeProjectSourceRequests.get(authorization.token);
+        return !!active?.restrictedSourceSeal && sameStrictJsonValue(active.binding, authorization?.binding);
+    }
+
     /** The installed physical target requests only the active SOURCE operation's finite seed. */
     async callWorkspaceSyncSeedExport(input: Readonly<{
         machineId: string;
         request: WorkspaceSyncSeedExportPrepareV1 | WorkspaceSyncResolutionExportPrepareV1;
         carrier?: Readonly<{ publicKey: string; onGranted: (carrier: WorkspaceSyncSeedCarrierV1) => void }>;
-        credentials: StoredCredentials;
+        credentials?: StoredCredentials;
         context: RpcActionExecutorContext;
         signal?: AbortSignal;
     }>): Promise<unknown> {
@@ -6132,7 +6148,7 @@ export class ApiMachineClient {
 
     private async callWorkspaceSyncPhysicalMachineRpc(input: Readonly<{
         machineId: string;
-        credentials: import('@/persistence').StoredCredentials;
+        credentials?: import('@/persistence').StoredCredentials;
         context: RpcActionExecutorContext;
         request: unknown;
         method: string;
@@ -6174,6 +6190,10 @@ export class ApiMachineClient {
             && signedAuthorization !== undefined && input.context.callerInputAuthorization?.token === signedAuthorization.token
             && isDeepStrictEqual(input.context.callerInputAuthorization?.binding, signedAuthorization.binding)
             && doesWorkspaceSyncSourceRootMatchRouting(signedAuthorization, originalSourceRouting);
+        const restrictedSourceSeal = admittedSourceRoot ? readRestrictedProjectCopySourceSeal(signedAuthorization) : undefined;
+        const restrictedSeed = seedRouting !== undefined && this.hasActiveRestrictedProjectCopy(signedAuthorization);
+        const restrictedWriterRecipient = writerTarget ? readRestrictedProjectCopySourceRecipient(signedAuthorization) : undefined;
+        const credentials = input.credentials;
         const retainedWriterRelease = !forwardWork && writerTarget !== undefined && !targetRouting && writerTarget.target.phase === 'release'
             && input.method === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE && input.physicalEndpoint !== undefined
             && !signedAuthorization && !input.context.externalActionExecutionAuthorization;
@@ -6216,17 +6236,18 @@ export class ApiMachineClient {
         // Use the publication carried by the existing admission or managed controller address.
         const sealToDestination = async (destination: WorkspaceSyncPhysicalEndpointV1,
             routing: Parameters<typeof createWorkspaceSyncTargetContent>[0]['routing'],
-            publication: WorkspaceSyncPhysicalEndpointV1['recipient']) => {
+            publication: WorkspaceSyncPhysicalEndpointV1['recipient'], useBoundRecipient = false) => {
             const readMachine = this.lifecycleDependencies.readWorkspaceSyncParentMachine;
             try {
                 if (!publication) throw recipientUnavailable(destination.machineId);
                 const recipient = await loadInstallationKeysV1({ ...publication, installationPublicKey: destination.installationPublicKey });
-                const executorKeyPin = this.getMachineEncryptionMode() === 'plain' ? undefined : await readRecipientMachineExecutorKeyPin({
-                    credentials: input.credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
+                const executorKeyPin = useBoundRecipient || !credentials || this.getMachineEncryptionMode() === 'plain' ? undefined
+                    : await readRecipientMachineExecutorKeyPin({
+                    credentials, machineId: destination.machineId, serverHttpBaseUrl: this.machineRuntimeServerHttpBaseUrl,
                     readRow: () => runWithServerHttpBaseUrl(this.machineRuntimeServerHttpBaseUrl, () => readPublishedMachineRow(
-                        destination.machineId, input.credentials, input.signal ? { signal: input.signal } : undefined)),
+                        destination.machineId, credentials, input.signal ? { signal: input.signal } : undefined)),
                     readHomeId: () => this.lifecycleDependencies.resolveCurrentServerIdentityId?.() ?? null,
-                    ...(readMachine ? { readMachine: (machineId, options) => readMachine(input.credentials, machineId, options) } : {}),
+                    ...(readMachine ? { readMachine: (machineId, options) => readMachine(credentials, machineId, options) } : {}),
                     ...(input.signal ? { signal: input.signal } : {}) });
                 const content = createWorkspaceSyncTargetContent({ destination, recipient, method: `${input.machineId}:${input.method}`,
                     routing, executorKeyPin });
@@ -6235,6 +6256,8 @@ export class ApiMachineClient {
         };
         if (!socket?.connected || !admission || !installation || !custodianAccountId
             || forwardWork && input.context.callerInputAuthorization && !writerTarget && !seedRouting && !admittedSourceRoot
+            || admittedSourceRoot && signedBinding && hasRestrictedProjectCopySourceV1(signedBinding) && !restrictedSourceSeal
+            || seedRouting && signedBinding && hasRestrictedProjectCopySourceV1(signedBinding) && !restrictedSeed
             || forwardWork && writerTarget && !jointTarget && signedBinding
                 && isProjectWorkspaceSyncOpenActionV1(signedBinding.actionId) && !sourceAlreadyAdmitted
             || seedRouting && (!forwardWork || input.method !== RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE
@@ -6260,7 +6283,7 @@ export class ApiMachineClient {
             || !writerTarget && !seedRouting && (admission.machineId !== this.machine.id || input.originalMachineId !== this.machine.id
                 || admission.installationId !== installation.installationId)
             || !seedRouting && admission.custodianAccountId !== custodianAccountId
-            || readAccountIdFromToken(input.credentials.token) !== custodianAccountId
+            || (credentials ? readAccountIdFromToken(credentials.token) !== custodianAccountId : !restrictedSourceSeal && !restrictedSeed)
             || configuration.activeServerId !== this.machineRuntimeServerId
             || forwardWork && !sourceAlreadyAdmitted
                 && (!input.context.verifyMachineAdmissionCurrent || !await input.context.verifyMachineAdmissionCurrent())) {
@@ -6341,7 +6364,11 @@ export class ApiMachineClient {
                 : isWorkspaceSyncPreparationRoot(signedAuthorization, input.request)
                     && (isOwnWorkspaceSyncProjectOpenV1(signedAuthorization.binding) || readRequesterWorkspaceSyncRows(signedAuthorization))
                     ? OpenProjectInputV1Schema.parse(input.request) : undefined;
-            const forwardedAuthorization = preparationRequest
+            const forwardedAuthorization = restrictedSourceSeal
+                ? { v: signedAuthorization.v, token: signedAuthorization.token, binding: signedAuthorization.binding,
+                    requesterAccountContext: restrictedSourceSeal,
+                    ...(signedAuthorization.invocationTransportKey ? { invocationTransportKey: signedAuthorization.invocationTransportKey } : {}) }
+                : preparationRequest
                 ? await signedAuthorization.requesterAccountProjection?.sealRequesterAccountContext?.({ authorization: signedAuthorization,
                     purpose: { kind: 'workspace_sync_prepare', controller: { machineId: destination.machineId,
                         installationId: destination.installationId }, request: preparationRequest },
@@ -6365,9 +6392,12 @@ export class ApiMachineClient {
                 }, ...(input.signal ? { signal: input.signal } : {}) }));
         }
         if (writerTarget) {
-            const projectSourceExecution = forwardWork && signedAuthorization?.binding.actionId === 'projects.open'
-                ? input.context.workspaceSyncSourceExecution : undefined;
-            if (forwardWork && signedAuthorization?.binding.actionId === 'projects.open' && !projectSourceExecution) throw unavailable();
+            if (forwardWork && signedAuthorization
+                && hasRestrictedProjectCopySourceV1(signedAuthorization.binding) && !restrictedWriterRecipient) throw unavailable();
+            const requiresProjectSourceExecution = forwardWork
+                && isProjectWorkspaceSyncOpenActionV1(signedAuthorization?.binding.actionId);
+            const projectSourceExecution = requiresProjectSourceExecution ? input.context.workspaceSyncSourceExecution : undefined;
+            if (requiresProjectSourceExecution && !projectSourceExecution) throw unavailable();
             // Key discovery is an effectful first-hop purpose. Cleanup already
             // holds its Home-witnessed recipient; the current installed source
             // socket and the recipient's signed Home proof authenticate release.
@@ -6406,9 +6436,17 @@ export class ApiMachineClient {
                 || this.projectionSchedulingClosed) {
                 throw unavailable('notSent', { stage: 'destination_binding', reason: 'verified_destination_unavailable' });
             }
-            const publication = retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
-            const { content, recipient } = await sealToDestination(destination, writerTarget, publication);
-            const physicalEndpoint = { ...destination, recipient: publication };
+            if (restrictedWriterRecipient && (destination.machineId !== restrictedWriterRecipient.machineId
+                || destination.installationId !== restrictedWriterRecipient.installationId)) throw unavailable();
+            const publication = restrictedWriterRecipient
+                ? { installationXWingPublicKey: restrictedWriterRecipient.installationXWingPublicKey,
+                    installationXWingKeySignature: restrictedWriterRecipient.installationXWingKeySignature }
+                : retainedWriterRelease ? input.physicalEndpoint?.recipient : verified?.destinationRecipient;
+            const physicalEndpoint = { ...destination,
+                ...(restrictedWriterRecipient ? { installationPublicKey: restrictedWriterRecipient.installationPublicKey } : {}),
+                recipient: publication };
+            const { content, recipient } = await sealToDestination(physicalEndpoint, writerTarget, publication,
+                retainedWriterRelease || restrictedWriterRecipient !== undefined);
             const teardown = input.retainedCheckoutTeardown;
             if (teardown && (!signedAuthorization || !(retainedWriterCopyPhase || signedCopyPhase) || writerTarget.target.phase !== 'remove')) throw unavailable();
             const authorizationForTarget = teardown && signedAuthorization ? sealRetainedCheckoutTeardownV1({

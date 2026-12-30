@@ -1,6 +1,7 @@
 import { readDirectModelGrantRequirementInTx } from '@/app/session/secretGrants/directModelChange';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { readExternalActionHandoffControllerV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readSessionTargetForInstalledControllerCodecV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { isOwnSessionReviewCountActionV1 } from '@happier-dev/protocol/actions/contributedActionMachineAdmissionV1';
 import { readCurrentCommittedSessionInputMachineTargetInTx } from '@/app/session/messages/sessionInputAdmission';
@@ -545,7 +546,7 @@ async function readAdmittedRootRelay(request: RootRelayRequester, actionId: stri
     if (readForeignSessionCollectorRelaySourceV1(root) && !collectorAdmission) return refuseRootRelay('machine_signature');
     const rootAction = PublicActionIdSchema.safeParse(root.actionId);
     // An Action that takes no sign-in can't bring one: its sealer refuses it. A Restricted computer may get it too.
-    const bringsNoSignIn = readSessionTargetForInstalledControllerCodecV1(root) !== undefined || isRestrictedDeploymentCarrierCodecV1(root)
+    const bringsNoSignIn = readSessionTargetForInstalledControllerCodecV1(root) !== undefined || isRestrictedDeploymentCarrierCodecV1(root) || hasRestrictedProjectCopySourceV1(root)
         || rootAction.success && getActionSpec(rootAction.data).originalExecution?.requesterCredentials === 'none';
     if (authorization.requesterAccountContext && !bringsNoSignIn) {
         const effectiveAccessClass = root.restrictedTarget ? 'restricted'

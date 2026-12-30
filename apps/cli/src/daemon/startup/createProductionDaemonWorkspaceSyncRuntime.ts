@@ -187,7 +187,8 @@ import {
   spawnWorkspaceSyncSidecar,
   stopRetainedWorkspaceSyncNativeProcesses,
 } from './workspaceSyncNativeProcessLaunchers';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows } from "@/daemon/sessionEncryption/requesterAccountActionContext";
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, readRequesterWorkspaceSyncRows,
+  readRestrictedProjectCopySourceRecipient, readRestrictedProjectCopySourceSeal } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { admitRequesterAccountActionContext, readOriginalRequesterSessionCustodyId } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { PROJECT_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -685,9 +686,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   };
   const refreshPrivateRows = async (capture: WorkspaceSyncPrivateExecution, signal?: AbortSignal, context?: RpcHandlerContext) => {
     // An encrypted guest's device brought these rows; the Account can't be read from here.
-    const deviceSnapshot = capture.deviceRows && capture.getSnapshot?.();
-    if (deviceSnapshot) return deviceSnapshot;
-    const authority = readRequesterProjectRowsAuthority(context) ?? { credentials: capture.credentials,
+    const credentials = capture.credentials;
+    const capturedSnapshot = (capture.deviceRows || !credentials) && capture.getSnapshot?.();
+    if (capturedSnapshot) return capturedSnapshot;
+    if (!credentials) throw compositionError('workspace_sync_unavailable', 'The captured Sync folders are unavailable');
+    const authority = readRequesterProjectRowsAuthority(context) ?? { credentials,
       sessionCustody: capture.accountRowsCustody, serverId: semanticServerId };
     const snapshot = await refreshRows({ ...authority, ...(signal ? { signal } : {}) });
     await capture.replaceSnapshot?.(snapshot);
@@ -860,7 +863,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: async request => {
       if (request.actorAccountId === installedAccountId) return input.readExpectedMachineEndpoint!(request, input.credentials);
       const capture = resolvePrivateExecutionByOperationOrRelationship(request.operationId)?.execution;
-      if (capture?.accountRowsCustody.accountId === request.actorAccountId && capture.accountRowsCustody.serverId === semanticServerId) {
+      if (capture?.credentials && capture.accountRowsCustody.accountId === request.actorAccountId && capture.accountRowsCustody.serverId === semanticServerId) {
         return input.readExpectedMachineEndpoint!(request, capture.credentials);
       }
       return undefined;
@@ -1831,7 +1834,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         credentials: input.credentials, requester: false as const };
     }
     const retained = readRequesterPrivateExecution(relationshipId, context);
-    return retained ? { retained, credentials: retained.execution.credentials, requester: true as const } : null;
+    return retained?.execution.credentials ? { retained, credentials: retained.execution.credentials, requester: true as const } : null;
   };
   const relationshipNotOwned = () => compositionError('relationship_not_owned', 'The requester does not own this Sync relationship');
   const findRetainedHandoffExecution = (request: Pick<Parameters<DaemonWorkspaceSyncRuntimeDependencies['bootstrap']>[0], 'operationId' | 'action'>,
@@ -1880,11 +1883,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         && request.sourceMachineId === logicalSource.machineId && request.sourceWorkspaceRefId === admitted.sourceWorkspaceRefId
         ? materializeWorkspaceRefForMachineRoot([], { serverId, ...logicalSource, nowMs: Date.now(),
           createId: () => admitted.sourceWorkspaceRefId }) : undefined;
+      const restrictedCopy = readRestrictedProjectCopySourceRecipient(context?.callerInputAuthorization) !== undefined;
+      if (restrictedCopy && (!deviceRows || !admitted.sourceWorkspaceRefId)) {
+        throw compositionError('workspace_ref_not_ready', 'The admitted Sync folders are unavailable');
+      }
       const requesterRows = deviceRows ?? admittedPlainCopyRows;
       const snapshot = requesterRows ? admitWorkspaceSyncDeviceSnapshot(requesterRows, {
         accountId: admitted.source.actorAccountId, serverId, localMachineId: logicalSource.machineId,
+        ...(restrictedCopy && binding?.accountEncryptionMode ? { accountMode: binding.accountEncryptionMode } : {}),
       }) : await readHandoffProjectSnapshot(request.signal);
-      const logicalRef = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, ...logicalSource });
+      const logicalRef = resolveWorkspaceRefV1(snapshot.workspaceRefs, { serverId, ...logicalSource,
+        ...(restrictedCopy && admitted.sourceWorkspaceRefId ? { workspaceId: admitted.sourceWorkspaceRefId } : {}),
+      });
+      if (restrictedCopy && logicalRef.kind !== 'resolved') {
+        throw compositionError('workspace_ref_not_ready', 'The admitted Sync source folder is unavailable');
+      }
       const endpointInput = { workspaceRefs: snapshot.workspaceRefs, childMachines, purpose: 'admitted_mapping' as const };
       const resolved = logicalRef.kind === 'resolved' ? resolveWorkspaceSyncEndpoint({ ...endpointInput, workspace: logicalRef.ref })
         : resolveWorkspaceSyncEndpoint({ ...endpointInput, namespace: { serverId, ...logicalSource } });
@@ -2606,14 +2619,19 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return createCanonicalRelationshipOwner({ retained });
     },
     preparePrivateExecution: async request => {
-      const openMachineCarrierTunnel = input.createRequesterMachineCarrierTunnel?.({ credentials: request.credentials,
-        accountId: request.accountRowsCustody.accountId });
+      const credentials = request.credentials;
+      if (!credentials && (!readRestrictedProjectCopySourceSeal(request.context?.callerInputAuthorization)
+        || request.executionIdentity?.kind !== 'isolated' || request.input.action.kind !== 'copy_once')) {
+        throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
+      }
+      const openMachineCarrierTunnel = credentials ? input.createRequesterMachineCarrierTunnel?.({ credentials,
+        accountId: request.accountRowsCustody.accountId }) : input.openMachineCarrierTunnel;
       const execution = await preparePrivateWorkspaceSyncExecution({ ...request, assertTransferCurrent: async () => {
         await request.assertTransferCurrent();
         const identity = request.executionIdentity;
         const boundary = requesterMachineAdmissionBoundary;
-        if (identity?.kind === 'isolated' && (!boundary || !await verifyWorkspaceSyncRelationshipMachineAdmissionCurrent({
-          credentials: request.credentials, sessionId: request.input.operationId, attribution: identity.requester,
+        if (credentials && identity?.kind === 'isolated' && (!boundary || !await verifyWorkspaceSyncRelationshipMachineAdmissionCurrent({
+          credentials, sessionId: request.input.operationId, attribution: identity.requester,
           serverHttpBaseUrl: request.accountRowsCustody.serverHttpBaseUrl, boundary }))) {
           throw compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable');
         }
@@ -2629,12 +2647,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         callMachineRpc: factories.callMachineRpc,
         ...(input.callWorkspaceSeedExport ? { callWorkspaceSeedExport: input.callWorkspaceSeedExport } : {}),
         ...(openMachineCarrierTunnel ? { openMachineCarrierTunnel } : {}),
-        ...(input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: pin =>
-          input.readExpectedMachineEndpoint!(pin, request.credentials) } : {}),
-        readChildMachineFacts: async (machineIds, signal) => readWorkspaceSyncChildMachineFacts({
-          credentials: request.credentials, serverId: semanticServerId,
+        ...(credentials && input.readExpectedMachineEndpoint ? { readExpectedMachineEndpoint: pin =>
+          input.readExpectedMachineEndpoint!(pin, credentials) } : {}),
+        readChildMachineFacts: async (machineIds, signal) => credentials ? readWorkspaceSyncChildMachineFacts({
+          credentials, serverId: semanticServerId,
           serverHttpBaseUrl: request.accountRowsCustody.serverHttpBaseUrl,
-          localProfileId, ...(input.homeTarget ? { homeTarget: input.homeTarget } : {}), machineIds, signal }),
+          localProfileId, ...(input.homeTarget ? { homeTarget: input.homeTarget } : {}), machineIds, signal }) : [],
       });
       return { ...execution, ...(request.onSourceRootReleased ? { onSourceRootReleased: request.onSourceRootReleased } : {}),
         recoverConflictResolutionHere: async (recover, signal) => {
@@ -3198,7 +3216,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               await prepareRelationshipTarget(relationship, request.signal, undefined,
                 snapshot ? { relationship, workspaceRefs: snapshot.workspaceRefs } : undefined);
             }
-            const open = input.createRequesterMachineCarrierTunnel?.({ credentials: retained.execution.credentials,
+            const credentials = retained.execution.credentials;
+            if (!credentials) throw compositionError('machine_carrier_unavailable', 'Requester Workspace Sync carrier is unavailable');
+            const open = input.createRequesterMachineCarrierTunnel?.({ credentials,
               accountId: retained.execution.accountRowsCustody.accountId });
             if (!open) throw compositionError('machine_carrier_unavailable', 'Requester Workspace Sync carrier is unavailable');
             return open(request);
@@ -3877,9 +3897,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           ...(cause?.success ? { failureCause: cause.data } : {}) };
       }
     } else {
-      if (!input.callWorkspaceProjectSource) return { kind: 'refused', code: 'workspace_sync_unavailable' };
+      const credentials = retained.execution.credentials;
+      if (!input.callWorkspaceProjectSource || !credentials) return { kind: 'refused', code: 'workspace_sync_unavailable' };
       result = await input.callWorkspaceProjectSource({ machineId: source.machineId, operationId,
-        sourceWorkspace: source, credentials: retained.execution.credentials, request }, context);
+        sourceWorkspace: source, credentials, request }, context);
     }
     if (result.kind !== 'materialized') return result;
     const { native } = await target.open();

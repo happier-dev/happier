@@ -73,9 +73,10 @@ import { admitAccountWritePolicy, type AccountScopedCryptoMaterial,
   type AccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { hasRestrictedProjectCopySourceV1, isOwnWorkspaceSyncProjectOpenV1, isReviewedChildRecipientPurposeV1, isWorkspaceSyncPreparationRoot,
+  openRestrictedProjectCopySourceV1, readTelemetryEnvironmentContentV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
-import { readRequesterWorkspaceSyncRows } from './requesterAccountActionContext';
+import { readRequesterWorkspaceSyncRows, retainRequesterWorkspaceSyncRows, retainRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
 import { isPlainDeploymentReadInvocationTransportV1, isReviewedMachineSetupCodecV1, readRequesterAccountContextTargetOwnerAccountIdV1, sealExternalActionRequesterAccountContextV1,
   type ExternalActionRequesterAccountContextPurposeV1,
   type ExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -96,7 +97,7 @@ import { requireOwnAccountSealRecipient } from '@/api/encryption/resourceDataKey
 import { requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { CurrentMachineExecutionOriginContext } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { openInstalledRequesterAccountContext } from '../externalActions/openInstalledControllerCodec';
+import { openInstalledRequesterAccountContext, withInstallationXWing } from '../externalActions/openInstalledControllerCodec';
 import { isExternalActionRequestAbort, readSessionInputAdmissionDiagnostic, refuseExternalActionPhase, runTracedExternalActionStage } from '../externalActions/externalActionPhase';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isSessionStopChildRootV1, isSessionStopChildV1, readSessionStopChildTargetV1 } from '@happier-dev/protocol/actions/sessionFolders';
@@ -1931,6 +1932,16 @@ export async function prepareRequesterAccountActionContext(
   return await prepareRequesterAccountActionContextWithCustody(input, null);
 }
 
+async function requireProjectOpenSourceAccountKeyProof(
+  input: Pick<PrepareRequesterAccountActionContextInput, 'ownCredentials' | 'serverHttpBaseUrl'>,
+  provenRequest?: ProvenRequesterRequestV1,
+): Promise<void> {
+  if (!provenRequest?.proof) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+  const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
+  if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
+  requireOwnMachineAccountKeyProof(installed, provenRequest);
+}
+
 async function prepareRequesterAccountActionContextWithCustody(
   input: PrepareRequesterAccountActionContextInput,
   runCustody: RequesterInputCustody | null,
@@ -1992,6 +2003,36 @@ async function prepareRequesterAccountActionContextWithCustody(
       ? 'requester_preparation_custody' : 'requester_preparation_currentness');
     if (sessionRequester && !await sessionRequester.isCurrent()) return refused('requester_session_currentness');
     const binding = root.data.binding;
+    if (preparation && hasRestrictedProjectCopySourceV1(binding)) {
+      const { ownCredentials } = input;
+      if (!receivingAdmission || !requesterIsOwner || !ownCredentials) return refused('requester_workspace_preparation_root');
+      const { request } = preparation;
+      if (!('materialization' in request)) return refused('requester_workspace_preparation_root');
+      const mode = binding.accountEncryptionMode;
+      if (!root.data.requesterAccountContext) {
+        if (mode === 'e2ee') throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
+        return refused('requester_workspace_preparation_root');
+      }
+      const opened = await withInstallationXWing(input, installationXWing => openRestrictedProjectCopySourceV1({
+        ...input, authorization: root.data, request, installationXWing,
+      }));
+      if (!opened) return refused('requester_workspace_preparation_root');
+      if (mode === 'e2ee') await requireProjectOpenSourceAccountKeyProof(input, opened.provenRequest);
+      else if (mode === 'plain') await admitCliReportedAccountMode(mode, ownCredentials);
+      else return refused('requester_workspace_preparation_root');
+      if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+
+      const { requesterAccountContext: _sourceBox, ...authorization } = root.data;
+      retainRequesterWorkspaceSyncRows(authorization, opened.rows);
+      retainRestrictedProjectCopySourceRecipient(authorization, opened.receivingInstallation);
+      // The SOURCE RPC consumes only these request-bound values. It cannot dispatch Actions with the installed sign-in.
+      return {
+        authorization,
+        executor: { execute: async () => ({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false }) },
+        ...(mode === 'e2ee' ? { accountKeyProofChecked: true } : {}),
+        dispose: async () => {},
+      };
+    }
     if ('credentialId' in binding && isOriginalSessionInputAccountActionCustody(binding)) {
       // A scoped Session holds no Account mode of its own: the signed root's mode decides, and
       // protected content opens only with the Session key the token sealed to this installation.
@@ -2042,10 +2083,7 @@ async function prepareRequesterAccountActionContextWithCustody(
     const projectOpenPreparation = preparation && isProjectWorkspaceSyncOpenActionV1(binding.actionId);
     if (projectOpenPreparation && binding.accountEncryptionMode === 'e2ee'
       && (requesterIsOwner || (targetOwnerAccountId ?? binding.workspaceSyncAdmission?.source.custodianAccountId) === binding.accountId)) {
-      if (!encoded?.provenRequest.proof) throw createActionExecuteFailureError(createAccountKeyProofRequiredFailure());
-      const installed = input.ownCredentials && await readOwnSignInForEncryptedRequest(input.ownCredentials, input.serverHttpBaseUrl);
-      if (!installed) throw createActionExecuteFailureError(createOwnMachineAccountKeysFailure());
-      requireOwnMachineAccountKeyProof(installed, encoded.provenRequest);
+      await requireProjectOpenSourceAccountKeyProof(input, encoded?.provenRequest);
       accountKeyProofChecked = true;
     }
     const retainedCredentials = custody?.credentials ?? (ownAccount ? input.ownCredentials : undefined);

@@ -1,3 +1,4 @@
+import { hasRestrictedProjectCopySourceV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { isRequesterOperationActionIdV1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { isManagedCreatorLifecycleInvocationV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ownerShareRefusal } from './machineOwnerShareMaterial';
@@ -2460,8 +2461,12 @@ async function authorizeMachineRpcRoute(
             targetWorkspaceRefId: privateRecovery.data.targetWorkspaceRefId,
           }) ?? null : null;
       const privateSyncExecution = privateSyncLookup?.kind === 'matched' ? privateSyncLookup.capture : null;
+      const restrictedProjectCopy = workspaceTargetPhase && writerTargetRouting !== undefined
+        && request.callerInputAuthorization !== undefined
+        && hasRestrictedProjectCopySourceV1(request.callerInputAuthorization.binding);
       if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return authorized;
       if (privateSyncLookup?.kind === 'private_unavailable'
+        || restrictedProjectCopy && !privateSyncExecution
         // The owner's other links are this computer's own; anybody else's lives in that person's folder.
         || privateRecovery && !privateSyncExecution && context.actorAccountId !== context.custodianAccountId) {
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };

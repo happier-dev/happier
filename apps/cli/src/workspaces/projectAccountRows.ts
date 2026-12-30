@@ -44,6 +44,7 @@ import { migrateStackSkillRulesV1, readStackSkillIdsV1, unconsumedStackSkillEntr
 import { readPromptLibraryCatalogRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
+import { readRestrictedProjectCopyRequestRows } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { runTracedExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
 import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -187,6 +188,13 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
   }
   input.signal?.throwIfAborted();
   if (!input.authorization) return;
+  if (readRestrictedProjectCopyRequestRows(input.authorization)) {
+    const binding = input.authorization.binding;
+    if (binding.actionId !== input.effectActionId || binding.serverIdentityId !== input.serverId) {
+      throw rowError('project_requester_authority_unavailable');
+    }
+    return;
+  }
   const account = input.authorization.requesterAccountProjection;
   const http = input.authorization.requesterHttpProjection;
   // An API-token root carries requester content only when its admission
@@ -202,7 +210,7 @@ async function assertRequesterCurrent(input: ReadInput): Promise<void> {
 }
 async function requestHeaders(input: ReadInput, path: string, body: unknown) {
   await assertRequesterCurrent(input);
-  if (input.carriedProject) throw rowError('requester_account_material_unavailable');
+  if (input.carriedProject || readRestrictedProjectCopyRequestRows(input.authorization)) throw rowError('requester_account_material_unavailable');
   if (!input.authorization) return headers(input.credentials);
   const result = await input.authorization.requesterHttpProjection!.createRequestHeaders({
     effectActionId: input.effectActionId, method: 'POST', path, body, ...(input.signal ? { signal: input.signal } : {}),
@@ -213,7 +221,7 @@ async function requestHeaders(input: ReadInput, path: string, body: unknown) {
 function baseUrl(input: ReadInput) { return input.authorization?.requesterHttpProjection?.serverHttpBaseUrl
   ?? input.sessionCustody?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(); }
 function scopeKey(input: ReadInput) {
-  return `${input.serverId ?? configuration.activeServerId}:${input.carriedProject?.accountId ?? input.authorization?.requesterAccountProjection?.accountId ?? input.sessionCustody?.accountId
+  return `${input.serverId ?? configuration.activeServerId}:${input.carriedProject?.accountId ?? input.authorization?.binding.accountId ?? input.sessionCustody?.accountId
     ?? resolveAccountSettingsScopeKey(input.credentials!)}`;
 }
 function canPublish(input: ReadInput): boolean {
@@ -676,10 +684,13 @@ export type ProjectAccountRowsObservation = Readonly<{
 /** The folders and saved setup an encrypted guest's own device sent for this request. Null: this computer can't open their rows, and none came. */
 function readProjectRequestRows(input: Pick<ReadInput, 'authorization' | 'carriedProject'>) {
   const rows = input.carriedProject?.rows;
-  return rows ? { sent: rows, current: rows.workspaceRefs } : input.authorization?.requesterAccountProjection?.projectRequestRows;
+  return rows ? { sent: rows, current: rows.workspaceRefs }
+    : readRestrictedProjectCopyRequestRows(input.authorization) ?? input.authorization?.requesterAccountProjection?.projectRequestRows;
 }
 function projectRequestRowsSnapshot(input: ReadInput, rows: NonNullable<ReturnType<typeof readProjectRequestRows>>): ActiveProjectAccountRowsSnapshot {
-  return { workspaceRefs: rows.current, relationships: [], source: 'network', accountMode: input.carriedProject?.accountMode ?? 'e2ee',
+  return { workspaceRefs: rows.current, relationships: [], source: 'network',
+    accountMode: input.carriedProject?.accountMode ?? (readRestrictedProjectCopyRequestRows(input.authorization)
+      ? input.authorization?.binding.accountEncryptionMode ?? 'e2ee' : 'e2ee'),
     organizations: (rows.sent.setups ?? []).map(setup => ({ ...setup, revision: 0 })), rows: [],
     graphRevision: 'absent', loadedAtMs: Date.now(), scopeKey: scopeKey(input) };
 }
@@ -709,7 +720,7 @@ export async function readProjectAccountRowsObservation(input: ProjectAccountRow
         && (key?.kind !== 'project-organization' || row.key.projectKey === key.projectKey)) },
       isCurrent: () => assertRequesterCurrent(input).then(() => true, () => false) };
   }
-  if (input.carriedProject) throw rowError('requester_account_material_unavailable');
+  if (input.carriedProject || readRestrictedProjectCopyRequestRows(input.authorization)) throw rowError('requester_account_material_unavailable');
   const bound = { ...input, serverId: input.serverId ?? input.authorization?.requesterAccountProjection?.serverId ?? configuration.activeServerId };
   if (bound.selection ? !('key' in bound.selection) && !bound.selection.kinds
     : bound.publication !== 'installed' || !canPublish(bound)) throw rowError('project_account_rows_selection_required');

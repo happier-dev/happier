@@ -11,7 +11,8 @@ import type { ProviderConnectionsCatalogV1 } from '../../providers/connections/c
 import { ProviderDescribeProjectionV1Schema, projectProviderDescribeV1 } from '../../providers/connections/describeProjectionV1.js';
 import { DaemonProviderConnectionsDescribeRequestV1Schema } from '../../rpc/providers.js';
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '../../actions/actionExecutionResult.js';
-import { computeMachineInstallationKeyFingerprintV1 } from '../../machines/identity/installationKeySchemas.js';
+import { computeMachineInstallationKeyFingerprintV1, MachineInstallationPublicIdentityV1Schema,
+  MachineInstallationXWingPublicKeySchema, MachineInstallationXWingKeySignatureV1Schema } from '../../machines/identity/installationKeySchemas.js';
 import { verifyMachineInstallationXWingKeyV1 } from '../../machines/identity/installationXWingKeySignatureV1.js';
 import { isMachineSetupNativeCodecActionIdV1 } from '../../machines/managed/actionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
@@ -820,9 +821,42 @@ const RetainedCheckoutTeardownPlaintextV1Schema = lazyZodSchema(() => z.strictOb
   }),
   data: z.nullable(RetainedCheckoutTeardownDataV1Schema),
 }));
+const RestrictedCopyReceiverInstallationV1Schema = lazyZodSchema(() => z.strictObject({
+  ...MachineInstallationPublicIdentityV1Schema.shape,
+  installationXWingPublicKey: MachineInstallationXWingPublicKeySchema,
+  installationXWingKeySignature: z.optional(MachineInstallationXWingKeySignatureV1Schema),
+}));
+export type RestrictedCopyReceiverInstallationV1 = z.infer<typeof RestrictedCopyReceiverInstallationV1Schema>;
+
+const RestrictedCopyRowsV1Schema = lazyZodSchema(() => WorkspaceSyncRequestRowsV1Schema.check(z.refine(rows => rows.relationship === undefined)));
+type RestrictedCopyPlaintextRoot = Readonly<{
+  v: 1;
+  authorization: Pick<ExternalActionExecutionAuthorizationV1, 'v' | 'token' | 'binding'>;
+}>;
+type RestrictedCopyReceiverPlaintext = RestrictedCopyPlaintextRoot & Readonly<{
+  purpose: { kind: 'external_action' };
+  restrictedCopy: { rows: WorkspaceSyncRequestRowsV1; source: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema> };
+}>;
+type RestrictedCopySourcePlaintext = RestrictedCopyPlaintextRoot & Readonly<{
+  purpose: z.infer<typeof RequesterAccountContextPurposeV1Schema>;
+  restrictedCopySource: { rows: WorkspaceSyncRequestRowsV1; receivingInstallation: RestrictedCopyReceiverInstallationV1; accountKeyProof?: RequesterAccountKeyProofV1 };
+}>;
+const RestrictedCopyReceiverPlaintextV1Schema: z.ZodMiniType<RestrictedCopyReceiverPlaintext> = lazyZodSchema(() => z.strictObject({
+  ...installationContextRootShape(),
+  purpose: z.strictObject({ kind: z.literal('external_action') }),
+  restrictedCopy: z.strictObject({ rows: RestrictedCopyRowsV1Schema, source: SessionRequesterInstallationSealedBootstrapV1Schema }),
+}));
+const RestrictedCopySourcePlaintextV1Schema: z.ZodMiniType<RestrictedCopySourcePlaintext> = lazyZodSchema(() => z.strictObject({
+  ...installationContextRootShape(),
+  purpose: RequesterAccountContextPurposeV1Schema,
+  restrictedCopySource: z.strictObject({
+    rows: RestrictedCopyRowsV1Schema, receivingInstallation: RestrictedCopyReceiverInstallationV1Schema,
+    accountKeyProof: z.optional(RequesterAccountKeyProofV1Schema),
+  }),
+}));
 const InstallationContextPlaintextV1Schema = lazyZodSchema(() => z.union([
   RequesterAccountContextPlaintextV1Schema, ManagedControllerCodecPlaintextV1Schema, ManagedCreationCodecPlaintextV1Schema,
-  RetainedCheckoutTeardownPlaintextV1Schema,
+  RetainedCheckoutTeardownPlaintextV1Schema, RestrictedCopyReceiverPlaintextV1Schema, RestrictedCopySourcePlaintextV1Schema,
 ]));
 
 /** The recipient's keys are for the sender alone; the receiver gets the authorization without them. */
@@ -1465,7 +1499,7 @@ function withoutSelectedProviderConnection({ selectedProviderConnection: _select
 }
 
 /** Reuses the installed-key box and credential codec on the existing Home authorization carrier. */
-export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & Readonly<{
+type CredentialRequesterAccountContextInput = Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>;
   invocation?: ExternalActionRequesterInvocationV1;
@@ -1491,8 +1525,68 @@ export function sealExternalActionRequesterAccountContextV1(input: InstallationR
   /** The recipient Machine's key pin from content this Account opened. */
   executorKeyPin?: InstallationKeyPinV1 | null;
   randomBytes(length: number): Uint8Array;
-}>): ExternalActionExecutionAuthorizationV1 {
+}>;
+type RestrictedCopySealInput = Pick<CredentialRequesterAccountContextInput,
+    'authorization' | 'transportMaterial' | 'accountProofKeys' | 'executorKeyPin' | 'randomBytes'> & Readonly<{
+  purpose: { kind: 'external_action' };
+  restrictedProjectCopy: {
+    request: unknown;
+    rows: WorkspaceSyncRequestRowsV1;
+    receivingInstallation: RestrictedCopyReceiverInstallationV1;
+    source: InstallationRecipientV1 & { machineId: string; installationId: string; executorKeyPin?: InstallationKeyPinV1 | null };
+  };
+}>;
+
+/** True for the Home's restricted Project Open admission with the guest's own source. */
+export function hasRestrictedProjectCopySourceV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
+  const admission = binding.workspaceSyncAdmission;
+  return binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId
+    && isProjectWorkspaceSyncOpenActionV1(binding.actionId) && readExternalActionBindingAuthority(binding) === 'present_user'
+    && admission !== undefined && !admission.child && admission.source.role === 'manage'
+    && admission.source.actorAccountId === binding.accountId && admission.source.custodianAccountId === binding.accountId;
+}
+
+function sealRestrictedProjectCopy(input: InstallationRecipientV1 & RestrictedCopySealInput, authorization: ExternalActionExecutionAuthorizationV1) {
+  const { binding } = authorization;
+  const { request, rows, receivingInstallation, source } = input.restrictedProjectCopy;
+  if (!hasRestrictedProjectCopySourceV1(binding) || !isWorkspaceSyncPreparationRoot(authorization, request, source)
+    || receivingInstallation.machineId !== binding.machineId || receivingInstallation.installationId !== binding.installationId
+    || receivingInstallation.installationPublicKey !== encodeBase64(input.installationPublicKey, 'base64url')
+    || receivingInstallation.installationXWingPublicKey !== encodeBase64(input.installationXWing.publicKey, 'base64url')) {
+    throw new Error('requester_account_prepare_root_mismatch');
+  }
+  const accountKeyProof = binding.accountEncryptionMode === 'e2ee' && input.accountProofKeys
+    ? createRequesterAccountKeyProofV1(workspaceSyncOpenProofRequest(binding, request, rows, receivingInstallation), input.accountProofKeys)
+    : undefined;
+  if (binding.accountEncryptionMode === 'e2ee' && (!accountKeyProof || !input.transportMaterial)) {
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'requester_account_material_unavailable',
+      error: 'requester_account_material_unavailable', effectAttempted: false });
+  }
+  const context = authorizationBoxContextV1(authorization);
+  const sourcePlaintext = RestrictedCopySourcePlaintextV1Schema.parse({ v: 1, authorization,
+    purpose: { kind: 'workspace_sync_prepare', controller: { machineId: source.machineId, installationId: source.installationId }, request },
+    restrictedCopySource: { rows, receivingInstallation, ...(accountKeyProof ? { accountKeyProof } : {}) },
+  });
+  const sourceSeal = sealInstallationContext({ ...source, randomBytes: input.randomBytes,
+    context, plaintext: sourcePlaintext, accountEncryptionMode: binding.accountEncryptionMode });
+  const plaintext = RestrictedCopyReceiverPlaintextV1Schema.parse({ v: 1, authorization, purpose: input.purpose,
+    restrictedCopy: { rows, source: sourceSeal },
+  });
+  const requesterAccountContext = sealInstallationContext({ ...input, context, plaintext,
+    machineId: binding.machineId, installationId: binding.installationId, accountEncryptionMode: binding.accountEncryptionMode });
+  const transportBinding = input.transportMaterial ? readInvocationTransportKeyBinding(authorization) : null;
+  if (input.transportMaterial && transportBinding?.kind !== 'external_action_invocation_key') throw new Error('invocation_transport_scope_mismatch');
+  return { ...authorization, requesterAccountContext,
+    ...(input.transportMaterial && transportBinding ? { invocationTransportKey: sealInvocationTransportKey({ ...input, transportBinding, invocationSecret: input.transportMaterial.machineKey }) } : {}),
+  };
+}
+
+export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & RestrictedCopySealInput): ExternalActionExecutionAuthorizationV1;
+export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 & CredentialRequesterAccountContextInput): ExternalActionExecutionAuthorizationV1;
+export function sealExternalActionRequesterAccountContextV1(input: InstallationRecipientV1 &
+  (CredentialRequesterAccountContextInput | RestrictedCopySealInput)): ExternalActionExecutionAuthorizationV1 {
   const authorization = parseSentAuthorization(input.authorization);
+  if ('restrictedProjectCopy' in input) return sealRestrictedProjectCopy(input, authorization);
   const refusal = readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials');
   if (refusal) throw createActionExecuteFailureError(refusal);
   if (input.purpose.kind === 'external_action' && isManagedControllerCodecActionV1(authorization.binding)
@@ -1599,6 +1693,35 @@ type OpenRequesterAccountContextInput = Readonly<{
   installationXWing: InstallationXWingOpenerV1;
 }>;
 type OpenManagedControllerActionCodecInput = Omit<OpenRequesterAccountContextInput, 'purpose'>;
+
+export function openRestrictedProjectCopyReceiverV1(input: OpenManagedControllerActionCodecInput): Readonly<{
+  rows: WorkspaceSyncRequestRowsV1;
+  source: z.infer<typeof SessionRequesterInstallationSealedBootstrapV1Schema>;
+}> | null {
+  const plaintext = openInstallationContext({ ...input, purpose: { kind: 'external_action' } });
+  if (!plaintext || !('restrictedCopy' in plaintext) || !hasRestrictedProjectCopySourceV1(plaintext.authorization.binding)) return null;
+  if (plaintext.restrictedCopy.source.installationId !== plaintext.authorization.binding.workspaceSyncAdmission?.source.installationId) return null;
+  return plaintext.restrictedCopy;
+}
+
+export function openRestrictedProjectCopySourceV1(input: OpenManagedControllerActionCodecInput & Readonly<{ request: OpenProjectInputV1 }>): Readonly<{
+  rows: WorkspaceSyncRequestRowsV1;
+  receivingInstallation: RestrictedCopyReceiverInstallationV1;
+  provenRequest: Readonly<{ request: ReturnType<typeof workspaceSyncOpenProofRequest>; proof?: RequesterAccountKeyProofV1 }>;
+}> | null {
+  const plaintext = openInstallationContext({ ...input, purpose: { kind: 'workspace_sync_prepare',
+    controller: { machineId: input.machineId, installationId: input.installationId }, request: input.request } });
+  if (!plaintext || !('restrictedCopySource' in plaintext)) return null;
+  const { binding } = plaintext.authorization;
+  const { rows, receivingInstallation, accountKeyProof } = plaintext.restrictedCopySource;
+  if (!hasRestrictedProjectCopySourceV1(binding) || receivingInstallation.machineId !== binding.machineId
+    || receivingInstallation.installationId !== binding.installationId) return null;
+  return { rows, receivingInstallation, provenRequest: {
+    request: workspaceSyncOpenProofRequest(binding, input.request, rows, receivingInstallation),
+    ...(accountKeyProof ? { proof: accountKeyProof } : {}),
+  } };
+}
+
 export function openExternalActionRequesterAccountContextV1(input: OpenRequesterAccountContextInput & Readonly<{ includeInvocation: true }>):
   Readonly<{ credentials: z.infer<typeof SessionRequesterBootstrapCredentialsV1Schema>; invocation?: ExternalActionRequesterInvocationV1;
     provenRequest: ProvenRequesterRequestV1; workflowRunBirth?: WorkflowRunBirthV1; workflowReplaySourceKey?: WorkflowReplaySourceKeyV1;
@@ -1878,8 +2001,9 @@ export function isReviewedChildRecipientPurposeV1(authorization: ExternalActionE
 }
 
 function workspaceSyncOpenProofRequest(binding: ExternalActionExecutionAuthorizationV1['binding'], input: unknown,
-  rows?: WorkspaceSyncRequestRowsV1) {
-  return { kind: 'workspace_sync_project_open', binding, input: OpenProjectInputV1Schema.parse(input), ...(rows ? { rows } : {}) };
+  rows?: WorkspaceSyncRequestRowsV1, receivingInstallation?: RestrictedCopyReceiverInstallationV1) {
+  return { kind: 'workspace_sync_project_open', binding, input: OpenProjectInputV1Schema.parse(input), ...(rows ? { rows } : {}),
+    ...(receivingInstallation ? { receivingInstallation } : {}) };
 }
 
 export function isOwnWorkspaceSyncProjectOpenV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
@@ -1894,7 +2018,11 @@ export function isWorkspaceSyncPreparationRoot(authorization: ExternalActionExec
   if (isProjectWorkspaceSyncPreparationActionV1(binding.actionId)) return WorkspaceSyncPrepareBetweenRequestV1Schema.safeParse(request).success;
   const action = isProjectWorkspaceSyncOpenActionV1(binding.actionId) ? readWorkspaceSyncProjectOpenV1(request) : null;
   const source = binding.workspaceSyncAdmission;
-  return action !== null && source !== undefined && binding.accountEncryptionMode === 'e2ee'
+  const restrictedCopy = hasRestrictedProjectCopySourceV1(binding);
+  return action !== null && source !== undefined && (restrictedCopy
+    ? action.kind === 'copy_once' && !action.targetManaged && action.checkout.kind !== 'managed'
+      && OpenProjectInputV1Schema.parse(request).source.kind === 'workspace'
+    : binding.accountEncryptionMode === 'e2ee')
     && action.targetMachineId === binding.machineId && action.sourceWorkspaceRefId === source.sourceWorkspaceRefId
     && (!controller || source.source.machineId === controller.machineId && source.source.installationId === controller.installationId);
 }

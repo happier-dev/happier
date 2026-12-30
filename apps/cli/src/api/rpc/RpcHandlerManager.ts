@@ -79,7 +79,8 @@ import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/v
 import { resolveExternalActionRootInvocationAuthority, isReviewedMachineRpcChild, readReviewedExternalActionInput, readReviewedSessionActionCreation, requiresDeploymentChildSourceProof } from '@/api/externalActionExecutionAuthorization';
 import { doesWorkspaceSyncCopyRetirementRootMatchV1, WorkspaceSyncCommittedCopyTargetV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
 import { openInstalledRequesterAccountContext, withInstallationXWing } from '@/daemon/externalActions/openInstalledControllerCodec';
-import { isRestrictedDeploymentCarrierCodecV1, isWorkspaceSyncPreparationRoot, openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { hasRestrictedProjectCopySourceV1, isRestrictedDeploymentCarrierCodecV1, isWorkspaceSyncPreparationRoot,
+    openRetainedCheckoutTeardownV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { deploymentOperationForRootActionV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentReferenceServiceListEnvironmentIdV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import { readDeploymentChildRpcV1, doesDeploymentChildInputMatchRootV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
@@ -99,7 +100,7 @@ import { TeamControllerArmingKeyServerOriginV1Schema } from '@happier-dev/protoc
 import { ManagedInstallationServerOriginV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { invokeReviewedServiceMoveChild } from './reviewedServiceMoveChild';
 import { readCapabilityRefusalDetails } from '@/capabilities/errors';
-import { ActionFailureCauseV1Schema, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionFailureCauseV1Schema, parseActionExecuteFailure, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 
 /** Admitting ingress: the authenticated Home socket, or the same-OS-user local Session channel. */
@@ -729,6 +730,8 @@ export class RpcHandlerManager {
         }
         const parsedInputAuthorization = request.callerInputAuthorization === undefined
             ? null : ExternalActionExecutionAuthorizationV1Schema.safeParse(request.callerInputAuthorization);
+        const restrictedProjectCopy = parsedInputAuthorization?.success
+            && hasRestrictedProjectCopySourceV1(parsedInputAuthorization.data.binding);
         const archiveRouting = archiveProof?.externalActionExecution.deploymentChildRouting;
         const deploymentArchiveChild = Boolean(parsedInputAuthorization?.success && archiveExecution && archiveProof?.archiveOrigin && archiveRouting
             && (archiveRouting.kind === 'build' || archiveRouting.kind === 'member' && archiveRouting.phase !== 'cleanup')
@@ -1377,8 +1380,10 @@ export class RpcHandlerManager {
                 }
             }
             const projectOpenPreparation = Boolean(callerInputAuthorization && sourceInputAuthorizationMatchesRequest
-                && targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN
+                && isProjectSource
                 && isWorkspaceSyncPreparationRoot(callerInputAuthorization, decryptedParams));
+            const restrictedProjectSource = isProjectSource && restrictedProjectCopy;
+            if (restrictedProjectSource && !projectOpenPreparation) return await deny('workspace_source_body');
             const ownProjectOpenPreparation = projectOpenPreparation && callerInputAuthorization && machineAdmission?.success
                 && machineAdmission.data.custodianAccountId === callerInputAuthorization.binding.accountId;
             if (callerInputAuthorization?.requesterAccountContext && targetMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_COMMITTED_COPY_REMOVE
@@ -1391,7 +1396,7 @@ export class RpcHandlerManager {
                     machineId: this.scopePrefix, installationId: installation.installationId, installationXWing }));
                 if (!admitted || controller.signal.aborted) return await deny('requester_account_binding');
                 retainedCheckoutTeardown = admitted;
-            } else if (callerInputAuthorization && (callerInputAuthorization.requesterAccountContext || ownProjectOpenPreparation)
+            } else if (callerInputAuthorization && (callerInputAuthorization.requesterAccountContext || ownProjectOpenPreparation || restrictedProjectSource)
                 && !deploymentArchiveChild) {
                 const sourcePreparation = projectOpenPreparation || sourceInputAuthorizationMatchesRequest && isFiniteSource;
                 if ((!serviceMoveChild && !machineInputAuthorizationMatchesRequest && !sessionInputAuthorizationMatchesRequest && !sourcePreparation) || !this.prepareRequesterAccountContext
@@ -1634,9 +1639,11 @@ export class RpcHandlerManager {
                 && request.authorization.sessionId === this.scopePrefix
                 && typeof request.actingAccountId === 'string' && request.actingAccountId.length > 0
                 ? request.actingAccountId : undefined;
-            const projectOpenCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest && callerInputAuthorization
-                && !admittedTargetRouting && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare')
+            const qualifiesProjectCopyTarget = projectWriterTarget && writerTargetInputAuthorizationMatchesRequest
+                && (admittedWriterTarget?.target.phase === 'preflight' || admittedWriterTarget?.target.phase === 'prepare');
+            const projectOpenCopyTarget = qualifiesProjectCopyTarget && callerInputAuthorization && !admittedTargetRouting
                 ? this.resolveProjectOpenCopyTarget?.(callerInputAuthorization) : undefined;
+            if (qualifiesProjectCopyTarget && restrictedProjectCopy && !projectOpenCopyTarget) return await deny('workspace_target_routing');
             const sharedSessionModelRequester = source === 'authenticated_home_socket'
                 && this.scopeKind === 'session'
                 && targetMethod === SESSION_RPC_METHODS.SESSION_MODEL_TRANSITION
@@ -1774,7 +1781,10 @@ export class RpcHandlerManager {
             if (confidential) {
                 return await respond(request, { error: 'confidential_continuation_failed', errorCode: 'confidential_continuation_failed' });
             }
-            const rpcErrorCode = readRpcErrorCode(settledError);
+            const preparationFailure = isProjectSource && restrictedProjectCopy && failedPhase === 'requester_preparation'
+                ? parseActionExecuteFailure(settledError) ?? (settledError instanceof Error ? parseActionExecuteFailure(settledError.cause) : null)
+                : null;
+            const rpcErrorCode = readRpcErrorCode(settledError) ?? preparationFailure?.errorCode;
             if (rpcContent.mode === 'e2ee' && callId === null) {
                 // Content acquisition can fail before an encrypted request is opened.
                 // Its only valid reply is a typed refusal without private resolver details.
@@ -1786,7 +1796,7 @@ export class RpcHandlerManager {
                 error && typeof error === 'object' && 'details' in error ? error.details : undefined);
             const pluginError = isPluginError(error) ? error : null;
             const forwardedCause = ActionFailureCauseV1Schema.safeParse(
-                pluginError?.data.failureCause
+                preparationFailure?.failureCause ?? pluginError?.data.failureCause
                     ?? (error && typeof error === 'object' && 'failureCause' in error ? error.failureCause : undefined),
             );
             const errorResponse = {

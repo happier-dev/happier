@@ -1,6 +1,6 @@
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_ROUTE_V1 } from '@happier-dev/protocol/workspaces/projectSetup/projectTrustRowV1';
-import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, installationRecipientAnswerFixture, installationXWingFixture, installationXWingSeedFixture, machineRowKeysFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -21,7 +21,7 @@ import type { WorkflowActionExecute } from '@happier-dev/protocol/actions/execut
 import { createUiActionExecutorBoundary, createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createProviderActionExecuteV1 } from '@happier-dev/protocol/providers/executeProviderActionV1';
 import { SessionCreationKeyV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
-import { openExternalActionInvocationTransportKeyV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { openExternalActionInvocationTransportKeyV1, openRestrictedProjectCopyReceiverV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
@@ -52,6 +52,7 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, sealMcpServerCatalogContentV1 } from 
 import { PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { RestrictedSpawnBeforeActionSelectionV1Schema } from '@happier-dev/protocol/automations/automationActionOccurrenceV1';
 import nacl from 'tweetnacl';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
@@ -59,7 +60,7 @@ import { openMachineSessionSecretGrantV1, SessionSecretGrantRequestV1Schema } fr
 import { ExternalActionRequesterInvocationV1Schema, openExternalActionRequesterAccountContextV1, openManagedControllerActionCodecV1, projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionSpawnNewHomeActionInputV2Schema, SessionSpawnNewInputV2Schema, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectSessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
+import { buildWorkspaceSyncMaterializationOpenInputV1, deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { isExternalActionInvocationTransportFrameV2, openExternalActionRequestV2, prepareExternalActionResponseV2, projectExternalActionEncryptionBindingV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -72,7 +73,7 @@ import { createAccountTokenForTests, createHomeGovernanceHarness, installHomeGov
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '@/sync/domains/session/spawn/spawnSessionRpcTimeout';
-import { createHydratedPlainMachineFixture, createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createHydratedPlainMachineFixture, createMachineFixture, createMachineMetadataFixture, createMachineReadBatchResponseFixture, createOwnMachineRowFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -7653,4 +7654,103 @@ describe("a Sync link of an encrypted person on another person's computer", () =
             relationship: expect.objectContaining({ relationshipId: 'named-link' }) })]);
         expect(app.readLinks()).toEqual(['private-link']);
     });
+});
+
+it.each(['plain', 'e2ee'] as const)('sends a Restricted Project Copy as the %s guest without making a sign-in', async mode => {
+    const secret = new Uint8Array(32).fill(54);
+    const captured = mode === 'e2ee' ? await captureEncryptedActionHome(secret) : account!;
+    const writePolicy = admitAccountWritePolicy({ mode, accountScopedWriteV2At: null });
+    if (mode === 'e2ee') {
+        const { sealAccountScopedBlobCiphertext } = await import('@happier-dev/protocol/crypto/accountScopedCipher');
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'encrypted',
+            c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', payload: {},
+                writePolicy, material: { type: 'legacy', secret }, randomBytes: getRandomBytes }),
+        } } });
+    }
+    const homeId = binding.serverIdentityId;
+    const sourceMachineId = 'guest-source';
+    const targetMachineId = 'borrowed-receiver';
+    const targetInstallationId = 'borrowed-receiver-installation';
+    const targetKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(57));
+    const custodian = { accountId: 'target-owner', displayName: 'Target owner' };
+    const source = mode === 'e2ee'
+        ? await createOwnMachineRowFixture({ homeId, accountId: captured.accountId, contentRoot: deriveAccountContentRootV2(secret),
+            machineId: sourceMachineId, fill: 56 })
+        : { ...createPlainMachineRowFixture({ id: sourceMachineId, accountId: captured.accountId }),
+            installationId: 'installation-guest-source',
+            ...machineRowKeysFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(56)), 'installation-guest-source') };
+    const target = { ...createPlainMachineRowFixture({ id: targetMachineId, accountId: custodian.accountId }),
+        installationId: targetInstallationId, ...machineRowKeysFixture(targetKeys, targetInstallationId), accessClass: 'restricted',
+        access: { custodian, role: 'use', resourceMode: mode, accessState: 'ready', sessionStart: 'scoped' } };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, id => id === source.id
+            ? { ...source, access: { ...source.access, resourceMode: mode } }
+            : id === target.id ? target : null).json(),
+    }) });
+
+    const refs = [
+        { id: 'guest-workspace', machineId: sourceMachineId, rootPath: '/guest-project' },
+        { id: 'borrowed-workspace', machineId: targetMachineId, rootPath: '/borrowed-project' },
+        { id: 'private-workspace', machineId: sourceMachineId, rootPath: '/other-project' },
+    ].map(ref => ({ ...ref, serverId: homeId, createdAtMs: 1 }));
+    const cipher = createProjectAccountRowCipherV1({
+        mode, writePolicy,
+        ...(mode === 'e2ee' ? { material: { type: 'legacy' as const, secret } } : {}), randomBytes: getRandomBytes,
+    });
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', coverage: 'complete',
+        rows: refs.map(ref => {
+            const key = { kind: 'workspace-ref' as const, serverId: homeId, id: ref.id };
+            return { key, revision: 0, content: cipher.seal({ key, value: ref }) };
+        }) } });
+
+    const actionId = 'projects.open';
+    const requestId = 'restricted-project-copy';
+    const actionPath = `/v1/actions/${actionId}`;
+    const contentPolicy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const input = buildWorkspaceSyncMaterializationOpenInputV1({ serverId: homeId, targetMachineId,
+        source: { serverId: homeId, workspaceId: refs[0]!.id, machineId: sourceMachineId, rootPath: refs[0]!.rootPath },
+        targetPath: refs[1]!.rootPath, workspaceAction: { kind: 'copy_once',
+            contentPolicy: { ...contentPolicy, policyDigest: computeWorkspaceSyncPolicyDigest(contentPolicy) } } });
+    homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        const workspaceSync = envelope.v === 1 ? projectWorkspaceSyncAdmissionInputV1(actionId, envelope.input) : envelope.workspaceSyncAdmission;
+        expect(workspaceSync).toMatchObject({ sourceMachineId, sourceWorkspaceRefId: refs[0]!.id });
+        return { body: ExternalActionExecutionAuthorizationV1Schema.parse({
+            v: 1, token: 'home-restricted-project-copy',
+            binding: { ...binding, actionId, requestId, target: envelope.target,
+                machineId: targetMachineId, installationId: targetInstallationId, custodianAccountId: custodian.accountId,
+                admittedMachineRole: 'use', restrictedTarget: true, accountEncryptionMode: mode,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: refs[0]!.id,
+                    source: { actorAccountId: captured.accountId, custodianAccountId: captured.accountId,
+                        machineId: sourceMachineId, installationId: source.installationId, role: 'manage', encryptionMode: mode } } },
+            installationRecipient: { ...installationRecipientAnswerFixture(targetKeys, targetInstallationId), accessClass: 'restricted' },
+        }) };
+    } });
+    const copied = { kind: 'opened' as const, setup: 'notRequired' as const, directory: refs[1]!.rootPath,
+        workspace: { serverId: homeId, machineId: targetMachineId, workspaceId: refs[1]!.id, rootPath: refs[1]!.rootPath } };
+    homes.answer(serverId, actionPath, { select: body => {
+        const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+        if (!executionAuthorization) throw new Error('Expected the Home-admitted Project copy');
+        const address = { authorization: executionAuthorization, machineId: targetMachineId, installationId: targetInstallationId,
+            serverIdentityId: homeId, installationXWing: installationXWingFixture(targetKeys.secretKey) };
+        const packet = openRestrictedProjectCopyReceiverV1(address);
+        expect(packet?.rows.workspaceRefs.map(ref => ref.id).sort()).toEqual([refs[1]!.id, refs[0]!.id]);
+        expect(packet?.source.installationId).toBe(source.installationId);
+        expect(openExternalActionRequesterAccountContextV1({ ...address, purpose: { kind: 'external_action' } })).toBeNull();
+
+        const execution = { ok: true as const, result: copied };
+        if (envelope.v === 1) return { body: { v: 1, actionId, requestId, execution } };
+        const material = openExternalActionInvocationTransportKeyV1(address);
+        if (!material) throw new Error('Expected the invocation key sealed to the borrowed receiver');
+        return { body: prepareExternalActionResponseV2({ request: envelope,
+            binding: projectExternalActionEncryptionBindingV2(executionAuthorization.binding),
+            executedMachineId: targetMachineId, material, randomBytes: getRandomBytes, execution }).response };
+    } });
+
+    const answer = await executeOriginalAccountMachineAction({ account: captured, actionId, requestId,
+        machineId: targetMachineId, authority: 'present_user', input });
+    expect(answer).toMatchObject({ ok: true, result: copied });
+    expect(homes.requestsFor(ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1)).toHaveLength(0);
 });

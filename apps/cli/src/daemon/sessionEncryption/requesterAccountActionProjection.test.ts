@@ -1,4 +1,4 @@
-import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { installationKeysAnswerFixture, machineRowKeysFixture, installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture, installationXWingSeedFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -23,6 +23,8 @@ import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, EXTERNAL_ACTI
   projectDeploymentPreparationAdmissionV1, createDeploymentCandidatePublicationV1, deriveWorkspaceSyncRelationshipId,
   projectExternalActionDeploymentNativeEnvelopeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ApiTokenGrantV1Schema } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { ACCOUNT_SIGN_INS_OTHER_COMPUTER_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountSignIns';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
@@ -42,6 +44,7 @@ import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import * as requesterAccountOwner from './requesterAccountActionProjection';
+import { readRequesterWorkspaceSyncRows, readRestrictedProjectCopySourceRecipient } from './requesterAccountActionContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { createDeploymentTargetRoleAdmissionHost } from '@/deployments/targets/createDeploymentTargetRoleAdmissionHost';
 import { createActionOperationRunner } from '../actionOperations/actionOperationRunner';
@@ -50,7 +53,10 @@ import { createHostActionOperationRuntime } from '../actionOperations/createHost
 import { deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
-import { projectExternalActionRequesterInvocationV1, openExternalActionRequesterAccountContextV1, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionRequesterInvocationV1, openExternalActionRequesterAccountContextV1, openRestrictedProjectCopyReceiverV1,
+  openRestrictedProjectCopySourceV1, prepareInstallationSealer, sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { ACCOUNT_KEY_PROOF_REQUIRED } from '@happier-dev/protocol/sessions/creation/sessionMachineEncryptionAdmission';
+import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import * as installationStore from '@/daemon/identity/store';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createServerUrlServerFeaturesSnapshotStore } from '@/features/serverFeaturesSnapshotStore';
@@ -1845,6 +1851,98 @@ describe('admitted requester Action projection', () => {
     expect(await requesterAccountOwner.prepareInstalledRequesterAccountActionContext({ ...input,
       verifyWorkspaceSyncPrepareCurrent: undefined })).toBeNull();
   });
+
+  it.each(['plain', 'e2ee'] as const)('opens a restricted %s Project Copy only under the guest’s installed SOURCE authority', async mode => {
+    const guest = 'copy-guest';
+    const home = 'stable-home';
+    const controller = { machineId: 'copy-source', installationId: 'copy-source-installation' };
+    const receiver = { machineId: 'copy-receiver', installationId: 'copy-receiver-installation' };
+    const controllerKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(63));
+    const receiverKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(64));
+    vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1,
+      installationId: controller.installationId, createdAt: 1, publicKey: Buffer.from(controllerKeys.publicKey).toString('base64url'),
+      privateKey: Buffer.from(controllerKeys.secretKey).toString('base64url') });
+    const receivingInstallation = { ...receiver, ...installationRecipientAnswerFixture(receiverKeys, receiver.installationId) };
+    const sourceRow = { id: 'copy-source-ref', serverId: home, machineId: controller.machineId, rootPath: '/guest/source', createdAtMs: 1 };
+    const targetRow = { id: 'copy-target-ref', serverId: home, machineId: receiver.machineId, rootPath: '/guest/target', createdAtMs: 1 };
+    const rows = { workspaceRefs: [sourceRow, targetRow] };
+    const policy = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const request = {
+      serverId: home, machineId: receiver.machineId,
+      source: { kind: 'workspace' as const, workspaceId: sourceRow.id,
+        checkout: { serverId: home, workspaceId: sourceRow.id, machineId: sourceRow.machineId, rootPath: sourceRow.rootPath } },
+      materialization: { kind: 'sync' as const, targetPath: targetRow.rootPath,
+        workspaceAction: { kind: 'copy_once' as const, contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } },
+    };
+    const requestId = 'restricted-project-copy';
+    const target = { kind: 'machine', machineId: receiver.machineId } as const;
+    const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId, input: request, target });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-admitted-copy', binding: {
+      ...receiver, accountId: guest, custodianAccountId: 'receiver-owner', authentication: { kind: 'account', tokenEpoch: 1 },
+      accountEncryptionMode: mode, serverIdentityId: home, actionId: 'projects.open', requestId,
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope), restrictedTarget: true, target,
+      workspaceSyncAdmission: { relationshipId: deriveWorkspaceSyncRelationshipId(requestId), sourceWorkspaceRefId: sourceRow.id,
+        source: { ...controller, actorAccountId: guest, custodianAccountId: guest, role: 'manage', encryptionMode: mode } },
+    } });
+    const encryptedCredentials: StoredCredentials = { token: fixtureAccountToken(guest), encryption: { type: 'legacy', secret: new Uint8Array(32).fill(65) } };
+    const sourceRecipient = { ...controller, ...installationRecipientFixture(controllerKeys, controller.installationId) };
+    const sealed = sealExternalActionRequesterAccountContextV1({ authorization: root, purpose: { kind: 'external_action' },
+      ...installationRecipientFixture(receiverKeys, receiver.installationId), randomBytes: nacl.randomBytes,
+      restrictedProjectCopy: { request, rows, receivingInstallation, source: sourceRecipient },
+      ...(mode === 'e2ee' ? { accountProofKeys: resolveAccountProofKeys(encryptedCredentials),
+        transportMaterial: { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) } } : {}),
+    });
+    const receiving = openRestrictedProjectCopyReceiverV1({ ...receiver, serverIdentityId: home, authorization: sealed,
+      installationXWing: installationXWingFixture(receiverKeys.secretKey) });
+    if (!receiving) throw new Error('Expected the receiver to recover the forwarded source box');
+    const authorization = { ...sealed, requesterAccountContext: receiving.source };
+    const purpose = { kind: 'workspace_sync_prepare', controller, request } as const;
+    const input: Parameters<typeof requesterAccountOwner.prepareInstalledRequesterAccountActionContext>[0] = {
+      authorization, purpose, machineId: controller.machineId, receivingAdmission: { custodianAccountId: guest, role: 'manage' },
+      ownCredentials: mode === 'e2ee' ? encryptedCredentials : { token: fixtureAccountToken(guest), encryption: null },
+      serverId: 'home-profile', serverHttpBaseUrl: 'https://requester-home.test',
+      // This callback represents the RPC Manager's already Home-verified admission.
+      verifyWorkspaceSyncPrepareCurrent: async () => true,
+      resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: controller.machineId, serverIdentityId: home }),
+      createExecutor: () => { throw new Error('A restricted source cannot acquire an Account executor'); },
+    };
+    const prepare = requesterAccountOwner.prepareInstalledRequesterAccountActionContext;
+    const prepared = await prepare(input);
+    try {
+      expect(readRequesterWorkspaceSyncRows(prepared?.authorization)).toEqual(rows);
+      expect(readRestrictedProjectCopySourceRecipient(prepared?.authorization)).toEqual(receivingInstallation);
+      expect(requesterAccountOwner.readRequesterAccountActionContext(prepared?.authorization)).toBeNull();
+    } finally { await prepared?.dispose(); }
+
+    if (mode === 'plain') {
+      await expect(prepare({ ...input, ownCredentials: encryptedCredentials })).rejects.toMatchObject({
+        code: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, cause: { errorCode: ACCOUNT_MODE_DOWNGRADE_UNVERIFIED },
+      });
+      await expect(prepare({ ...input, ownCredentials: { token: fixtureAccountToken('another-account'), encryption: null } }))
+        .rejects.toMatchObject({ errorCode: 'target_not_local', effectAttempted: false });
+      await expect(prepare({ ...input, verifyWorkspaceSyncPrepareCurrent: async () => false })).resolves.toBeNull();
+      return;
+    }
+
+    // The sender requires proof. Seal the raw SOURCE form to exercise how the CLI handles proof missing or made for a different key.
+    const opened = openRestrictedProjectCopySourceV1({ ...controller, serverIdentityId: home, authorization, request,
+      installationXWing: installationXWingFixture(controllerKeys.secretKey) });
+    if (!opened?.provenRequest.proof) throw new Error('Expected proof from the real restricted sender');
+    const context = new TextEncoder().encode(createCanonicalJsonSigningInput(root));
+    const sealAtSource = prepareInstallationSealer({ ...sourceRecipient, randomBytes: nacl.randomBytes });
+    const sourcePlaintext = { v: 1, authorization: root, purpose, restrictedCopySource: { rows, receivingInstallation } };
+    const missingProof = sealAtSource(sourcePlaintext, context);
+    const exchangedInstallation = { ...receiver,
+      ...installationRecipientAnswerFixture(nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(66)), receiver.installationId) };
+    const exchangedKey = sealAtSource({ ...sourcePlaintext, restrictedCopySource: { rows, receivingInstallation: exchangedInstallation,
+      accountKeyProof: opened.provenRequest.proof } }, context);
+    for (const requesterAccountContext of [missingProof, exchangedKey]) {
+      await expect(prepare({ ...input, authorization: { ...authorization, requesterAccountContext } })).rejects.toMatchObject({
+        errorCode: ACCOUNT_KEY_PROOF_REQUIRED, effectAttempted: false,
+      });
+    }
+  });
+
   it.each([
     ['plain', 'observed_account_encryption_currentness'], ['plain', 'local_abort_signal'],
     ['e2ee', 'observed_account_encryption_currentness'], ['e2ee', 'local_abort_signal'],
