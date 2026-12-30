@@ -8,7 +8,7 @@ import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/sessio
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionRuntimeIssueSignInFailure, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
@@ -69,7 +69,7 @@ function readTurnEndedBySignIn(
 ): string | null {
   if (!session || session.archivedAt != null || session.latestTurnStatus !== 'failed') return null;
   const issue = SessionRuntimeIssueV1Schema.safeParse(session.lastRuntimeIssue).data;
-  if (issue?.source !== 'auth_error' || issue.failureCause?.failureReason !== 'authentication_required') return null;
+  if (!issue || !isSessionRuntimeIssueSignInFailure(issue)) return null;
   // A Turn that names no account ran on the one the Session had.
   const named = issue.usageLimit?.connectedService;
   const account = named?.profileId || named?.groupId ? named : null;

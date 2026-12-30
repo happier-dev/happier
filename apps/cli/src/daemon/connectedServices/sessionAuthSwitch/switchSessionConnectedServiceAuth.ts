@@ -1851,8 +1851,10 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       previousByServiceId,
       requestedByServiceId: normalized.effectiveByServiceId,
     });
+    // An account that was signed in again keeps its name; the request says that it is to be applied anew.
     const changedServiceIds = Array.from(nextByServiceId.entries())
-      .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next))
+      .filter(([serviceId, next]) => effectiveBindingChanged(previousByServiceId.get(serviceId) ?? null, next)
+        || (next.source === 'connected' && input.request.rematerializeServiceId === serviceId))
       .map(([serviceId]) => serviceId);
 
     if (changedServiceIds.length === 0) {

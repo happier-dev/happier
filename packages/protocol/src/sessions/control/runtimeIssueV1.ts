@@ -855,6 +855,13 @@ export function readSessionRuntimeIssueNativeAuthAgentId(
     ? issue.agentId || null : null;
 }
 
+/** Whether the account a Turn ran on has to be signed in again. A limit that names the same account is not. */
+export function isSessionRuntimeIssueSignInFailure(issue: Pick<SessionRuntimeIssueV1, 'source' | 'failureCause'>): boolean {
+  const reason = issue.failureCause?.failureReason;
+  return issue.source === 'auth_error'
+    && (reason === 'authentication_required' || reason === 'auth_expired' || reason === 'refresh_failed');
+}
+
 export type SessionRuntimeIssueSignInRecovery = Readonly<{
   kind: 'agent_sign_in'; machineId: string; agentId: string;
 }>;

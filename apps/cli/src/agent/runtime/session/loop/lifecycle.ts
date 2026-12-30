@@ -8,7 +8,7 @@ import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions
 import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishSessionOwnerRuntimeFacts } from '@/agent/runtime/identity/metadata/ownerRuntimeFacts';
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
-import { readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -903,10 +903,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         declaredServiceIds,
         { allowScopedSignInRefusal: params.scopedRequester === true && !connectedModel && !brokeredModel },
       );
-      const cause = initialIssue.failureCause;
-      const signInFailure = initialIssue.source === 'auth_error'
-        && (cause?.failureReason === 'authentication_required' || cause?.failureReason === 'auth_expired'
-          || cause?.failureReason === 'refresh_failed');
+      const signInFailure = isSessionRuntimeIssueSignInFailure(initialIssue);
       const usageLimit = initialIssue.usageLimit;
       const limitFailure = initialIssue.source === 'usage_limit' && usageLimit != null;
       let issue = initialIssue;

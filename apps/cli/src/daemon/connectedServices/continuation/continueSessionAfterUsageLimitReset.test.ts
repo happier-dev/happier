@@ -989,6 +989,10 @@ describe('continueSessionAfterUsageLimitReset', () => {
       for (const unnamed of [{ ...signedOut(), usageLimit: undefined }, signedOut(null, null)]) {
         expect(await signInAgain({ lastRuntimeIssue: unnamed })).toHaveLength(1);
       }
+      // Codex says that its sign-in ran out or couldn't be renewed; the person does the same about it.
+      for (const failureReason of ['auth_expired', 'refresh_failed'] as const) {
+        expect(await signInAgain({ lastRuntimeIssue: { ...signedOut(), failureCause: { phase: 'authentication', failureReason } } })).toHaveLength(1);
+      }
     });
 
     it('goes on again when the same account is refused in a later Turn', async () => {

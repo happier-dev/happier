@@ -1746,7 +1746,8 @@ describe('switchSessionConnectedServiceAuth', () => {
     const waiting: SessionUsageLimitRecoveryV1 = { v: 1, status: 'waiting', resumePromptMode: 'off', issueFingerprint: 'usage-limit:claude:turn:1:5000',
       armedAtMs: 1, resetAtMs: 5_000, nextCheckAtMs: 5_000, attemptCount: 0, maxAttempts: 3, lastProbeError: null,
       selectedAuth: { kind: 'profile', serviceId: 'happier.agent.claude/anthropic', profileId: 'old-profile' } };
-    const switchWaiting = async (endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null, dryRun = false, fails = false) => {
+    const switchWaiting = async (endedUsageLimitWait: SessionUsageLimitRecoveryV1 | null, dryRun = false, fails = false, same?: 'signed in again' | 'by the computer' | 'unchanged') => {
+      const nextProfile = same ? 'old-profile' : 'new-profile';
       const order: string[] = [];
       const result = await switchSessionConnectedServiceAuth({
         core: createCore(), dryRun,
@@ -1754,21 +1755,24 @@ describe('switchSessionConnectedServiceAuth', () => {
         getChildren: () => state === 'stopped' ? [] : [{ ...trackedSession(), happySessionId: 'sess_waiting' }],
         resolveInactiveSession: async () => ({ agentId: 'claude', connectedServices: bindings('old-profile') }),
         api: { listConnectedServiceProfiles: async () => ({ serviceId: 'happier.agent.claude/anthropic',
-          profiles: [{ profileId: 'new-profile', status: 'connected' }] }) },
+          profiles: [{ profileId: nextProfile, status: 'connected' }] }) },
         resolveContinuity: async () => ({ mode: state === 'running, applied in place' ? 'hot_apply' : 'restart_rematerialize' }),
         restartSession: async () => { order.push('restart'); },
         persistSessionBindings: async () => { order.push('persist'); return { endedUsageLimitWait }; },
         hotApply: async () => { order.push('apply'); return { ok: true }; },
         registerHotApplyTargets: () => {},
-        emitSessionEvent: () => {},
+        // Only another account is said in the conversation.
+        emitSessionEvent: (_sessionId, event) => { if (same) order.push(JSON.stringify(event)); },
         continueAfterRuntimeAuthSwitch: async input => {
           if (fails) throw new Error('Home unavailable');
           order.push(`continue ${input.sessionId} ${input.endedWait?.issueFingerprint} ${input.endedWait?.resumePromptMode}`);
         },
-        request: { sessionId: 'sess_waiting', agentId: 'claude', bindings: bindings('new-profile') },
+        ...(same === 'by the computer' ? { reason: 'automatic_runtime_failure' as const } : {}),
+        request: { sessionId: 'sess_waiting', agentId: 'claude', bindings: bindings(nextProfile),
+          ...(same && same !== 'unchanged' ? { rematerializeServiceId: 'happier.agent.claude/anthropic' as const } : {}) },
       });
       // The account did change: a continuation that could not be sent is a warning beside that.
-      expect(result).toMatchObject({ ok: true, action: { stopped: 'metadata_updated',
+      expect(result).toMatchObject({ ok: true, action: same === 'unchanged' ? 'unchanged' : { stopped: 'metadata_updated',
         'running, applied in place': 'hot_applied', 'running, restarted': 'restart_requested' }[state],
       warnings: fails ? ['connected_service_switch_continuation_not_sent'] : [] });
       return order;
@@ -1777,6 +1781,11 @@ describe('switchSessionConnectedServiceAuth', () => {
     expect(await switchWaiting(waiting)).toEqual(['persist', ...applied, `continue sess_waiting ${waiting.issueFingerprint} off`]);
     // Without a wait the same question is asked: a missing sign-in may have stopped the work.
     expect(await switchWaiting(null)).toEqual(['persist', ...applied, 'continue sess_waiting undefined undefined']);
+    // Signed in again, the account is the same one and applied anew.
+    expect(await switchWaiting(null, false, false, 'signed in again')).toEqual(['persist', ...applied, 'continue sess_waiting undefined undefined']);
+    // The computer does the same when it renewed the sign-in by itself, and goes on by its own way.
+    expect(await switchWaiting(null, false, false, 'by the computer')).toEqual(['persist', ...applied]);
+    expect(await switchWaiting(waiting, false, false, 'unchanged')).toEqual([]);
     expect(await switchWaiting(waiting, false, true)).toEqual(['persist', ...applied]);
     expect(await switchWaiting(waiting, true)).toEqual([]);
   });
