@@ -1714,8 +1714,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
   }
 
   private returnWaitingRunInputs(runId: string, returnLostClaims?: boolean): void {
-    const giveBack = () => this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims });
-    void (this.sessionInteractionHost?.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, giveBack) ?? giveBack()).catch(() => {
+    void this.reconcilePendingExecutionRunTarget(runId, { returnLostClaims }).catch(() => {
       logger.warn('[EXECUTION RUN] Waiting messages of a finished Run could not be returned', { runId });
     });
   }
@@ -5548,11 +5547,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     // releases the queued messages after the interrupted turn is dispatched.
     if (!returningWaitingInputs && this.restoredRunWaits.has(runId)) return;
     const leaving = this.controllers.get(runId);
-    if (leaving?.cancelled && this.runs.get(runId)?.status === 'running') {
+    const leavingRun = this.runs.get(runId);
+    if (leaving && (
+      (leaving.cancelled && leavingRun?.status === 'running')
+      || (leavingRun?.status === 'succeeded' && leavingRun.runClass === 'bounded')
+    )) {
+      // Native shutdown must not hold the Session's ordered Home exchange.
       await leaving.terminalPromise;
       // It is being opened again, which takes its waiting messages along.
       if (this.runs.get(runId)?.status === 'running') return;
     }
+    const reconcile = () => this.reconcileExecutionRunPendingDeliveries(runId, retained === 'absent', options);
+    if (returningWaitingInputs) {
+      await (this.sessionInteractionHost?.session.repeatUntilHomeAnswers?.(`execution-run-return:${runId}`, reconcile) ?? reconcile());
+      return;
+    }
+    await reconcile();
+  }
+
+  private async reconcileExecutionRunPendingDeliveries(
+    runId: string,
+    absentFromRegistry: boolean,
+    options?: Readonly<{ returnLostClaims?: boolean }>,
+  ): Promise<void> {
+    const returningWaitingInputs = options !== undefined;
     const host = this.sessionInteractionHost?.session;
     if (
       !host?.listExecutionRunPendingDeliveryStatuses
@@ -5560,19 +5578,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     ) return;
 
     const statuses = await host.listExecutionRunPendingDeliveryStatuses(runId);
-    const queuedLocalIds = statuses
-      .filter((entry) => entry.status === 'queued'
-        || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false)
-      .map((entry) => entry.localId);
-    if (queuedLocalIds.length === 0) return;
+    const queued = statuses.filter((entry) => entry.status === 'queued'
+      || options?.returnLostClaims === true && entry.status === 'delivering' && host.hasPendingProviderInput?.(entry.localId) === false);
+    if (queued.length === 0) return;
     const target = this.runs.get(runId);
     // Start registers the Run here before returning. Home's public Run row can arrive later.
-    if (target ? target.sessionId !== host.sessionId : retained === 'absent' && !this.controllers.has(runId)) {
+    if (target ? target.sessionId !== host.sessionId : absentFromRegistry && !this.controllers.has(runId)) {
       const cause = {
         v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
         code: 'execution_run_not_found', occurredAt: this.getNowMs(),
       } satisfies SessionRuntimeIssueV1;
-      for (const localId of queuedLocalIds) await host.blockExecutionRunPendingDelivery(runId, localId, cause);
+      for (const entry of queued) await host.blockExecutionRunPendingDelivery(runId, entry.localId, cause);
       return;
     }
     const block = async (localId: string): Promise<void> => {
@@ -5604,12 +5620,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     };
 
     const pendingRun = this.runs.get(runId);
+    let waitingForNativeExit = false;
     if (pendingRun?.sessionId === host.sessionId && pendingRun.runClass === 'bounded') {
-      const recovery = statuses.find(entry => entry.status === 'queued'
+      const recovery = queued.find(entry => entry.status === 'queued'
         && entry.requestedAction?.kind === 'recover_execution_run');
+      const lifecycle = resolveExecutionRunLifecycle(pendingRun, this.controllers.get(runId) ?? null).projection.state;
       // Explicit recovery can deliver to a retained checkpoint through the Pending claim owner.
-      if (recovery
-        && resolveExecutionRunLifecycle(pendingRun, this.controllers.get(runId) ?? null).projection.state === 'recoverable_with_input') {
+      if (recovery && lifecycle === 'recoverable_with_input') {
         for (const entry of statuses) {
           if (entry.status === 'queued' && entry.requestedAction?.kind !== 'recover_execution_run') {
             await block(entry.localId);
@@ -5619,6 +5636,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         return;
       }
       if (this.boundedRecoveryInputs.has(runId)) return;
+      // On an unconfirmed exit the retired controller remains registered; keep explicit recovery queued.
+      waitingForNativeExit = pendingRun.status === 'succeeded' && lifecycle === 'recovering';
     }
     let shouldBlock = isPositivelyUnavailable();
     const run = this.runs.get(runId);
@@ -5650,8 +5669,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
 
     if (!shouldBlock) return;
-    for (const localId of queuedLocalIds) {
-      await block(localId);
+    for (const entry of queued) {
+      if (waitingForNativeExit && entry.status === 'queued' && entry.requestedAction?.kind === 'recover_execution_run') continue;
+      await block(entry.localId);
     }
   }
 

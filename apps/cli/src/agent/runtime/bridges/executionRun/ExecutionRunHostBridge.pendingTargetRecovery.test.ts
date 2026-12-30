@@ -126,7 +126,10 @@ import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKe
 import { testAccountActionCustody } from '@/rpc/handlers/externalAction.testkit';
 
 const nativeOpen = vi.hoisted(() => vi.fn<(request: AgentSessionOpenRequest) => Promise<AgentSessionRuntime>>());
-const nativeModule = vi.hoisted(() => ({ ready: undefined as Promise<void> | undefined }));
+const nativeModule = vi.hoisted(() => ({
+  ready: undefined as Promise<void> | undefined,
+  stopOwnedProcess: undefined as (() => Promise<void>) | undefined,
+}));
 const retainedReadFailure = vi.hoisted(() => ({ armed: false, failed: false }));
 const requestRunMaterialization = vi.hoisted(() => vi.fn<typeof import('@/daemon/controlClient')['requestExecutionRunConnectedServicesMaterialization']>());
 let nativeComposedSession: ApiSessionClient | undefined;
@@ -181,20 +184,24 @@ vi.mock('./createExecutionRunBridgeRuntime', async (importOriginal) => {
           agent,
           engineAdapter: { runtimeCore: {
             createSessionRuntime: () => { throw new Error('Unexpected parent Session runtime in native child-Run fixture'); },
-            createExecutionRunBackend: nativeOptions => nativeComposedSession
-              ? createVoiceSessionRuntimeThroughNativeFactory({
+            createExecutionRunBackend: nativeOptions => {
+              if (nativeComposedSession) return createVoiceSessionRuntimeThroughNativeFactory({
                 runtime: { sessions: { open: nativeOpen } },
                 capabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
                 modelId: nativeOptions.modelId ?? 'native-default',
                 session: nativeComposedSession, runtimeOptions: nativeOptions,
-              })
-              : createNativeAgentSessionInteractionHostRuntime({
-            runtime: { sessions: { open: nativeOpen } }, options: nativeOptions,
-            lease: { pluginId: 'test.agent', pluginVersion: '1.0.0', agentId: 'test.agent', localAgentId: 'agent',
-              occurrenceId: 'native-test-occurrence', isCurrent: () => true },
-            sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
-            createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
-          }) } },
+              });
+              const runtime = createNativeAgentSessionInteractionHostRuntime({
+                runtime: { sessions: { open: nativeOpen } }, options: nativeOptions,
+                lease: { pluginId: 'test.agent', pluginVersion: '1.0.0', agentId: 'test.agent', localAgentId: 'agent',
+                  occurrenceId: 'native-test-occurrence', isCurrent: () => true },
+                sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
+                createSessionContext: ({ services, signal }) => createVoiceSessionContextLease({ services, signal, async dispose() {} }),
+              });
+              const stopOwnedProcess = nativeModule.stopOwnedProcess;
+              return stopOwnedProcess ? { ...runtime, stopOwnedProcesses: stopOwnedProcess } : runtime;
+            },
+          } },
           executionSurfaces: createEmptyBackendExecutionSurfaces(), diagnostics: [],
         });
         return actual.createExecutionRunBridgeRuntime({ ...options, engineRegistry: {
@@ -220,6 +227,7 @@ beforeEach(() => {
   requestRunMaterialization.mockReset();
   requestRunMaterialization.mockResolvedValue({ ok: false, error: 'No daemon materialization in this fixture' });
   nativeModule.ready = undefined;
+  nativeModule.stopOwnedProcess = undefined;
   nativeComposedSession = undefined;
   retainedReadFailure.armed = false;
   retainedReadFailure.failed = false;
@@ -301,6 +309,8 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     { localId: 'blocked-1', status: 'blocked' as const, deliveryStatus: { status: 'blocked' as const, reason: 'session_input_target_unavailable' as const } },
   ]);
   const blockExecutionRunPendingDelivery = vi.fn(async () => true);
+  const repeatUntilHomeAnswers = vi.fn<NonNullable<PendingSession['repeatUntilHomeAnswers']>>(
+    async (_id, exchange) => await exchange());
   // This online Session boundary acknowledges the publication before the host
   // admits another input; use the same publisher for held-publication scenarios.
   const enqueueAgentMessageCommitted = vi.fn(async (...args: Parameters<ExecutionRunTranscriptPublisher>) => {
@@ -369,6 +379,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
         },
         listExecutionRunPendingDeliveryStatuses,
         blockExecutionRunPendingDelivery,
+        repeatUntilHomeAnswers,
         // A new process holds no message from before.
         hasPendingProviderInput: () => false,
       },
@@ -387,6 +398,7 @@ function createHarness(detached = false, reviewerRole = false, sendAcp: Executio
     controllers,
     listExecutionRunPendingDeliveryStatuses,
     blockExecutionRunPendingDelivery,
+    repeatUntilHomeAnswers,
     enqueueAgentMessageCommitted,
     enqueueSessionUserMessageWithDisposition,
     firstEnqueuedInput,
@@ -495,6 +507,105 @@ describe('ExecutionRunHostBridge pending target recovery', () => {
     expect(harness.blockExecutionRunPendingDelivery).toHaveBeenCalledExactlyOnceWith('run-1', 'recovery-input');
     expect(nativeOpen).not.toHaveBeenCalled();
     expect(harness.manager.getPublic('run-1')).toMatchObject({ status: 'failed', error: { code: 'agent_isolation_unavailable' } });
+  });
+
+  it.each([true, false])('delivers explicit recovery queued during retirement only when native process exit is verified (%s)', async (exitVerified) => {
+    const harness = createHarness();
+    const { manager } = harness;
+    const retireProcess = Promise.withResolvers<void>();
+    const releaseStarted = Promise.withResolvers<void>();
+    const providerDisposed = Promise.withResolvers<void>();
+    const startTurn = Promise.withResolvers<void>();
+    const localId = 'explicit-recovery-during-exit';
+    const ordinaryLocalId = 'ordinary-input-during-exit';
+    let homeExchangeTail = Promise.resolve();
+    harness.repeatUntilHomeAnswers.mockImplementation(async (_id, exchange) => {
+      // The Home transport serializes exchanges in the Session's publication order.
+      const answer = homeExchangeTail.then(exchange);
+      homeExchangeTail = answer.catch(() => {});
+      await answer;
+    });
+    const requestedAction = { v: 2, kind: 'recover_execution_run' } as const;
+    const observedInputs: string[][] = [];
+    const backendTarget = { kind: 'builtInAgent', agentId: 'claude' } as const;
+    let starter: Awaited<ReturnType<typeof manager.start>>;
+    let finishInitialTurn: (() => void) | undefined;
+    let requestedStop = false;
+    nativeModule.stopOwnedProcess = async () => {
+      if (requestedStop) return;
+      requestedStop = true;
+      // A person sends explicit recovery while the old native process is exiting.
+      harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'Continue the work' }, localId,
+        authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send', pendingRequestedAction: requestedAction });
+      if (!exitVerified) harness.pendingInputs.push({ role: 'user', content: { type: 'text', text: 'One more detail' },
+        localId: ordinaryLocalId, authorAccountId: 'account-1', inputAdmissionReceipt: null, pendingProviderAction: 'send' });
+      releaseStarted.resolve();
+      await retireProcess.promise;
+      if (!exitVerified) throw new Error('Could not verify process exit');
+    };
+    harness.listExecutionRunPendingDeliveryStatuses.mockImplementation(async () => harness.pendingInputs.map(input => ({
+      localId: input.localId!, status: 'queued', deliveryStatus: { status: 'queued' }, requestedAction: input.pendingRequestedAction,
+    })));
+    nativeOpen.mockImplementation(async request => {
+      let emit: ((event: AgentSessionRuntimeEvent) => void) | undefined;
+      let sequence = 0;
+      const event = () => ({ sessionId: request.sessionId, sequence: ++sequence, emittedAtMs: sequence });
+      return {
+        watch(listener) {
+          emit = listener;
+          emit({ ...event(), kind: 'provider-session-id', providerSessionId: 'provider-session-1' });
+          return { dispose() { emit = undefined; } };
+        },
+        async send(input) {
+          observedInputs.push([...input.inputIds]);
+          const { turnId } = input.delivery;
+          emit?.({ ...event(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+          emit?.({ ...event(), kind: 'turn-start', turnId, startedBy: 'host' });
+          const finishTurn = () => {
+            emit?.({ ...event(), kind: 'message-delta', turnId, channel: 'assistant', text: JSON.stringify({
+              runRef: { runId: starter.runId, callId: starter.callId, backendId: 'claude', backendTarget },
+              summary: 'Completed', deliverables: [], generatedAtMs: 1,
+            }) });
+            emit?.({ ...event(), kind: 'turn-complete', turnId });
+          };
+          if (input.inputIds.includes('initial-input')) {
+            finishInitialTurn = finishTurn;
+            startTurn.resolve();
+          } else {
+            finishTurn();
+          }
+          return { status: 'admitted' };
+        },
+        async dispose() { if (request.kind === 'create') providerDisposed.resolve(); },
+      };
+    });
+    try {
+      starter = await manager.start({ sessionId: 'session-1', cwd: directory, intent: 'delegate', backendTarget,
+        instructions: 'Initial input', permissionMode: 'read_only', retentionPolicy: 'resumable',
+        runClass: 'bounded', ioMode: 'request_response', localInputId: 'initial-input' });
+      await startTurn.promise;
+      const terminal = manager.waitForTerminal(starter.runId);
+      finishInitialTurn!();
+      await releaseStarted.promise;
+      await providerDisposed.promise;
+      expect(observedInputs).toEqual([['initial-input']]);
+      expect(manager.getPublic(starter.runId)).toMatchObject({ status: 'succeeded', lifecycle: { state: 'recovering' } });
+      let laterWriteCommitted = false;
+      void harness.repeatUntilHomeAnswers('later-session-write', async () => { laterWriteCommitted = true; });
+      await vi.waitFor(() => expect(laterWriteCommitted).toBe(true));
+      retireProcess.resolve();
+      await terminal;
+      if (exitVerified) await vi.waitFor(() => expect(observedInputs).toEqual([['initial-input'], [localId]]));
+      else {
+        expect(observedInputs).toEqual([['initial-input']]);
+        expect(harness.pendingInputs[0]).toMatchObject({ localId });
+        await vi.waitFor(() => expect(harness.blockExecutionRunPendingDelivery)
+          .toHaveBeenCalledExactlyOnceWith(starter.runId, ordinaryLocalId));
+        expect(manager.getPublic(starter.runId)).toMatchObject({ lifecycle: { state: 'recovering' } });
+      }
+    } finally {
+      retireProcess.resolve();
+    }
   });
 
   it('accepts a new bounded recovery message after refusing restricted input', async () => {
