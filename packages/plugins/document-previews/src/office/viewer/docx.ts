@@ -30,7 +30,7 @@ const overlaySelector = '[data-plugin-overlays]';
 const defaultPageMarginTwips = 1440;
 const defaultPageWidthTwips = 12240;
 const defaultColumnSpaceTwips = 720;
-const beforeGap = 6;
+const beforeGap = 14;
 /** The width below which the page around it is a phone's as well: there the paper is the whole screen. */
 const phoneWidth = 480;
 /** What the viewer keeps free on each side of a paper it fits to the screen. */
@@ -156,7 +156,7 @@ export const createOfficeAdapter: CreateOfficeAdapter = (container, { signal, on
                     left: last ? look.margins && page ? page.x + look.margins.left * zoom
                         : Math.min(...(located.ok ? located.rects : [last]).map(({ x }) => x)) : 0,
                     top: last ? last.y + last.height + beforeGap * zoom : 0,
-                    visibility: last && reserved ? undefined : 'hidden',
+                    visibility: last && reserved ? undefined : 'hidden', '--w-gap': `${beforeGap * zoom}px`,
                 },
             }, createElement('small', null, beforeLabel), createElement('p', null, mark.beforeText ?? String(mark.before)));
         }));

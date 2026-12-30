@@ -1,20 +1,22 @@
-import { useEffect, useEffectEvent, useMemo, useState } from 'react';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import type { HostedFileHead, HostedFileHeadPress, RenderContext } from '@happier-dev/plugin-sdk/ui';
 
 import type { OfficeTyping, OfficeTypingState } from '../../office/typing/typing.js';
 import { hasTypingSeat } from '../../office/typing/useOfficeTyping.js';
+import { useDocumentPreviewCopy } from '../copy.js';
 
 export function useOfficeHead(
     host: RenderContext['hostApi'],
     typing: OfficeTyping | null,
     state: OfficeTypingState | null,
-    review: boolean,
-    computerAway: boolean,
+    /** `waits`: a change is to be kept or undone first. `opening`: the viewer starts, also with the next version of the same file. */
+    { waits, opening, computerAway }: Readonly<{ waits: boolean; opening: boolean; computerAway?: boolean }>,
     openFind?: () => void,
     menu?: Readonly<{ rows: NonNullable<HostedFileHead['menu']>; press(id: string): void }>,
 ): boolean {
+    const copy = useDocumentPreviewCopy();
     const rows = menu?.rows.length ? menu.rows : undefined;
-    const mode: HostedFileHead['mode'] | null = computerAway ? 'view' : review ? 'asks'
+    const mode: HostedFileHead['mode'] | null = waits || computerAway ? 'view'
         : !state ? openFind || rows ? 'view' : null
         : state.phase.kind === 'saving' ? 'saving'
         : state.phase.kind !== 'ready' && hasTypingSeat(state) ? 'asks'
@@ -30,11 +32,25 @@ export function useOfficeHead(
         ...(unsaved ? { unsaved: true } : {}),
         ...(offered ? { menu: offered } : {}),
     }, [canEdit, canFind, mode, offered, unsaved]);
+    const pressedEarly = useRef<'find' | 'edit' | null>(null);
+    const run = useEffectEvent((press: 'find' | 'edit') => {
+        if (press === 'find') { if (canFind) openFind?.(); return; }
+        if (!canEdit) return;
+        if (waits) void host.notify(copy('officePage.answerFirst')).catch(() => undefined);
+        else void typing?.begin();
+    });
+    useEffect(() => {
+        const press = pressedEarly.current;
+        pressedEarly.current = null;
+        if (!opening && press) run(press);
+    }, [opening]);
     const onPress = useEffectEvent((pressed: HostedFileHeadPress) => {
         const { press } = pressed;
         if (pressed.press === 'menu') menu?.press(pressed.id);
-        if (press === 'find' && head?.find) openFind?.();
-        if (press === 'edit' && head?.edit) void typing?.begin();
+        if (press === 'find' || press === 'edit') {
+            if (opening) pressedEarly.current = press;
+            else run(press);
+        }
         if (head?.mode !== 'editing') return;
         if (press === 'cancel') void typing?.cancel();
         if (press === 'save' && head.unsaved) void typing?.save();
@@ -59,7 +75,8 @@ export function useOfficeHead(
 
     const hosted = listeningHost === host;
     useEffect(() => {
-        if (hosted) void host.setHead?.(head).catch(() => undefined);
-    }, [head, host, hosted]);
+        // While the next version opens, the head keeps what it shows: nothing leaves it and comes back.
+        if (hosted && (!opening || computerAway)) void host.setHead?.(head).catch(() => undefined);
+    }, [computerAway, head, host, hosted, opening]);
     return hosted;
 }

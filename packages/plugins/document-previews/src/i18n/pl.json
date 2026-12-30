@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} jest nowy",
   "plugins.documentPreviews.officePage.ordinals": "Pierwszy|Drugi|Trzeci|Czwarty|Piąty|Szósty|Siódmy|Ósmy|Dziewiąty|Dziesiąty",
   "plugins.documentPreviews.officePage.newWords": "Nowy tekst w tym akapicie",
+  "plugins.documentPreviews.officePage.answerFirst": "Najpierw zachowaj lub cofnij ostatnią zmianę",
   "plugins.documentPreviews.officePage.restAsWas": "Cała reszta jest jak wcześniej.",
   "plugins.documentPreviews.word.contents": "Numery stron zaktualizują się po otwarciu w Wordzie.",
   "plugins.documentPreviews.word.keepReturns": "„Zachowaj” wprowadzi to do Twojego listu.",

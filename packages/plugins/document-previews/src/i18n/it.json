@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}: testo nuovo",
   "plugins.documentPreviews.officePage.ordinals": "1|2|3|4|5|6|7|8|9|10",
   "plugins.documentPreviews.officePage.newWords": "Nuovo testo in questo paragrafo",
+  "plugins.documentPreviews.officePage.answerFirst": "Prima mantieni o annulla l’ultima modifica",
   "plugins.documentPreviews.officePage.restAsWas": "Tutto il resto è come prima.",
   "plugins.documentPreviews.word.contents": "I numeri di pagina si aggiornano quando Word apre il file.",
   "plugins.documentPreviews.word.keepReturns": "Mantieni lo inserisce nella tua lettera.",

@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}是新的",
   "plugins.documentPreviews.officePage.ordinals": "一|二|三|四|五|六|七|八|九|十",
   "plugins.documentPreviews.officePage.newWords": "此段落的新文字",
+  "plugins.documentPreviews.officePage.answerFirst": "请先保留或撤销上一次更改",
   "plugins.documentPreviews.officePage.restAsWas": "其他内容保持原样。",
   "plugins.documentPreviews.word.contents": "用 Word 打开时会更新页码。",
   "plugins.documentPreviews.word.keepReturns": "“保留”会将其写入您的信件。",

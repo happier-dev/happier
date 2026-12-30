@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}が新しくなりました",
   "plugins.documentPreviews.officePage.ordinals": "1|2|3|4|5|6|7|8|9|10",
   "plugins.documentPreviews.officePage.newWords": "この段落の新しい文章",
+  "plugins.documentPreviews.officePage.answerFirst": "先に前の変更を残すか、元に戻してください",
   "plugins.documentPreviews.officePage.restAsWas": "ほかはすべて元のままです。",
   "plugins.documentPreviews.word.contents": "ページ番号は Word で開くと更新されます。",
   "plugins.documentPreviews.word.keepReturns": "「残す」を押すと、あなたの手紙に反映されます。",

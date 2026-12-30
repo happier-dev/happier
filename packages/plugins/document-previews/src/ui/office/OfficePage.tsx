@@ -107,12 +107,12 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
     const keptFrom = review?.change?.source.kind === 'workspaceFile' ? review.change.source.keptFrom : undefined;
     const earlierInCopy = keptFrom !== undefined && review?.change?.before.sha256 !== keptFrom.sha256;
     const { computerAway } = office;
-    const typeable = useOfficeTypingState(ready && !review ? office.typing : null);
-    const typed = computerAway ? null : typeable;
+    const typeable = useOfficeTypingState(ready ? office.typing : null);
+    const typed = review || computerAway ? null : typeable;
     const { typing } = office;
     const find = ready ? office.find : null;
     const [findingWorkbook, setFindingWorkbook] = useState(false);
-    const hostedHead = useOfficeHead(context.hostApi, typing, typed, review !== null, computerAway, find ? () => {
+    const hostedHead = useOfficeHead(context.hostApi, typing, typeable, { computerAway, waits: review !== null, opening: content.status !== 'failed' && (viewer.status === 'loading' || viewer.status === 'ready' && viewer.opening === true) }, find ? () => {
         if (find.kind === 'document') void find.open().catch(() => undefined);
         else setFindingWorkbook(true);
     } : undefined, useWordMenu(office, context.hostApi));
@@ -193,7 +193,7 @@ export function OfficePage({ context, file, loadAdapter, watchFile, makeTrackedC
             {parts && parts.labels.length > 0 ? <OfficeParts labels={parts.labels} current={parts.current} onShow={index => { void office.showPart(index); }} /> : null}
             {localTyping ? <OfficeTypingActions {...localTyping} narrow={narrow} /> : null}
         </div> : null}
-        {findingWorkbook && find?.kind === 'workbook' && !review && !editing
+        {findingWorkbook && find?.kind === 'workbook' && !editing
             ? <OfficeWorkbookFindBar key={content.status === 'ready' ? content.sha256 : undefined} find={find} onClose={() => setFindingWorkbook(false)} /> : null}
         <div className="office-document">
             {/* The viewer starts behind today's preview and takes its place in one step. */}

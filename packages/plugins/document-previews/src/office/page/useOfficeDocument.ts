@@ -39,7 +39,9 @@ export type OfficeDocumentOptions = {
 };
 
 type Viewer =
-    | { status: 'loading' | 'ready' }
+    | { status: 'loading' }
+    /** `opening`: the version before stands until the next one is drawn. */
+    | { status: 'ready'; opening?: true }
     | { status: 'failed'; code: string };
 type Content =
     | { status: 'loading' }
@@ -264,7 +266,7 @@ export function useOfficeDocument({ host, file, container, loadAdapter, makeTrac
             observedSha256 = sha256;
             publish(previous => ({
                 content: { status: 'ready', revision: result.revision, sha256, preview },
-                viewer: file.format === 'docx' && previous.viewer.status === 'ready' ? previous.viewer : { status: 'loading' },
+                viewer: file.format === 'docx' && previous.viewer.status === 'ready' ? { status: 'ready', opening: true } : { status: 'loading' },
                 selection: null, missingFonts: [], fontSubstitutions: [], typing: null, trackedCopy: null,
             }));
             await Promise.all([startViewer(result), inspectReview(requested ?? undefined)]);

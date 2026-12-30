@@ -18,7 +18,7 @@
 
 /* The paragraph as it was, in the letter itself: the bar beside it goes on from the new one. */
 .office-docx-before { box-sizing: border-box; color: var(--w-before); animation: office-fade .42s backwards; }
-.office-docx-before::before { content: ''; position: absolute; top: -8px; bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
+.office-docx-before::before { content: ''; position: absolute; top: calc(-1px - var(--w-gap)); bottom: 0; left: -13px; width: 3px; background: var(--w-changed); opacity: .45; }
 .office-docx-before[data-current=true]::before { opacity: 1; }
 .office-docx-before small { display: block; font: 500 12px/16px var(--happier-plugin-text-body-family, system-ui), system-ui, sans-serif; }
 .office-docx-before p { margin: 0; line-height: 1.4; white-space: pre-line; overflow-wrap: break-word; }

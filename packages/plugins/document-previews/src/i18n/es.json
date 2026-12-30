@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} es nuevo",
   "plugins.documentPreviews.officePage.ordinals": "primer|segundo|tercer|cuarto|quinto|sexto|séptimo|octavo|noveno|décimo",
   "plugins.documentPreviews.officePage.newWords": "Texto nuevo en este párrafo",
+  "plugins.documentPreviews.officePage.answerFirst": "Primero conserva o deshaz el último cambio",
   "plugins.documentPreviews.officePage.restAsWas": "Todo lo demás está como antes.",
   "plugins.documentPreviews.word.contents": "Los números de página se actualizan al abrirlo en Word.",
   "plugins.documentPreviews.word.keepReturns": "Conservar lo pone en tu carta.",

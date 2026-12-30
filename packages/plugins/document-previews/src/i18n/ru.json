@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph}: новый текст",
   "plugins.documentPreviews.officePage.ordinals": "Первый|Второй|Третий|Четвёртый|Пятый|Шестой|Седьмой|Восьмой|Девятый|Десятый",
   "plugins.documentPreviews.officePage.newWords": "Новый текст в этом абзаце",
+  "plugins.documentPreviews.officePage.answerFirst": "Сначала оставьте или отмените последнее изменение",
   "plugins.documentPreviews.officePage.restAsWas": "Всё остальное как было.",
   "plugins.documentPreviews.word.contents": "Номера страниц обновятся, когда файл откроет Word.",
   "plugins.documentPreviews.word.keepReturns": "«Оставить» вносит это в ваше письмо.",

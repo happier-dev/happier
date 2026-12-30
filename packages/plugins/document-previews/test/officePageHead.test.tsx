@@ -31,9 +31,10 @@ afterEach(async () => {
     vi.unstubAllGlobals();
 });
 
+type Waiting = { change: object | null; opened: Promise<void> };
 type Letter = Readonly<{ bytes: Uint8Array; file: OfficeDocumentOptions['file']; makeTrackedCopy: OfficeDocumentOptions['makeTrackedCopy'] }>;
 
-function fileFixture(find?: OfficeWorkbookFind, letter?: Letter) {
+function fileFixture(find?: OfficeWorkbookFind, letter?: Letter, waiting?: Waiting) {
     let revision = 'rev1';
     let bytes = letter?.bytes ?? workbook('12');
     let value = '12';
@@ -47,11 +48,19 @@ function fileFixture(find?: OfficeWorkbookFind, letter?: Letter) {
     const host: OfficeDocumentOptions['host'] = {
         statOpenableContent: async () => ({ status: 'ready', sizeBytes: bytes.length, contentClass: 'binary', mimeType: 'application/octet-stream', revision }),
         readOpenableContent: async () => ({ status: 'ready', revision, content: { kind: 'base64', base64: Buffer.from(bytes).toString('base64') } }),
-        executeAction: async () => ({ kind: 'no_review' }),
+        executeAction: async (_action, input) => {
+            if (!waiting?.change) return { kind: 'no_review' };
+            if (!(input && typeof input === 'object' && 'operation' in input)) return { kind: 'review', state: 'prepared', change: waiting.change };
+            const answered = waiting.change;
+            waiting.change = null;
+            bytes = workbook('12');
+            revision = 'before';
+            return { kind: 'undone', change: answered };
+        },
         saveOpenableContent,
     };
     const loadAdapter: OfficeDocumentOptions['loadAdapter'] = async () => () => ({
-        async open(content) { value = Buffer.from(content).toString('utf8'); },
+        async open(content) { await waiting?.opened; value = Buffer.from(content).toString('utf8'); },
         onSelect(listener) { select = listener; return () => { select = undefined; }; },
         find,
         onParts: () => () => {}, showPart: async () => {}, goTo: async () => {}, mark: () => {}, dispose: () => {},
@@ -194,6 +203,42 @@ it('finds and steps through workbook matches from the file head', async () => {
     await page.press('office-workbook-find.close');
     expect(page.element('office-workbook-find.input')).toBeNull();
     expect(clear).toHaveBeenCalled();
+});
+
+it('keeps Find and Edit in the file head while a change waits and while its Undo opens', async () => {
+    const waiting: Waiting = { opened: Promise.resolve(), change: {
+        changeId: '0b0f3a7e-6f0f-4c0a-9a53-0d1f7f1f2a11', source, before: { sha256: 'a'.repeat(64) }, after: { sha256: 'b'.repeat(64) },
+        changes: [{ place, label: 'Prices', before: 11, after: 12 }], consequences: [], notices: [],
+    } };
+    const find: OfficeWorkbookFind = { kind: 'workbook', reveal: async () => {}, clear() {}, search: async () => ({ places: [], truncated: false }) };
+    const file = fileFixture(find, undefined, waiting);
+    const setHead = vi.fn(async (_head: HostedFileHead | null) => {});
+    const notify = vi.fn(async () => {});
+    let receive: ((press: HostedFileHeadPress) => void) | undefined;
+    const page = await file.open({ setHead, notify, async onHeadPress(listener) {
+        receive = listener;
+        return { dispose() {} };
+    } });
+    const press = (event: HostedFileHeadPress) => act(async () => { receive!(event); });
+    await vi.waitFor(() => expect(page.element('office-change-card')).not.toBeNull());
+    const reading = { mode: 'view', edit: true, find: true };
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(reading));
+    await press({ press: 'edit' });
+    expect(notify).toHaveBeenLastCalledWith('Keep or undo the last change first');
+    expect(setHead).toHaveBeenLastCalledWith(reading);
+    await press({ press: 'find' });
+    expect(page.element('office-workbook-find.input')).not.toBeNull();
+
+    const opened = Promise.withResolvers<void>();
+    waiting.opened = opened.promise;
+    setHead.mockClear();
+    await page.press('office-change-undo');
+    await vi.waitFor(() => expect(page.element('office-page')?.dataset.viewer).toBe('loading'));
+    // Pressed before the earlier version is drawn: it answers as soon as that stands.
+    await press({ press: 'edit' });
+    await act(async () => { opened.resolve(); });
+    await vi.waitFor(() => expect(setHead).toHaveBeenLastCalledWith(expect.objectContaining({ mode: 'editing' })));
+    expect(setHead.mock.calls.slice(0, -1).every(([head]) => head?.mode === 'view' && head.edit && head.find)).toBe(true);
 });
 
 it("puts a letter's copy with tracked changes into the file's menu and says how each try went", async () => {

@@ -141,6 +141,7 @@
   "plugins.documentPreviews.officePage.paragraphNew": "{paragraph} és nou",
   "plugins.documentPreviews.officePage.ordinals": "primer|segon|tercer|quart|cinquè|sisè|setè|vuitè|novè|desè",
   "plugins.documentPreviews.officePage.newWords": "Text nou en aquest paràgraf",
+  "plugins.documentPreviews.officePage.answerFirst": "Primer conserva o desfés l’últim canvi",
   "plugins.documentPreviews.officePage.restAsWas": "Tota la resta és com abans.",
   "plugins.documentPreviews.word.contents": "Els números de pàgina s’actualitzen quan el Word obre el fitxer.",
   "plugins.documentPreviews.word.keepReturns": "Conserva ho posa a la teva carta.",
