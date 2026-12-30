@@ -1,0 +1,96 @@
+import type { PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import type { AgentState } from '@happier-dev/session-core/state';
+import type { Session } from '@/sync/domains/state/storageTypes';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { SaveMemoryDecisionSeed } from '@/components/memory/memoryDecisionSeed';
+import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+
+type CompletedRequest = NonNullable<AgentState['completedRequests']>[string];
+
+export type DecisionHistorySource = Readonly<{
+    scope: ServerAccountScope;
+    sessionId: string;
+    projectId?: string;
+    projectName?: string;
+}>;
+
+export type DecisionHistorySession = DecisionHistorySource & Readonly<{ session: Session }>;
+
+export type DecisionHistoryRow = Readonly<{
+    key: string;
+    occurrence: PendingRequestOccurrence;
+    kind: 'question' | 'approval';
+    source: DecisionHistorySource;
+    tool: string;
+    requestSource?: string;
+    prompt?: unknown;
+    questionV1?: NonNullable<CompletedRequest['questionV1']>;
+    questions?: readonly import('@/components/tools/renderers/workflow/askUserQuestionContent').Question[];
+    answer?: Readonly<{
+        values?: Readonly<Record<string, unknown>>;
+        details?: unknown;
+        described?: Readonly<Record<string, string>>;
+    }>;
+    status: CompletedRequest['status'];
+    completedAt?: number;
+    answeredBy?: CompletedRequest['answeredBy'];
+    currentHandler?: CompletedRequest['currentHandler'];
+    answeringClientCategory?: CompletedRequest['answeringClientCategory'];
+    reason?: string;
+    sessionTitle?: string;
+    projectId?: string;
+    projectName?: string;
+    agentId?: string;
+    approvalSubject?: string;
+    memorySeed: Readonly<{ kind: 'available'; seed: SaveMemoryDecisionSeed }> | Readonly<{ kind: 'absent'; reason: 'transcript_required' | 'question_message_unrecorded' }>;
+    askingSession: Readonly<{ archivedAt?: number; canWrite?: boolean; machineId?: string; workEnded?: boolean }>;
+    approvalChange?: 'recorded' | 'unrecorded';
+    approvalChanges?: Readonly<{ updatedPermissions?: unknown; allowedTools?: readonly string[]; allowTools?: unknown; mode?: string }>;
+    approvalDecision?: CompletedRequest['decision'];
+}>;
+
+export type DecisionHistoryUnavailable = Readonly<{
+    source: DecisionHistorySource | Readonly<{ serverId: string }>;
+    reason: string;
+}>;
+
+export type DecisionOutcomeItem = Readonly<{
+    key: string;
+    kind: 'ended' | 'running' | 'stopped' | 'failed' | 'artifact' | 'file' | 'message';
+    at: number;
+    title?: string;
+    open?: CoordinationMessageRefV1;
+}>;
+
+export type DecisionOutcomesResult = Readonly<{
+    status: 'idle' | 'loading' | 'ready' | 'partial';
+    items: readonly DecisionOutcomeItem[];
+    reason?: string;
+    sessionTitle?: string;
+    agentId?: string;
+    memorySeed?: DecisionHistoryRow['memorySeed'];
+}>;
+
+/** The screen supplies the already admitted personal Session list and its own visible subset. */
+export type DecisionHistoryPage = Readonly<{
+    visibleSources: readonly DecisionHistorySource[];
+    hasMore: boolean;
+    loadMore: () => void | Promise<unknown>;
+    pending?: boolean;
+    unavailable?: readonly DecisionHistoryUnavailable[];
+}>;
+
+export type DecisionHistoryInput = Readonly<{
+    enabled: boolean;
+    page: DecisionHistoryPage;
+}>;
+
+export type DecisionHistoryResult = Readonly<{
+    rows: readonly DecisionHistoryRow[];
+    unavailable: readonly DecisionHistoryUnavailable[];
+    status: 'idle' | 'loading' | 'partial' | 'ready';
+    refreshing: boolean;
+    hasMore: boolean;
+    loadMore: DecisionHistoryPage['loadMore'];
+    refresh: () => void;
+}>;

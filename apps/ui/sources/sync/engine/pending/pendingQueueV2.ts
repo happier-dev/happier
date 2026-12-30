@@ -6,6 +6,7 @@ import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/me
 import type { SessionPendingWithdrawReasonV1 } from '@happier-dev/protocol/sessions/control/pendingWithdrawV1';
 import { SESSION_MESSAGE_MOVED_TO_NEW_SESSION_REASON_V1, SessionMessageNotDeliveredV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { readSessionMessageByLocalId } from '@/sync/api/session/readSessionMessageByLocalId';
+import { pendingQueuePath } from '@/sync/api/session/pendingQueuePath';
 import { isApprovalResultLocalIdV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { AgentSessionSelectionV1 } from '@happier-dev/protocol/runtime';
 import type { SignedBrokerPressV1 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -1404,13 +1405,6 @@ function withholdPendingRowsCommittedAfterSnapshotCapture(
     });
     if (messages.length === reconciled.messages.length) return reconciled;
     return { messages, discarded: reconciled.discarded };
-}
-
-function pendingQueuePath(sessionId: string, recipient?: PendingMessage['recipient']): string {
-    const base = `/v2/sessions/${sessionId}`;
-    return recipient
-        ? `${base}/execution-runs/${encodeURIComponent(ParticipantExecutionRunRecipientRoutingIdentityV1Schema.parse(recipient).runId)}/pending`
-        : `${base}/pending`;
 }
 
 function pendingMessagePath(sessionId: string, pendingId: string, recipient?: PendingMessage['recipient']): string {

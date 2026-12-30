@@ -82,6 +82,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "friends/manage": "./(app)/friends/manage.tsx",
     "friends/search": "./(app)/friends/search.tsx",
     "inbox/approvals/[id]": "./(app)/inbox/approvals/[id].tsx",
+    "inbox/history": "./(app)/inbox/history.tsx",
     "inbox": "./(app)/inbox/index.tsx",
     "monitoring": "./(app)/monitoring/index.tsx",
     "": "./(app)/index.tsx",

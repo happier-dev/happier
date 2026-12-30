@@ -12,6 +12,10 @@ import { createInboxItemRoute, readInboxView, resolveInboxItemPageRoute, resolve
 import { findInboxItemForFocus, readInboxItemSelectionKey } from '@/components/inbox/inboxItemNavigation';
 import { PaneLoadingFallback } from '@/components/ui/panels/PaneLoadingFallback';
 import { countInboxMentions, countInboxNeedsYou, countInboxNeedsYouByKind, countInboxUpdates, readInboxNeedsYouSummaryKinds } from '@/components/inbox/inboxCounts';
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TITLE_ROW_HEADER_CONTROL, useHeaderControlMetrics } from '@/components/ui/icons/iconButtonGlyphSize';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Header } from '@/components/navigation/Header';
 import { NavigationTitleChromeProvider, PageHeader } from '@/components/ui/layout/PageHeader';
@@ -39,6 +43,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     tabs: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     phoneTabsControl: { flex: 1, minWidth: 0 },
+    phoneActions: { flexDirection: 'row', alignItems: 'center' },
     phoneTabs: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -78,6 +83,7 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
     // step), with the view control under it and no purpose line; the tabs and groups say what it holds.
     // Wide layouts have no navigation title either: the page header carries it beside the control.
     const phone = !useIsTablet();
+    const headerControl = useHeaderControlMetrics(TITLE_ROW_HEADER_CONTROL);
     // `/inbox?item=` (a Boards card) classifies the selected row; where the list is
     // the whole page, the item's own page opens instead (`OpenFocusedItemPage`).
     const focusedItem = props.focusedItem ?? null;
@@ -149,16 +155,25 @@ const InboxViewContent = React.memo(function InboxViewContent(props: Readonly<{
         const tabs = renderTabs(phone || (onSelectItem !== undefined && focusedItem !== null));
         // Only Needs you has an order to choose; Updates and Mentions read newest first.
         const showFirst = view === 'needs_you' ? <InboxShowFirstMenu phone={phone} /> : null;
+        // Earlier answers stay one press away, whatever still waits.
+        const history = phone ? (
+            <IconButton testID="inbox.open-history" iconName="clock-counter-clockwise" variant="plain" size={headerControl.sizePx} iconSize={headerControl.glyphPx}
+                accessibilityLabel={t('inbox.work.history.open')} tooltip={t('inbox.work.history.open')} onPress={() => open('/inbox/history')} />
+        ) : (
+            <RoundButton testID="inbox.open-history" size="small" display="ghost" title={t('inbox.work.history.open')}
+                leading={<Icon name="clock-counter-clockwise" size={16} color={theme.colors.text.secondary} />}
+                onPress={() => open('/inbox/history')} />
+        );
         const header = (
             <>
                 <NavigationLargeTitleProvider largeTitle={phone}>
                     <PageHeader
                         title={t('tabs.inbox')}
                         description={phone ? undefined : view === 'needs_you' && needsYouSummary ? needsYouSummary : t('inbox.work.pageDescription')}
-                        actions={phone ? undefined : <View style={styles.tabs}>{tabs}{showFirst}</View>}
+                        actions={phone ? undefined : <View style={styles.tabs}>{history}{tabs}{showFirst}</View>}
                     />
                 </NavigationLargeTitleProvider>
-                {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View>{showFirst}</View> : null}
+                {phone ? <View style={styles.phoneTabs}><View style={styles.phoneTabsControl}>{tabs}</View><View style={styles.phoneActions}>{history}{showFirst}</View></View> : null}
             </>
         );
         return (

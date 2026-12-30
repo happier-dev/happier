@@ -1,6 +1,13 @@
+import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import {
+    isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1,
+    normalizePendingDeliveryStatusV1, parsePendingDeliveryStatusV1, type PendingDeliveryStatusV1,
+} from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionMessageByLocalId } from './readSessionMessageByLocalId';
+import { pendingQueuePath } from './pendingQueuePath';
+import type { ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { persistSessionTranscriptMessage } from '@happier-dev/session-core/messages';
 import { SessionMessageInvocationV1Schema, deriveSessionMessageInvocationLocalIdV1,
     readSessionMessageInvocationV1, type SessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
@@ -8,11 +15,11 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
-import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionContent';
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { ServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { Encryption } from '@/sync/encryption/encryption';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
@@ -43,12 +50,82 @@ async function readSourceRow(context: SourceTranscriptContext, sessionId: string
     if (response.status === 404) return null;
     if (!response.ok) throw new Error('Source invocation unavailable');
     const payload: unknown = await response.json();
-    const row = payload && typeof payload === 'object' && 'message' in payload ? SessionMessageV1Schema.safeParse(payload.message) : null;
-    if (!row?.success || row.data.localId !== localId) throw new Error('Source invocation identity unavailable');
+    const wire = payload && typeof payload === 'object' && 'message' in payload ? payload.message : undefined;
+    const row = SessionMessageV1Schema.safeParse(wire);
+    if (!row.success || row.data.localId !== localId) throw new Error('Source invocation identity unavailable');
     const opened = await readStoredSessionMessage({ message: row.data, sessionEncryptionMode: mode,
         ...(encryption ? { decryptMessage: (message: typeof row.data) => encryption.decryptMessage(message) } : {}) });
     guard.check();
-    return { raw: opened?.content, receipt: row.data.inputAdmissionReceipt, messageRole: row.data.messageRole };
+    return { raw: opened?.content, receipt: row.data.inputAdmissionReceipt, messageRole: row.data.messageRole,
+        message: row.data, acceptedDelivery: opened?.acceptedDelivery, wire };
+}
+
+type AddressedInputReadScope = SourceTranscriptScope & Readonly<{
+    recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1;
+    localIds: readonly string[];
+    matchesPendingId: (localId: string) => boolean;
+}>;
+type RetainedSessionInput = Readonly<{ localId: string; delivery: PendingDeliveryStatusV1 | null }>;
+
+function projectPendingInputArrival(delivery: PendingDeliveryStatusV1 | null, ownsTranscript: boolean) {
+    if (delivery?.status === 'blocked') {
+        return isPendingDeliveryProviderEffectPossibleV1(delivery)
+            ? { status: 'not_confirmed' as const }
+            : { status: 'failed' as const, reason: delivery.runtimeIssueV1?.code ?? delivery.reason };
+    }
+    if (delivery?.status === 'discarded') {
+        return isPendingDeliveryArchivedUncertaintyReasonV1(delivery.reason)
+            ? { status: 'not_confirmed' as const }
+            : { status: 'failed' as const, reason: delivery.runtimeIssueV1?.code ?? delivery.reason ?? 'not_delivered' };
+    }
+    return delivery || ownsTranscript ? { status: 'waiting_for_computer' as const } : { status: 'not_confirmed' as const };
+}
+
+export async function readAddressedSessionInputs(input: AddressedInputReadScope) {
+    return withSourceTranscript(input, async context => {
+        const { guard, authority } = context;
+        const pending = await readRetainedSessionInputRows(authority, guard, input.sessionId, input.recipient);
+        const pendingById = new Map(pending.filter(row => input.matchesPendingId(row.localId)).map(row => [row.localId, row.delivery]));
+        const ids = new Set([...input.localIds, ...pendingById.keys()]);
+        return (await Promise.all([...ids].map(async localId => {
+            const row = await readSourceRow(context, input.sessionId, localId, true);
+            if (!row) return null;
+            const { raw, message, wire, acceptedDelivery } = row;
+            if (raw?.role !== 'user' || raw.content.type !== 'text') return null;
+            const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
+                ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
+            const hasTurnWitness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire
+                && typeof wire.turnStartWitnessId === 'string' && wire.turnStartWitnessId.length > 0;
+            const delivery = issue || message.notDelivered
+                ? { status: 'failed' as const, reason: issue?.code ?? message.notDelivered?.reason ?? 'not_delivered' }
+                : hasTurnWitness || acceptedDelivery ? { status: 'arrived' as const }
+                : projectPendingInputArrival(pendingById.get(localId) ?? null, message.pendingOwnsTranscript === true);
+            return { localId, meta: raw.meta, at: message.createdAt, delivery };
+        }))).filter(row => row !== null);
+    });
+}
+
+async function readRetainedSessionInputRows(
+    authority: ServerAccountRequestAuthority, guard: ServerAccountScopeRequestGuard, sessionId: string,
+    recipient?: ParticipantExecutionRunRecipientRoutingIdentityV1,
+): Promise<readonly RetainedSessionInput[]> {
+    const response = await authority.request(
+        `${pendingQueuePath(sessionId, recipient)}?includeDiscarded=1`,
+        { method: 'GET', signal: guard.signal }, { retry: 'none' });
+    guard.check();
+    if (response.status === 404) return [];
+    if (!response.ok) throw new Error('Session Pending input unavailable');
+    const payload: unknown = await response.json();
+    guard.check();
+    const pending = payload && typeof payload === 'object' && 'pending' in payload ? payload.pending : null;
+    if (!Array.isArray(pending)) throw new Error('Session Pending input lookup returned an invalid response');
+    return pending.flatMap((row: unknown) => {
+        if (!row || typeof row !== 'object' || !('localId' in row) || typeof row.localId !== 'string') return [];
+        const delivery = parsePendingDeliveryStatusV1('deliveryStatus' in row ? row.deliveryStatus : undefined)
+            ?? ('status' in row && (row.status === 'queued' || row.status === 'discarded')
+                ? normalizePendingDeliveryStatusV1(row) : null);
+        return [{ localId: row.localId, delivery }];
+    });
 }
 
 /** A matching message can already be waiting at Home or be stored under a different envelope. */
@@ -98,20 +175,8 @@ export async function hasSessionInputAtHome(
             activeRequest: async () => { throw new Error('Session input lookup requires captured Account authority'); },
         }, async authority => {
             guard.check();
-            const pendingResponse = await authority.request(
-                `/v2/sessions/${encodeURIComponent(input.sessionId)}/pending?includeDiscarded=1`,
-                { method: 'GET', signal: guard.signal }, { retry: 'none' });
-            guard.check();
-            if (pendingResponse.ok) {
-                const payload: unknown = await pendingResponse.json();
-                guard.check();
-                const pending = payload && typeof payload === 'object' && 'pending' in payload ? payload.pending : null;
-                if (!Array.isArray(pending)) throw new Error('Session Pending input lookup returned an invalid response');
-                return pending.some((row: unknown) =>
-                    row && typeof row === 'object' && 'localId' in row && row.localId === input.localId);
-            }
-            if (pendingResponse.status !== 404) throw new Error('Session Pending input unavailable');
-            return false;
+            const pending = await readRetainedSessionInputRows(authority, guard, input.sessionId);
+            return pending.some(row => row.localId === input.localId);
         }));
     return waiting || await hasSessionMessageAtHome({ ...input, isCurrent: () => true });
 }

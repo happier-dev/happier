@@ -22,6 +22,12 @@ export type PendingNavigationDetailsResult =
     | Readonly<{ kind: 'available'; session: Session; machineReachability?: SessionMachineReachability; messages: readonly Message[]; requests: readonly SessionPendingRequest[] }>
     | Readonly<{ kind: 'unavailable'; reason: string }>;
 
+export type SessionPresentationSnapshotResult =
+    | Readonly<{ kind: 'available'; session: Session }>
+    | Extract<PendingNavigationDetailsResult, { kind: 'unavailable' }>;
+
+type SessionDetailsOptions = Readonly<{ signal?: AbortSignal; isCurrent?: () => boolean }>;
+
 /** Reuses a caller's admitted batched snapshot without a second Session read. */
 export async function readPendingNavigationDetailsForAuthority(
     authority: ServerAccountRequestAuthority,
@@ -58,25 +64,7 @@ export async function readPendingNavigationDetailsForAuthority(
     let beforeSeq: number | undefined;
     for (;;) {
         if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
-        const page = await runSessionMessagesPagePipeline({
-            sessionId: session.id,
-            serverId: authority.scope.serverId,
-            purpose: 'older',
-            page: {
-                direction: 'older', scope: 'all',
-                requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'all', ...(beforeSeq !== undefined ? { beforeSeq } : {}) }),
-                ...(beforeSeq !== undefined ? { beforeSeq } : {}),
-            },
-            lifecyclePolicy: 'suppress',
-            sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-            getSessionEncryption: (id) => authority.context.encryption?.getSessionEncryption(id) ?? null,
-            isCurrent,
-            isHistoricalSessionDemandCurrent: isCurrent,
-            request,
-            sessionReceivedMessages: received,
-            applyMessages: () => {},
-            log: { log: () => {} },
-        });
+        const page = await readPresentationMessagesPage(authority, session, isCurrent, request, received, beforeSeq);
         if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
         const update = reducer(reduction, [...page.normalizedMessages], session.agentState, [], { requestCoverage });
         for (const id of update.removedRootMessageIds ?? []) messagesById.delete(id);
@@ -98,6 +86,74 @@ export async function readPendingNavigationDetailsForAuthority(
     if (!isCurrent()) return { kind: 'unavailable', reason: unavailableReason() };
     return { kind: 'available', session, machineReachability, messages,
         requests: stateComplete ? stateRequests : requests };
+}
+
+function readPresentationMessagesPage(
+    authority: ServerAccountRequestAuthority,
+    session: Session,
+    isCurrent: () => boolean,
+    request: ServerAccountRequestAuthority['request'],
+    received: Map<string, Map<string, number>>,
+    beforeSeq?: number,
+) {
+    return runSessionMessagesPagePipeline({
+        sessionId: session.id,
+        serverId: authority.scope.serverId,
+        purpose: 'older',
+        page: {
+            direction: 'older', scope: 'all',
+            requestPath: buildSessionMessagesPath({ sessionId: session.id, scope: 'all', ...(beforeSeq !== undefined ? { beforeSeq } : {}) }),
+            ...(beforeSeq !== undefined ? { beforeSeq } : {}),
+        },
+        lifecyclePolicy: 'suppress',
+        sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+        getSessionEncryption: (id) => authority.context.encryption?.getSessionEncryption(id) ?? null,
+        isCurrent,
+        isHistoricalSessionDemandCurrent: isCurrent,
+        request,
+        sessionReceivedMessages: received,
+        applyMessages: () => {},
+        log: { log: () => {} },
+    });
+}
+
+export type SessionPresentationTranscriptResult =
+    | Readonly<{ kind: 'available'; session: Session; messages: readonly Message[]; hasOlder: boolean }>
+    | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>;
+
+export async function readSessionPresentationTranscriptPage(
+    scope: ServerAccountScope,
+    sessionId: string,
+    options: SessionDetailsOptions & Readonly<{ throughAt?: number; isCurrent?: () => boolean }> = {},
+): Promise<SessionPresentationTranscriptResult> {
+    const results = await readSessionDetailsBySessionId<SessionPresentationTranscriptResult>(scope.serverId, [sessionId], scope,
+        options, false, async (authority, session, isCurrent) => {
+            const availability = readSessionContentAvailability(session);
+            if (!isSessionContentReadable(availability)) return { kind: 'unavailable', reason: availability ?? 'content_unavailable' };
+            const messages = new Map<string, Message>();
+            const state = createReducer();
+            const received = new Map<string, Map<string, number>>();
+            let beforeSeq: number | undefined;
+            const throughAt = options.throughAt;
+            for (;;) {
+                if (!isCurrent()) return { kind: 'unavailable', reason: 'scope_changed' };
+                const page = await readPresentationMessagesPage(authority, session, isCurrent, authority.request, received, beforeSeq);
+                const update = reducer(state, [...page.normalizedMessages], null, []);
+                for (const id of update.removedRootMessageIds ?? []) messages.delete(id);
+                for (const message of update.messages) messages.set(message.id, message);
+                const hasOlder = page.page.hasMore === true;
+                if (!hasOlder || throughAt === undefined
+                    || page.normalizedMessages.some(message => message.createdAt <= throughAt)) {
+                    return { kind: 'available', session, messages: [...messages.values()], hasOlder };
+                }
+                const next = page.page.nextBeforeSeq;
+                if (typeof next !== 'number' || next <= 0 || (beforeSeq !== undefined && next >= beforeSeq)) {
+                    return { kind: 'unavailable', reason: 'invalid_page_cursor' };
+                }
+                beforeSeq = next;
+            }
+        });
+    return results.get(sessionId) ?? { kind: 'unavailable', reason: 'details_unavailable' };
 }
 
 /** Fresh, transient details: a foreign Home never borrows the active Home's bare-ID store. */
@@ -122,6 +178,33 @@ export async function readPendingNavigationDetailsBySessionId(
     expectedScope?: ServerAccountScope,
     options: Readonly<{ signal?: AbortSignal }> = {},
 ): Promise<ReadonlyMap<string, PendingNavigationDetailsResult>> {
+    return readSessionDetailsBySessionId(serverId, sessionIds, expectedScope, options, undefined,
+        (authority, session, isCurrent) => readPendingNavigationDetailsForAuthority(authority, session, {
+            signal: options.signal, isCurrent,
+        }));
+}
+
+export function readSessionPresentationSnapshotsBySessionId(
+    scope: ServerAccountScope,
+    sessionIds: readonly string[],
+    options: SessionDetailsOptions = {},
+): Promise<ReadonlyMap<string, SessionPresentationSnapshotResult>> {
+    return readSessionDetailsBySessionId(scope.serverId, sessionIds, scope, options, false, (_authority, session) => {
+        const availability = readSessionContentAvailability(session);
+        return isSessionContentReadable(availability)
+            ? { kind: 'available', session }
+            : { kind: 'unavailable', reason: availability ?? 'content_unavailable' };
+    });
+}
+
+async function readSessionDetailsBySessionId<Result extends SessionPresentationSnapshotResult>(
+    serverId: string,
+    sessionIds: readonly string[],
+    expectedScope: ServerAccountScope | undefined,
+    options: SessionDetailsOptions,
+    includeTurns: false | undefined,
+    materialize: (authority: ServerAccountRequestAuthority, session: Session, isCurrent: () => boolean) => Result | Promise<Result>,
+): Promise<ReadonlyMap<string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>>> {
     const unavailable = (reason: string) => new Map(sessionIds.map(id => [id, { kind: 'unavailable' as const, reason }]));
     if (options.signal?.aborted) return unavailable('cancelled');
     if (expectedScope && !areServerProfileIdentifiersEquivalent(expectedScope.serverId, serverId)) return unavailable('invalid_scope');
@@ -130,15 +213,15 @@ export async function readPendingNavigationDetailsBySessionId(
     const unsubscribe = subscribeHomeCredentialChange(({ serverId: changedServerId }) => {
         if (areServerProfileIdentifiersEquivalent(changedServerId, serverId)) credentialCurrent = false;
     });
-    const isCurrent = () => credentialCurrent && lifetime.isCurrent() && !options.signal?.aborted;
+    const isCurrent = () => credentialCurrent && lifetime.isCurrent() && !options.signal?.aborted && options.isCurrent?.() !== false;
     const unavailableReason = () => options.signal?.aborted ? 'cancelled' : 'scope_changed';
     try {
         const details = await runWithServerRequestAuthorityForServerAccountScope({
             ...(expectedScope ? { scope: expectedScope } : { serverId }),
             // Capturing an explicit authority always selects scoped credentials. An
             // unexpected active context must not silently borrow another Home.
-            activeRequest: async () => { throw new Error('Pending navigation requires scoped authority'); },
-        }, async (authority): Promise<ReadonlyMap<string, PendingNavigationDetailsResult>> => {
+            activeRequest: async () => { throw new Error('Session detail reads require scoped authority'); },
+        }, async (authority) => {
             if (!isCurrent()) return unavailable(unavailableReason());
             const request: ServerAccountRequestAuthority['request'] = (path, init, requestOptions) => authority.request(
                 path, { ...init, ...(options.signal ? { signal: options.signal } : {}) }, requestOptions,
@@ -146,15 +229,13 @@ export async function readPendingNavigationDetailsBySessionId(
             const scopedAuthority = { ...authority, request };
             const snapshots = await readSessionSnapshotsForAuthority({
                 authority: scopedAuthority, sessionIds, isCurrent, isHistoricalSessionDemandCurrent: isCurrent, signal: options.signal,
-                includeMetadataTupleMutationSnapshot: false,
+                includeMetadataTupleMutationSnapshot: false, ...(includeTurns === false ? { includeTurns } : {}),
             });
             if (!isCurrent()) return unavailable(unavailableReason());
-            const details = await Promise.all([...snapshots].map(async ([id, result]): Promise<readonly [string, PendingNavigationDetailsResult]> => {
+            const details = await Promise.all([...snapshots].map(async ([id, result]): Promise<readonly [string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>]> => {
                 try {
                     if (!result.ok) throw result.error;
-                    return [id, await readPendingNavigationDetailsForAuthority(scopedAuthority, result.snapshot.session, {
-                        signal: options.signal, isCurrent,
-                    })];
+                    return [id, await materialize(scopedAuthority, result.snapshot.session, isCurrent)];
                 } catch (error) {
                     return [id, { kind: 'unavailable', reason: error instanceof SessionSnapshotReadError ? error.errorCode : 'details_unavailable' }];
                 }
