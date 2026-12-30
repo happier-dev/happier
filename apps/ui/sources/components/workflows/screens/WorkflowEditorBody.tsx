@@ -1732,6 +1732,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
     const inspectedRun = useWorkflowEditorRun(
         settingsPopoverShown || canvasShown || props.testRunId != null ? stepIoRunId : null,
         props.accountLifetime,
+        { canvasShown },
     );
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
     // The debugged Run's bar floats over the wide Canvas and names the Run, so the zoom need not (lab `run-debug`).

@@ -17,14 +17,32 @@ export function useOpenedWorkflowRunDetail(
         enabled?: boolean;
     }>,
 ) {
-    const visible = useDestinationVisibility();
+    const detail = useRetainedWorkflowRunDetail(runId, lifetime);
+    useRefreshWorkflowRunDetail(runId, lifetime, detail, { attempt, reportFailure, enabled });
+    return detail;
+}
+
+export function useRetainedWorkflowRunDetail(runId: string | null, lifetime: ServerAccountScopeLifetime | null) {
     const runStoreKey = runId === null || lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
     const runScope = React.useMemo(
         () => ({ workflowRunDetailsById: runStoreKey ? [runStoreKey] as const : [] as readonly string[] }),
         [runStoreKey],
     );
-    const detail = useStorage(state => runStoreKey === null ? undefined
+    return useStorage(state => runStoreKey === null ? undefined
         : state.workflowRunDetailsById[runStoreKey], runScope);
+}
+
+export function useRefreshWorkflowRunDetail(
+    runId: string | null,
+    lifetime: ServerAccountScopeLifetime | null,
+    detail: ReturnType<typeof useRetainedWorkflowRunDetail>,
+    { attempt, reportFailure, enabled = true }: Readonly<{
+        attempt: number;
+        reportFailure: (error: unknown) => void;
+        enabled?: boolean;
+    }>,
+): void {
+    const visible = useDestinationVisibility();
     useHostActivelyViewedEffect((activelyViewed) => {
         if (runId === null || detail !== undefined || lifetime === null || !enabled || !visible || !activelyViewed) return;
         const controller = new AbortController();
@@ -35,5 +53,4 @@ export function useOpenedWorkflowRunDetail(
             .catch(error => { if (isCurrent()) reportFailure(error); });
         return () => { controller.abort(); retirement.dispose(); };
     }, [attempt, detail, enabled, lifetime, reportFailure, runId, visible]);
-    return detail;
 }

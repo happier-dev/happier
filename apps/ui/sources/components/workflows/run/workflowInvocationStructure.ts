@@ -643,7 +643,7 @@ type WorkflowInvocationStructureObservation = Pick<WorkflowInvocationStructureIn
 
 type ItemFrameLabel = Readonly<{ scopeKey: string; label: string }>;
 
-function currentInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined) {
+export function readCurrentWorkflowInvocationProgress(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined) {
     return opened && opened.index.id === invocation.id && opened.index.runId === invocation.runId
         && opened.index.attempt === invocation.attempt && opened.index.contentRevision === invocation.contentRevision
         && opened.progress.attempt === invocation.attempt ? opened.progress : undefined;
@@ -651,7 +651,7 @@ function currentInvocationProgress(invocation: WorkflowRunInvocationIndexV1, ope
 
 /** Physical item-frame evidence is the sole private ancestor input of an opened path. */
 function qualifiedItemFrameLabel(invocation: WorkflowRunInvocationIndexV1, opened: WorkflowInvocationOpenedEvidence | undefined): ItemFrameLabel | undefined {
-    return itemFrameLabelFromProgress(currentInvocationProgress(invocation, opened));
+    return itemFrameLabelFromProgress(readCurrentWorkflowInvocationProgress(invocation, opened));
 }
 
 function itemFrameLabelFromProgress(progress: WorkflowProgressEnvelopeV1 | undefined): ItemFrameLabel | undefined {
@@ -679,7 +679,7 @@ export function projectWorkflowItemInvocationEvidence(
     opened: WorkflowInvocationOpenedEvidence | undefined,
     canInspectExecution: boolean,
 ) {
-    const progress = currentInvocationProgress(invocation, opened);
+    const progress = readCurrentWorkflowInvocationProgress(invocation, opened);
     if (!progress || progress.blockKind === 'root') return undefined;
     const { invocationPath, blockKind, container } = progress;
     const execution = canInspectExecution ? progress.execution : undefined;
@@ -737,7 +737,7 @@ export function createWorkflowInvocationStructureProjector(context: Omit<Workflo
     const itemLabelsById = new Map<string, Readonly<{ scopeKey: string; label: string }>>();
     for (const invocation of params.invocations) {
         const opened = params.invocationEvidenceById?.get(invocation.id);
-        const progress = currentInvocationProgress(invocation, opened);
+        const progress = readCurrentWorkflowInvocationProgress(invocation, opened);
         if (progress === undefined) continue;
         currentProgressById.set(invocation.id, progress);
         const label = itemFrameLabelFromProgress(progress);
