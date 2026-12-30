@@ -38,6 +38,8 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
 }) {
     const [history, setHistory] = useState<Awaited<ReturnType<DesignHistoryActions['list']>>>();
     const [selected, setSelected] = useState<RetainedDesignWork & { version: number }>();
+    /** Who saved the versions opened so far, as each says itself. */
+    const [opened, setOpened] = useState<ReadonlyMap<number, Pick<RetainedDesignWork, 'savedBy'>>>(new Map());
     const [busy, setBusy] = useState(false);
     const [failure, setFailure] = useState<string>();
     const [restoreResult, setRestoreResult] = useState<DesignHistoryRestoreResult>();
@@ -62,6 +64,7 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         try {
             const snapshot = await actions.read({ ...history.current, bodyVersion: version });
             setSelected({ version, ...snapshot });
+            setOpened(known => new Map(known).set(version, { savedBy: snapshot.savedBy }));
         } catch (error) {
             setFailure(await refusalText(error, say('plugins.design.ui.thisVersionCouldNotBe', 'This version could not be opened.')));
         } finally {
@@ -97,8 +100,13 @@ export function DesignWorkHistory({ actions, pageId, modeId, previewHost, phone 
         ? say('plugins.design.ui.version', 'Version {version}', { version })
         : <time dateTime={new Date(savedAt).toISOString()}>{formatDesignDateTime(savedAt)}</time>;
     const authorOf = (version: number, writer: ArtifactHistoryWriterV1 | undefined) => {
-        // Only an opened version says whether an Agent saved it.
-        const author = readArtifactHistoryAuthorV1(writer, selected?.version === version ? { bodySavedBy: selected.savedBy } : undefined);
+        // Only an opened version says whether an Agent saved it. Until then the list knows at most whose Account it was.
+        const known = opened.get(version);
+        if (!known) {
+            const name = writer?.displayName;
+            return { text: name || say('plugins.design.ui.saved', 'Saved'), face: name ? initialsOf(name) : null, agent: false };
+        }
+        const author = readArtifactHistoryAuthorV1(writer, { bodySavedBy: known.savedBy });
         const text = author.kind === 'agent' ? author.name
             ? say('plugins.design.ui.historySavedByAgentFor', 'Saved by agent session for {name}', { name: author.name })
             : say('plugins.design.ui.historySavedByAgent', 'Saved by agent session')
