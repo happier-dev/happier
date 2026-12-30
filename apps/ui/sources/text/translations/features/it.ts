@@ -8136,6 +8136,7 @@ const it: typeof en = {
         start: 'Inizia ora',
         change: 'Modificalo',
         stillOpen: 'Obiettivo ancora aperto',
+        checkedAgain: 'Nuova verifica dopo il prossimo passo',
         rounds: ({ count }) => count === 1 ? 'Fermato dopo un round' : `Fermato dopo ${count} round`,
         checks: ({ count }) => count === 1 ? 'Fermato dopo un controllo senza progressi' : `Fermato dopo ${count} controlli senza progressi`,
         budget: 'Budget di token esaurito',

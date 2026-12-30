@@ -8152,6 +8152,7 @@ const pl: typeof en = {
         start: 'Zacznij teraz',
         change: 'Zmień',
         stillOpen: 'Cel nadal otwarty',
+        checkedAgain: 'Ponowne sprawdzenie po następnym kroku',
         rounds: ({ count }) => count === 1 ? 'Zatrzymano po jednej rundzie' : `Zatrzymano po rundach: ${count}`,
         checks: ({ count }) => count === 1 ? 'Zatrzymano po jednym sprawdzeniu bez postępu' : `Zatrzymano po sprawdzeniach bez postępu: ${count}`,
         budget: 'Budżet tokenów wyczerpany',

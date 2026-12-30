@@ -81,9 +81,14 @@ function mergeGoalItem(
   const revision = previous?.title === item.title && !scopeChanged ? previous.revision : globalThis.crypto.randomUUID();
 
   const revised = previous !== undefined && previous.revision !== revision;
-  const answers = revised ? undefined : conditionAnswers ?? previous?.conditionAnswers;
+  // What a person or a check said about a condition nobody touched stays with the Goal under the revision it was
+  // given for. It doesn't settle the new revision: only answers of the current one count.
+  const untouched = new Set(revised && previous.title === item.title
+    ? previousConditions.filter(condition => !changed.includes(condition)).map(condition => condition.id) : []);
+  const kept = previous?.conditionAnswers?.filter(answer => untouched.has(answer.conditionId));
+  const answers = revised ? kept?.length ? kept : undefined : conditionAnswers ?? previous?.conditionAnswers;
   const history = previous?.conditionHistory ?? [];
-  const archived = revised ? archiveGoalScope(previous, proposed, item.updatedAt, conditionChangeReason) : [];
+  const archived = revised ? archiveGoalScope(previous, proposed, untouched, item.updatedAt, conditionChangeReason) : [];
 
   return mergeGoalStanding({
     ...fields,
@@ -429,13 +434,14 @@ function takeNewGoalConditionAnswers(
 function archiveGoalScope(
   previous: SessionWorkStateItemV1,
   proposed: ReadonlyMap<string, CheckedCondition> | undefined,
+  untouched: ReadonlySet<string>,
   changedAt: number,
   reason: string | undefined,
 ): readonly SessionGoalConditionHistoryEntryV1[] {
   const change = { changedAt, ...(reason === undefined ? {} : { reason }) };
   const answers = previous.conditionAnswers ?? [];
   const archived: SessionGoalConditionHistoryEntryV1[] = takeNewGoalConditionAnswers(
-    answers, [], previous.conditionHistory ?? [],
+    answers.filter(answer => !untouched.has(answer.conditionId)), [], previous.conditionHistory ?? [],
   ).map(answer => {
     // Older receipts kept the coverage but omitted the case IDs. The old definition still
     // names those cases when this receipt belongs to exactly that scope.
@@ -445,7 +451,7 @@ function archiveGoalScope(
     return { ...change, answer: caseIds === undefined ? answer : { ...answer, condition: { ...answer.condition, caseIds } } };
   });
   if (proposed) {
-    const answered = new Set(answers.filter(answer => answer.revision === previous.revision).map(answer => answer.conditionId));
+    const answered = new Set(answers.map(answer => answer.conditionId));
     for (const condition of previous.conditions ?? []) {
       const next = proposed.get(condition.id);
       if (!answered.has(condition.id) && (!next || hasRemovedSessionGoalCasesV1(condition.caseIds, next.caseIds))) {
@@ -488,7 +494,7 @@ function publishGoalConditionAnswers(
   const receiptSlot = (answer: SessionGoalConditionAnswerV1) => JSON.stringify([answer.conditionId, 'person' in answer]);
   const published = new Set(fresh.map(receiptSlot));
   const archived = current
-    ? previous.filter(answer => 'person' in answer && published.has(receiptSlot(answer)))
+    ? previous.filter(answer => ('person' in answer || answer.revision !== revision) && published.has(receiptSlot(answer)))
     : fresh;
   const nextGoal = {
     ...goal,

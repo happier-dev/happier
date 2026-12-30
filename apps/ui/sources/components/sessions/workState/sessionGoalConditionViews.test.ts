@@ -5,7 +5,7 @@ import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/wo
 
 import { t } from '@/text';
 
-import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts } from './sessionGoalConditionViews';
+import { buildSessionGoalConditionViews, readGoalConditionPeople, goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts, projectSessionGoalHeadline } from './sessionGoalConditionViews';
 
 const words: WorkflowGoalConditionV1 = { id: 'offer', name: 'Offer and dates', kind: 'qualitative', words: 'The same everywhere', mustStay: false, proof: 'self' };
 const orders: WorkflowGoalConditionV1 = {
@@ -19,15 +19,31 @@ const goal: SessionWorkStateItem = {
 };
 
 describe('the conditions of a Goal', () => {
+    it('keeps showing what was said about a condition nobody changed, and says that it has to be said again', () => {
+        const mine: WorkflowGoalConditionV1 = { ...words, id: 'mine', proof: 'person' };
+        const snapshot = { kind: 'qualitative' as const, name: words.name, words: words.words };
+        const at = (checked: string, looked: string): SessionWorkStateItem => ({ ...goal, conditions: [words, mine], conditionAnswers: [
+            { conditionId: 'offer', revision: checked, invocation, verdict: 'met', condition: snapshot, coverage: { passed: 2, checked: 2, total: 2 } },
+            { conditionId: 'mine', revision: looked, verdict: 'met', person: { accountId: 'ana', answeredAt: 1_000, answer: 'yes' }, condition: snapshot },
+        ] });
+        const lines = (item: SessionWorkStateItem) => buildSessionGoalConditionViews(item, () => {}).items;
+        const [offer, looked] = lines(at('r1', 'r1'));
+        expect(offer).toMatchObject({ state: { kind: 'met' }, open: 'checkedAgain' });
+        // The person sees what they said and can say it again.
+        expect(looked).toMatchObject({ state: { kind: 'met', needsYou: true }, open: 'missing', personAnswer: null });
+        expect(lines(at('r2', 'r2')).map(line => line.open)).toEqual([undefined, undefined]);
+        expect(projectSessionGoalHeadline(at('r1', 'r1')).coverage).toBeUndefined();
+    });
+
     it('counts only an answer to the Goal as it reads now', () => {
         const open = vi.fn();
         const answer = { conditionId: 'offer', invocation, verdict: 'met' as const, condition: { kind: 'qualitative' as const, name: words.name, words: words.words } };
         const old = buildSessionGoalConditionViews({ ...goal, conditionAnswers: [{ ...answer, revision: 'r1' }] }, open);
-        expect(old.items.map(item => item.state.kind)).toEqual(['notKnown', 'notKnown']);
-        expect(old.items[0]!.onOpen).toBeUndefined();
+        expect(old.items.map(item => item.open)).toEqual(['checkedAgain', 'missing']);
 
         const current = buildSessionGoalConditionViews({ ...goal, conditionAnswers: [{ ...answer, revision: 'r2' }] }, open);
         expect(current.items.map(item => item.state.kind)).toEqual(['met', 'notKnown']);
+        expect(current.items.map(item => item.open)).toEqual([undefined, 'missing']);
         current.items[0]!.onOpen!();
         expect(open).toHaveBeenCalledWith(invocation);
     });

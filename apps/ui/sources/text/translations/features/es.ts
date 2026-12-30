@@ -8023,6 +8023,7 @@ const es: typeof en = {
         start: 'Empezar ahora',
         change: 'Cambiarlo',
         stillOpen: 'Objetivo aún abierto',
+        checkedAgain: 'Se vuelve a comprobar después del siguiente paso',
         rounds: ({ count }) => count === 1 ? 'Se detuvo tras una ronda' : `Se detuvo tras ${count} rondas`,
         checks: ({ count }) => count === 1 ? 'Se detuvo tras una revisión sin avance' : `Se detuvo tras ${count} revisiones sin avance`,
         budget: 'Presupuesto de tokens agotado',

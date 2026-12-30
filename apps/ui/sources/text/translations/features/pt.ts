@@ -8122,6 +8122,7 @@ const pt: typeof en = {
         start: 'Começar agora',
         change: 'Alterar',
         stillOpen: 'Meta ainda aberta',
+        checkedAgain: 'Verificada de novo após o próximo passo',
         rounds: ({ count }) => count === 1 ? 'Parou após uma rodada' : `Parou após ${count} rodadas`,
         checks: ({ count }) => count === 1 ? 'Parou após uma verificação sem progresso' : `Parou após ${count} verificações sem progresso`,
         budget: 'Orçamento de tokens esgotado',

@@ -65,6 +65,8 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
     onOpenRun: ((runId: string) => void) | null;
     /** The conditions that aren't met or known yet, by name. */
     missing?: readonly string[];
+    /** A condition still shows an answer from before the Goal was changed; the next check gives a new one. */
+    checkedAgain?: boolean;
     starting: boolean;
     disabled: boolean;
     error: string | null;
@@ -90,7 +92,10 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
                     {reason ? (
                         <>
                             <Text testID="session-goal-standing-reason" style={styles.reason}>{describeSessionGoalStopReason(reason)}</Text>
-                            <Text testID="session-goal-standing-open" style={styles.detail}>{t('goalControl.standing.stillOpen')}</Text>
+                            <Text testID="session-goal-standing-open" style={styles.detail}>
+                                {t('goalControl.standing.stillOpen')}
+                                {props.checkedAgain && !props.missing?.length ? ` · ${t('goalControl.standing.checkedAgain')}` : null}
+                            </Text>
                         </>
                     ) : (
                         <Text style={styles.detail}>

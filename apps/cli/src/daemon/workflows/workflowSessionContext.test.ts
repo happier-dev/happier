@@ -128,6 +128,19 @@ describe('production workflow session context', () => {
     await expect(reader.resolveSessionContextField('goal.tokenBudget')).resolves.toBe(50);
   });
 
+  it('leaves out what was said about an earlier version of the Goal', async () => {
+    const words = { id: 'offer', name: 'Offer and dates', kind: 'qualitative', words: 'The same everywhere' };
+    const answer = (revision: string) => ({ conditionId: 'offer', revision, verdict: 'met', condition: { kind: words.kind, name: words.name, words: words.words },
+      invocation: { runId: 'run', invocationRecordId: revision, invocationAttempt: '1' } });
+    const context = async (revision: string) => {
+      Object.assign(goal, { revision: 'now', conditions: [{ ...words, mustStay: false, proof: 'self' }], conditionAnswers: [answer(revision)] });
+      const reader = createProductionWorkflowSessionContextReader({ credentials, machineId: 'machine', originSessionId: sessionId });
+      return (await reader.resolveSessionContext(1)).goal;
+    };
+    expect(await context('now')).toMatchObject({ conditions: [{ id: 'offer' }], conditionAnswers: [{ verdict: 'met' }] });
+    expect((await context('before'))?.conditionAnswers).toEqual([]);
+  });
+
   it('keeps scoped usage and the goal when a Judge drops the over-budget transcript and records its decision', async () => {
     const get = vi.mocked(axios.get).getMockImplementation()!;
     vi.mocked(axios.get).mockImplementation(async (url, config) => {

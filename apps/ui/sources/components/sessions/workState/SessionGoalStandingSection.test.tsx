@@ -5,6 +5,7 @@ import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/tes
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
 
 import { SessionGoalControlContent } from './SessionGoalControlContent';
+import { buildSessionGoalConditionViews } from './sessionGoalConditionViews';
 import { KEEP_GOING_DEFAULT_INPUTS } from './sessionGoalContinuation';
 import type { SessionGoalStanding } from './useSessionGoalStanding';
 
@@ -28,9 +29,11 @@ const GOAL: SessionWorkStateItem = {
 async function renderGoal(input: Readonly<{ goal?: Partial<SessionWorkStateItem>; standing: SessionGoalStanding; native?: boolean }>) {
     const spies = { onStart: vi.fn(), onResume: vi.fn(), onSave: vi.fn(), onOpenRun: vi.fn() };
     const noop = () => {};
+    const goal = { ...GOAL, ...input.goal };
     const screen = await renderScreen(
         <SessionGoalControlContent
-            goal={{ ...GOAL, ...input.goal }}
+            goal={goal}
+            conditions={goal.conditions ? { ...buildSessionGoalConditionViews(goal, noop), drafts: [], onDraftsChange: noop, onReset: noop, ready: true } : undefined}
             draftObjective={GOAL.title} onDraftObjectiveChange={noop}
             budgetEnabled={false} draftBudget="" budgetChanged={false}
             onBudgetEnabledChange={noop} onDraftBudgetChange={noop} onResetBudget={noop}
@@ -53,6 +56,20 @@ describe('where a saved goal stands', () => {
         await pressTestInstanceAsync(screen.findByTestId('session-goal-standing-start'));
         expect(onStart).toHaveBeenCalledTimes(1);
         expect(onSave).not.toHaveBeenCalled();
+    });
+
+    it('says that a condition is checked again only when nothing else is missing', async () => {
+        const words = { name: 'Copy', kind: 'qualitative' as const, words: 'Reads well' };
+        const condition = { ...words, id: 'copy', mustStay: false, proof: 'self' as const };
+        const answer = { conditionId: 'copy', revision: 'before', verdict: 'met' as const, condition: words,
+            invocation: { runId: 'run-1', invocationRecordId: 'check', invocationAttempt: '1' } };
+        const read = async (conditions: SessionWorkStateItem['conditions']) => {
+            const { screen } = await renderGoal({ goal: { revision: 'now', conditions, conditionAnswers: [answer] },
+                standing: { kind: 'stopped', reason: { code: 'goalChanged' } } });
+            return [JSON.stringify(screen.findByTestId('session-goal-standing-open')?.props.children), screen.findByTestId('session-goal-standing-missing') !== null];
+        };
+        expect(await read([condition])).toEqual([expect.stringContaining('goalControl.standing.checkedAgain'), false]);
+        expect(await read([condition, { ...condition, id: 'other' }])).toEqual([expect.not.stringContaining('goalControl.standing.checkedAgain'), true]);
     });
 
     it('opens the run that says why it stopped', async () => {

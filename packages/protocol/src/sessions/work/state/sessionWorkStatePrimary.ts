@@ -21,9 +21,17 @@ export function matchesSessionGoalRevisionV1(workState: SessionWorkStateV1 | nul
   return readSessionGoalAtRevisionV1(workState, expectedRevision) !== null;
 }
 
-export function areSessionGoalConditionsMetV1(goal: SessionWorkStateItemV1): boolean {
+/**
+ * The answers that count for the Goal as it reads now. The Goal also keeps what was said about a condition nobody
+ * changed, under the revision it was given for: a line may still show it, nothing may be settled with it.
+ */
+export function readCurrentSessionGoalConditionAnswersV1(goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditionAnswers'>) {
+  return goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
+}
+
+export function areSessionGoalConditionsMetV1(goal: Pick<SessionWorkStateItemV1, 'revision' | 'conditions' | 'conditionAnswers'>): boolean {
   if (!goal.conditions?.length) return true;
-  const answers = goal.conditionAnswers?.filter(answer => answer.revision === goal.revision);
+  const answers = readCurrentSessionGoalConditionAnswersV1(goal);
   const checks = new Map(answers?.filter(answer => 'invocation' in answer).map(answer => [answer.conditionId, answer]));
   const people = new Map(answers?.filter(answer => 'person' in answer).map(answer => [answer.conditionId, answer.person]));
   return goal.conditions.every(condition => {

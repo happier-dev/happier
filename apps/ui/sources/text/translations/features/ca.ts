@@ -8128,6 +8128,7 @@ const ca: typeof en = {
         start: 'Comença ara',
         change: 'Canvia’l',
         stillOpen: 'Objectiu encara obert',
+        checkedAgain: 'Es torna a comprovar després del pas següent',
         rounds: ({ count }) => count === 1 ? 'Aturat després d’una ronda' : `Aturat després de ${count} rondes`,
         checks: ({ count }) => count === 1 ? 'Aturat després d’una revisió sense avenç' : `Aturat després de ${count} revisions sense avenç`,
         budget: 'Pressupost de tokens esgotat',

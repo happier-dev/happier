@@ -2,7 +2,7 @@ import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import * as z from 'zod/mini';
 import axios from '@/api/client/credentialAxios';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { readCurrentSessionGoalConditionAnswersV1, readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { SessionTurnInitiatorV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { UsageAnalyticsQueryRequestSchema, UsageAnalyticsQueryResponseSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
@@ -81,6 +81,7 @@ export function createProductionWorkflowSessionContextReader(params: ContextRead
       // Project known goal fields through the existing owner schema and exclude native usage.
       const goal = goalItem ? StrippedWorkflowSessionContextGoalSchema.parse({ ...goalItem,
         ...(goalItem.conditions ? { conditions: goalItem.conditions.map(projectWorkflowGoalCriterionV1) } : {}),
+        ...(goalItem.conditionAnswers ? { conditionAnswers: readCurrentSessionGoalConditionAnswersV1(goalItem) } : {}),
 
         ...(goalItem.goalCapabilities ? { goalCapabilities: StrippedWorkflowSessionContextGoalCapabilitiesSchema.parse(goalItem.goalCapabilities) } : {}),
       }) : undefined;

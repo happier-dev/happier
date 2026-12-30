@@ -1,7 +1,7 @@
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
-import { hasRemovedSessionGoalCasesV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
+import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, readCurrentSessionGoalConditionAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import type { SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { WorkflowAcceptedInvocationAddressV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import type { WorkflowGoalConditionV1, WorkflowGoalEvidenceReasonV1, WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
@@ -160,13 +160,9 @@ function goalAnswerLink(
     return invocation ? { onOpen: () => openInvocation(invocation) } : {};
 }
 
-function currentGoalAnswers(goal: SessionWorkStateItem) {
-    return goal.conditionAnswers?.filter(answer => answer.revision === goal.revision) ?? [];
-}
-
 /** One headline for the Goal surfaces. The stored standing already considered the required evidence. */
 export function projectSessionGoalHeadline(goal: SessionWorkStateItem) {
-    const answers = currentGoalAnswers(goal);
+    const answers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const coverage = goal.conditions?.map(condition => answers.find(answer => answer.conditionId === condition.id && answer.coverage)?.coverage)
         .find(value => value !== undefined);
     const status = t(resolveGoalStatusLabelKey(goal));
@@ -190,22 +186,30 @@ export function buildSessionGoalConditionViews(
     people: ConditionPeople = { nameOf: () => null, now: Date.now() },
     openReview?: (round: ReviewRoundBindingV1) => void,
 ): Readonly<{ items: readonly SessionGoalConditionView[]; past: readonly SessionGoalPastAnswerView[] }> {
-    const currentAnswers = currentGoalAnswers(goal);
+    const currentAnswers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
-        const check = answers?.find(candidate => !('person' in candidate));
-        const said = answers?.find(candidate => 'person' in candidate);
+        const check = answers.find(candidate => !('person' in candidate));
+        const said = answers.find(candidate => 'person' in candidate);
+        // Another condition was changed since: what was said about this one stays readable until it is said again.
+        const kept = goal.conditionAnswers?.filter(candidate => candidate.conditionId === condition.id && candidate.revision !== goal.revision);
+        const keptSaid = condition.proof === 'person' ? kept?.find(candidate => 'person' in candidate) : undefined;
         // A number somebody confirms has to be right as well.
-        const answer = condition.kind === 'measure' && check && check.verdict !== 'met' ? check : said ?? check;
+        const answer = condition.kind === 'measure' && check && check.verdict !== 'met' ? check
+            : said ?? keptSaid ?? check ?? kept?.find(candidate => !('person' in candidate));
         const fewerCases = earlier.some(entry => {
             const id = entry.answer?.conditionId ?? entry.conditionId;
             const scope = entry.answer === undefined ? entry.condition : entry.answer.condition;
             return id === condition.id && entry.reason && hasRemovedSessionGoalCasesV1(scope.caseIds, condition.caseIds);
         });
+        const state = answerState(answer, condition.kind, people, condition.proof, fewerCases);
+        const open = areSessionGoalConditionsMetV1({ ...goal, conditions: [condition] }) ? undefined
+            : state.kind === 'met' && condition.proof !== 'person' ? 'checkedAgain' as const : 'missing' as const;
         return {
             id: condition.id, name: condition.name, target: describeGoalConditionTarget(condition),
-            state: answerState(answer, condition.kind, people, condition.proof, fewerCases),
+            state: state.kind === 'met' && open === 'missing' && !said ? { ...state, needsYou: true } : state,
+            ...(open ? { open } : {}),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
             ...goalAnswerLink(answer, openInvocation, openReview),
             ...(condition.proof === 'person' ? { personAnswer: said && 'person' in said ? said.person.answer : null } : {}),

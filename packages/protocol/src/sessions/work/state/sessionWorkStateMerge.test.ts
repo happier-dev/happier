@@ -13,7 +13,7 @@ import {
   writeSessionGoalConditionFieldsV1,
   settleSessionGoalEditV1,
 } from './sessionWorkStateMerge.js';
-import { readSessionGoalMutationRefusalV1 } from './sessionWorkStatePrimary.js';
+import { areSessionGoalConditionsMetV1, readSessionGoalMutationRefusalV1 } from './sessionWorkStatePrimary.js';
 
 function readItems(value: unknown): readonly unknown[] {
   if (!value || typeof value !== 'object' || !('items' in value)) {
@@ -596,7 +596,7 @@ describe('Happier Goal conditions on native Goals', () => {
     ]);
   });
 
-  it('archives all superseded answers and the removed unchecked condition with the supplied reason', () => {
+  it('archives the answer of an edited condition and the removed unchecked one with the supplied reason, and keeps the others', () => {
     const other = { id: 'latency', name: 'Latency', kind: 'measure', measure: 'responseDuration', subject: 'Primary service',
       target: '30', comparator: 'lte', unit: 'seconds', precision: 0, proof: 'self', mustStay: false } as const;
     const unchecked = { ...condition, id: 'replica', name: 'Restore the replica', words: 'The replica accepts writes.' };
@@ -622,12 +622,11 @@ describe('Happier Goal conditions on native Goals', () => {
     expect(edit.workState?.items[0]).toMatchObject({
       conditionHistory: [
         { answer: savedAnswer, changedAt: 5, reason: 'Include the second service.' },
-        { answer: savedOtherAnswer, changedAt: 5, reason: 'Include the second service.' },
         { conditionId: unchecked.id, condition: { kind: 'qualitative', name: unchecked.name, words: unchecked.words },
           changedAt: 5, reason: 'Include the second service.' },
       ],
     });
-    expect(edit.workState?.items[0]?.conditionAnswers ?? []).toEqual([]);
+    expect(edit.workState?.items[0]?.conditionAnswers).toEqual([savedOtherAnswer]);
     expect(edit.workState?.items[0]?.revision).not.toEqual(revision);
     const replay = writeSessionGoalCheckAnswersV1(edit.metadata, batch, 6);
     if (!replay.ok) throw new Error(replay.errorCode);
@@ -660,7 +659,60 @@ describe('Happier Goal conditions on native Goals', () => {
     const rechecked = writeSessionGoalCheckAnswersV1(edited, { goalId: goal.id, revision: nextRevision, answers: [nextAnswer] }, 4);
     if (!rechecked.ok) throw new Error(rechecked.errorCode);
     expect(rechecked.workState?.items[0]?.conditionAnswers).toEqual([nextAnswer]);
-    expect(rechecked.workState?.items[0]?.conditionHistory).toEqual([{ answer, changedAt: 3 }]);
+    // A new sentence ends the answer at once; an unchanged condition keeps it until the next check replaces it.
+    expect(rechecked.workState?.items[0]?.conditionHistory).toEqual([{ answer, changedAt: change === 'sentence' ? 3 : 4 }]);
+  });
+
+  it('keeps the answers of untouched conditions through two edits, without counting them, and ends each in the history once', () => {
+    const third = { ...condition, id: 'replica', name: 'Restore the replica', words: 'The replica accepts writes.' };
+    const looked = { ...condition, id: 'looked', name: 'The page looks right', words: 'Nothing overlaps.', proof: 'person' as const };
+    const initial = mergeSessionWorkStateMetadataV1({
+      metadata: {}, nextOwned: { ...snapshot, items: [{ ...goal, conditions: [condition, looked, third] }] },
+    });
+    const first = initial.sessionWorkStateV1.items[0]?.revision;
+    if (typeof first !== 'string') throw new Error('Goal without a revision');
+    const invocation = { runId: 'run-1', invocationRecordId: 'invoke-1', invocationAttempt: '1' };
+    const checked = withCheckedCondition({ conditionId: condition.id, revision: first, invocation, verdict: 'met' }, condition);
+    const thirdChecked = withCheckedCondition({ conditionId: third.id, revision: first, invocation, verdict: 'not_met' }, third);
+    const answered = writeSessionGoalCheckAnswersV1(initial, { goalId: goal.id, revision: first, answers: [checked, thirdChecked] }, 2);
+    if (!answered.ok) throw new Error(answered.errorCode);
+    const person = { conditionId: looked.id, accountId: 'first-person', answeredAt: 3, answer: 'yes' } as const;
+    const said = writeSessionGoalConditionFieldsV1(answered.metadata, { conditionAnswer: { ...person, revision: first } }, 3);
+    if (!said.ok) throw new Error(said.errorCode);
+
+    const left = writeSessionGoalConditionFieldsV1(said.metadata, { conditions: [condition, looked] }, 4);
+    if (!left.ok) throw new Error(left.errorCode);
+    const fourth = { ...third, id: 'backup', name: 'The backup runs' };
+    const twice = writeSessionGoalConditionFieldsV1(left.metadata, { conditions: [condition, looked, fourth] }, 5);
+    if (!twice.ok) throw new Error(twice.errorCode);
+    const alone = writeSessionGoalConditionFieldsV1(twice.metadata, { conditions: [condition, looked] }, 6);
+    if (!alone.ok) throw new Error(alone.errorCode);
+    const kept = alone.workState?.items[0];
+    expect(kept?.conditionAnswers).toEqual([checked, expect.objectContaining({ conditionId: looked.id, revision: first, verdict: 'met' })]);
+    expect(kept?.conditionHistory).toMatchObject([
+      { changedAt: 4, answer: thirdChecked }, { changedAt: 6, conditionId: fourth.id },
+    ]);
+    // Every line looks right, yet nobody has looked at the Goal as it reads now.
+    expect(areSessionGoalConditionsMetV1(kept!)).toBe(false);
+    expect(readSessionGoalMutationRefusalV1(alone.workState, kept!.revision, { status: 'complete' })).toBe('goal_conditions_open');
+
+    const now = kept!.revision!;
+    const rechecked = writeSessionGoalCheckAnswersV1(alone.metadata, { goalId: goal.id, revision: now,
+      answers: [{ ...checked, revision: now, invocation: { ...invocation, invocationAttempt: '2' } }] }, 7);
+    if (!rechecked.ok) throw new Error(rechecked.errorCode);
+    expect(areSessionGoalConditionsMetV1(rechecked.workState!.items[0]!)).toBe(false);
+    const saidAgain = writeSessionGoalConditionFieldsV1(rechecked.metadata, { conditionAnswer: { ...person, revision: now, answeredAt: 8 } }, 8);
+    if (!saidAgain.ok) throw new Error(saidAgain.errorCode);
+    const reached = saidAgain.workState!.items[0]!;
+    expect(areSessionGoalConditionsMetV1(reached)).toBe(true);
+    expect(reached.conditionAnswers?.map(answer => answer.revision)).toEqual([now, now]);
+    expect(reached.conditionHistory?.map(entry => [entry.changedAt, entry.answer?.conditionId ?? entry.conditionId])).toEqual([
+      [4, third.id], [6, fourth.id], [7, condition.id], [8, looked.id],
+    ]);
+
+    const renamed = mergeSessionWorkStateMetadataV1({ metadata: alone.metadata,
+      nextOwned: { ...snapshot, updatedAt: 9, items: [{ ...goal, title: 'Restore both services', updatedAt: 9 }] } });
+    expect(renamed.sessionWorkStateV1.items[0]?.conditionAnswers).toBeUndefined();
   });
 
   it('does not republish a replayed invocation whose answer is still in the older current array', () => {

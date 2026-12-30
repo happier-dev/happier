@@ -309,7 +309,8 @@ export function SessionGoalControlContent(props: Readonly<{
                     starting={props.standing.starting}
                     disabled={props.busy === true}
                     error={props.standing.error}
-                    missing={props.conditions?.items.filter(item => item.state.kind !== 'met').map(item => item.name)}
+                    missing={props.conditions?.items.filter(item => item.open === 'missing').map(item => item.name)}
+                    checkedAgain={props.conditions?.items.some(item => item.open === 'checkedAgain')}
                 />
             ) : null}
             {props.goal && !editing && props.conditions ? (

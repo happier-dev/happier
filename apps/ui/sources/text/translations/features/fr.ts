@@ -8161,6 +8161,7 @@ const fr: typeof en = {
         start: 'Commencer',
         change: 'Modifier',
         stillOpen: 'Objectif toujours ouvert',
+        checkedAgain: 'Nouvelle vérification après la prochaine étape',
         rounds: ({ count }) => count === 1 ? 'Arrêté après un tour' : `Arrêté après ${count} tours`,
         checks: ({ count }) => count === 1 ? 'Arrêté après une vérification sans progrès' : `Arrêté après ${count} vérifications sans progrès`,
         budget: 'Budget de tokens épuisé',

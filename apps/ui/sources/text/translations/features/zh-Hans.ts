@@ -8025,6 +8025,7 @@ const zhHans: typeof en = {
         start: '立即开始',
         change: '修改',
         stillOpen: '目标仍未完成',
+        checkedAgain: '下一步之后会再次检查',
         rounds: ({ count }) => count === 1 ? '已在 1 轮后停止' : `已在 ${count} 轮后停止`,
         checks: ({ count }) => count === 1 ? '1 次检查无进展后已停止' : `${count} 次检查无进展后已停止`,
         budget: 'Token 预算已用完',

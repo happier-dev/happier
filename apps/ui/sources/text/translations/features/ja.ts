@@ -8085,6 +8085,7 @@ const ja: typeof en = {
         start: '今すぐ開始',
         change: '変更',
         stillOpen: '目標は未達成',
+        checkedAgain: '次のステップの後にもう一度確認します',
         rounds: ({ count }) => count === 1 ? '1 ラウンドで停止しました' : `${count} ラウンドで停止しました`,
         checks: ({ count }) => count === 1 ? '進捗のない確認が 1 回あり停止しました' : `進捗のない確認が ${count} 回続き停止しました`,
         budget: 'トークン予算を使い切りました',

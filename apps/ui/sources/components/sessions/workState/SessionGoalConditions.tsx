@@ -27,6 +27,11 @@ export type SessionGoalConditionView = Readonly<{
     onOpen?: () => void;
     /** Only for a condition a person answers: what they last said, null before the first answer. */
     personAnswer?: GoalPersonAnswer | null;
+    /**
+     * Why the Goal isn't there yet on this line. `checkedAgain`: the line still shows what the last check said, from
+     * before another condition was changed, and only the next check settles it.
+     */
+    open?: 'missing' | 'checkedAgain';
     /** It was looked at and nobody could say: the person may leave it out. */
     stuck?: true;
 }>;

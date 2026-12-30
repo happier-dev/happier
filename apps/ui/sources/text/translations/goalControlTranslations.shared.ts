@@ -26,6 +26,7 @@ export const en = {
         start: 'Start now',
         change: 'Change it',
         stillOpen: 'Goal still open',
+        checkedAgain: 'Checked again after the next step',
         rounds: ({ count }: { count: number }) => count === 1 ? 'Stopped after one round' : `Stopped after ${count} rounds`,
         checks: ({ count }: { count: number }) => count === 1 ? 'Stopped after a check without progress' : `Stopped after ${count} checks without progress`,
         budget: 'Token budget used up',
