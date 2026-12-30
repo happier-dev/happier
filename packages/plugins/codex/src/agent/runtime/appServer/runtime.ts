@@ -1114,6 +1114,7 @@ export function createCodexAppServerRuntime(
   let currentNativeModelProvider: string | null = null;
   let currentNativeAuthType: CodexActiveProviderAccount['authType'];
   let currentCollaborationModeId: string | null = trimStringValue(params.initialCollaborationModeId);
+  let resumedCollaborationModeId: string | null = null;
   let currentCollaborationModePayload: Readonly<{
     mode: string;
     settings: Readonly<{
@@ -3180,7 +3181,7 @@ export function createCodexAppServerRuntime(
     let selection = resolveCodexAppServerCollaborationModeSelection({
       modesResponse,
       modeId,
-      currentModeId: modesSnapshot.currentModeId,
+      currentModeId: modesSnapshot.currentModeId ?? resumedCollaborationModeId,
       currentModelId,
       currentReasoningEffort,
     });
@@ -3477,6 +3478,10 @@ export function createCodexAppServerRuntime(
       throw new Error('Codex app-server thread/start returned no thread id');
     }
     threadId = nextThreadId;
+    // Codex returns the thread's effective mode on resume even when its catalog is unavailable.
+    // Keep that readback local until the next turn acknowledges the requested mode.
+    resumedCollaborationModeId = requestedThreadId
+      ? trimStringValue(readRecord(readRecord(response)?.collaborationMode)?.mode) : null;
     if (!requestedThreadId) publishCurrentMode('default');
     ephemeralThreadId = opensEphemeralThread ? nextThreadId : null;
     const observedThread = readRecord(readRecord(response)?.thread);

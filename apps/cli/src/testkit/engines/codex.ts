@@ -57,7 +57,8 @@ export const withCodexEngine = (async (run: (engine: CodexEngine) => Promise<voi
   stdioMaxFrameBytes?: number, connectedAccount = false,
   fixtureOptions?: Pick<NonNullable<Parameters<typeof withCodexNativeAttachFixture>[1]>,
     'nativeVersion' | 'configRequirements' | 'nativeProcessResult' | 'threadStartFailure' | 'observer'
-    | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'>) => {
+    | 'threadStartModel' | 'threadResumeModel' | 'configuredModel' | 'collaborationModeListResponse' | 'collaborationModeListFailure'
+    | 'reportResumedCollaborationMode'>) => {
   let native: { socket: WebSocket; threadId: string; turnId: string } | null = null;
   let calls = 0;
   let refusal: string | null = null;

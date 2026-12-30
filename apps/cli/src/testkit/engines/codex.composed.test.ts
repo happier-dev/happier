@@ -1951,10 +1951,11 @@ it.each([
   { reopen: false, loseCatalog: false },
   { reopen: true, loseCatalog: false },
   { reopen: false, loseCatalog: true },
+  { reopen: true, loseCatalog: true },
 ])('offers native Codex modes and leaves Plan on the next turn (reopen: $reopen, catalog unavailable: $loseCatalog)', ({ reopen, loseCatalog }) => {
   let catalogUnavailable = false;
   return withCodexEngine(async engine => {
-    let session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace');
+    let session = await openSession({ ...engine, model: '', effort: null }, 'Inspect the workspace', undefined, undefined, undefined, 'yolo');
     try {
       await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1));
       await engine.vendor.finishTurn();
@@ -1979,8 +1980,13 @@ it.each([
       expect(readModes()?.currentModeId).toBe('plan');
 
       const nativeThread = engine.vendor.prompts.at(-1)?.conversation;
-      if (reopen) session = await session.reopen(null);
+      expect(engine.vendor.prompts.at(-1)?.readOnlyWorkspace).toBe(true);
+      expect(engine.vendor.permissionRequests('thread/resume').at(-1)?.config).toMatchObject({
+        'features.multi_agent': false, 'features.multi_agent_v2.disable_native_tools': true,
+      });
+
       catalogUnavailable = loseCatalog;
+      if (reopen) session = await session.reopen(null);
       await session.chooseMode('default');
       await session.send('Continue in Default');
       await vi.waitFor(() => expect(engine.vendor.permissionRequests('turn/start').at(-1)).toMatchObject({
@@ -1989,12 +1995,17 @@ it.each([
         collaborationMode: { mode: 'default', settings: { model: nativeCodexThreadModel, reasoning_effort: 'low' } },
       }));
       if (reopen) expect(engine.vendor.prompts.at(-1)?.resumed).toBe(nativeThread);
+      expect(engine.vendor.prompts.at(-1)?.readOnlyWorkspace).toBe(false);
+      expect(engine.vendor.permissionRequests('thread/start')).toHaveLength(1);
+      expect(engine.vendor.permissionRequests('thread/resume')).toHaveLength(reopen ? 3 : 2);
+      expect(engine.vendor.permissionRequests('thread/resume').at(-1)?.config).not.toHaveProperty(['features.multi_agent_v2.disable_native_tools']);
       await engine.vendor.finishTurn();
       expect(await session.outcome()).toMatchObject({ status: 'completed' });
       expect(readModes()?.currentModeId).toBe('default');
     } finally { await session.dispose(); }
   }, undefined, undefined, false, {
     ...nativeCodexThread,
+    reportResumedCollaborationMode: true,
     get collaborationModeListFailure() {
       return catalogUnavailable ? { code: -32601, message: 'Method not found' } : undefined;
     },

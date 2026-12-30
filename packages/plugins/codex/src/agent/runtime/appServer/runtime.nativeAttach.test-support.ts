@@ -107,6 +107,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   threadStartModel?: string;
   threadForkedFromId?: string;
   threadResumeModel?: string;
+  reportResumedCollaborationMode?: boolean;
   turnStartModel?: string;
   clientStartFailure?: Error;
   initiallyMaterialized?: boolean;
@@ -190,6 +191,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   let resumeFailure: { code: number; message: string; data?: unknown } | null = null;
   let extraRootsSetOccurrence = 0;
   let turnStartOccurrence = 0;
+  const collaborationModes = new Map<unknown, unknown>();
   let revertFailure: 'methodNotFound' | 'applied' | 'notApplied' | null = null;
   const nativeServers = new Set([ws]);
   let sessionSocket: WebSocket | undefined;
@@ -336,7 +338,8 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         else {
           loadedGoalServers.add(webSockets);
           result = { thread: { id: params.threadId, turns, forkedFromId: options.threadForkedFromId ?? null }, sandbox: { type: 'readOnly' }, reasoningEffort: 'low',
-            ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }) };
+            ...(options.threadResumeModel === undefined ? {} : { model: options.threadResumeModel }),
+            ...(options.reportResumedCollaborationMode ? { collaborationMode: collaborationModes.get(params.threadId) ?? null } : {}) };
         }
       } else if (message.method === 'turn/interrupt') {
         const turn = turns.find((entry) => entry.id === params.turnId);
@@ -401,7 +404,12 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
           emitNotification('thread/goal/updated', { threadId: params.threadId, goal });
         }
       }
-      if (message.method === 'turn/start' && !error) await options.onTurnStart?.({ socket, params, turnId, emitNotification });
+      if (message.method === 'turn/start' && !error) {
+        if (options.reportResumedCollaborationMode && params.collaborationMode) {
+          collaborationModes.set(params.threadId, params.collaborationMode);
+        }
+        await options.onTurnStart?.({ socket, params, turnId, emitNotification });
+      }
       if (message.method === 'turn/interrupt' && !error && !options.onTurnInterrupt?.(params)) {
         emitNotification('turn/completed', { threadId: params.threadId, turn: { id: params.turnId, status: 'interrupted' } });
       }

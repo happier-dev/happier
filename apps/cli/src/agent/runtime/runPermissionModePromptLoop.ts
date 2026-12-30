@@ -748,6 +748,7 @@ export async function runPermissionModePromptLoop(opts: {
   const reopensRuntimeForRecovery = (): boolean => (
     runtimeNeedsBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
   );
+  const initialReadOnlyPlanWorkspace = requiresReadOnlyPlanWorkspace(opts.agentMessageType, opts.session.getMetadataSnapshot());
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -1253,8 +1254,10 @@ export async function runPermissionModePromptLoop(opts: {
     opts.permissionHandler.setPermissionMode(runtimePermissionMode);
 
     const runtimeRestartModeHash = readRuntimeRestartModeHash(message.mode, readOnlyPlanWorkspace);
-    const restartSettingsChanged = currentRuntimeRestartModeHash !== null
-      && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
+    // The opening already bound a workspace policy, even before we record the first turn's settings.
+    const restartSettingsChanged = currentRuntimeRestartModeHash === null
+      ? readOnlyPlanWorkspace !== initialReadOnlyPlanWorkspace
+      : runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
     const sessionIsFresh = nextSessionIsFresh;
     // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
@@ -1286,7 +1289,7 @@ export async function runPermissionModePromptLoop(opts: {
       }
     }
     const runtimeRestartRequired = !runtimeNeedsBindingRecovery
-      && ((wasStarted && restartSettingsChanged) || permissionModeRequiresRestart);
+      && ((restartSettingsChanged && (wasStarted || currentRuntimeRestartModeHash === null)) || permissionModeRequiresRestart);
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
     if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
