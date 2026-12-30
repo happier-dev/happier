@@ -1366,7 +1366,15 @@ describe('PluginReactNativeSurface', () => {
             await act(async () => { screen.pressByTestId('plugin-rn-ui-unavailable-action'); });
             expect(screen.findByTestId('plugin-rn-ui-unavailable-loading-spinner')).toBeTruthy();
 
-            await act(async () => { recovery.resolve({ renderSurface }); });
+            await act(async () => {
+                recovery.resolve({
+                    renderSurface: context => {
+                        const element = renderSurface(context);
+                        if (element === null || React.isValidElement(element)) return element;
+                        throw new Error('Expected the Task Notes renderer to return a React element or null');
+                    },
+                });
+            });
             expect(screen.getTextContent()).toContain(notes);
             expect(screen.findByTestId('plugin-rn-ui-unavailable')).toBeNull();
         } finally {

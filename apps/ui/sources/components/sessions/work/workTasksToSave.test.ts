@@ -142,7 +142,7 @@ it('matches saved Sessions and Runs by worker identity and still offers same-tit
             id, kind, status, runId, title: id, startedAtMs, metaDetail: null, endedAtMs: null, parentId: null,
             subagentId: null, sidechainId: null, detailState: 'unloaded', provenance: 'headline', attentionKinds: [],
         })),
-        pieceSources: projectSessionWorkTaskPieces({ sessionId: 'lead', scope,
+        pieceSources: projectSessionWorkTaskPieces({ sessionId: 'lead', scope, links: [],
             items: { refs: linkedRefs, linkedRefs, items, complete: true, settled: true } }),
         workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
         describeAgentStatus: entry => entry.status, describeProgress: () => '',

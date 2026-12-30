@@ -141,7 +141,7 @@ describe('the phone bar of a plugin page', () => {
     });
 
     it("gives the page its own buttons back when the open item's leave the bar", async () => {
-        const ownButtons = <IconButton testID="add" icon={<Icon name="plus" />} accessibilityLabel="New" onPress={() => press('add')} />;
+        const ownButtons = <IconButton testID="add" icon={<Icon name="add" />} accessibilityLabel="New" onPress={() => press('add')} />;
         const page = (open: boolean) => <DestinationInstanceHost tabId="tasks" ref={{ kind: 'settings', params: {} }} pathname="/plugins/acme/page"
             focused visible phone navigation={{ push() {}, replace() {}, back() {} }}><CorePluginUiPresentationScope>
             {renderPluginNavigationActions(ownButtons)}
