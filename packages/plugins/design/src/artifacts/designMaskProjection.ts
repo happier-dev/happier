@@ -1,4 +1,4 @@
-import type { DesignLayerTreeV1, DesignStylesV1 } from './designMarkup.js';
+import type { DesignLayerTreeV1, DesignLayerV1, DesignStylesV1 } from './designMarkup.js';
 import { designFocalCell } from './designImageFocalPoint.js';
 import { designGradientRadius, parseDesignGradient, type DesignGradient } from '../render/designGradients.js';
 
@@ -7,6 +7,8 @@ import { designGradientRadius, parseDesignGradient, type DesignGradient } from '
  * mask content in Chromium. Keep editable source layers in the Work and project their SVG paint here.
  */
 export const DESIGN_MASK_BOX_ATTRIBUTE = 'data-design-mask-box';
+
+const GEOMETRY_STYLES = new Set(['transform', 'translate', 'rotate', 'scale', 'transform-origin', 'clip-path']);
 
 export function projectDesignMaskLayers(
     tree: DesignLayerTreeV1,
@@ -22,7 +24,8 @@ export function projectDesignMaskLayers(
         if (!id || source?.kind !== 'element') continue;
         const { position: _position, left: _left, top: _top, right: _right, bottom: _bottom,
             width: _width, height: _height, ...styles } = (source.namespace === 'html' ? stylesOf?.(id) : undefined) ?? source.styles;
-        const attrs = { ...source.attributes, x: String(x), y: String(y), width: String(width), height: String(height) };
+        const box = { x: String(x), y: String(y), width: String(width), height: String(height) };
+        const attrs = { ...source.attributes, ...box };
         nodes ??= { ...tree.nodes };
         if (source.namespace === 'svg') {
             nodes[id] = { ...source, attributes: attrs, styles };
@@ -54,6 +57,9 @@ export function projectDesignMaskLayers(
         const cleanAttrs: Record<string, string> = { ...attrs };
         delete cleanAttrs.alt;
         const asSvg = { kind: 'element' as const, namespace: 'svg' as const, styles: paint };
+        const radius = styles['border-radius']?.split(/\s+/u)[0];
+        const rectAttrs = { ...box, ...(radius === undefined ? {} : { rx: radius }) };
+        let projected: Extract<DesignLayerV1, { kind: 'element' }>;
         if (source.tag === 'img') {
             const fit = styles['object-fit']?.replace(/\s*!important\s*$/iu, '').trim();
             const focal = designFocalCell(styles['object-position']);
@@ -69,7 +75,7 @@ export function projectDesignMaskLayers(
                 nodes[maskLayerId] = { ...mask, children: [...mask.children, clipLayerId] };
                 cleanAttrs['clip-path'] = `url(#${clipId})`;
             }
-            nodes[id] = {
+            projected = {
                 ...asSvg, tag: 'image', attributes: {
                     ...cleanAttrs, preserveAspectRatio: fit === 'cover' ? `${alignmentMode} slice`
                         : fit === 'contain' ? `${alignmentMode} meet` : 'none',
@@ -77,13 +83,16 @@ export function projectDesignMaskLayers(
                 ...(source.assetId === undefined ? {} : { assetId: source.assetId }), children: [],
             };
         } else if (glyphs.length && !background && !gradient) {
-            nodes[id] = {
+            projected = {
                 ...asSvg, tag: 'text', styles: { ...paint, fill: styles.color ?? 'currentColor' },
                 attributes: { ...cleanAttrs, 'dominant-baseline': 'hanging' }, children: glyphs,
             };
+        } else if (!gradient && !glyphs.length) {
+            projected = {
+                ...asSvg, tag: 'rect', styles: { ...paint, fill: background && !background.includes('gradient(') ? background : 'transparent' },
+                attributes: { ...cleanAttrs, ...rectAttrs }, children: [],
+            };
         } else {
-            const radius = styles['border-radius']?.split(/\s+/u)[0];
-            const rectAttrs = { ...cleanAttrs, ...(radius === undefined ? {} : { rx: radius }) };
             const children: string[] = [];
             let textFill = styles.color ?? 'currentColor';
             const addRect = (fill: string) => {
@@ -132,16 +141,12 @@ export function projectDesignMaskLayers(
                 nodes[key] = { ...asSvg, tag: 'svg', attributes: { x: String(x), y: String(y), width: String(width), height: String(height) },
                     styles: { overflow: 'hidden' }, children: wedges };
                 children.push(key);
-            } else if (!glyphs.length) {
-                nodes[id] = { ...asSvg, tag: 'rect', styles: { ...paint, fill: background && !background.includes('gradient(') ? background : 'transparent' },
-                    attributes: rectAttrs, children: [] };
-                continue;
             } else if (background && !background.includes('gradient(') && !clipText) addRect(background);
             if (glyphs.length) {
                 const key = uniqueId('mask-text');
                 const clipConic = clipText && gradient?.kind === 'conic';
                 nodes[key] = { ...asSvg, tag: 'text', styles: clipConic ? {} : { fill: textFill },
-                    attributes: { ...cleanAttrs, 'dominant-baseline': 'hanging' }, children: glyphs };
+                    attributes: { ...box, 'dominant-baseline': 'hanging' }, children: glyphs };
                 if (clipConic) {
                     const clip = uniqueId('mask-glyphs');
                     const clipId = `mask-clip-${clip.replace(/[^\w-]/gu, '_')}`;
@@ -151,8 +156,25 @@ export function projectDesignMaskLayers(
                     children.splice(0, children.length, clip, clipped);
                 } else children.push(key);
             }
-            nodes[id] = { ...asSvg, tag: 'g', attributes: source.attributes, children };
+            projected = { ...asSvg, tag: 'g', attributes: source.attributes, children };
         }
+        const geometry = Object.fromEntries(Object.entries(styles).filter(([name]) => GEOMETRY_STYLES.has(name)));
+        const clip = geometry['clip-path'];
+        const basicShape = clip && /^((?:inset|circle|ellipse|polygon|path|rect|xywh|shape)\([\s\S]*\))(\s*!important)?$/iu.exec(clip.trim());
+        if (basicShape) geometry['clip-path'] = `${basicShape[1]} view-box${basicShape[2] ?? ''}`;
+        if (Object.keys(geometry).length) {
+            // Use the source's measured layout box for percentages and the transform origin, even when its paint
+            // only fills part of that box. Keep defs and every painted child beneath the authored transform and clip.
+            const viewportId = uniqueId('mask-viewport');
+            nodes[viewportId] = {
+                ...asSvg, tag: 'svg', attributes: { ...box, viewBox: `${x} ${y} ${width} ${height}` },
+                styles: { overflow: 'visible' }, children: [id],
+            };
+            const svgMask = nodes[maskLayerId]?.kind === 'element' ? nodes[maskLayerId] : mask;
+            nodes[maskLayerId] = { ...svgMask, children: svgMask.children.map(childId => childId === id ? viewportId : childId) };
+            projected.styles = { ...projected.styles, 'transform-box': 'view-box', 'transform-origin': '50% 50%', ...geometry };
+        }
+        nodes[id] = projected;
     }
     return nodes ? { roots: tree.roots, nodes } : tree;
 }

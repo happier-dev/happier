@@ -416,7 +416,7 @@ type CanvasCommands = {
   editText: (frameId: string, layerId: string) => void;
   focusGradient: (frameId: string, layerId: string, kind: 'mask' | 'progressive') => void;
   /** The active frame's layers as drawn: their boxes in design pixels and the position styles a move rewrites. */
-  measure: (layerIds: readonly string[], space?: 'canvas' | 'parent') => readonly DesignMeasuredLayer[];
+  measure: (layerIds: readonly string[], space?: 'canvas' | 'parent' | 'mask') => readonly DesignMeasuredLayer[];
   measureMove: (frameId: string, layerId: string, parentId: string | null) => DesignLayerDisplacement | undefined;
 };
 const NO_COMMANDS: CanvasCommands = {
@@ -1119,7 +1119,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     const paintId = sourceId ?? layerId;
     const source = tree.nodes[paintId];
     const paint = source?.kind === 'element' ? stylesOf(frameId)(paintId, source) : {};
-    const measure = (ids: readonly string[]) => canvasCommands.current.measure(ids);
+    const measure = (ids: readonly string[]) => canvasCommands.current.measure(ids, source?.kind === 'element' && source.namespace === 'html' ? 'mask' : 'canvas');
     const operations = !use ? releaseDesignLayerMask(tree, layerId)
       : sourceId ? replaceDesignMaskSource(tree, layerId, sourceId, measure)
         : useDesignLayerAsMask(tree, layerId, undefined, undefined, measure);
@@ -3686,18 +3686,29 @@ function Canvas(props: CanvasProps) {
         const current = activeEntry();
         if (!current) return [];
         const { zoom } = store.camera();
+        const measuredBox = (node: HTMLElement | SVGElement, origin: Pick<DOMRect, 'left' | 'top'>) => {
+          if (space !== 'mask') return boxOf(node, origin);
+          // The projected HTML paint will apply the transform itself. Measure the layout box before that transform.
+          const original: DesignLayerPreviewOriginals = new Map();
+          try {
+            paintDesignLayerPreview(node, { transform: 'none', translate: 'none', rotate: 'none', scale: 'none' }, original);
+            return boxOf(node, origin);
+          } finally {
+            restoreDesignLayerPreview(node, original);
+          }
+        };
         const measureFrom = (origin: Pick<DOMRect, 'left' | 'top'>) => layerIds.flatMap(layerId => {
           const drawn = drawnStyles(current, layerId);
           if (!drawn) return [];
-          const box = boxOf(drawn.node, origin);
+          const box = measuredBox(drawn.node, origin);
           return [{ layerId, styles: drawn.position, axes: space === 'canvas' ? designParentAxes(drawn.node) : undefined,
             box: { x: box.x / zoom, y: box.y / zoom, width: box.width / zoom, height: box.height / zoom } }];
         });
         if (space === 'canvas') return measureFrom(viewportBox());
         const first = layerIds[0] && current.renderer.layerElement(layerIds[0]);
         if (!first) return [];
-        // Group needs the siblings' bounds in their containing block. Cancel the ancestors' axes on the frame
-        // while measuring so the browser still accounts for each member's own rotation and transform origin.
+        // Group and Mask need the siblings' bounds in their containing block. Cancel the ancestors' axes on the
+        // frame while measuring. Group keeps each member's own transform, and Mask measures its layout box.
         const parent = (first instanceof HTMLElement ? first.offsetParent : null) ?? current.renderer.frameRoot();
         const axes = designParentAxes(first);
         const host = (first.getRootNode() as ShadowRoot).host as HTMLElement;

@@ -3638,6 +3638,34 @@ describe('Studio visible controls', () => {
     } finally { await studio.unmount(); }
   });
 
+  it('stores the layout box of a rotated HTML mask relative to its target', async () => {
+    const work = createPricingWork();
+    work.frames[frameId]!.layerTree = { roots: ['source', 'target'], nodes: {
+      source: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Rectangle' },
+        styles: { position: 'absolute', left: '40px', top: '30px', width: '100px', height: '60px', transform: 'rotate(90deg)', background: '#000' } },
+      target: { kind: 'element', namespace: 'html', tag: 'div', children: [], attributes: { 'data-name': 'Artwork' },
+        styles: { position: 'absolute', left: '10px', top: '20px', width: '200px', height: '100px' } },
+    } };
+    const studio = await live({ work, initialSelection: { frameId, layerId: 'source' } });
+    try {
+      await zoomToActualSize(studio.element);
+      const canvas = studio.element.querySelector('[data-dce-placement]')!.shadowRoot!;
+      const source = canvas.querySelector<HTMLElement>('[data-sc-layer="source"]')!;
+      const target = canvas.querySelector<HTMLElement>('[data-sc-layer="target"]')!;
+      // jsdom provides no layout. A 90° turn swaps the browser's bounding dimensions about the center.
+      vi.spyOn(source, 'getBoundingClientRect').mockImplementation(() => source.style.transform === 'none'
+        ? new DOMRect(40, 30, 100, 60)
+        : new DOMRect(60, 10, 60, 100));
+      vi.spyOn(target, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 20, 200, 100));
+
+      await act(async () => studio.element.querySelector<HTMLButtonElement>('[aria-label="Add effect"]')!.click());
+      await act(async () => item(studio.element, 'Add effect', 'Use as mask')!.click());
+      expect(Object.values(studio.work().frames[frameId]!.layerTree.nodes)).toContainEqual(expect.objectContaining({
+        tag: 'mask', attributes: expect.objectContaining({ 'data-design-mask-box': '30 10 100 60' }),
+      }));
+    } finally { await studio.unmount(); }
+  });
+
   it('leaves no native select, dialog or visible file input anywhere in the editable Studio', async () => {
     const work = createPricingWork();
     const layerId = layerIdByName(work, frameId, 'Team card');

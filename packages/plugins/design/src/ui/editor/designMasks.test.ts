@@ -392,6 +392,19 @@ describe('HTML mask paint survives export', () => {
     return { frame: masked.work.frames.card!, original, sourceId };
   }
 
+  it('keeps the authored transform and clip on a grouped mask’s paint', () => {
+    const { frame } = maskFromHtml('<div style="width:200px;height:100px;transform:rotate(45deg);clip-path:ellipse(40% 30% at 50% 50%);background:linear-gradient(white, black)"></div>', 'alpha');
+    const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
+    for (const code of [exportDesignCode('html-css', input).code, compileDesignRenderDocument(input), compileDesignRenderSvg(input)]) {
+      const mask = /<mask\b[^>]*>([\s\S]*?)<\/mask>/u.exec(code)?.[1];
+      const paint = /<g\b[^>]*>[\s\S]*?<\/g>/u.exec(mask ?? '')?.[0];
+      expect(paint).toBeDefined();
+      expect(paint).toMatch(/rotate\(45(?:deg)?\)/u);
+      expect(paint).toMatch(/ellipse\(40% 30% at 50% 50%\)/u);
+      expect(paint).toMatch(/fill:url\(#/u);
+    }
+  });
+
   it('keeps nested inline text and its authored paint inside the SVG mask', () => {
     const { frame, original, sourceId } = maskFromHtml('<h1 style="width:200px;height:100px;color:white">Hello <span style="font-weight:700;color:gray">nested <em>letters</em></span>!</h1>');
     const input = { frame, viewport: { width: 200, height: 100 }, tokens: {} };
