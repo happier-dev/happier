@@ -111,9 +111,11 @@ async function describeProvider(ref: ProviderRef) {
     if (!target) return null;
     const { PLUGIN, ACCOUNT_ID } = await target.load();
     const { title, billing } = PLUGIN.manifest.contributes.machineProvisioners!.find(item => item.id === target.localId)!;
+    const { storageCharges, ...billingTerms } = billing;
     return { provider: { pluginId: target.pluginId, localId: target.localId },
         name: typeof title === 'string' ? title : title?.fallback ?? target.localId,
-        service: { pluginId: target.pluginId, localId: ACCOUNT_ID }, billing };
+        service: { pluginId: target.pluginId, localId: ACCOUNT_ID },
+        billing: { ...billingTerms, ...(storageCharges ? { storageCharges: [...storageCharges] } : {}) } };
 }
 
 function supportedSizes(ref: ProviderRef): HomeComputeSizeV1[] {

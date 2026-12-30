@@ -9,7 +9,7 @@ import { SessionAuthoringCheckoutCreationDraftV1Schema } from '../authoring/crea
 import { SessionExecutionTargetV1Schema } from './sessionExecutionTargetV1.js';
 import { SessionDirectoryIntentV1Schema, SessionDirectoryPathIntentV1Schema, refineSessionDirectoryIntentCheckoutV1 } from './sessionDirectoryIntentV1.js';
 import { SessionCreationTagV1Schema } from './sessionCreationIdentityV1.js';
-import { SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
+import { projectSessionWorkspaceLaunchErrorV1, SessionSpawnLaunchErrorV1Schema } from './sessionSpawnLaunchErrorV1.js';
 import type { SessionSpawnNewInputV2 } from './sessionSpawnNewInputV2.js';
 import type { SessionSpawnNewResultV1 } from './sessionSpawnNewResultV1.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -155,6 +155,12 @@ export function projectSessionCreationTargetPreparationRpcFailureV1(
       incompatibleTarget: { reason } };
   }
   if (code === 'checkout_failed' || code === 'checkout_unavailable') {
+    const cause = failureEvidence.failureCause;
+    if (code === 'checkout_failed' && cause && !('kind' in cause)
+      && cause.phase === 'session.target_preparation' && cause.errorCode === 'ENOSPC') {
+      return { type: 'error', code: 'spawn_failed', retryable: true, ...failureEvidence,
+        launchError: projectSessionWorkspaceLaunchErrorV1('workspace_disk_full') };
+    }
     return { ...projectSessionCreationTargetPreparationFailureV1({ ok: false, code }), ...failureEvidence };
   }
   return code === 'agent_isolation_unavailable' || code === 'filesystem_identity_custody_unavailable'

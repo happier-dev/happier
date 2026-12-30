@@ -16,6 +16,19 @@ describe('Session creation target preparation V1', () => {
       .toEqual({ ok: false, result: { type: 'error', code: 'spawn_failed', retryable: true, failureCause,
         launchError: { kind: 'launch_error', code: 'checkout_failed', message: 'checkout_failed' } } });
   });
+  it.each(['raw', 'transport'] as const)('reports a full disk from checkout preparation over %s RPC', shape => {
+    const failureCause = { phase: 'session.target_preparation', errorClass: 'Error', errorCode: 'ENOSPC', httpStatus: null };
+    const raw = { error: 'checkout_failed', errorCode: 'checkout_failed', failureCause };
+    let refusal: unknown = raw;
+    if (shape === 'transport') {
+      try { readMachineActionRpcResult(raw); } catch (error) { refusal = error; }
+    }
+    const prepared = readSessionCreationTargetPreparationResultV1(refusal);
+    expect(prepared).toMatchObject({ ok: false, result: { type: 'error', code: 'spawn_failed', retryable: true, failureCause,
+      launchError: { code: 'workspace_disk_full',
+        failureCause: { phase: 'workspace', code: 'workspace_disk_full', failureReason: 'workspace_preparation_failed' } } } });
+    if (!prepared.ok) expect(SessionSpawnNewResultV1Schema.parse(prepared.result)).toEqual(prepared.result);
+  });
   it.each([
     ['raw', 'RPC_FORBIDDEN'],
     ['transport', 'RPC_FORBIDDEN'],
