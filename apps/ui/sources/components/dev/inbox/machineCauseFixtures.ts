@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import type { InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -30,7 +30,7 @@ export function useMachineCauseNames(shown: boolean): void {
         const rows = Object.fromEntries(Object.entries(WORKERS).map(([id, name]) => [id, buildSessionListRenderableFromSession(
             createSessionFixture({ id, serverId: HOME, encryptionMode: 'plain', metadata: { path: '/shop', host: 'workshop', name } }))]));
         storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [HOME]: rows } }));
-        storage.getState().applyMachines([createMachineFixture({ id: MACHINE, metadata: { host: 'workshop', displayName: 'Workshop' } })],
+        storage.getState().applyMachines([createMachineFixture({ id: MACHINE, metadata: createMachineMetadataFixture({ host: 'workshop', displayName: 'Workshop' }) })],
             true, { sourceServerId: HOME });
     }, [shown]);
 }

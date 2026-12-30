@@ -858,11 +858,12 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         });
         pendingCensusSessions.set(withPermission.id, withPermission);
         const idle = worker('outage-idle', { latestTurnId: null, latestTurnStatus: null });
+        const finished = worker('outage-finished', { latestTurnStatus: 'completed' });
         const unplaced = worker('outage-unplaced', { metadata: { host: 'outage-host', path: '/project' } });
         const homeHosted = worker('outage-home-hosted', { runtimePlacement: { kind: 'home' } });
         const otherAccount = worker('outage-other-account', { ownerAccountId: 'other-account' });
         const otherHome = worker(first.id, { serverId: 'unrelated-home' });
-        const sessions = Object.fromEntries([first, loaded, withPermission, idle, unplaced, homeHosted, otherAccount].map(session => [session.id, session]));
+        const sessions = Object.fromEntries([first, loaded, withPermission, idle, finished, unplaced, homeHosted, otherAccount].map(session => [session.id, session]));
         storage.setState({
             sessions: Object.fromEntries(Object.values(sessions).filter(session => session.id !== first.id).map(session => [session.id, session])),
             sessionListRowsByServerId: {
@@ -885,7 +886,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         publishMachine(false);
         const screen = await renderModel();
         try {
-            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked', idleCount: 1 }]);
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked', idleCount: 2 }]);
             await vi.waitFor(() => expect(model?.items.find(item => item.focus.id === withPermission.id)?.view).toBe('needs_you'));
             expect(standings()).toEqual({ [first.id]: 'waiting', [loaded.id]: 'waiting', [withPermission.id]: 'needs_you' });
             // The computer's row speaks for the workers it holds up; none of them says it is stalled besides.

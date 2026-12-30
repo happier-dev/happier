@@ -23,7 +23,7 @@ import { createMachineCauseFixture, useMachineCauseNames } from './machineCauseF
  * the same rows while a followed Run could not be read (`?scene=failed`: the stale line with its one Retry).
  * Fixture facts only; nothing is read, opened or retried.
  */
-export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired';
+export type InboxStatesSpecimenScene = 'mentions' | 'failed' | 'signIn' | 'signInBusy' | 'signInFailed' | 'managedComputer' | 'failedStep' | 'questions' | 'questionsOldest' | 'machineCause' | 'machineCauseRepaired';
 const SIGN_IN_SCENES: readonly InboxStatesSpecimenScene[] = ['signIn', 'signInBusy', 'signInFailed'];
 
 const SERVER = 'specimen-home';

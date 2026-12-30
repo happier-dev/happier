@@ -155,7 +155,7 @@ export function projectInboxSharedCauses(
             const addressKey = sessionAddressKey(worker.address);
             const turnId = interrupted.get(addressKey);
             if (!turnId) {
-                if (worker.candidate.awareness.operational.primary === 'idle' || !worker.turnId
+                if (worker.candidate.awareness.operational.primary === 'ready' || !worker.turnId
                     && !hasIndependentRequest(worker)) idleCount++;
                 continue;
             }
