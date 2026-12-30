@@ -589,6 +589,7 @@ export const ProjectSourceDetail = React.memo(function ProjectSourceDetail(
   const addressRefusal = addressStatus?.tone === 'error' ? (
     <ProjectSourceAddressRefusalRow
       testID="projects.sources.detail.address.refusal"
+      scope={controller.scope}
       resolution={addressStatus.resolution}
       reason={addressStatus.reason}
       machineName={addressMachineName}

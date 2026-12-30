@@ -593,7 +593,7 @@ const ProjectOpenForm = React.memo(function ProjectOpenForm(
               value: repositoryAddress.resolution.kind === 'idle' ? linkedAddress ?? '' : repositoryAddress.resolution.address,
               reading: presentProjectSourceAddressReading(repositoryAddress.resolution, sentenceMachineName),
               refusal: repositoryAddress.refusal && repositoryAddress.refusal !== 'projects.sources.loading'
-                ? { resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
+                ? { scope: props.scope, resolution: repositoryAddress.resolution, reason: repositoryAddress.refusal, machineName: sentenceMachineName } : null,
               onCommit: (text) => { void repositoryAddress.resolve(text, machineId); },
               onDraftChange: (draft) => {
                 if (repositoryAddress.resolution.kind === 'idle' || draft !== repositoryAddress.resolution.address) repositoryAddress.withdrawRefusal();
@@ -766,7 +766,7 @@ function ProjectOpenSubjectSection(
       value: string;
       /** The Machine reading the address, said while it has not answered (the refusal row stands only once it has). */
       reading: string | null;
-      refusal: Readonly<{ resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
+      refusal: Readonly<{ scope: ServerAccountScope; resolution: ProjectSourceAddressResolution; reason: ProjectSourceSaveDisabledReason; machineName: (machineId: string) => string }> | null;
       onCommit: (text: string) => void;
       onDraftChange: (draft: string) => void;
     }> | null;

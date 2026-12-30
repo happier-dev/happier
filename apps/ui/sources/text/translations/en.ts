@@ -25944,6 +25944,7 @@ const enProjects = {
     addressResolving: ({ machine }: { machine: string }) => `Checking the address on ${machine}…`,
     addressCheckFailed: ({ machine }: { machine: string }) => `Couldn’t check this address on ${machine}.`,
     addressUnknown: "Happier couldn’t tell which Git host this is. Check the address.",
+    addressNeedsRepositoryAccount: ({ host }: { host: string }) => `Choose which account Happier uses for repositories on ${host}.`,
     addressUnsupported: "This Git host isn’t supported yet.",
     addressNoMachine: "Connect a Machine on this Home to check the address.",
     saveNeedsAddress: "Save needs an address Happier has checked.",

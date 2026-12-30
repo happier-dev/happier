@@ -23438,6 +23438,7 @@ settingsSession: {
         addressResolving: ({ machine }: { machine: string }) => `${machine} でアドレスを確認しています…`,
         addressCheckFailed: ({ machine }: { machine: string }) => `${machine} でこのアドレスを確認できませんでした。`,
         addressUnknown: "Happier はこの Git ホストを特定できませんでした。アドレスを確認してください。",
+        addressNeedsRepositoryAccount: ({ host }: { host: string }) => `${host} のリポジトリで Happier が使うアカウントを選んでください。`,
         addressUnsupported: "この Git ホストはまだサポートされていません。",
         addressNoMachine: "アドレスを確認するには、この Home にマシンを接続してください。",
         saveNeedsAddress: "保存するには Happier が確認したアドレスが必要です。",

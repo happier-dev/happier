@@ -339,6 +339,7 @@ export function NewAppCodeSources(
         {refusal ? (
           <ProjectSourceAddressRefusalRow
             testID="newApp.code.address.refusal"
+            scope={props.scope}
             resolution={address.resolution}
             reason={refusal}
             machineName={() => askedMachine ?? ''}

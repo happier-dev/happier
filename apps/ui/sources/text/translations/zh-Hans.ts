@@ -23149,6 +23149,7 @@ settingsSession: {
         addressResolving: ({ machine }: { machine: string }) => `正在 ${machine} 上检查地址…`,
         addressCheckFailed: ({ machine }: { machine: string }) => `无法在 ${machine} 上检查此地址。`,
         addressUnknown: "Happier 无法识别这是哪个 Git 主机。请检查地址。",
+        addressNeedsRepositoryAccount: ({ host }: { host: string }) => `选择 Happier 用于 ${host} 上仓库的账户。`,
         addressUnsupported: "尚不支持此 Git 主机。",
         addressNoMachine: "请在此 Home 上连接一台机器以检查地址。",
         saveNeedsAddress: "保存需要经 Happier 检查过的地址。",

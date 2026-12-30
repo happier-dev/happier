@@ -17946,6 +17946,7 @@ settingsSession: {
             addressResolving: ({ machine }: { machine: string }) => `正在 ${machine} 上檢查位址…`,
             addressCheckFailed: ({ machine }: { machine: string }) => `無法在 ${machine} 上檢查此位址。`,
             addressUnknown: "Happier 無法辨識這是哪個 Git 主機。請檢查位址。",
+            addressNeedsRepositoryAccount: ({ host }: { host: string }) => `選擇 Happier 用於 ${host} 上儲存庫的帳號。`,
             addressUnsupported: "尚不支援此 Git 主機。",
             addressNoMachine: "請在此 Home 上連接一台機器以檢查位址。",
             saveNeedsAddress: "儲存需要經 Happier 檢查過的位址。",
