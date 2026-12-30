@@ -5,6 +5,7 @@ import {
     DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -322,6 +323,13 @@ describe('Deployment wording versions through the Home', () => {
             expect(browser.headers['access-control-allow-credentials']).toBeUndefined();
             expect(browser.body).not.toContain('Private');
 
+            const startedServing = DeploymentVersionServingV1Schema.parse(observed.serving);
+            if (!startedServing.test) throw new Error('Expected the started visitor test');
+            // Pin the test ID so these visitors exercise both variants on every run.
+            await db.deploymentVersion.update({
+                where: { id: observed.id },
+                data: { serving: { ...startedServing, test: { ...startedServing.test, id: '00000000-0000-4000-8000-000000000001' } } },
+            });
             const beforeVisits = await db.deploymentVersion.findMany({ where: { environmentId: environment.id } });
             const assigned = new Set<string>();
             let assignedCount = 0;
