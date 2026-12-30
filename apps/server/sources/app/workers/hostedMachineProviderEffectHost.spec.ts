@@ -250,7 +250,7 @@ describe('managed provider effect host', () => {
             recoverUnreportedSubmission: true, requestId: 'original-request' });
         expect(result.nativeResource).toEqual({ sandboxId: 'recovered' });
         expect(acquire).not.toHaveBeenCalled();
-        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {} } },
+        expect(reconcile).toHaveBeenCalledWith({ correlation: { managedId: 'managed-1', requestId: 'original-request', launch: {}, finiteRun: true } },
             expect.anything());
         expect(reports).toHaveBeenCalledOnce();
     });

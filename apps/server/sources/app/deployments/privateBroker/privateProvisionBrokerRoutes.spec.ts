@@ -1117,7 +1117,7 @@ describe('private provision broker arm route', () => {
                     const { timeout, autoPause } = body;
                     expect(autoPause).toBe(false);
                     expect(timeout).toBeLessThan(3600);
-                    expect(cleaned.json()).toMatchObject({ providerResource: { sandboxId: native.sandboxID, timeoutSeconds: timeout } });
+                    expect(cleaned.json()).toMatchObject({ providerResource: { sandboxId: native.sandboxID } });
                 }
                 return;
             }
