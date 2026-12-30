@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 
+// Evaluate the source Action catalog through Vitest for the synchronous consumer.
+import '../actions/actionSpecs.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { buildMentionRefForKindV1, MENTION_KIND_V1 } from '../runtime/input/mentionRefV1.js';
 import { formatInlineReferenceTokenV1 } from '../runtime/input/inlineReferenceTokenV1.js';
 import { renderWorkflowActionTextV1 } from '../workflows/workflowActionTextV1.js';
+import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
 import { RegistryItemPayloadV1Schema } from './registryItemsV1.js';
 import { freezeRegistryWorkflowV1, materializeRegistryWorkflowV1, RegistryWorkflowFreezeInputV1Schema,
   StoreWorkflowAutomationRecipeV1Schema } from './registryWorkflowPublicationV1.js';
@@ -18,7 +21,7 @@ const portable = {
     inputs: [],
     blocks: [{ kind: 'step', id: 'write', document: { text: 'Write a summary', references: [], attachments: [] },
       input: [], result: { kind: 'text' } }],
-  },
+  } satisfies WorkflowDefinitionV1,
   automations: [{ name: 'Run weekly', triggers: [{ kind: 'schedule', schedule: { kind: 'once', scheduledAt: 1800000000000 } }] }],
 };
 
@@ -58,7 +61,7 @@ describe('portable Store Workflow payloads', () => {
   });
 
   it('publishes the text and recipient references without the publisher’s fixed Action operands', () => {
-    const input = RegistryWorkflowFreezeInputV1Schema.parse({
+    const frozen = freezeRegistryWorkflowV1({
       version: portable.version,
       definition: { ...portable.definition, onRunFailure: [{
         kind: 'action', id: 'recover', actionId: 'projects.compute.exec',
@@ -69,7 +72,6 @@ describe('portable Store Workflow payloads', () => {
         },
       }] },
     });
-    const frozen = freezeRegistryWorkflowV1(input);
     expect(frozen?.definition.onRunFailure?.[0]).toMatchObject({
       input: {
         machineId: { kind: 'input', name: 'recipientMachine' },

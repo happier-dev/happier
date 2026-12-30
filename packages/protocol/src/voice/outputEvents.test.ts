@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+// Evaluate the source Action catalog through Vitest for the synchronous consumer.
+import '../actions/actionSpecs.js';
 import {
   VoiceAgentOutputEventV1Schema,
   createVoiceAgentOutputTurnV1,
@@ -175,13 +177,14 @@ describe('VoiceAgentOutputEventV1', () => {
   });
 
   it.each([
-    { count: 300, text: 'Working', channel: 'status' },
-    { count: 20, text: 'x'.repeat(16_384), channel: 'speech' },
+    // Cross the old 256-event and 256-KiB budgets with the fewest input events.
+    { count: 257, text: 'x', channel: 'status' },
+    { count: 17, text: 'x'.repeat(16_384), channel: 'speech' },
   ])('admits valid $channel events beyond the retired cumulative budget and executes a late effect once', ({ count, text, channel }) => {
     let state = createVoiceAgentOutputTurnV1('turn-1');
     for (let index = 0; index < count; index += 1) {
       state = ingestVoiceAgentOutputEventV1(state, channel === 'status'
-        ? { v: 1, kind: 'display_status', turnId: 'turn-1', seq: state.nextSeq, statusId: `status-${index}`, text }
+        ? { v: 1, kind: 'display_status', turnId: 'turn-1', seq: state.nextSeq, statusId: String(index), text }
         : { v: 1, kind: 'speech_segment', turnId: 'turn-1', seq: state.nextSeq, segmentId: `segment-${index}`, text }).state;
     }
     const action = { t: 'sendSessionMessage', args: { sessionTitle: null, message: 'Do it' } } as const;

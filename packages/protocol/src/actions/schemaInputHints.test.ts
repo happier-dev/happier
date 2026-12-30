@@ -3,7 +3,9 @@ import { z } from 'zod/mini';
 
 import { normalizePluginActionInputHintsV2, overlayPluginActionAuthoredInputHintsV2, PluginActionInputHintsV2Schema } from '../plugins/actions/v2.js';
 import { ActionInputHintsSchema } from './actionInputHints.js';
-import { getActionSpec, listActionSpecs } from './actionSpecs.js';
+import { ACTION_ID_FAMILIES_V1 } from './actionIds.js';
+import { getActionSpec } from './actionSpecs.js';
+import { PROJECT_COMPUTE_EXEC_ACTION_ID_V1 } from './projectActionIdsV1.js';
 import { completeActionInputHints } from './schemaInputHints.js';
 import { projectPortableWorkflowDefinitionV1 } from '../registries/registryWorkflowPublicationV1.js';
 import type { WorkflowDefinitionV1 } from '../workflows/workflowV1.js';
@@ -26,10 +28,10 @@ describe('schema-derived Action input hints', () => {
       .toEqual({ resourceId: 'text', kind: 'select', accountGrants: 'text_list', expectedSettingsVersion: 'integer' });
   });
 
-  it('lets recipients supply their own local values for catalogue Action inputs', () => {
+  it.each(Object.entries(ACTION_ID_FAMILIES_V1))('lets recipients supply their own local values for %s Action inputs', (family, ids) => {
     const blocks: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>[] = [];
-    for (const spec of listActionSpecs()) {
-      expect(() => spec.inputHints, spec.id).not.toThrow();
+    for (const id of ids) {
+      const spec = getActionSpec(id);
       const inputs = (spec.inputHints?.fields ?? []).filter(({ path, optionsSourceId, widget }) => {
         const field = path.split('.').at(-1)!;
         // Check the catalogue's identity and folder operands, including names with an owner/source prefix.
@@ -43,7 +45,9 @@ describe('schema-derived Action input hints', () => {
         input: Object.fromEntries(inputs.map(({ path }) => [path, { kind: 'literal', value: 'publisher-value' }])),
       });
     }
-    expect(blocks.length).toBeGreaterThan(0);
+    if (family === 'project_execution') {
+      expect(blocks.map(block => block.actionId)).toContain(PROJECT_COMPUTE_EXEC_ACTION_ID_V1);
+    }
     const copy = projectPortableWorkflowDefinitionV1({ version: 1, inputs: [], defaults: {}, blocks });
     const exposed = copy.blocks.flatMap(block => block.kind === 'action'
       ? Object.keys(block.input).map(path => `${block.actionId}:${path}`) : []);
