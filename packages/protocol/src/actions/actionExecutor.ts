@@ -7239,6 +7239,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { ...prepared.notification, open: { kind: 'workflow_run', runId: caller.runId } }
             : prepared.notification,
           ctx,
+          { channelsOnly: true },
         );
         const deliveryFailure = readActionFailureEnvelope(delivery);
         if (deliveryFailure) return deliveryFailure;
@@ -9678,6 +9679,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           const sessionId = caller?.kind === 'session' ? caller.sessionId
             : caller?.kind === 'workflowRun' && actionId !== INTERNAL_TASK_EDIT_ACTION_ID_V1 ? (origin ? origin.sessionId : ctx.defaultSessionId) : undefined;
           const runId = caller?.kind === 'workflowRun' ? caller.runId : (origin ? origin.runId : ctx.runtimeRunId);
+          if (actionId === INTERNAL_TASK_TRANSITION_ACTION_ID_V1 && (parsed.data as { claim?: { kind?: string } }).claim?.kind === 'accept') {
+            // Review acceptance is an admitted Reviews verdict, never a caller assertion.
+            return completeActionResult({ status: 'refused', reason: 'task_review_evidence_required' });
+          }
           const { internalTaskAction } = deps;
           const result = await executeItemShareActionV1({ actionId, input: parsed.data,
             openRecord: itemKind => openItemShareRecord(actionId, itemKind, ctx),
