@@ -1,6 +1,6 @@
 import { Readable } from 'node:stream';
 import { generateKeyPairSync } from 'node:crypto';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { listCompiledActionCliCommands, findCompiledActionCliCommand } from '../compiledCommands';
@@ -18,8 +18,13 @@ const socketIo = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => socketIo);
 // Terminal input and echo are the actual external boundary under test.
 vi.mock('@/terminal/prompts/promptInput', () => terminal);
+beforeAll(async () => {
+  await import('../executeCommandRuntime');
+  await import('@/session/actions/createCliActionExecutorFromCredentials');
+});
+
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); terminal.promptInput.mockClear(); process.exitCode = 0; });
+afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); terminal.promptInput.mockReset().mockResolvedValue('hidden-value'); process.exitCode = 0; });
 
 async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixture>[0]) {
   const fixture = await createSavedSecretsCliHttpFixture(options);
@@ -34,7 +39,7 @@ async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixt
     if (!command) throw new Error('Secret command is unavailable');
     const output = captureConsoleJsonOutput();
     try {
-      await fixture.inHome(() => runCompiledActionCliCommand({ command, argv: [...path, ...rest, '--server-id', 'home-fixture', '--json'], deps: fixture.deps }));
+      await fixture.inHome(() => runCompiledActionCliCommand({ command, argv: [...path, ...rest, '--server-id', fixture.home.serverId, '--json'], deps: fixture.deps }));
       stdout.push(...output.logs);
       return output.json();
     } finally { output.restore(); }
@@ -65,12 +70,13 @@ describe('compiled secret input custody', () => {
     const notice = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const output = captureConsoleJsonOutput();
     try {
-      await runCompiledActionCliCommand({ command,
-        argv: ['secrets', 'create', 'Disposable', '--passkey-format', 'chromium-cdp', '--json'],
+      await fixture.inHome(() => runCompiledActionCliCommand({ command,
+        argv: ['secrets', 'create', 'Disposable', '--passkey-format', 'chromium-cdp', '--server-id', fixture.home.serverId, '--json'],
         deps: { ...fixture.deps, createExecutorFn: params => {
           const { executor } = createCliActionExecutorHarness({ token: params.credentials.token, credentials: params.credentials,
-            sessionId: '', mode: 'plain', ctx: null, serverId: 'home-1', serverIdentityId: 'home-1', serverHttpBaseUrl: fixture.origin,
-            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => approvalSettings }),
+            sessionId: '', mode: 'plain', ctx: null, serverId: fixture.home.serverId, serverIdentityId: 'srv_fixture', serverHttpBaseUrl: fixture.origin,
+            savedSecretOperationContext: fixture.operation,
+            actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => approvalSettings, allowEnvironmentOverride: false }),
             onApprovalRequested: params.onApprovalRequested }, {
             // Artifact persistence is the boundary; policy, input and decisions stay real.
             approvalsCreate: async ({ request: value }) => { request = value; return { artifactId: 'passkey-approval' }; },
@@ -79,12 +85,15 @@ describe('compiled secret input custody', () => {
           });
           return {
             execute: (id, input, context) => executor.execute(id, input, { ...context,
-              authority: 'present_user', actionRequestId: 'passkey-request', runtimeAccountId: 'account-cli-fixture', serverId: 'home-1',
-              serverIdentityId: 'home-1', defaultSessionMachineId: 'secret-machine' }),
+              authority: 'present_user', actionRequestId: 'passkey-request', runtimeAccountId: 'account-cli-fixture', serverId: fixture.home.serverId,
+              serverIdentityId: 'srv_fixture', defaultSessionMachineId: 'secret-machine' }),
             resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); },
           };
-        } } });
-      expect(output.json()).toMatchObject({ ok: false, error: { code: 'approval_rejected' } });
+        } } }));
+      const result = output.json();
+      expect(result, `approval written=${request !== null}, prompt count=${terminal.promptInput.mock.calls.length}`).toMatchObject({
+        ok: false, error: { code: 'approval_rejected' },
+      });
       expect(stdin.readableEnded).toBe(true);
       expect(fixture.writes).toEqual([]);
       expect(output.logs.join('\n') + JSON.stringify(notice.mock.calls)).not.toContain(privateKey);
@@ -103,7 +112,8 @@ describe('compiled secret input custody', () => {
   });
   it('admits stdin through the compiled create command without putting it in argv or output', async () => {
     const h = await harness();
-    expect(await h.run('create', ['Acme', '--kind', 'token'], '  stdin-value\r\n')).toMatchObject({ ok: true });
+    const result = await h.run('create', ['Acme', '--kind', 'token'], '  stdin-value\r\n');
+    expect(result, result && !result.ok && 'error' in result ? String(result.error?.code) : undefined).toMatchObject({ ok: true });
     expect(h.opened(h.writes[0]!)).toMatchObject({ name: 'Acme', kind: 'token', value: '  stdin-value' });
     expect(h.stdout.join('\n')).not.toContain('stdin-value');
     expect(terminal.promptInput).not.toHaveBeenCalled();

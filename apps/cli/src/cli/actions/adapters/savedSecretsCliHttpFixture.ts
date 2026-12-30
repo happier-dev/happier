@@ -1,4 +1,5 @@
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
+import { PluginAvailabilityActionHttpPathsV1 } from '@happier-dev/protocol/plugins/availability/actions';
 import { CONNECTED_PRESENTATION_ROWS_ROUTE_V1 } from '@happier-dev/protocol/connect/connectedAccountPresentationRowsV1';
 import { createServer } from 'node:http';
 import { accountSettingsParse } from '@happier-dev/protocol';
@@ -58,6 +59,9 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
       if (request.method === 'HEAD' && url.pathname === '/') return response.end();
       if (url.pathname === '/v1/account/profile') return send(AccountProfileSchema.parse({ id: 'account-cli-fixture', connectedAccountsV4: [] }));
       if (url.pathname === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) return send({ status: 'absent' });
+      if (url.pathname === PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intents.list']) {
+        return send({ availabilityCursor: 0, pluginIds: [], intentReads: [], failedPluginIds: [] });
+      }
       if (url.pathname === '/v1/account/encryption') return send({ mode: 'plain', updatedAt: 1 });
       if (url.pathname === '/v1/account/encryption/currentness') return send({ mode: 'plain', version: 1, settingsVersion: 7,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
@@ -150,7 +154,7 @@ export async function createSavedSecretsCliHttpFixture(options: Readonly<{ loseC
     return openSavedSecretResourceStoredContentV1({ resourceId: resource.resourceId, mode: resource.encryptionMode,
       storedContent: resource.storedContent });
   };
-  return { deps, writes, registryWrites, resources, origin,
+  return { deps, writes, registryWrites, resources, origin, home, operation,
     inHome: <T>(run: () => T) => runWithServerHttpBaseUrl(home, run),
     opened,
     /** The inline value a write stored; fails when the write saved a source reference instead. */
