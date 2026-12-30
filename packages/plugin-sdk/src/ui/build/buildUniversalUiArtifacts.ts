@@ -198,7 +198,6 @@ async function collectHostedStaticFiles(
                 write: false,
                 entryPoints: { [worker ? 'worker' : 'app']: entry },
                 outdir: outputDirectory,
-                splitting: !worker,
                 ...(worker ? {
                     // The resource server serves a module. The opaque browser
                     // host rewrites the banner URL and runs the same standalone

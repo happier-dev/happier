@@ -297,7 +297,7 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
             .resolves.not.toContain('.player-frame');
     });
 
-    it('stages the split module, module worker and its WebAssembly beside the hosted entry', async () => {
+    it('keeps a lazily imported module inside the one page script, its worker and WebAssembly beside it', async () => {
         const root = await hostedFixture();
         const source = join(root, '.happier-plugin/ui/hosted-web/panel');
         // Keep the relative URLs in dependency sources, as published by browser engines.
@@ -311,11 +311,12 @@ describe('buildUniversalPluginUiArtifacts hosted static staging', () => {
         const result = await buildUniversalPluginUiArtifacts(root);
         const files = result.manifest.entries[0]!.files;
         const app = await readFile(join(result.artifactsRoot, 'hosted-web/panel/assets/app.js'), 'utf8');
-        const chunk = files.find(({ relativePath }) => /\/assets\/chunk-[^/]+\.js$/u.test(relativePath));
-        expect(chunk).toBeDefined();
-        expect(app).toContain(chunk!.relativePath.split('/').at(-1));
         const worker = files.find(({ relativePath }) => /\.worker-[^/]+\.js$/u.test(relativePath));
         expect(worker).toBeDefined();
+        // The opaque frame maps every page script by address, so a page split into hundreds of modules never opens.
+        expect(files.filter(file => file.relativePath.endsWith('.js') && file !== worker).map(file => file.relativePath))
+            .toEqual(['hosted-web/panel/assets/app.js']);
+        expect(app).toContain(worker!.relativePath.split('/').at(-1));
         const wasmFile = files.find(({ relativePath }) => relativePath.endsWith('.wasm'));
         expect(wasmFile).toBeDefined();
         const workerCode = await readFile(join(result.artifactsRoot, worker!.relativePath), 'utf8');
