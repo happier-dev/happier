@@ -1050,7 +1050,7 @@ export function createWorkflowRunsDomain<S extends WorkflowRunsDomain>({
         applyWorkflowRunFailureSeenReceipt: (scope, request, receipt) =>
             set(state => {
                 const { runId, attentionSeenFailureAt } = receipt;
-                if (runId !== request.runId) return state;
+                if (runId !== request.runId || attentionSeenFailureAt === null) return state;
                 const key = workflowRunStoreKey(runId, scope);
                 const row = state.workflowRunsById[key];
                 const summary = row?.summary;

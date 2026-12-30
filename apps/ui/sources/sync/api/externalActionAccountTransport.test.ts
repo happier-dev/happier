@@ -6790,7 +6790,7 @@ async function answerPressedWorkflowReplay(params: {
     return { runId, runDataKey, providerConnectionId, definition };
 }
 
-it('sends the accepted Provider sign-in for a plain pressed full replay', async () => {
+it.each([false, true])('sends the accepted Provider sign-in for a plain pressed full replay (verified computer: %s)', async verified => {
     if (!account) throw new Error('Expected the plain Account');
     const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
     const actionPath = `/v1/actions/${actionId}`;
@@ -6802,9 +6802,32 @@ it('sends the accepted Provider sign-in for a plain pressed full replay', async 
     const replay = await answerPressedWorkflowReplay({ account, machineId });
     homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
     await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+    const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+    const installation = installationRecipientAnswerFixture(installedEd, installationId);
+    const homeId = binding.serverIdentityId;
+    let installationRecipient;
+    if (verified) {
+        const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+        const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+        const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+        const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+        const recoverySecret = getRandomBytes(32);
+        const pqSigningSeed = deriveAccountSigningSeedV2(recoverySecret);
+        const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+            homeId, accountId: custodian.accountId, recoverySecret, incumbentSigningSeed: recoverySecret, pqSigningSeed,
+        });
+        const installationBinding = await signMachineInstallationBindingV1({
+            recoverySecret, randomBytes: getRandomBytes,
+            accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
+            payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
+                installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+        });
+        if (!installationBinding) throw new Error('Expected the signed installation fixture');
+        installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
+    }
     homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
         const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-        return { body: { v: 1, token: 'home-plain-replay-proof', binding: { ...root, machineId, installationId,
+        return { body: { v: 1, token: 'home-plain-replay-proof', installationRecipient, binding: { ...root, machineId, installationId,
             custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
             restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
@@ -6817,10 +6840,16 @@ it('sends the accepted Provider sign-in for a plain pressed full replay', async 
     });
     const delivered = homes.requestsFor(actionPath);
     expect(delivered, JSON.stringify(result)).toHaveLength(1);
-    const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
+    const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(delivered[0]?.input);
     expect(envelope).toMatchObject({ workflowRunProviderSignIns: { providers: [
         { connectionId: replay.providerConnectionId, content: { catalog: { connections: [{ id: replay.providerConnectionId }] } } },
     ] } });
+    if (verified) {
+        if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+        const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
+            installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+        expect(opened?.runSignIns).toMatchObject({ providers: [{ connectionId: replay.providerConnectionId }] });
+    }
 });
 
 it.each([

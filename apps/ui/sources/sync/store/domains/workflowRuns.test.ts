@@ -121,7 +121,7 @@ describe('workflow run body store', () => {
     });
     it('clears only the acknowledged interrupted failure and accepts a later failed attempt', () => {
         const scope = { serverId: 'home-a', accountId: 'starter' };
-        const failedAt = '2026-10-23T10:00:00.000Z';
+        const failedAt = '1970-01-01T00:00:00.000Z';
         const readAt = '2026-10-23T10:00:01.000Z';
         const secondFailure = '2026-10-23T10:00:02.000Z';
         const unseen = { ...createWorkflowRunSummaryFixture({ id: 'interrupted', ownerAccountId: scope.accountId,
@@ -133,6 +133,9 @@ describe('workflow run body store', () => {
         const receipt = { runId: unseen.id, attentionSeenFailureAt: readAt };
         const attentionWindow = workflowRunListWindowStoreKey('attention', scope);
         harness.get().applyWorkflowRunListPage({ scope, windowId: attentionWindow, runs: [unseen], mode: 'replace', nextCursor: null });
+        expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([unseen.id]);
+        harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, { runId: unseen.id, attentionSeenFailureAt: null });
+        expect(observed()).toMatchObject({ failureUnseen: true, attentionSeenFailureAt: null });
         expect(harness.get().workflowRunListWindows[attentionWindow]?.runIds).toEqual([unseen.id]);
         harness.get().applyWorkflowRunFailureSeenReceipt(scope, request, receipt);
         expect(observed()).toMatchObject({ failureUnseen: false, attentionSeenFailureAt: readAt });

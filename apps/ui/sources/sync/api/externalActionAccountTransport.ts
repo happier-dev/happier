@@ -2686,11 +2686,11 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             if (proof.kind === 'invalid') return failure('admission_unavailable');
             if (proof.kind === 'verified') {
                 if (restrictedWorkflowRequest?.success) {
-                    const sources = restrictedReplay?.signInChoices ?? {
+                    const sources = {
                         request: restrictedWorkflowRequest.data, savedSources: restrictedWorkflowSources ?? [],
                     };
                     const project = params.workflowPlacement?.workflowPreparation.project;
-                    const needs = readWorkflowRunSignInNeedsV1(sources);
+                    const needs = readWorkflowRunSignInNeedsV1(restrictedReplay?.signInChoices ?? sources);
                     const startContent = await prepareUiWorkflowStartContent(account, root,
                         readWorkflowStartContentProbesV1({ ...sources, agentTargets: needs.startAgentTargets.values(),
                             cwd: project?.machineId === root.machineId ? project.directory : undefined }), params.signal, readRequesterGitIdentity);
