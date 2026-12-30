@@ -19,7 +19,7 @@ export function readDeploymentRefusalRecoveryText(
   const args: RecoveryArgs = [errorCode, details, request, cause];
   const shareRefusal = resolveMachineShareRefusalCopy(errorCode, cause);
   if (shareRefusal) return { requiredFact: shareRefusal.code, remedy: shareRefusal.message, remedyIsCause: true,
-    nextAction: { kind: 'navigate', destination: 'machines', label: t('targetSelection.chooseMachine') } };
+    nextAction: { kind: 'navigate', destination: 'machines', label: t('settingsPlugins.targetSelection.chooseMachine') } };
   const recovery = readDeploymentRefusalRecoveryV1(...args);
   const authorship = describeSavedContentAuthorshipRefusal(errorCode, details);
   if (authorship) return { ...readDeploymentFailureRecoveryV1(...args), remedy: authorship };

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { MACHINE_OWNER_SHARE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
 import { DeploymentFailureRecoveryV1Schema, DEPLOYMENT_RECOVERY_SENTENCES_V1, projectDeploymentFailureRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { SUPPORTED_LANGUAGES, type SupportedLanguage } from '@/text/_all';
 import * as i18n from '@/text/i18n';
@@ -22,6 +23,13 @@ describe('deployment refusals in the App language', () => {
         expect(readDeploymentRefusalRecovery('invalid_request', ...unreadableCompose)).toMatchObject({
             remedy: 'Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuche es dann erneut.',
             nextAction: { destination: 'review', label: 'Compose-Datei korrigieren' },
+        });
+    });
+
+    it('offers another computer in words when the owner has to share this one again', () => {
+        expect(readDeploymentRefusalRecovery('target_unavailable', undefined, undefined, undefined,
+            { failureCause: { phase: 'rpc.admission', errorClass: 'RpcError', errorCode: MACHINE_OWNER_SHARE_REQUIRED, httpStatus: 409 } })).toMatchObject({
+            nextAction: { destination: 'machines', label: 'Choose a machine' },
         });
     });
 
