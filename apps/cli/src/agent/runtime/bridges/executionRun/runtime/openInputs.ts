@@ -165,8 +165,11 @@ export function crewRowNamesOwnSelection(input: Pick<ExecutionRunChildSelectionI
 export function executionRunChildSelectionNeedsAppliedParent(input: Pick<ExecutionRunChildSelectionInput,
     'lifecycle' | 'childSelection' | 'modelSelection' | 'modelId' | 'teamCredentialModel' | 'connectedServices'
     | 'connectedServicesDefaultServiceIds'>): boolean {
-    return input.lifecycle === 'attached' && input.childSelection !== 'agentDefault'
-        && input.modelSelection !== null && !(input.modelSelection && isSessionModelRefSourceBound(input.modelSelection)) && input.teamCredentialModel === undefined
+    if (input.lifecycle !== 'attached' || input.childSelection === 'agentDefault') return false;
+    // An explicitly named pool decides how to launch when the caller leaves the model unset.
+    const namesPool = Object.values(input.connectedServices?.bindingsByServiceId ?? {}).some(binding =>
+        binding.source === 'connected' && binding.selection === 'group');
+    return !namesPool && input.modelSelection !== null && !(input.modelSelection && isSessionModelRefSourceBound(input.modelSelection)) && input.teamCredentialModel === undefined
         && !((input.modelSelection !== undefined || input.modelId !== undefined) && (input.connectedServices !== undefined
             || (input.connectedServicesDefaultServiceIds?.length ?? 0) > 0));
 }

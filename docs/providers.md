@@ -1826,7 +1826,9 @@ authorized. That selection feeds the child's start only and is never published a
 observed; the proof of an earlier runner does not count. A parent launched without a
 chosen model leaves a same-Agent child on the Agent's default. Explicit native,
 Provider, Team, Workflow and role choices retain precedence. An explicit native
-reset is distinct from omission.
+reset is distinct from omission. A Run that names a Connected Account pool without
+a model uses the selected Agent and pool member to resolve its model. It can start
+while the parent Session is still initializing or when the parent uses another Agent.
 
 A same-Agent child that inherits a brokered Team model uses the parent's
 applied resource, delivery route and model. A fresh broker open uses the

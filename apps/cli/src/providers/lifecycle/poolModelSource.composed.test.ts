@@ -48,7 +48,17 @@ import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/ad
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { ProviderModelBindingSourceV1Schema } from '@happier-dev/protocol/providers/binding-compatibility';
-import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import {
+  prepareExecutionRunProviderLaunch, type ExecutionRunProviderLaunchServices, type ExecutionRunTeamCredentialProviderBindingPreparer,
+} from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
+import { resolveExecutionRunRuntimeBackendTarget } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { createRunnerExecutionRunSnapshots } from '@/daemon/agentRuntime/runnerExecutionRunSnapshots';
+import type { AgentRuntimeDaemonServiceRoutes } from '@/daemon/controlServer';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import {
+  AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema,
+} from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createExecutionRunManagedProviderEndpointPreparer } from '@/agent/runtime/bridges/executionRun/runtime/managedProvider';
 import { createDaemonAccountConnectionManagedConsumerOpen } from '@/daemon/providers/accountConnectionManagedConsumerComposition';
@@ -873,7 +883,8 @@ it.each([
 
 it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automatic attached',
   'Automatic owned', 'Automatic mixed', 'Automatic named default', 'Review named default',
-  'Automatic named pool', 'Automatic named pool with a model', 'Automatic named mixed-member pool with a model',
+  'Automatic named pool', 'Automatic named pool with a model', 'Automatic named pool from another Agent',
+  'Automatic named mixed-member pool with a model',
   'Review named pool with a model', 'Named pool reopened', 'Named pool restored after restart', 'Named owned pool without a model'] as const)(
   'pays for a Run on the owner\'s %s with the shared account active in its pool', async road => {
   const reopensNamedPool = road === 'Named pool reopened' || road === 'Named pool restored after restart';
@@ -885,6 +896,8 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
   const namesModel = road.endsWith('with a model');
   const keepsOwnedMember = road === 'Automatic named mixed-member pool with a model';
   const named = road.endsWith('named default');
+  const fromAnotherAgent = road === 'Automatic named pool from another Agent';
+  const attachedNamedPool = road === 'Automatic named pool' || road === 'Automatic named pool with a model' || fromAnotherAgent;
   const owned = road === 'Automatic owned';
   const mixed = road === 'Automatic mixed';
   const sibling = createSavedPool(['first'], 'manual', siblingService, 'sibling-pool');
@@ -1018,7 +1031,7 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
           descriptor: { id: modelId, name: modelId }, application, sourceRevision: 'source-v1', availability: 'available', sourceFacts,
         }));
       if (automatic) offered = offer(namesModel ? ['alternative', 'example'] : ['example']);
-      const attached = road === 'Automatic attached' || road === 'Automatic named pool' || named ? createMutableApiSessionClientFixture({
+      const attached = road === 'Automatic attached' || attachedNamedPool || named ? createMutableApiSessionClientFixture({
         sessionId: 'parent-team-pool', metadata: createTestMetadata({ path: homeDir }),
         overrides: { enqueueAgentMessageCommitted: async () => ({ persisted: true, delivered: true }) },
       }) : undefined;
@@ -1056,13 +1069,97 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
             descriptor: { id: 'example', name: 'Example' }, application, sourceRevision: 'source-v1', availability: 'available' })),
         modelSettingsMutation: unused });
       const inSession = road === 'pool in a Session' || road === 'Automatic attached';
+      const openTeamBinding: ExecutionRunTeamCredentialProviderBindingPreparer = async ({ runId, selection }) => {
+        if (!selection) return null;
+        opened.push({ selection, attested: bridge.resolveLiveBrokerAuthority({ v: 1, executionRunId: runId, expectedOccurrenceId: null }) });
+        const facts = resolveProviderSourceFacts(fixture.record);
+        return await openSessionTeamCredentialProviderBinding({ consumer: { kind: 'execution_run', executionRunId: runId },
+          machineId: fixture.machineId, agentId: fixture.agentId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
+          binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
+            expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
+          lease: fixture.lease, materializationBaseDir: homeDir, signal: new AbortController().signal,
+          readCatalog: async () => shared ? [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
+            availability: 'available', application, sourceFacts: ProviderModelBindingSourceV1Schema.parse({
+              endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
+              credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }]
+            // What the real reader throws once the Home no longer lists the account for this person.
+            : Promise.reject(new SessionTeamCredentialBindingRejectedError('access_removed')),
+          openBroker: async request => ({ ok: true, authority: { payload: {
+            v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: 'team',
+            resourceId: request.resourceId, sourceRevision: 'source-v1', brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
+            initiator: { accountId: 'owner', machineId: fixture.machineId, endpointId: 'a'.repeat(64) },
+            target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application,
+          }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
+            target: { custodianAccountId: 'colleague', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
+              endpoint: { endpointId: 'b'.repeat(64) } } }),
+          openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
+            retire: async () => {}, close: async () => {} }) });
+      };
+      // Send the attached Run's Provider requests through the actual retained daemon snapshot.
+      const resolveRetainedProfileCatalog = async (
+        target: Parameters<typeof resolveExecutionRunRuntimeBackendTarget>[0],
+      ) => {
+        if (!attached || !fixture.gateway) throw new Error('Expected an attached pool Run');
+        const backendTarget = resolveExecutionRunRuntimeBackendTarget(target, fixture.contributes);
+        const retainedAgent = fixture.lease.registry.agentRuntimesByAgentId.get(fixture.agentId)?.sessionRunnerFactoryBinding;
+        if (!backendTarget || !retainedAgent) throw new Error('Expected the Agent snapshot binding');
+        const sessionId = attached.sessionId;
+        const context: Parameters<AgentRuntimeDaemonServiceRoutes['dispatch']>[1] = {
+          sessionId, runner: { pid: 123, processStartTimeMs: 1, processCommandHash: 'a'.repeat(64), snapshotIdentity: 'pool-run' },
+          retainedAgent, invocationContext: { cwd: homeDir, environment: {}, providerBindingActive: false },
+          trackedSession: { trackingKey: legacyPidSessionTrackingKey(123), pid: 123, startedBy: 'daemon', happySessionId: sessionId },
+          isCurrent: async () => true,
+        };
+        const snapshots = createRunnerExecutionRunSnapshots({ controller: fixture.gateway.controller,
+          resolveProviderPreparation: async request => ({
+            providerAccountId: 'owner', featureEnabled: true, happyHomeDir: homeDir,
+            accountSettingsSnapshot: await readAccountSettingsSnapshot(),
+            readCurrentnessRefusal: async () => null,
+            ...(request.teamCredentialModel ? { prepareTeamCredentialProviderBinding: openTeamBinding } : {}),
+          }),
+        });
+        const dispatch = async (operation: unknown, snapshotId?: string, signal?: AbortSignal) => {
+          const response = AgentRuntimeDaemonServiceResponseV1Schema.parse(await snapshots.dispatch(
+            AgentRuntimeDaemonServiceRequestV1Schema.parse({ v: 1,
+              context: { token: 'A'.repeat(43), sessionId, ...(snapshotId ? { executionRunSnapshotId: snapshotId } : {}) },
+              operation }), { ...context, signal }));
+          if (!response.ok) throw Object.assign(new Error(response.error.message), { code: response.error.code });
+          return response.result;
+        };
+        const acquired = await dispatch({ kind: 'execution_run.snapshot.acquire_v1', backendTarget: readBackendTargetRefV2(backendTarget) });
+        if (acquired.kind !== 'execution_run.snapshot') throw new Error('Expected the retained Run snapshot');
+        const { snapshotId } = acquired;
+        const providerLaunch: ExecutionRunProviderLaunchServices = {
+          async prepareLaunch(request, signal) {
+            const result = await dispatch({ kind: 'execution_run.provider.prepare_v1', ...request,
+              backendTarget: readBackendTargetRefV2(request.backendTarget) }, snapshotId, signal);
+            if (result.kind !== 'execution_run.provider.prepared') throw new Error('Expected Run Provider preparation');
+            if (!result.ok) throw Object.assign(new Error(result.providerError.code), { code: result.providerError.code });
+            return {
+              environment: Object.fromEntries(result.environmentOverlay.flatMap(entry => entry.value === null ? [] : [[entry.name, entry.value]])),
+              unsetEnvKeys: result.environmentOverlay.filter(entry => entry.value === null).map(entry => entry.name),
+              providerBinding: result.providerBinding, connectedServices: result.connectedServices,
+              additionalRedactionValues: result.additionalRedactionValues, sanitizeDiagnosticText: value => value,
+              revalidateBeforeCommit: async signal => {
+                const current = await dispatch({ kind: 'execution_run.provider.revalidate_v1' }, snapshotId, signal);
+                if (current.kind !== 'execution_run.provider.revalidated') throw new Error('Expected Run Provider revalidation');
+                return current.result;
+              },
+              cleanupOnExit: async () => { await dispatch({ kind: 'execution_run.provider.release_v1' }, snapshotId); },
+            };
+          },
+        };
+        return { profileCatalog, engineRegistry, providerLaunch,
+          release: async () => { await dispatch({ kind: 'execution_run.snapshot.release_v1', snapshotId }); } };
+      };
       const createBridge = (): ExecutionRunHostBridge => new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: homeDir, happyHomeDir: homeDir,
         machineId: fixture.machineId, runtimeAccountId: 'owner', sendAcp: async () => {},
         ...(attached ? { sessionInteractionHost: { session: attached, machineId: fixture.machineId,
           permissionHandler: new ProviderEnforcedPermissionHandler(attached, { logPrefix: '[Team pool fixture]' }),
           ...(namesPool ? { readAppliedChildSelection: () => ({ status: 'applied' as const,
-            backendTarget: { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
-            modelId: 'example', connectedServices: null }) } : {}),
+            backendTarget: fromAnotherAgent ? { kind: 'builtInAgent' as const, agentId: 'codex' }
+              : { kind: 'agent' as const, identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
+            modelId: 'parent-only-model', connectedServices: null }) } : {}),
           prepareRunTeamCredentialProviderBinding: async () => null,
         } } : {}),
         resolveAccountSettingsSnapshot: readAccountSettingsSnapshot,
@@ -1079,34 +1176,12 @@ it.each(['pool', 'pool in a Session', 'gateway', 'Automatic standalone', 'Automa
         managedProviderAccountAuthority: accountAuthority,
         connectedAccountProviderLaunch: { purposeBindings: owner, connectedAccountRequestAuth: requestAuth },
         // A Session's own process knows only its Agent, no provider.
-        resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry: inSession ? { ...engineRegistry,
-          contributions: { ...engineRegistry.contributions, providersByContributionKey: new Map() } } : engineRegistry }),
-        prepareRunTeamCredentialProviderBinding: async ({ runId, selection }) => {
-          if (!selection) return null;
-          opened.push({ selection, attested: bridge.resolveLiveBrokerAuthority({ v: 1, executionRunId: runId, expectedOccurrenceId: null }) });
-          const facts = resolveProviderSourceFacts(fixture.record);
-          return await openSessionTeamCredentialProviderBinding({ consumer: { kind: 'execution_run', executionRunId: runId },
-            machineId: fixture.machineId, agentId: fixture.agentId, agentTargetKey: selection.agentTargetKey, modelId: selection.modelId,
-            binding: { v: 1, slot: { kind: 'provider_model' }, resourceId: selection.resourceId, teamId: selection.teamId,
-              expectedResourceRevision: selection.expectedResourceRevision, deliveryMode: selection.deliveryMode },
-            lease: fixture.lease, materializationBaseDir: homeDir, signal: new AbortController().signal,
-            readCatalog: async () => shared ? [{ selection, descriptor: { id: selection.modelId, name: 'Example' }, sourceRevision: 'source-v1',
-              availability: 'available', application, sourceFacts: ProviderModelBindingSourceV1Schema.parse({
-                endpoint: { id: template.id, protocol: template.protocol, capabilities: template.capabilities },
-                credential: facts.credential, compatibilityOverrides: facts.compatibilityOverrides }) }]
-              // What the real reader throws once the Home no longer lists the account for this person.
-              : Promise.reject(new SessionTeamCredentialBindingRejectedError('access_removed')),
-            openBroker: async request => ({ ok: true, authority: { payload: {
-              v: 1, grantId: 'grant', aud: 'happier-provider-broker-route-v1', issuedAt: 1, expiresAt: 2, teamId: 'team',
-              resourceId: request.resourceId, sourceRevision: 'source-v1', brokerPlacementFingerprint: 'c'.repeat(64), initiatorTokenEpoch: 0,
-              initiator: { accountId: 'owner', machineId: fixture.machineId, endpointId: 'a'.repeat(64) },
-              target: { custodianAccountId: 'colleague', machineId: 'broker', endpointId: 'b'.repeat(64) }, consumer: request.consumer, application,
-            }, signature: { alg: 'Ed25519', keyId: 'home', valueBase64Url: 'A'.repeat(86) } },
-              target: { custodianAccountId: 'colleague', brokerMachineId: 'broker', endpointId: 'b'.repeat(64), endpointRevision: 1,
-                endpoint: { endpointId: 'b'.repeat(64) } } }),
-            openTunnel: async () => ({ localPort: brokerAddress.port, localCapability: 'c'.repeat(64), observedPath: 'relay',
-              retire: async () => {}, close: async () => {} }) });
-        } });
+        resolveExecutionRunProfileCatalog: async target => attachedNamedPool && target
+          ? await resolveRetainedProfileCatalog(target)
+          : { profileCatalog, engineRegistry: inSession ? { ...engineRegistry,
+            contributions: { ...engineRegistry.contributions, providersByContributionKey: new Map() } } : engineRegistry },
+        prepareRunTeamCredentialProviderBinding: openTeamBinding,
+      });
       let bridge = createBridge();
       readHost = () => bridge;
       const choice = road === 'gateway' ? { providerConnectionId: ProviderConnectionIdSchema.parse('run-gateway'), agentTargetKey: fixture.agentTargetKey, modelId: 'example' }

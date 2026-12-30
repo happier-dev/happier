@@ -8,7 +8,6 @@ import { readProviderProjectionSnapshot } from '@/providers/settings/read';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
-import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
 
 import { executionRunContributionSnapshotUnavailable } from '../contributionSnapshotLease';
 import type { ExecutionRunRetainedInteractionScope } from '../retainedInteractionEligibility';
@@ -69,7 +68,9 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     const selection = input.selection;
     const team = input.teamCredentialModel;
     const sourceBound = selection && isSessionModelRefSourceBound(selection);
-    if (providerLaunch && (sourceBound || team || (input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices)))) {
+    // A native sign-in can discover a Team model during Connected Service materialization.
+    // Only the actual Provider or Team model can occupy the retained launch slot.
+    if (providerLaunch && (sourceBound || team)) {
         const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey ?? resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
         if (!expectedAccountSettingsScopeKey) {
             if (team) throw new SessionTeamCredentialLaunchUnavailableError();

@@ -28,7 +28,6 @@ import type { ResolveManagedProviderPurposeBindingIntent } from '@/providers/man
 import type { ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { SessionTeamCredentialLaunchUnavailableError } from '@/session/services/sessionTeamCredentialLaunchError';
-import { hasConnectedExecutionRunBinding } from './connectedServicesEnv';
 import { bindBackgroundTaskGeneration, type BackgroundTaskBrokerRequest, type GenerateBackgroundTaskText } from '@/providers/broker/backgroundTaskRequest';
 import { readProviderBrokerGenerationRouteV1 } from '@/providers/broker/requestPolicyV1';
 
@@ -291,7 +290,7 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
     if (input.teamCredentialModel) {
         throw new SessionTeamCredentialLaunchUnavailableError();
     }
-    if ((!input.selection || !isSessionModelRefSourceBound(input.selection)) && !(input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices))) {
+    if (!input.selection || !isSessionModelRefSourceBound(input.selection)) {
         return nativeLaunch;
     }
     const providerInput = input;
