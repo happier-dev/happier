@@ -44,6 +44,8 @@ import { readSessionStateFieldFromMetadata } from '@happier-dev/agents';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpSheet';
 import { t } from '@/text';
 
 import { SessionHooksSection } from './hooks/SessionHooksSection';
@@ -140,6 +142,10 @@ export const SessionSetupSections = React.memo(function SessionSetupSections(
       <SessionVoiceSection session={session} serverId={serverId} />
       {isBot ? context : null}
       <SessionNotesSection sessionId={session.id} serverId={serverId} />
+      {/* A Bot's stands among its automations. */}
+      {props.onOpenAutomations && !isBot && isSessionAccessOwner(session.access, session.accessLevel)
+        ? <WaysToHelpEntry sessionId={session.id} serverId={serverId} />
+        : null}
       {props.onOpenAutomations
         ? <SessionAutomationsRow sessionId={session.id} serverId={serverId} onPress={props.onOpenAutomations} />
         : null}

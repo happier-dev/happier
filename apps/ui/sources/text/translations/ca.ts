@@ -48,6 +48,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.ca';
 import { reviewTests } from './features/reviewTests.ca';
 import { viewChecks } from './features/viewChecks.ca';
 import { repeatResult } from './features/repeatResult.ca';
+import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { bundledContentCa } from './bundledContent/ca';
 import { sessionHooks } from './features/sessionHooks.ca';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.ca';
@@ -22639,6 +22640,7 @@ La meva pregunta: `,
    ...reviewTests,
   ...viewChecks,
   ...repeatResult,
+  ...waysToHelpTranslations('ca'),
    ...bundledContentCa,
    sessionHooks,
    ...mcpOAuthConsent,

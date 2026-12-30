@@ -20,12 +20,13 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions';
 import { useSessionSelector } from '@/sync/store/hooks';
+import { WaysToHelpEntry } from '@/components/sessions/ways/WaysToHelpSheet';
 import { t } from '@/text';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 
 type Toggle = Readonly<{ value: boolean; disabled?: boolean; change(next: boolean): void }>;
-type BotControls = Readonly<{ title: string; pause: Toggle; suggestions: Toggle }>;
+type BotControls = Readonly<{ title: string; pause: Toggle; suggestions: Toggle; waysToHelp?: React.ReactNode }>;
 
 export function SessionAutomationsPaneContent(props: Readonly<{
     summary: Pick<ReturnType<typeof projectComingUp>, 'enabledCount' | 'failedCount'> | null;
@@ -52,6 +53,7 @@ export function SessionAutomationsPaneContent(props: Readonly<{
             </ItemGroup>
             <ItemGroup title={t('sessionWork.automationsPane.suggestions')}
                 description={t('sessionWork.automationsPane.suggestionsDescription', { name: bot.title })}>
+                {bot.waysToHelp}
                 <Item title={suggestionsTitle} subtitle={t('sessionWork.automationsPane.memoryUpkeepDescription')}
                     icon={<Icon name="sparkle" />} showChevron={false}
                     rightElement={<Switch testID="session-automations-suggestions" accessibilityLabel={suggestionsTitle}
@@ -104,6 +106,7 @@ function SessionAutomationsLiveContent(props: SessionHabitsFrameProps) {
     };
     const bot = isBot ? {
         title: props.title,
+        waysToHelp: canEdit ? <WaysToHelpEntry sessionId={sessionId} serverId={serverId} /> : null,
         pause: { value: paused, disabled: !canEdit || savingPause, change: changePause },
         suggestions: {
             value: upkeepEnabled,

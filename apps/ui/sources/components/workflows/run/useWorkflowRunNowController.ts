@@ -91,6 +91,8 @@ export type WorkflowRunNowRequest = Readonly<{
      * on the wire so older/current callers retain the same canonical shape.
      */
     executionTarget?: WorkflowRunStartRequestV1['executionTarget'];
+    /** `compare` skips the work when it finds what it found last time; `bypass` runs it again anyway. */
+    observationComparison?: WorkflowRunStartRequestV1['observationComparison'];
     onComplete?: WorkflowRunStartRequestV1['onComplete'];
     /** Exact committed Discussion question; admission derives its frontier. */
     origin?: WorkflowRunStartRequestV1['origin'];
@@ -183,7 +185,7 @@ export type WorkflowRunNowController = Readonly<{
 }>;
 
 type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides' | 'testSelection'
-    | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
+    | 'executionTarget' | 'observationComparison' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
 
 function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
     // Retain the exact transport snapshot, including permissive ingress data,
@@ -200,6 +202,7 @@ function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRu
         ...(request.executionTarget === undefined || request.executionTarget.kind === 'session'
             ? {}
             : { executionTarget: request.executionTarget }),
+        ...(request.observationComparison === undefined ? {} : { observationComparison: request.observationComparison }),
         ...(request.onComplete === undefined ? {} : { onComplete: request.onComplete }),
         ...(request.origin === undefined ? {} : { origin: request.origin }),
     }));

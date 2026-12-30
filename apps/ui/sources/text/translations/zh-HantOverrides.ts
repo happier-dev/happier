@@ -43,6 +43,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.zh-Hant'
 import { reviewTests } from './features/reviewTests.zh-Hant';
 import { viewChecks } from './features/viewChecks.zh-Hant';
 import { repeatResult } from './features/repeatResult.zh-Hant';
+import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { bundledContentZhHant } from './bundledContent/zh-Hant';
 import { sessionHooks } from './features/sessionHooks.zh-Hant';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.zh-Hant';
@@ -18186,6 +18187,7 @@ settingsSession: {
   ...reviewTests,
   ...viewChecks,
   ...repeatResult,
+  ...waysToHelpTranslations('zh-Hant'),
   ...bundledContentZhHant,
   sessionHooks,
   ...mcpOAuthConsent,

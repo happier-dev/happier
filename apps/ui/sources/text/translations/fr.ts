@@ -48,6 +48,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.fr';
 import { reviewTests } from './features/reviewTests.fr';
 import { viewChecks } from './features/viewChecks.fr';
 import { repeatResult } from './features/repeatResult.fr';
+import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { bundledContentFr } from './bundledContent/fr';
 import { sessionHooks } from './features/sessionHooks.fr';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.fr';
@@ -23645,6 +23646,7 @@ settingsSession: {
    ...reviewTests,
   ...viewChecks,
   ...repeatResult,
+  ...waysToHelpTranslations('fr'),
    ...bundledContentFr,
    sessionHooks,
    ...mcpOAuthConsent,

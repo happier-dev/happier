@@ -10,6 +10,7 @@
 // `Schema.jsonSchema`.
 export * from './bounds.js';
 export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_METRIC_ACTION_IDS } from './posthogMetricActionIds.js';
+export { SENTRY_PLUGIN_ID, SENTRY_CONTRIBUTION_ID, SENTRY_ISSUE_SCAN_ACTION_ID, SENTRY_MAX_NATIVE_ISSUE_PAGE_LIMIT } from './sentryIssueScan.js';
 export {
     TRIAGE_LIST_SORT_FIELDS_V1,
     TRIAGE_LIST_SORT_DIRECTIONS_V1,

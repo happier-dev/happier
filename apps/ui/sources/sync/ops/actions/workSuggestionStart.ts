@@ -73,8 +73,8 @@ export async function openLinkedWorkSuggestion(source: WorkSuggestionDraftSource
 
 type SuggestionPresentation = Pick<SessionAuthoringSeedInput, 'isCurrent' | 'signal' | 'createDraftId' | 'navigateToNewSession'>;
 
-/** Starts authoring from one private Inbox revision. The normal composer owns Send. */
-export function openWorkSuggestion(source: WorkSuggestionDraftSource, presentation: SuggestionPresentation) {
+/** Starts authoring from one private Inbox revision, with the words the person left on its card. The normal composer owns Send. */
+export function openWorkSuggestion(source: WorkSuggestionDraftSource, { prompt, ...presentation }: SuggestionPresentation & Readonly<{ prompt?: string }>) {
     return withSuggestion(source, presentation.signal, (result, _port, account) => {
         if (!presentation.isCurrent()) return refused('action_account_scope_changed');
         if (result.kind === 'refused') return result;
@@ -86,7 +86,7 @@ export function openWorkSuggestion(source: WorkSuggestionDraftSource, presentati
             accountLifetime: account.accountLifetime,
             workSuggestion: source,
             seed: {
-                prompt: formatWorkSuggestionCopy(result.notice.suggestion).prompt,
+                prompt: prompt ?? formatWorkSuggestionCopy(result.notice.suggestion).prompt,
                 ...(target.machineId === undefined ? target.directory === undefined ? {} : {
                     directoryIntent: { kind: 'path', path: target.directory },
                 } : {

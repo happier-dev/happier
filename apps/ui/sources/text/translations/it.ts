@@ -48,6 +48,7 @@ import { workflowLocatorRepair } from './features/workflowLocatorRepair.it';
 import { reviewTests } from './features/reviewTests.it';
 import { viewChecks } from './features/viewChecks.it';
 import { repeatResult } from './features/repeatResult.it';
+import { waysToHelpTranslations } from './waysToHelpTranslations';
 import { bundledContentIt } from './bundledContent/it';
 import { sessionHooks } from './features/sessionHooks.it';
 import { mcpOAuthConsent } from './features/mcpOAuthConsent.it';
@@ -23768,6 +23769,7 @@ settingsSession: {
    ...reviewTests,
   ...viewChecks,
   ...repeatResult,
+  ...waysToHelpTranslations('it'),
    ...bundledContentIt,
    sessionHooks,
    ...mcpOAuthConsent,

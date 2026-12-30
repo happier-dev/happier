@@ -9,6 +9,7 @@ import { PaneHeaderSlotProvider, PaneHeaderSlotScope, usePublishedPaneHeaderCont
 import { SessionCapabilitiesContent } from '@/components/sessions/capabilities/SessionCapabilitiesContent';
 import type { SessionCapabilitiesModel, SessionCapabilityRowModel } from '@/components/sessions/capabilities/sessionCapabilitiesModel';
 import { SessionAutomationsPaneContent } from '@/components/sessions/panes/SessionAutomationsPane';
+import { WaysToHelpRow } from '@/components/sessions/ways/WaysToHelpRow';
 import { SessionConnectionAccountsContent } from '@/components/sessions/panes/SessionConnectionAccounts';
 import { SessionConnectionsHeader, SessionConnectionsPaneContent } from '@/components/sessions/panes/SessionConnectionsPane';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -43,7 +44,7 @@ function AutomationsSpecimen() {
     const [paused, setPaused] = React.useState(false);
     const [suggestions, setSuggestions] = React.useState(false);
     return <SessionAutomationsPaneContent summary={{ enabledCount: 4, failedCount: 1 }}
-        bot={{ title: 'Release captain', pause: { value: paused, change: setPaused }, suggestions: { value: suggestions, change: setSuggestions } }}>
+        bot={{ title: 'Release captain', waysToHelp: <WaysToHelpRow onChoose={noop} />, pause: { value: paused, change: setPaused }, suggestions: { value: suggestions, change: setSuggestions } }}>
         <HappierAutomationsSection bindings={SUBJECT_TRIGGERS_SECTION_BINDINGS} page
             title={t('workflows.triggers.section.title')} description={t('workflows.triggers.section.info')}
             controls={{ automateLabel: t('workflows.triggers.section.automate'), linkLabel: t('workflows.triggers.section.link'),
