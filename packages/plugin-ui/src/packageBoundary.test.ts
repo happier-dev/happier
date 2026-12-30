@@ -516,7 +516,7 @@ describe('author package boundary', () => {
           { from: './themeSurface.js', names: ['resolveHappierThemeSurfaceStyle'], typeOnly: false },
           { from: './themeSurfaceInspection.js', names: ['beginThemeSurfaceInspection', 'createThemeSurfaceInspectionBinding'], typeOnly: false },
           { from: './interaction/webFocusableElements.js', names: ['findFirstWebFocusableElement'], typeOnly: false },
-          { from: './interaction/textEntryTarget.js', names: ['isHappierTextEntryTarget', 'readHappierTextEntryKind'], typeOnly: false },
+          { from: './interaction/textEntryTarget.js', names: ['deferEscapeToHappierTextField', 'isHappierTextEntryTarget', 'readHappierTextEntryKind'], typeOnly: false },
           { from: '../components/collectionShortcut.js', names: ['SEARCH_FOCUS_KEY', 'useCollectionShortcut'], typeOnly: false },
           { from: './form/fieldReadOnly.js', names: ['HAPPIER_READ_ONLY_WEB_CURSOR_STYLE', 'useHappierFieldReadOnly'], typeOnly: false },
           { from: './interaction/approvalFactsReveal.js', names: ['resolveHappierFactsRevealOffset', 'useHappierApprovalFactsReveal'], typeOnly: false },
