@@ -4,7 +4,7 @@ import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/a
 import type { ExecutionRunReportArtifacts } from '@/agent/runtime/bridges/executionRun/finishExecutionRun';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
-import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import type { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 
 export function createExecutionRunReportArtifacts(args: Readonly<{
     sessionActionParams?: Parameters<typeof createCliActionDeps>[0];
@@ -30,6 +30,7 @@ export function createExecutionRunReportArtifacts(args: Readonly<{
             if (!credentials && !authorization) return null;
 
             const cwd = run.launch?.cwd;
+            const { createCliActionDeps } = await import('@/session/actions/createCliActionDeps');
             const deps = createCliActionDeps({ ...session,
                 ...(credentials ? { token: credentials.token, credentials } : {}),
                 ...(cwd ? { admittedRunWorkspace: { runId: run.runId, directory: cwd } } : {}),
