@@ -23,7 +23,9 @@ afterEach(standardCleanup);
 afterAll(() => harness.dispose());
 
 it('opens the page with the address the Home gave for this person, and says it when that failed', async () => {
-    const lifetime = captureServerCredentialAccountScopeLifetime(await resolveServerCredentialAccountScope(harness.serverId));
+    const scope = await resolveServerCredentialAccountScope(harness.serverId);
+    if (scope.kind !== 'bound') throw new Error('Expected the signed-in Home');
+    const lifetime = captureServerCredentialAccountScopeLifetime(scope);
     if (!lifetime) throw new Error('Expected the signed-in Home');
     const version = createVisitorVersion({ audience: { us: true, people: [], groups: [], share: 0 } });
     const path = DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1.replace(':environmentId', version.environmentId);
