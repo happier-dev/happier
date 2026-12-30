@@ -12,7 +12,8 @@ import { projectApplicationEndpoint } from '@happier-dev/protocol/providers/cata
 import { sessionModelSelectionV2TeamBindingIntent, type SessionModelSelectionV2 } from '@happier-dev/protocol/providers/selection/v2';
 import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { presentUiProviderSpawnFailure } from '@happier-tests/ui-provider-failure-presentation';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -122,7 +123,7 @@ it('launches the exact qualified Direct offer and presents incompatibility for a
       enabled: true, connectionId: id, machineId: primary.target.machineId });
     const offer = (await describe(id)).teamCredentialSourceOffer;
     if (!offer) throw new Error('Missing custodian Provider offer');
-    return TeamCredentialResourceSummaryV1Schema.parse(await action(owner, 'teams.credentials.create', {
+    return TeamCredentialCreateActionOutputV1Schema.parse(await action(owner, 'teams.credentials.create', {
       teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
       source: { v: 1, kind: 'provider_connection', connectionId: id, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
         credentialSlotId: offer.credentialSlotId },

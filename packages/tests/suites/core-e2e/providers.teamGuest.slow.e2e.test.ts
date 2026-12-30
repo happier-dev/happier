@@ -17,7 +17,8 @@ import { DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { parsePendingDeliveryStatusV1 } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { TeamCredentialResourceEntitledPageV1Schema, TeamCredentialResourceSummaryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialCreateActionOutputV1Schema } from '@happier-dev/protocol/teams/credentials/actionsV1';
+import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 import { readCurrentContributionRegistry } from '../../../../apps/cli/src/agent/catalog/snapshot';
@@ -181,7 +182,7 @@ it.each(['brokered', 'direct'] as const)("runs an encrypted member's %s Team mod
   await configureProvider('providers.connections.enabled.set', { action: 'setEnabled', scope: 'machine', enabled: true, ...onSource });
   const offer = (await describe()).teamCredentialSourceOffer;
   if (!offer) throw new Error('Missing custodian Provider offer');
-  const resource = TeamCredentialResourceSummaryV1Schema.parse(await action(custodian, 'teams.credentials.create', {
+  const resource = TeamCredentialCreateActionOutputV1Schema.parse(await action(custodian, 'teams.credentials.create', {
     teamId: team.id, resourceId: randomUUID(), displayName: 'Shared Responses fixture',
     source: { v: 1, kind: 'provider_connection', connectionId, connectionSecurityFingerprint: offer.connectionSecurityFingerprint,
       credentialSlotId: offer.credentialSlotId },
