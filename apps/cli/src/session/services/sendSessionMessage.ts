@@ -1194,7 +1194,7 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         const awaitingUnsettledReply = Boolean(params.reply) && !replyOutcome && !originalHasNoReply && !publishedDiscussionAnswer;
         const replyMessageId = replyOutcome && 'result' in replyOutcome && replyOutcome.result.sessionId === params.sessionId
           ? replyOutcome.result.messageId : undefined;
-        const outcome = awaitingUnsettledReply ? { kind: 'missing' } as const : await (replyMessageId
+        const outcome: AssistantTurnOutcome = awaitingUnsettledReply ? { kind: 'missing' } : await (replyMessageId
           ? readOriginalReplyAnswer(params, replyMessageId, replyAcceptedTurnId)
           : readAssistantTurnOutcomeAfterCurrentUserTurn({ ...params, ...(acceptedTurnId ? { acceptedTurnId } : {}) })).catch(error => {
           // Failed custody is definitive even when its optional diagnostic is unavailable.
@@ -1204,7 +1204,11 @@ async function waitForAssistantCompletionAfterCurrentUserTurn(params: AssistantC
         // A failed reply has no result reference, but its exact accepted turn
         // still owns the typed cause. Never replace it with a later success.
         if (replyOutcome?.kind === 'failed') {
-          return outcome.kind === 'failed' ? outcome : { kind: 'fulfilled', outcome: replyOutcome };
+          if (outcome.kind === 'failed') {
+            const runtimeIssueV1 = outcome.runtimeIssueV1 ?? replyOutcome.runtimeIssueV1;
+            return runtimeIssueV1 ? { ...outcome, runtimeIssueV1 } : outcome;
+          }
+          if (outcome.kind !== 'missing' || !outcome.exactTurnActive) return { kind: 'fulfilled', outcome: replyOutcome };
         }
         const checksAnswer = params.answerOfInput !== undefined;
         // Only the row Home names is checked; a scan of later turns can't say which input they answer.

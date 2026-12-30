@@ -141,7 +141,7 @@ export type AssistantTurnFailure =
   | Readonly<{ kind: 'cancelled'; message: string; partialText?: string; finalAssistantMessageId?: string; usage?: SessionInputUsageV1 }>;
 
 export type AssistantTurnOutcome =
-  | Readonly<{ kind: 'missing' }>
+  | Readonly<{ kind: 'missing'; exactTurnActive?: true }>
   | Readonly<{
       kind: 'completed';
       finalAssistantText: string | null;
@@ -422,6 +422,9 @@ export async function readAssistantTurnOutcomeAfterCurrentUserTurn(params: Reado
       || candidate.transcriptAnchors?.startUserMessageSeq === params.materializedSeq || matchesWorkflowInput(candidate));
   // A queued input can be materialized before the current provider turn ends.
   // Neither that turn's text nor the next input's transcript position owns it.
+  if (params.acceptedTurnId && turn && (turn.status === 'in_progress' || turn.status === 'waiting')) {
+    return { kind: 'missing', exactTurnActive: true };
+  }
   if (params.acceptedTurnId && !turn
     || !projection && (workflowInput || isSessionContextOnlyHostInput(input))
     || projection && (!turn || turn.status === 'in_progress' || turn.status === 'waiting')
