@@ -121,7 +121,8 @@ export function readProviderRuntimeRefusalV1(issue: ProviderRuntimeRefusalFacts)
   const { code, source, failureCause: cause } = issue;
   const known = (kind: keyof typeof RUNTIME_REFUSAL_TEXT) => ({ kind, text: RUNTIME_REFUSAL_TEXT[kind] });
   if (isProviderRuntimeCapacityFailureV1(issue)) return known('capacity');
-  const status = cause?.httpStatus;
+  // Daemon response status belongs to local runtime diagnostics.
+  const status = cause?.actionCause?.phase === 'agent_runtime.daemon_response' ? undefined : cause?.httpStatus;
   if (source === 'auth_error' && status === 401 && cause?.phase === 'authentication'
       && cause.failureReason === 'authentication_required') {
     return known('credentialRejected');
