@@ -36,7 +36,8 @@ export const RecordFacts = React.memo(function RecordFacts(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     return (
-        <SectionContentRow testID={props.testID}>
+        // Facts are read, not pressed: what follows them (a switch, Details) stands by its space, with no rule between.
+        <SectionContentRow testID={props.testID} showDivider={false}>
             <HappierColumns columns={2} minColumnWidthPx={FACT_MINIMUM_WIDTH_PX} paddingHorizontal={0} paddingVertical={0}
                 columnGap={theme.space.s24} rowGap={theme.space.s20}>
                 {props.facts.map((fact) => React.isValidElement(fact) ? fact : <RecordFactColumn key={fact.key} fact={fact} />)}

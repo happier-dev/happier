@@ -43,7 +43,12 @@ function nameFacts(entries: readonly Readonly<{ key: string; label: string; icon
  * doesn't have say nothing, except the ones whose absence is the answer (everywhere, full access). A fact that reads the
  * store or a catalog is its own component, mounted only when the key has that limit, so an unrestricted key reads none.
  */
-export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(props: Readonly<{ token: ApiTokenSettingsToken; home: string }>) {
+export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(props: Readonly<{
+    token: ApiTokenSettingsToken;
+    home: string;
+    /** A connection's own switch, part of what it can do (r5b `m-encrypted`). */
+    children?: React.ReactNode;
+}>) {
     const { token } = props;
     const { grant } = token;
     const also = (value: string) => grant.approve ? `${value} · ${t('apiTokenRecord.canAnswer')}` : value;
@@ -81,6 +86,7 @@ export const ApiTokenAccessSection = React.memo(function ApiTokenAccessSection(p
     return (
         <ItemGroup surface="none" title={t('apiTokenRecord.access')} description={t('apiTokenRecord.accessDescription', { home: props.home })}>
             <RecordFacts testID="settings-api-token-detail-access" facts={items} />
+            {props.children}
         </ItemGroup>
     );
 });

@@ -1,6 +1,8 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "アクセス",
+    connected: "{date} に接続",
+    used: "使用: {when}",
     accessDescription: "{home} でできること。それ以外はすべて拒否されます。",
     canDo: "できること",
     custom: "カスタム · アクション: {count}",
@@ -17,6 +19,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     more: "ほか {count} 件",
     connection: "接続",
     token: "トークン",
+    signedInAs: "サインイン中のアカウント",
     lastsUntil: "有効期限",
     lastsUntilDetail: "その後、アプリが再度承認を求めます。",
     expires: "期限",

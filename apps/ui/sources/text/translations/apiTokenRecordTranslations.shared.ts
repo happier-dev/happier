@@ -3,6 +3,9 @@ import { fillTranslation } from './fillTranslation';
 /** One API token's or assistant connection's record page (lab mcp-connect-1212 r4 `m-*`). */
 export type ApiTokenRecordCopy = Readonly<{
     access: string;
+    /** In a list row, after what it can do. */
+    used: string;
+    connected: string;
     accessDescription: string;
     canDo: string;
     custom: string;
@@ -19,6 +22,7 @@ export type ApiTokenRecordCopy = Readonly<{
     more: string;
     connection: string;
     token: string;
+    signedInAs: string;
     lastsUntil: string;
     lastsUntilDetail: string;
     expires: string;
@@ -52,6 +56,8 @@ export function createApiTokenRecordTranslations(copy: ApiTokenRecordCopy) {
     return {
         apiTokenRecord: {
             ...copy,
+            used: fillTranslation<{ when: string }>(copy.used),
+            connected: fillTranslation<{ date: string }>(copy.connected),
             ownSelection: fillTranslation<{ label: string }>(copy.ownSelection),
             savedNotUsed: fillTranslation<{ label: string }>(copy.savedNotUsed),
             accessDescription: fillTranslation<{ home: string }>(copy.accessDescription),

@@ -1,6 +1,8 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "Accés",
+    connected: "Connectat el {date}",
+    used: "Usat {when}",
     accessDescription: "El que pot fer a {home}. Tota la resta es rebutja.",
     canDo: "Pot fer",
     custom: "Personalitzat · Accions: {count}",
@@ -17,6 +19,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     more: "+{count} més",
     connection: "Connexió",
     token: "Token",
+    signedInAs: "Sessió iniciada com a",
     lastsUntil: "Vàlida fins al",
     lastsUntilDetail: "Després l’aplicació et demanarà que l’aprovis de nou.",
     expires: "Caduca",

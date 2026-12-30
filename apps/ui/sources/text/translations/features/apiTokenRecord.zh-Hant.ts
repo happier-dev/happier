@@ -1,6 +1,8 @@
 import { createApiTokenRecordTranslations } from '../apiTokenRecordTranslations.shared';
 export const apiTokenRecord = createApiTokenRecordTranslations({
     access: "存取權",
+    connected: "連線於 {date}",
+    used: "使用於 {when}",
     accessDescription: "它在 {home} 上可以做什麼。其他全部拒絕。",
     canDo: "可以做",
     custom: "自訂 · 動作：{count}",
@@ -17,6 +19,7 @@ export const apiTokenRecord = createApiTokenRecordTranslations({
     more: "另外 {count} 個",
     connection: "連線",
     token: "權杖",
+    signedInAs: "登入身分",
     lastsUntil: "有效期至",
     lastsUntilDetail: "之後應用程式會再次請你核准。",
     expires: "到期",

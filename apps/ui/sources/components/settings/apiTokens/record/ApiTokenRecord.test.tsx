@@ -144,7 +144,11 @@ it('shows a refused revocation in the uncertain-create recovery', async () => {
         controller.setCreateDraft({ label: 'Release deploy', expiryPreset: '90d' });
         await controller.createToken();
         const { ApiTokenCreateModal } = await import('../ApiTokenCreateModal');
-        const screen = await renderScreen(<ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />);
+        // The modal card gives its body this scope.
+        const { CorePluginUiPresentationScope } = await import('@/components/plugins/surfaces/CorePluginUiPresentationScope');
+        const screen = await renderScreen(<CorePluginUiPresentationScope>
+            <ApiTokenCreateModal controller={controller} onClose={vi.fn()} setChrome={vi.fn()} />
+        </CorePluginUiPresentationScope>);
         const recovery = screen.findByTestId('settings-api-tokens-create-recovery');
         expect(recovery).not.toBeNull();
         const requestedId = controller.getState().recoveryTokenId;
@@ -259,7 +263,7 @@ describe('a key’s record', () => {
         expect(text).toContain('settingsApiTokens.detail.readOnlyActions');
         // Both powers in one line: reading alone would understate a connection that can let a Session act.
         expect(text).toContain('apiTokenRecord.canAnswer');
-        expect(text).toContain(oauth.resource);
+        expect(text).toContain('home.example.test/mcp');
         // The name is the app's own claim, and the page says so.
         expect(text).toContain('apiTokenRecord.appDetail');
         await screen.pressByTestIdAsync('settings-api-token-detail-profile');
@@ -292,6 +296,16 @@ describe('a key’s record', () => {
         expect(screen.getTextContent()).toContain('actionPresentation.titles.session_list');
         expect(screen.getTextContent()).toContain('apiTokenRecord.tokenDetail');
         expect(screen.getTextContent()).not.toContain('apiTokenRecord.howValue');
+        expect(screen.getTextContent()).not.toContain('apiTokenRecord.signedInAs');
+    });
+
+    it('says whose Account a connection is signed in to, and that the app gave its name', async () => {
+        const screen = await openRecord({ ...API_TOKEN_FULL_GRANT_V1, oauth }, null, { labelSource: 'app' });
+        expect(screen.getTextContent()).toContain('apiTokenRecord.signedInAs');
+        expect(screen.getTextContent()).toContain('mcpOAuthConsent.nameFromApp');
+        // The Home's address, not a link: https is how every connection runs.
+        expect(screen.getTextContent()).toContain('home.example.test/mcp');
+        expect(screen.getTextContent()).not.toContain('https://home.example.test/mcp');
     });
 
     it.each([
