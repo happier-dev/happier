@@ -17258,6 +17258,7 @@ const runPageTranslations = { pt: {
         },
         machineNotShared: 'Isto é executado no computador de quem é dono da sessão, que não está partilhado consigo. Peça a essa pessoa que o faça.',
         opening: { reading: ({ machine }) => `Lendo de ${machine}.` },
+        savedConversation: 'Esta é a conversa guardada.',
         gone: {
             title: ({ machine }) => `Esta execução não está mais em ${machine}`,
             reason: 'Ela não é mais mantida lá, e a parte carregada da transcrição não a inclui.',

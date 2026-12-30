@@ -17265,6 +17265,7 @@ const runPageTranslations = { de: {
         },
         machineNotShared: 'Das läuft auf dem Rechner der Person, der die Session gehört, und der ist nicht mit dir geteilt. Bitte sie, es zu tun.',
         opening: { reading: ({ machine }) => `Wird von ${machine} gelesen.` },
+        savedConversation: 'Das ist die gespeicherte Unterhaltung.',
         gone: {
             title: ({ machine }) => `Dieser Lauf ist nicht mehr auf ${machine}`,
             reason: 'Er wird dort nicht mehr aufbewahrt, und der geladene Teil des Verlaufs enthält ihn nicht.',

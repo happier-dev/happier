@@ -39,6 +39,8 @@ export type RunPageTranslations = Readonly<{
     /** A guest opens work on the owner's computer, which they were not given. */
     machineNotShared: string;
     opening: Readonly<{ reading: (params: Machine) => string }>;
+    /** Beside an unreachable or lost run: what stands below was read from the Home. */
+    savedConversation: string;
     gone: Readonly<{
         title: (params: Machine) => string;
         reason: string;
@@ -164,6 +166,7 @@ export const runPageTranslationsEnglish = { en: {
         },
         machineNotShared: 'This runs on the session owner’s computer, which isn’t shared with you. Ask the session owner to do it.',
         opening: { reading: ({ machine }) => `Reading it from ${machine}.` },
+        savedConversation: 'This is the saved conversation.',
         gone: {
             title: ({ machine }) => `This run is no longer on ${machine}`,
             reason: 'It isn’t kept there any more, and the part of the transcript that’s loaded doesn’t include it.',

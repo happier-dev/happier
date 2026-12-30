@@ -17300,6 +17300,7 @@ const runPageTranslations = { fr: {
         },
         machineNotShared: 'Ceci s’exécute sur l’ordinateur de la personne propriétaire de la session, qui n’est pas partagé avec toi. Demande-lui de le faire.',
         opening: { reading: ({ machine }) => `Lecture depuis ${machine}.` },
+        savedConversation: 'Voici la conversation enregistrée.',
         gone: {
             title: ({ machine }) => `Cette exécution n’est plus sur ${machine}`,
             reason: 'Elle n’y est plus conservée, et la partie chargée de la transcription ne la contient pas.',

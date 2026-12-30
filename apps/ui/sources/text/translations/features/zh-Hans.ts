@@ -17153,6 +17153,7 @@ const runPageTranslations = { 'zh-Hans': {
         },
         machineNotShared: '这在会话所有者的电脑上运行，而那台电脑没有与你共享。请会话所有者来操作。',
         opening: { reading: ({ machine }) => `正在从 ${machine} 读取。` },
+        savedConversation: '这是已保存的对话。',
         gone: {
             title: ({ machine }) => `此运行已不在 ${machine} 上`,
             reason: '那里不再保留它，已加载的对话记录中也没有它。',

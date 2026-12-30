@@ -17174,6 +17174,7 @@ const runPageTranslations = { 'zh-Hant': {
         },
         machineNotShared: '這在工作階段擁有者的電腦上執行，而那台電腦沒有與你共享。請工作階段擁有者來操作。',
         opening: { reading: ({ machine }) => `正在從 ${machine} 讀取。` },
+        savedConversation: '這是已儲存的對話。',
         gone: {
             title: ({ machine }) => `這次執行已不在 ${machine} 上`,
             reason: '那裡不再保留它，已載入的對話紀錄中也沒有它。',

@@ -17295,6 +17295,7 @@ const runPageTranslations = { pl: {
         },
         machineNotShared: 'To działa na komputerze właściciela sesji, który nie jest ci udostępniony. Poproś właściciela sesji, aby to zrobił.',
         opening: { reading: ({ machine }) => `Odczyt z ${machine}.` },
+        savedConversation: 'To jest zapisana rozmowa.',
         gone: {
             title: ({ machine }) => `Tego uruchomienia nie ma już na ${machine}`,
             reason: 'Nie jest już tam przechowywane, a wczytana część zapisu go nie zawiera.',

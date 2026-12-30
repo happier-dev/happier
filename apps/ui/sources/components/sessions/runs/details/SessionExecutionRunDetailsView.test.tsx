@@ -3052,12 +3052,13 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(sentMessages[1]).toMatchObject({ message: 'Then update the index', recipient, requestedAction: { v: 1, kind: 'steer_if_active' } });
     });
 
-    it.each(['reachable', 'unavailable', 'unavailable with another Run’s input'] as const)(
+    it.each(['reachable', 'unavailable', 'no longer holding it', 'unavailable with another Run’s input'] as const)(
         'reads only the addressed Run’s retained turns on a cold open with the computer %s', async reachability => {
             recyclerBoundary.measured = true;
             runState = liveRun({ intent: 'agent', ioMode: 'request_response', turnInFlight: false });
             if (reachability !== 'reachable') {
-                getReply = async () => ({ ok: false, errorCode: 'target_unavailable', error: 'Computer unavailable' });
+                getReply = async () => ({ ok: false, error: 'Computer unavailable',
+                    errorCode: reachability === 'no longer holding it' ? 'execution_run_not_found' : 'target_unavailable' });
             }
             const before = getStorage().getState().sessionMessages.s1!;
             const mainMessagesVersion = before.messagesVersion;
@@ -3114,7 +3115,12 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
             expect(screen.getTextContent()).toContain('QAC68_INITIAL_OK');
             expect(screen.getTextContent()).toContain('QAC68_CONTINUE_OK');
             expect(screen.findByTestId('session-run-details-pre-marker-state')).toBeNull();
-            if (reachability === 'unavailable') {
+            if (reachability !== 'reachable') {
+                // The conversation stands; only the computer is missing, or has let the Run go.
+                expect(screen.findByTestId('session-run-details-load-error')).toBeNull();
+                const notice = reachability === 'unavailable' ? 'session-run-details-offline' : 'session-run-details-gone';
+                expect(screen.findByTestId(notice)).not.toBeNull();
+                expect(screen.findByTestId(`${notice}-action`)).not.toBeNull();
                 expect(composer()).toHaveLength(0);
                 expect(screen.findAllByType(SessionExecutionRunInfoCard)).toHaveLength(0);
             }

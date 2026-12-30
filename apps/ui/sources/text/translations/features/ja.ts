@@ -17213,6 +17213,7 @@ const runPageTranslations = { ja: {
         },
         machineNotShared: 'これはセッションの所有者のコンピューターで実行されていて、そのコンピューターはあなたに共有されていません。セッションの所有者に依頼してください。',
         opening: { reading: ({ machine }) => `${machine} から読み込んでいます。` },
+        savedConversation: 'これは保存された会話です。',
         gone: {
             title: ({ machine }) => `この実行は ${machine} にもうありません`,
             reason: 'もう保持されておらず、読み込み済みのトランスクリプトにも含まれていません。',

@@ -17264,6 +17264,7 @@ const runPageTranslations = { ca: {
         },
         machineNotShared: 'Això s’executa a l’ordinador de la persona propietària de la sessió, que no està compartit amb tu. Demana-li que ho faci.',
         opening: { reading: ({ machine }) => `S’està llegint des de ${machine}.` },
+        savedConversation: 'Aquesta és la conversa desada.',
         gone: {
             title: ({ machine }) => `Aquesta execució ja no és a ${machine}`,
             reason: 'Ja no s’hi conserva, i la part de la transcripció carregada no la inclou.',

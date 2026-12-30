@@ -209,7 +209,7 @@ function DetachedRunTranscriptSource(props: Readonly<{
 
 type LoadState =
     | { status: 'loading' }
-    | { status: 'error'; error: string; retainedTranscript?: { sidechainId: string; addressKey: string; lifetime: ServerAccountScopeLifetime } }
+    | { status: 'error'; error: string; retainedTranscript?: { sidechainId: string; hostAbsent: boolean; addressKey: string; lifetime: ServerAccountScopeLifetime } }
     /** Neither the Run's host nor the loaded transcript has it (agents lab ST "gone", audit B16). */
     | { status: 'gone' }
     | {
@@ -539,7 +539,8 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
             }
             loadedRunAddressRef.current = null;
             const error = String(result.error ?? t('runs.runDetails.failedToLoad'));
-            if (isSessionRunHostAbsentFailure(result.errorCode) || result.errorCode === 'execution_run_not_found') {
+            const hostAbsent = isSessionRunHostAbsentFailure(result.errorCode);
+            if (hostAbsent || result.errorCode === 'execution_run_not_found') {
                 const lifetime = await transcriptScope;
                 if (lifetime?.isCurrent() && isCurrentRequest()) {
                     const sidechainId = await readRetainedRunSidechainId({
@@ -547,7 +548,7 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                         isCurrent: () => lifetime.isCurrent() && isCurrentRequest(),
                     });
                     if (sidechainId && lifetime.isCurrent() && isCurrentRequest()) {
-                        setState({ status: 'error', error, retainedTranscript: { sidechainId, addressKey: runAddressKey, lifetime } });
+                        setState({ status: 'error', error, retainedTranscript: { sidechainId, hostAbsent, addressKey: runAddressKey, lifetime } });
                         return;
                     }
                 }
@@ -1520,7 +1521,18 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
         // transport vocabulary, so it is the diagnostic behind Details.
         chainTranscript ? (
             <ConversationDetailsFrame>
-                {loadErrorCard}
+                {/* The conversation is here; only the computer is missing. A line, not a failure over it. */}
+                {retainedTranscript ? (
+                    <SurfaceStateCard
+                        testID={retainedTranscript.hostAbsent ? 'session-run-details-offline' : 'session-run-details-gone'}
+                        kind="unavailable"
+                        size="line"
+                        iconName="desktop"
+                        title={retainedTranscript.hostAbsent ? t('session.machineOfflineNoticeTitle') : t('runPage.gone.title', { machine: machine.name })}
+                        reason={retainedTranscript.hostAbsent ? `${machine.name} · ${t('runPage.savedConversation')}` : t('runPage.savedConversation')}
+                        action={{ label: t('surfaceState.tryAgain'), onPress: () => load() }}
+                    />
+                ) : loadErrorCard}
                 <View style={{ flex: 1, minHeight: 0 }}>{chainTranscript}</View>
             </ConversationDetailsFrame>
         ) : loadErrorCard
