@@ -32,7 +32,7 @@ import { Text } from '@/components/ui/text/Text';
 import { StartEllipsisText } from '@/components/ui/text/StartEllipsisText';
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
-import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { SegmentedTabBar, type SegmentedTab } from '@/components/ui/navigation/SegmentedTabBar';
 import { Icon } from '@/components/ui/icons/Icon';
 import {
     SelectionList,
@@ -364,12 +364,14 @@ export function PluginEventAutomationComposerContent(props: Props) {
     const sourceSettingsPath = props.model.sourceFailure?.remediation?.kind === 'openSettings'
         ? props.model.sourceFailure.remediation.path
         : null;
+    const pluginFailureCopy = props.model.sourceFailure && selectedEvent
+        ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason ?? null : null;
+    // What the Home said comes before the plugin's sentence, which only knows that a webhook is missing.
     const sourceFailureCopy = resolvePluginEventSourceFailureCopy(props.model.sourceFailure)
-        ?? (props.model.sourceFailure && selectedEvent
-            ? resolvePluginOwnFailureText(props.model.sourceFailure, selectedEvent.event.identity.pluginId)?.reason : null)
         ?? (props.model.sourceFailure?.code === 'webhook_endpoint_unavailable' && props.model.sourceFailure.failureCause
             ? resolveActionExecutionFailureMessage({ ok: false, errorCode: props.model.sourceFailure.failureCause.errorCode,
-                failureCause: props.model.sourceFailure.failureCause }, t('automations.form.trigger.sourceUnavailable')) : null);
+                failureCause: props.model.sourceFailure.failureCause }, pluginFailureCopy ?? t('automations.form.trigger.sourceUnavailable')) : null)
+        ?? pluginFailureCopy;
     const sourceUnavailableCopy = sourceUnavailable
         ? sourceFailureCopy ?? (selectedWatcherFailure
             ? watcherFailureDetail(selectedWatcherFailure)
@@ -399,7 +401,8 @@ export function PluginEventAutomationComposerContent(props: Props) {
 
 
     const { homeApp } = props.model;
-    const deliveryTabs: { id: DeliveryTabId; testID: string; label: string }[] = props.model.availableObservationTransports.map((kind) => ({
+    const webhooksOffReason = props.model.webhooksOff ? t('errors.heartbeatPluginWebhooksDisabled') : undefined;
+    const deliveryTabs: SegmentedTab<DeliveryTabId>[] = props.model.availableObservationTransports.map((kind) => ({
         id: kind,
         testID: `automation-event-observation-${kind}`,
         label: kind === 'durablePush'
@@ -407,6 +410,7 @@ export function PluginEventAutomationComposerContent(props: Props) {
             : kind === 'socket'
                 ? t('automations.form.trigger.observationSocket')
                 : t('automations.form.trigger.observationCheckpointedPull'),
+        ...(kind === 'durablePush' && webhooksOffReason ? { disabled: true, unavailableReason: webhooksOffReason } : {}),
     }));
     if (homeApp) deliveryTabs.push({ id: 'homeApp', testID: 'automation-event-observation-homeApp',
         label: t('settingsPlugins.eventAutomationComposer.githubHomeApp.tab') });
@@ -607,10 +611,13 @@ export function PluginEventAutomationComposerContent(props: Props) {
                                             </View>
                                         </>
                                     ) : null}
+                                    {webhooksOffReason ? (
+                                        <Text testID="automation-event-webhooks-off" style={styles.optionDescription}>{webhooksOffReason}</Text>
+                                    ) : null}
                                     {selectedWatcher && props.model.observationTransport !== 'durablePush' ? (
                                         <CloudWatcherNote serverId={props.model.catalogServerId ?? null}
                                             machineId={getPluginMachineExecutionOriginRef(selectedWatcher).machineId}
-                                            webhookOffered={homeApp != null || props.model.availableObservationTransports.includes('durablePush')} />
+                                            webhookOffered={!props.model.webhooksOff && (homeApp != null || props.model.availableObservationTransports.includes('durablePush'))} />
                                     ) : null}
                                     {selectedWatcher && props.model.observationTransport !== 'durablePush'
                                         && readMachineServicesEventRoleId(selectedEvent.event.identity) !== null ? (

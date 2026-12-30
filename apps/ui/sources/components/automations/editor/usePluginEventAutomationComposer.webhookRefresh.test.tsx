@@ -427,6 +427,26 @@ describe('usePluginEventAutomationComposer webhook refresh', () => {
         expect(unconstrainedHook.getCurrent().availableObservationTransports).toEqual(['checkpointedPull', 'durablePush']);
     });
 
+    it.each([[false, true], [true, false]] as const)('says webhooks are off as this Home states it (Home on: %s)', async (enabled, off) => {
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { tryWriteServerEnabledBitInPlace } = await import('@happier-dev/protocol/features/serverEnabledBit');
+        const features = createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: SERVER_IDENTITY_ID } } });
+        tryWriteServerEnabledBitInPlace(features, 'plugins', true);
+        tryWriteServerEnabledBitInPlace(features, 'plugins.webhooks', enabled);
+        harness.answer(serverId, '/v1/features', { body: features });
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        const event = eligibleEvent();
+        const inputs = projectionInputs(event);
+        const initialSetupSeed = { eventRef: event.event.identity, setupInput: {} };
+        const hook = await renderHook(() => usePluginEventAutomationComposer({
+            machineId: WATCHER_MACHINE_ID, serverId, projectionPhase: 'ready', projectionInputs: inputs, initialSetupSeed,
+        }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent().availableObservationTransports).toContain('durablePush'));
+        await flushHookEffects();
+        expect(hook.getCurrent().webhooksOff).toBe(off);
+    });
+
     it('delivers through this Home’s GitHub app only while it is the chosen delivery', async () => {
         const { GITHUB_EVENT_SETUP_ACTIONS_V1 } = await import('@happier-dev/protocol/automations/event-setup-result');
         const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');

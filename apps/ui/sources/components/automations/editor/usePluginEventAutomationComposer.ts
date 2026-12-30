@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { NativeSetupWatcherChoice, PluginEventAutomationSetupSurfaceHold, PluginEventAutomationSetupSurfaceRefusal, SetupSurfaceHeading } from './presentPluginEventAutomationSetupSurface';
 import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -193,6 +194,8 @@ export type PluginEventAutomationComposerModel = Readonly<{
     availableObservationTransports: readonly PluginEventAutomationObservationDraft['kind'][];
     observationTransport: PluginEventAutomationObservationDraft['kind'];
     setObservationTransport: (kind: PluginEventAutomationObservationDraft['kind']) => void;
+    /** This Home states that it receives no webhooks, for an Event that could arrive by one. */
+    webhooksOff?: boolean;
     /** Webhook delivery through this Home's own GitHub App; absent where the Home or the Event has none. */
     homeApp?: Readonly<{ selected: boolean; select: () => void; approval: GithubHomeAppApproval | null }> | null;
     /**
@@ -817,6 +820,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         ? seededWebhookBinding.endpoint : null;
     const disclosedWebhookEndpoint = webhookEndpoint ?? seededEndpoint;
     const githubHomeApp = useGithubHomeAppDelivery(availableObservationTransports.includes('durablePush') ? selectedEvent : null, accountLifetime);
+    const webhooksOff = useFeatureDecision(availableObservationTransports.includes('durablePush') ? 'plugins.webhooks' : null,
+        { scopeKind: 'spawn', serverId: accountLifetime?.scope.serverId })?.state === 'disabled';
     const usesHomeApp = githubHomeApp.offered && effectiveObservationTransport === 'durablePush'
         && (homeAppChosen ?? disclosedWebhookEndpoint?.viaHomeApp === true);
     const chooseDelivery = React.useCallback((kind: PluginEventAutomationObservationDraft['kind'], viaHomeApp: boolean) => {
@@ -1534,6 +1539,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         availableObservationTransports,
         observationTransport: effectiveObservationTransport,
         setObservationTransport,
+        webhooksOff,
         homeApp: githubHomeApp.offered
             ? { selected: usesHomeApp, select: chooseHomeApp, approval: githubHomeApp.approval } : null,
         webhookEndpoint: disclosedWebhookEndpoint,
