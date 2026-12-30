@@ -152,9 +152,10 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => false,
 }));
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: () => null,
-}));
+vi.mock('@/hooks/server/useFeatureDecision', async () => {
+    const { createServerFeatureDecisionMock } = await import('@/dev/testkit/mocks/serverFeatureDecisions');
+    return createServerFeatureDecisionMock();
+});
 
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>(),

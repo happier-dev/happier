@@ -102,17 +102,10 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
     useFeatureEnabled: () => false,
 }));
 
-vi.mock('@/hooks/server/useFeatureDecision', () => ({
-    useFeatureDecision: () => ({
-        state: 'disabled',
-        blockerCode: 'feature_disabled',
-        blockedBy: 'local_policy',
-        diagnostics: [],
-        evaluatedAt: 0,
-        featureId: 'sessions.direct',
-        scope: { scopeKind: 'main_selection' },
-    }),
-}));
+vi.mock('@/hooks/server/useFeatureDecision', async () => {
+    const { createServerFeatureDecisionMock } = await import('@/dev/testkit/mocks/serverFeatureDecisions');
+    return createServerFeatureDecisionMock();
+});
 
 vi.mock('@/hooks/ui/useTabState', () => ({
     useTabState: () => ({
