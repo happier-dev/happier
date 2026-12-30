@@ -741,7 +741,7 @@ function readNumberedSelectionBlocks(lines: readonly string[]): SelectionBlock[]
 }
 
 function hasValidSelectionLabels(options: readonly Readonly<{ label: string }>[]): boolean {
-  return options.every(({ label }) => label.length > 0 && label.length <= 120)
+  return options.every(({ label }) => label.length > 0)
     && new Set(options.map(({ label }) => label.toLocaleLowerCase())).size === options.length;
 }
 
@@ -809,7 +809,8 @@ function describeSelectionBlock(block: SelectionBlock): ClaudeUnifiedGenericNumb
   const context = block.heading.slice(-3);
   const indexed = block.presentation.kind === 'indexed';
   if ((context.length === 0 && (!indexed || !isWorkspaceTrustSelection(block.presentation.options)))
-    || context.some((line) => line.length > 160)) return null;
+    || context.some((line) => line.length > 160)
+    || block.presentation.options.some(({ label }) => label.length > 120)) return null;
   const options = block.presentation.options.map(({ label, shortcut }, index) => ({
     choice: shortcut ?? `option_${index + 1}`,
     label,

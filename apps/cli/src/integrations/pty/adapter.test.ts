@@ -166,6 +166,8 @@ describe('createVirtualTerminalScreen with recorded Claude streams', () => {
     expect(screen.capture().text).toContain(' ❯ 1. Yes');
     expect(state.permissionPromptVisible).toBe(true);
     expect(state.visibleDialogSelection?.options.find((option) => option.focused)?.shortcut).toBe('1');
+    expect(state.visibleDialogSelection?.options.map(({ shortcut }) => shortcut)).toEqual(['1', '2', '3', '4']);
+    expect(state.visibleDialogSelection?.options[1]?.label).toMatch(/^Yes, and always allow access to .*permission\/project from this project$/u);
   });
 
   it('keeps a typed composer clean and submittable when Claude re-asserts its terminal modes', () => {
