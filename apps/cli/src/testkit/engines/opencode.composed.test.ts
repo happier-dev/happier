@@ -500,13 +500,14 @@ it('settles an OpenCode V2 output limit with the partial result and accepts the 
     await engine.vendor.say('Partial answer.');
     engine.vendor.finishV2AtOutputLimit();
     expect(await run.outcome()).toEqual({ status: 'completed', reason: 'The agent stopped at its output limit.' });
-    expect(run.readRun()).toMatchObject({
+    // The Run saves its answer before it reports that it rests.
+    await vi.waitFor(() => expect(run.readRun()).toMatchObject({
       status: 'running',
       turnInFlight: false,
       inputTurns: { last: { state: 'completed', result: { kind: 'text', value: 'Partial answer.' },
         error: { message: 'The agent stopped at its output limit.' },
       } },
-    });
+    }));
     await run.send('Follow-up prompt');
     await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(2), { timeout: 15_000 });
     await engine.vendor.say('Complete answer.');
