@@ -41,7 +41,7 @@ const en = {
   standsStill: ({ names, count }: Names) => count === 1 ? `${names} stands still and keeps what it made.` : `${names} stand still and keep what they made.`,
   goesOn: ({ names, count }: Names) => count === 1 ? `${names} goes on.` : `${names} go on.`,
   goesOnWith: ({ names, count, agent }: Names & { agent: string }) => count === 1 ? `${names} goes on with ${agent}.` : `${names} go on with ${agent}.`,
-  helpersStay: ({ count }: { count: number }) => count === 1 ? 'Another agent goes on in this chat. Its helper and everything here stay.' : `Another agent goes on in this chat. Its ${count} helpers and everything here stay.`,
+  helpersStay: ({ count }: { count: number }) => count === 1 ? 'Another agent goes on in this chat. The helper and everything here stay.' : `Another agent goes on in this chat. The ${count} helpers and everything here stay.`,
   handOver: 'Hand over',
   handOverInstead: 'Hand over instead…',
   leadsUntilNow: 'Leads until now',
