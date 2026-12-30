@@ -21383,7 +21383,7 @@ const polish: TeamsTranslationRoot = {
             saved: 'Zapisano',
             memberDefaults: {
                 title: "Domyślne dla członków",
-                description: "Nowe sesje zaczynają się z tymi ustawieniami; członkowie mogą je zmienić.",
+                description: "Nowe sesje zaczynają się z tymi ustawieniami. Członkowie mogą zmienić wszystko, czego nie ustalono na stałe.",
                 readOnlyTeam: "Tylko osoby zarządzające ustawieniami tego zespołu mogą je zmienić.",
                 readOnlyGroup: "Tylko osoby zarządzające tą grupą mogą je zmienić.",
                 machine: "Maszyna",

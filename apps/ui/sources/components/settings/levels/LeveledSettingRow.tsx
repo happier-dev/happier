@@ -99,8 +99,8 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
                 open={bindingOpen} onOpenChange={setBindingOpen} variant="selectable" search={false} rowKind="item"
                 popoverBoundaryRef={props.popoverBoundaryRef} selectedId={binding.fixed ? 'fixed' : 'members'}
                 items={[
-                    { id: 'members', testID: `${testID}.binding:members`, title: t('leveledSettings.binding.members'), subtitle: t('leveledSettings.binding.membersHint') },
-                    { id: 'fixed', testID: `${testID}.binding:fixed`, title: t('leveledSettings.binding.fixed'), subtitle: t('leveledSettings.binding.fixedHint') },
+                    { id: 'members', testID: `${testID}.binding:members`, title: t('leveledSettings.binding.members'), subtitle: t('leveledSettings.binding.membersHint'), checked: !binding.fixed },
+                    { id: 'fixed', testID: `${testID}.binding:fixed`, title: t('leveledSettings.binding.fixed'), subtitle: t('leveledSettings.binding.fixedHint'), checked: binding.fixed },
                 ]}
                 trigger={({ open, toggle }) => <HappierPressable testID={`${testID}.binding`} accessibilityRole="button" expanded={open}
                     disabled={state.saving} onPress={toggle} style={styles.source}>{bindingLine(open)}</HappierPressable>}

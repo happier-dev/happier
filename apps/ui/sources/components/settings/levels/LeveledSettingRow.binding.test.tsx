@@ -23,10 +23,15 @@ async function renderTeamRow(state: Pick<State, 'own' | 'binding' | 'canEdit'>) 
 }
 
 /** The binding menu sits inside the value's own menu, so it is found by the lines it offers. */
-async function chooseBinding(screen: Awaited<ReturnType<typeof renderTeamRow>>, chosen: 'fixed' | 'members') {
+function bindingMenu(screen: Awaited<ReturnType<typeof renderTeamRow>>) {
     const menu = screen.tree.root.findAll(node => typeof node.props?.onSelect === 'function' && Array.isArray(node.props?.items)
         && node.props.items.map((item: { id: string }) => item.id).join() === 'members,fixed')[0];
     if (!menu) throw new Error('The Team row owes the menu that fixes its value');
+    return menu;
+}
+
+async function chooseBinding(screen: Awaited<ReturnType<typeof renderTeamRow>>, chosen: 'fixed' | 'members') {
+    const menu = bindingMenu(screen);
     await act(async () => { menu.props.onSelect(chosen); });
 }
 
@@ -41,6 +46,12 @@ it('lets a Team fix its value and free it again', async () => {
     const fixed = await renderTeamRow({ own, canEdit: true, binding: { fixed: true, setFixed } });
     await chooseBinding(fixed, 'members');
     expect(setFixed).toHaveBeenLastCalledWith(false);
+});
+
+it.each([[false, 'members'], [true, 'fixed']] as const)('marks how the value binds now (fixed: %s)', async (fixed, marked) => {
+    const screen = await renderTeamRow({ own: { state: 'chosen', value: { afterMinutes: 20 } }, canEdit: true,
+        binding: { fixed, setFixed: async () => {} } });
+    expect(bindingMenu(screen).props.items.filter((item: { checked?: boolean }) => item.checked).map((item: { id: string }) => item.id)).toEqual([marked]);
 });
 
 it('shows a member that the value is fixed without offering a change', async () => {

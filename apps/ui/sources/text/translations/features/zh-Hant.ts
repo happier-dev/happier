@@ -21252,7 +21252,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             saved: '已儲存',
             memberDefaults: {
                 title: "成員預設值",
-                description: "新的工作階段會以這些設定開始；成員可以變更。",
+                description: "新的工作階段會以這些設定開始。未固定的內容，成員可以更改。",
                 readOnlyTeam: "只有管理此團隊設定的人可以變更。",
                 readOnlyGroup: "只有管理此群組的人可以變更。",
                 machine: "機器",

@@ -21152,7 +21152,7 @@ const german: TeamsTranslationRoot = {
             saved: 'Gespeichert',
             memberDefaults: {
                 title: "Standards für Mitglieder",
-                description: "Neue Sessions starten damit; Mitglieder können sie ändern.",
+                description: "Neue Sessions starten damit. Mitglieder können alles ändern, was nicht festgelegt ist.",
                 readOnlyTeam: "Nur wer die Einstellungen dieses Teams verwaltet, kann sie ändern.",
                 readOnlyGroup: "Nur wer diese Gruppe verwaltet, kann sie ändern.",
                 machine: "Rechner",

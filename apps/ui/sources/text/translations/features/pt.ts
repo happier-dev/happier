@@ -21340,7 +21340,7 @@ const portuguese: TeamsTranslationRoot = {
             saved: 'Guardado',
             memberDefaults: {
                 title: "Predefinições para membros",
-                description: "As novas sessões começam com estas opções; os membros podem alterá-las.",
+                description: "As novas sessões começam com estas opções. Os membros podem alterar tudo o que não estiver fixado.",
                 readOnlyTeam: "Só quem gere as definições desta equipa pode alterá-las.",
                 readOnlyGroup: "Só quem gere este grupo pode alterá-las.",
                 machine: "Máquina",
