@@ -5413,6 +5413,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.office.edit'
     | 'plugins.documentPreviews.office.inspect'
     | 'plugins.documentPreviews.officePage.addToMessage'
+    | 'plugins.documentPreviews.officePage.allChanges'
     | 'plugins.documentPreviews.officePage.applyAgain'
     | 'plugins.documentPreviews.officePage.before'
     | 'plugins.documentPreviews.officePage.cell'
@@ -17689,6 +17690,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.office.edit",
   "plugins.documentPreviews.office.inspect",
   "plugins.documentPreviews.officePage.addToMessage",
+  "plugins.documentPreviews.officePage.allChanges",
   "plugins.documentPreviews.officePage.applyAgain",
   "plugins.documentPreviews.officePage.before",
   "plugins.documentPreviews.officePage.cell",

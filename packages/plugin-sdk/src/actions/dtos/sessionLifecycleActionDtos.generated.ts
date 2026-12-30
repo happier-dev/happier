@@ -221,6 +221,33 @@ export type SessionLifecycleActionInputById = {
                     armingDelegation?: undefined;
                     delegateSigningSeed?: undefined;
                 } | {
+                    issuerMode: 'kept_start';
+                    machineId: string;
+                    installationId: string;
+                    stepActionIds: string[];
+                    v: 1;
+                    homeId: string;
+                    automationId: string;
+                    templateVersion: number;
+                    armingGrantId: string;
+                    resources: (ActionDtoShape_73b2cd0fdeac5c5f)[];
+                    keptMaterial: {
+                        partB: null | string;
+                        mode: 'e2ee';
+                        partA: string;
+                    } | {
+                        partB: unknown;
+                        mode: 'plain';
+                        partA: unknown;
+                    };
+                    conversationRecipient?: string | undefined;
+                    armingDelegation?: undefined;
+                    brokerArm?: undefined;
+                    brokerRental?: undefined;
+                    hostedDelivery?: undefined;
+                    sealedContent?: undefined;
+                    recipientBindingDigest?: undefined;
+                } | {
                     issuerMode: 'private_provision_broker';
                     brokerArm: {
                         envelope: ActionDtoShape_77eccd90126a493e;
@@ -277,32 +304,6 @@ export type SessionLifecycleActionInputById = {
                     armingDelegation?: undefined;
                     hostedDelivery?: undefined;
                     sealedContent?: undefined;
-                } | {
-                    keptMaterial: {
-                        partB: null | string;
-                        mode: 'e2ee';
-                        partA: string;
-                    } | {
-                        partB: unknown;
-                        mode: 'plain';
-                        partA: unknown;
-                    };
-                    issuerMode: 'kept_start';
-                    machineId: string;
-                    installationId: string;
-                    stepActionIds: string[];
-                    v: 1;
-                    homeId: string;
-                    automationId: string;
-                    templateVersion: number;
-                    armingGrantId: string;
-                    resources: (ActionDtoShape_73b2cd0fdeac5c5f)[];
-                    armingDelegation?: undefined;
-                    brokerArm?: undefined;
-                    brokerRental?: undefined;
-                    hostedDelivery?: undefined;
-                    sealedContent?: undefined;
-                    recipientBindingDigest?: undefined;
                 } | {
                     recipientBindingDigest: string;
                     sealedContent: string;

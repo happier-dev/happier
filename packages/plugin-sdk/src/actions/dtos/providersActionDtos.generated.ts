@@ -83,8 +83,8 @@ export type ProvidersActionInputById = {
         action: 'createCustom';
         template: ActionDtoShape_606eac3cdd2b56d4;
         connectionId: string;
-        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         enable: boolean;
+        manualModels?: undefined | ActionDtoShape_171788ee781709df[];
         machineId?: string | undefined;
     };
     readonly "providers.connections.enable_detected": {
@@ -108,10 +108,10 @@ export type ProvidersActionInputById = {
         template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         deployment?: ActionDtoShape_8a38464082810d9b;
         connectionId: string;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
