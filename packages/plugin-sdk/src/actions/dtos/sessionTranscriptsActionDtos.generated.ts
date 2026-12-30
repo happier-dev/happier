@@ -388,11 +388,11 @@ export type SessionTranscriptsActionResultById = {
                 projectSourceId?: string | undefined;
                 usageLimitWaitV1?: undefined | {
                     status: 'armed' | 'checking' | 'paused' | 'waiting';
+                    attemptCount: number;
                     resetAtMs: null | number;
                     issueFingerprint: string;
                     armedAtMs: number;
                     nextCheckAtMs: null | number;
-                    attemptCount: number;
                     runtimeAuthRecoveryAttemptId?: string | undefined;
                 };
             };
