@@ -2139,7 +2139,14 @@ export async function sendSessionMessage(
   const usesSessionModelForWake = usesAccountPending && sessionRole === 'owner' && params.explicitMessageSend === true;
   const modelResolution = hasExplicitModelSelection || (shouldProjectTargetDefaults && !usesSessionModelForWake)
     ? resolveSessionMessageModel({
-        metadata: decryptedMetadata,
+        // A signed Workflow start opens this exact plain Session without an Account currentness read.
+        metadata: decryptedMetadata ?? (hasExplicitModelSelection && params.signedStartSession?.material.mode === 'plain'
+          ? readSessionMetadataViews({
+              credentials: params.credentials,
+              rawSession: sessionTarget.rawSession,
+              accountEncryptionMode: 'plain',
+            }).ownerMetadata
+          : null),
         sessionActive: sessionTarget.rawSession.active === true,
         ...(params.modelSelectionInput !== undefined
           ? { modelSelectionInput: params.modelSelectionInput }
