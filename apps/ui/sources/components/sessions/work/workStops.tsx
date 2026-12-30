@@ -306,6 +306,11 @@ function isBeingStopped(record: WorkStopRecord | undefined): boolean {
     return record?.status === 'pending' && record.code !== 'approval_request_created';
 }
 
+/** Asked to go on, or gone on already: nothing more to press for it. */
+function isGoingOn(outcome: WorkGoOnOutcome | undefined): boolean {
+    return outcome?.status === 'pending' || outcome?.status === 'done';
+}
+
 function hasWorkingHelper(rows: ReadonlyMap<string, WorkItem>, except: ReadonlySet<string>): boolean {
     return [...rows.values()].some(item => item.kind === 'session' && item.status.bucket === 'working' && !except.has(item.key));
 }
@@ -485,7 +490,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     const records = storedStops.length === 0 ? ownRecords : new Map([...storedStops.map(record => [record.target.key, record] as const), ...ownRecords]);
     const leadKey = lead ? readWorkSessionKey(lead.sessionId) : null;
     const standing = [...records.keys()].filter(key => rows.get(key)?.status.state === 'stopped');
-    const unread = lead ? [...rows.values()].flatMap(item => !records.has(item.key) && goOnOutcomes.get(item.key)?.status !== 'pending'
+    const unread = lead ? [...rows.values()].flatMap(item => !isGoingOn(goOnOutcomes.get(item.key)) && !isBeingStopped(records.get(item.key))
         && isStopUnread(lead, item) ? [item.key] : []) : [];
     // A lead that was stopped alone is its own chat's matter; with all its helpers it is a Stop all.
     const stoppedKeys = leadKey !== null && standing.includes(leadKey) && standing.length > 1
@@ -497,7 +502,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     const stoppedHelpers = lead ? [...records.values()].flatMap(record => {
         const key = record.target.key;
         const outcome = goOnOutcomes.get(key);
-        return outcome?.status !== 'pending' && outcome?.status !== 'done' && readStoppedHelper(record, lead, rows.get(key), resumeFacts.get(key))
+        return !isGoingOn(outcome) && readStoppedHelper(record, lead, rows.get(key), resumeFacts.get(key))
             ? [{ key, stoppedAtMs: record.atMs }] : [];
     }) : [];
     const standstill = lead ? readWorkStandstill({ lead, keys: stoppedKeys, records, rows, stoppedHelpers, unread, goOnOutcomes, helpers }) : null;
@@ -513,9 +518,10 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         // Whoever does not go on stays named here, also when the Stop was read from before a reload.
         if (leadKey !== null && keys.includes(leadKey)) setStoppedTogether(stoppedKeys);
         const missed: string[] = [];
+        // A helper stopped here may be held only by its list name by the time of this press: it is read first, too.
         const toRead = keys.flatMap(key => {
             const item = currentRows.current.get(key);
-            return !latest.current.has(key) && latestGoOn.current.get(key)?.status !== 'pending' && item?.open.kind === 'session' && isStopUnread(lead, item)
+            return !isGoingOn(latestGoOn.current.get(key)) && item?.open.kind === 'session' && isStopUnread(lead, item)
                 ? [{ key, item, target: { key, kind: 'session' as const, sessionId: item.open.sessionId, serverId: lead.serverId, expectedAccountId: lead.expectedAccountId } }] : [];
         });
         const settleReads = (outcomeOf: (read: typeof toRead[number]) => WorkGoOnOutcome | null) => {
@@ -548,9 +554,14 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             }
             const record = latest.current.get(key);
             const previous = latestGoOn.current.get(key);
-            if (!record || previous?.status === 'pending' || previous?.status === 'done') return [];
+            if (!record || isGoingOn(previous) || missed.includes(key)) return [];
             const helper = readStoppedHelper(record, lead, currentRows.current.get(key), resumeFacts.get(key));
-            if (!helper) { missed.push(key); return []; }
+            if (!helper) {
+                missed.push(key);
+                // What the button was drawn from no longer holds: said here, so a press is never without an answer.
+                if (record.target.kind === 'session') publish(record, { target: { ...record.target, kind: 'session' }, status: 'refused', code: 'resume_failed' });
+                return [];
+            }
             const { target, session } = helper;
             publish(record, { target, status: 'pending' });
             return [(async (): Promise<WorkGoOnOutcome> => {

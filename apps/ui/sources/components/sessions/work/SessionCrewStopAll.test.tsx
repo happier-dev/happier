@@ -396,6 +396,32 @@ it('names the one it could not read, and goes on with only that one from there',
     } finally { read.mockRestore(); }
 });
 
+it('goes on with a helper stopped here whose Session the App holds only by its list name by now', async () => {
+    const builderAndWriter = [{ id: 'builder', bucket: 'working', session: RESUMABLE }, { id: 'writer', bucket: 'working', session: RESUMABLE }] as const;
+    const crew = await renderCrew(builderAndWriter, RESUMABLE);
+    await crew.press();
+    await crew.end(['lead', 'builder', 'writer']);
+    expect(crew.screen.getTextContent()).toContain(t('stepIn.standsStill'));
+    // A newer page of the list took the helpers' own data away; nothing on the screen changed.
+    const whole = storage.getState().sessions;
+    const listed = (id: string) => ({ ...buildSessionListRenderableFromSession(whole[id]!), metadata: { path: '/work', host: 'runner', name: id } });
+    await act(async () => { storage.setState({ sessions: { lead: whole.lead! },
+        sessionListRowsByServerId: { home: { builder: listed('builder'), writer: listed('writer') } } }); });
+    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
+        if (id === 'writer') throw new Error('connection lost');
+        storage.setState(state => ({ sessions: { ...state.sessions, [id]: whole[id]! } }));
+        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    });
+    try {
+        await crew.screen.pressByTestIdAsync('session-work-standstill-go-on');
+        expect(asked()).toEqual(['builder', 'lead']);
+        // The one it could not read is named, with the reason, and can be asked again.
+        const note = crew.screen.getTextContent();
+        expect(note).toContain(t('stepIn.noAnswer'));
+        expect(note).toMatch(/Go on with writer/i);
+    } finally { read.mockRestore(); }
+});
+
 it('offers one helper a person stopped earlier to go on while the others work', async () => {
     const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }]);
     await crew.end(['builder']);
@@ -403,6 +429,15 @@ it('offers one helper a person stopped earlier to go on while the others work', 
     await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId)).toEqual(['builder']);
     expect(lines()).toEqual([['lead', 'went_on', 'builder']]);
+});
+
+it('takes the button away when the helper can no longer go on by the time of the press', async () => {
+    const crew = await renderCrew([{ id: 'builder', bucket: 'working', session: heldBy() }, { id: 'writer', bucket: 'working' }]);
+    await crew.end(['builder']);
+    await act(async () => { storage.setState(state => ({ sessions: { ...state.sessions, builder: { ...state.sessions.builder!, archivedAt: 1 } } })); });
+    await crew.screen.pressByTestIdAsync('session-crew-go-on:builder');
+    expect(boundary.goOn).not.toHaveBeenCalled();
+    expect(crew.screen.findHostByTestId('session-crew-go-on:builder')).toBeNull();
 });
 
 it('leaves a lead that was stopped alone to its own chat', async () => {
