@@ -70,11 +70,13 @@ export type AskSomebodyCopy = Readonly<{
         money: string;
         customers: string;
         people: string;
+        borrowed: (params: { name: string }) => string;
+        asksItself: (params: { name: string }) => string;
         notYours: string;
         notKnown: string;
     }>;
     /** They can open the chat but not answer in it. */
-    shareEditLine: (params: { name: string }) => string;
+    shareEditLine: (params: { name: string; level: string }) => string;
     changed: string;
     failed: string;
     leftOutTitle: string;
