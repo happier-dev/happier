@@ -50,8 +50,9 @@ export function ArtifactVersionChoice(props: Readonly<{
         const kept = [...read.value.revisions].sort((left, right) => right.bodyVersion - left.bodyVersion);
         const current = t('artifacts.browser.history.current');
         const rows = kept.map(revision => {
-            const facts = artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writers.get(revision.bodyVersion), revision),
-                revision.provenance?.restoredFromBodyVersion, false);
+            const saved = 'body' in revision ? revision : undefined;
+            const facts = artifactRevisionFacts(revision.createdAt, readArtifactHistoryAuthorV1(writers.get(revision.bodyVersion), saved),
+                saved?.provenance?.restoredFromBodyVersion, false);
             return row(revision.bodyVersion, revision.bodyVersion === newest ? `${current} · ${facts}` : facts);
         });
         // A Home lists the versions it kept from before; the newest one is the document itself.

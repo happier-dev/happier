@@ -30,7 +30,7 @@ function rowsOf(messages: readonly Message[], toolCalls: 'hidden' | undefined = 
     const rows = buildTranscriptTurnUnits({ items: items as never, getMessageById, isGroupExpanded: () => false, collapsedPreviewCount: 0, toolCalls }) as TranscriptRowShellItem[];
     return placeAnswerResults({ items: items as never, rows, getMessageById });
 }
-const shape = (rows: readonly TranscriptRowShellItem[]) => rows.flatMap(row => row.kind === 'message' ? [row.messageId]
+const shape = (rows: readonly TranscriptRowShellItem[]) => rows.flatMap((row): readonly (string | string[])[] => row.kind === 'message' ? [row.messageId]
     : row.kind === 'tool-group-footer' ? ['steps']
         : row.kind === 'transcript-marker' && row.marker.type === 'results' ? [row.marker.results.map(({ artifactId, bodyVersion }) => `${artifactId}@${bodyVersion}`)] : []);
 
