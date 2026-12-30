@@ -146,7 +146,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
     };
 
     const firstOpenEntry = firstRun && props.entryIntent === 'enter_home';
-    const renderPasteEntry = (submit: (link: string) => Promise<boolean>, plainHttpProfileId?: string) => {
+    const renderPasteEntry = (submit: (link: string) => Promise<boolean | 'cancelled'>, plainHttpProfileId?: string) => {
         // What to paste, in one line (lab CN_PASTE); the ways under the form name the other ways in themselves.
         const help = t('connect.signInPairingLinkHelp');
         const subtitle = firstOpenEntry && !openQr && resolveRequestedQrTargetProfileId()
@@ -158,6 +158,7 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
                 <PairingLinkEntryForm
                     embedded
                     onSubmit={submit}
+                    initialLink={ways.pastedLink}
                     onBack={backSlot ? undefined : onBack}
                     // A phone focuses nothing: its keyboard would cover the ways beneath.
                     autoFocus={!phone}
@@ -187,6 +188,8 @@ export const RestoreIndexEmbedded = React.memo(function RestoreIndexEmbedded(pro
             returnTo={props.returnTo}
             embedded
             initialPairingLink={ways.pastedLink ?? props.initialPairingLink}
+            // A link pasted here goes back into its field.
+            onInitialLinkCancelled={ways.pastedLink ? () => move('back', ways.history.slice(0, -1), ways.pastedLink) : undefined}
             initialResult={ways.history.length === 0 ? props.initialResult : undefined}
             renderPairingLinkEntry={renderPairingLinkEntry}
             onBack={onBack}

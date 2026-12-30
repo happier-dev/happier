@@ -289,7 +289,9 @@ export type RestoreScanComputerQrViewProps = Readonly<{
     embedded?: boolean;
     initialPairingLink?: string | null;
     /** Also told which Home this view or its question calls not encrypted, for `renderAdditionalSignInWays`. */
-    renderPairingLinkEntry?: (submit: (link: string) => Promise<boolean>, plainHttpProfileId?: string) => React.ReactNode;
+    renderPairingLinkEntry?: (submit: (link: string) => Promise<true | 'cancelled'>, plainHttpProfileId?: string) => React.ReactNode;
+    /** The person cancelled the address question of `initialPairingLink`; without it this view goes on with its camera. */
+    onInitialLinkCancelled?: () => void;
     renderCertificateRepair?: (repair: HomeQrCertificateRepair) => React.ReactNode;
     onBack?: () => void;
     onRequesterApproved?: () => void;
@@ -981,8 +983,8 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 if (route && profile) {
                     const decision = await confirmLinkedHomeHttpAddress(profile, route, attempt.controller.signal);
                     if (decision === 'declined') {
-                        publishTerminalResult('rejected');
-                        return;
+                        // The person's own cancel, not an answer by the other device: `finally` clears the attempt.
+                        return 'cancelled' as const;
                     }
                     if (plainHttp && decision === 'not_asked') setPlainHttpHome({ profileId: profile.id, saidBy: 'page' });
                 }
@@ -1412,11 +1414,20 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 setPendingRequesterApproval(approval);
                 return;
             }
-            await processHomeQrInvite({ invite });
+            return await processHomeQrInvite({ invite });
         },
         [auth.credentials, auth.isAuthenticated, auth.refreshFromActiveServer, classifyScannedLink, openShowQrInstead, processHomeQrInvite,
             props.onRequesterInvite, props.onShowQrInstead, router],
     );
+
+    // The code whose question the person just cancelled is still in front of the camera; it doesn't ask again by itself.
+    const cancelledScanRef = React.useRef<string | null>(null);
+    const processScan = async (data: unknown) => {
+        const link = typeof data === 'string' ? data.trim() : '';
+        if (!link || link === cancelledScanRef.current) return;
+        setInviteOrigin('scanned');
+        cancelledScanRef.current = await processPairingLink(link) === 'cancelled' ? link : null;
+    };
 
     const approveRequester = React.useCallback(async () => {
         if (!pendingRequesterApproval) return;
@@ -1468,8 +1479,10 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
         }
         processedInitialPairingLinkRef.current = initialPairingLink;
         setInviteOrigin('link');
-        void processPairingLink(initialPairingLink);
-    }, [isFocused, pairingState, pendingRequesterApproval, phase, processPairingLink, props.initialPairingLink]);
+        void processPairingLink(initialPairingLink).then(result => {
+            if (result === 'cancelled') props.onInitialLinkCancelled?.();
+        });
+    }, [isFocused, pairingState, pendingRequesterApproval, phase, processPairingLink, props.initialPairingLink, props.onInitialLinkCancelled]);
 
     React.useEffect(() => {
         return () => {
@@ -1591,8 +1604,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
             <>
                 {props.renderPairingLinkEntry(async link => {
                     setInviteOrigin('link');
-                    await processPairingLink(link);
-                    return true;
+                    return await processPairingLink(link) ?? true;
                 }, joiningPlainHttp?.profileId)}
                 {plainHttpNotice}
                 {contactRetry ? renderAlternative('restore-enrollment-cancel', t('common.cancel'), cancelEnrollmentAttempt) : null}
@@ -1727,10 +1739,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                         ? { testID: 'restore-scan-paste-link', label: t('connect.pasteTheLink'), onPress: props.onOpenPairingLinkEntry }
                         : undefined}
                     onScan={async (data) => {
-                        if (phase === 'idle' && typeof data === 'string' && data.trim()) {
-                            setInviteOrigin('scanned');
-                            await processPairingLink(data.trim());
-                        }
+                        if (phase === 'idle') await processScan(data);
                     }}
                     liveStatus={
                         <PairingStatusPill testID="restore-scan-status">
@@ -1760,12 +1769,7 @@ export const RestoreScanComputerQrView = React.memo(function RestoreScanComputer
                 permissionRequiredMessage={t('modals.cameraPermissionsRequiredToScanQr')}
                 embedded={props.embedded}
                 onCancel={showBack ? handleBack : undefined}
-                onScan={async (data) => {
-                    if (typeof data === 'string' && data.trim()) {
-                        setInviteOrigin('scanned');
-                        await processPairingLink(data.trim());
-                    }
-                }}
+                onScan={processScan}
                 footer={
                     <>
                         {/* On a step column the scanner's own state (Retry) is the one primary and link entry is

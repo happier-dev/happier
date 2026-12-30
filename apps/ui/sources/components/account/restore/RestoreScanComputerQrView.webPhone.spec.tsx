@@ -502,6 +502,7 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         if (!asks) http.poll.mockImplementationOnce(() => poll.promise);
         const screen = await mount({ entryIntent: 'enter_home' });
         const invite = HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: descriptorAt(privateOrigin) });
+        const homesBefore = structuredClone(profiles.listServerProfiles());
         const { completion } = await beginScan(screen, invite);
         if (asks) {
             await vi.waitFor(() => expect(confirm).toHaveBeenCalled());
@@ -513,6 +514,13 @@ describe('RestoreScanComputerQrView (web phone)', () => {
             expect(confirm).toHaveBeenCalledTimes(1);
             expect(requests).toEqual([]);
             expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
+            // Nobody refused anything: the camera is live again, and the code still in front of it doesn't ask by itself.
+            expect(screen.getTextContent()).not.toContain('connect.pairingRejected');
+            await scan(screen, invite);
+            expect(confirm).toHaveBeenCalledTimes(1);
+            expect(profiles.listServerProfiles()).toEqual(homesBefore);
+            await scan(screen, HomeQrInviteV2Schema.parse({ ...invite, pairId: 'pair-c' }));
+            expect(confirm).toHaveBeenCalledTimes(2);
             return;
         }
         if (saved.endsWith('twice')) {
@@ -553,6 +561,39 @@ describe('RestoreScanComputerQrView (web phone)', () => {
         expect(screen.getTextContent()).not.toContain('errors.privateHomeHttpNotice');
         answer.resolve(false);
         await act(async () => { await completion; });
+    });
+    it.each(['first open', 'route', 'opened link'] as const)('takes a cancelled address question back to where the link came from ($0)', async (entry) => {
+        vi.stubGlobal('location', new URL('http://app.test/restore'));
+        vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { Modal } = await import('@/modal');
+        const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValue(false);
+        const at = (url: string) => ({ ...home, canonicalServerUrl: url, endpoints: [{ kind: 'https' as const, url }] });
+        await profiles.removeServerProfile(targetHomeId);
+        await profiles.adoptHomeProfile({ descriptor: at('http://192.168.10.12:3005'), source: 'manual', descriptorAuthority: 'current_connection_observation' });
+        const link = buildHomeQrInviteDeepLink({ invite: HomeQrInviteV2Schema.parse({ ...forwardInvite(), home: at(privateOrigin) }) });
+        const screen = entry === 'first open' ? await renderScreen(<AuthProvider initialCredentials={null}>
+            <StepMotionLayer layerKey={FIRST_RUN_WORKFLOW_LAYER}>
+                <RestoreIndexEmbedded entryIntent="enter_home" initialView="paste" onBack={() => {}} />
+            </StepMotionLayer>
+        </AuthProvider>) : await mountRestoreRoute(entry === 'route'
+            ? '/restore?view=link' : redirectSystemPath({ path: link, initial: true }), false);
+        if (entry !== 'opened link') {
+            await act(async () => screen.findByTestId('restore-pairing-link-input')!.props.onChangeText(link));
+        }
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+        await flushHookEffects();
+
+        expect(screen.getTextContent()).not.toContain('connect.pairingRejected');
+        expect(requests).toEqual([]);
+        if (entry === 'opened link') {
+            expect(screen.findByType('CameraView')).toBeTruthy();
+            expect(confirm).toHaveBeenCalledTimes(1);
+            return;
+        }
+        expect(screen.findByTestId('restore-pairing-link-input')!.props.value).toBe(link);
+        expect(screen.findByTestId('restore-pairing-link-error')).toBeNull();
+        await screen.pressByTestIdAsync('restore-pairing-link-submit');
+        await vi.waitFor(() => expect(confirm).toHaveBeenCalledTimes(2));
     });
     it('reads session organization at the address used to add the Home', async () => {
         await profiles.removeServerProfile(targetHomeId);
