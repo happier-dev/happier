@@ -29,7 +29,7 @@ const GROUPS = [
     ['switch', 'Switch agents mid-thread', 'Move from Claude Code to Codex, Antigravity, or OpenCode without losing context.', 'Switch agents mid-thread'],
     ['accounts', 'Switch accounts before the limit', 'Account pools switch automatically at 15% left so your turn keeps going.', 'Switch before the limit'],
     ['once', 'Set up MCP tools once', 'Choose where tools run, which compatible sessions get them, and what each tool may do.', 'One setup, every machine'],
-    ['secrets-plugins', `${P} plugins, $ skills &amp; masked secrets`, 'Configure tools once and approve sensitive keys from 1Password without exposing them to chat.', 'Plugins, $ skills &amp; secrets'],
+    ['secrets-plugins', `${P} plugins, $ skills &amp; masked secrets`, 'Configure tools once and approve sensitive keys, saved in Happier or in 1Password, without exposing them to chat.', 'Plugins, $ skills &amp; secrets'],
   ]],
   ['You can be anywhere', [
     ['pocket', 'The whole app on your phone', 'Sessions, review, workflows, deployments and plugins, made for one hand.', 'Your phone'],
@@ -108,7 +108,7 @@ export default {
 
     reason('secrets-plugins', 'The agent uses the&nbsp;key.<br>The chat never sees&nbsp;it.', 'It asks for a credential by name. You approve, and the key goes straight to where it’s needed, not into the chat.',
       `${pin.html}${facts([
-        ['Approve the use, not the key', 'Connect 1Password or Happier’s encrypted vault so agents request credentials by name and wait for your approval on desktop or phone.'],
+        ['Approve the use, not the key', 'Save your keys in Happier’s encrypted vault, or connect 1Password if you use it, so agents request credentials by name and wait for your approval on desktop or phone.'],
         ['Nothing sensitive in chat', 'Approved secrets go straight into the running process and are scrubbed from output, so raw keys never appear in your transcript.'],
         ['Configure tools once', `Enable any of ${P} built-in plugins, MCP servers, or reusable <code>$</code> skills once and choose where they run and which compatible sessions get them.`],
       ])}${more([['/features/secrets', 'Credentials and secrets'], ['/features/plugins', 'Plugins, MCP and skills']])}`, pin.mount, { bleed: true }),

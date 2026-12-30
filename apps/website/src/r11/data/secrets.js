@@ -177,7 +177,7 @@ export default {
       type: 'custom',
       id: 'saved-secrets',
       title: 'Change the key once.<br>Everything follows.',
-      lede: 'Save a key once and use it wherever it is needed: presets, deploys and model sources read the same saved secret.',
+      lede: 'Happier keeps your keys itself, encrypted, and you need nothing else for it. Save one once: presets, deploys and model sources all read the same saved secret.',
       html: `${ducks.html}${facts([
         ['The next run picks it up', 'Replace a value once and the next launch or deploy uses it. Production API reads it as <code>STRIPE_SECRET_KEY</code>, the web · staging preset as <code>STRIPE_KEY</code>, and a credential prompt offers it when an agent asks for a Stripe key.'],
         ['Bound where it’s needed', 'Bind the saved credential to the Project runtime or Environment that uses it. Deploy bindings are sealed to the exact Machine installation; shared Team model accounts run through the broker.'],
@@ -214,8 +214,8 @@ export default {
     {
       type: 'custom',
       id: 'onepassword',
-      title: 'The key stays in 1Password.<br>Happier keeps the ticket.',
-      lede: 'Link a key from 1Password, HashiCorp Vault or Infisical. Happier stores where it lives and reads it when something uses it.',
+      title: 'Already use 1Password?<br>Leave your keys there.',
+      lede: 'You don’t need it to save keys in Happier. But if yours already live in 1Password, HashiCorp Vault or Infisical, link them: Happier keeps only the ticket, and reads the key when something uses it.',
       html: `${cleaner.html}${facts([
         ['Touch ID, or nobody there', 'The 1Password plugin uses the 1Password app on your machine: Touch ID when you are there, a service account on servers, with no one at the keyboard.'],
         ['Link a whole vault at once', 'Browse vaults without opening values. Save new keys straight into 1Password, or move existing ones there while every provider and deploy keeps working.'],
@@ -381,7 +381,7 @@ export default {
         { icon: 'key', href: '#saved-secrets', title: 'Save a key once, use it everywhere', text: 'Presets, deploys and model sources read the same saved secret, and a replaced value reaches each of them on its next run.' },
         { icon: 'lock', href: '#masked-approvals', title: 'Answer a secret in a masked field', text: 'Type it once, pick a saved secret or use 1Password. The agent only learns that it worked.' },
         { icon: 'chat', href: '#echo', title: 'Accidents, blanked out', text: 'A value echoed by accident is blanked out in text, tool output, runs and voice. At launch the daemon writes only the auth a backend needs, never into the transcript.' },
-        { icon: 'key', href: '#onepassword', title: '1Password without copying', text: 'Browse your vaults, link many items at once, save new keys straight to 1Password, or move existing ones there without breaking anything.' },
+        { icon: 'key', href: '#onepassword', title: 'Your 1Password, if you use it', text: 'Link the keys you already have there instead of saving them twice. Browse your vaults, link many items at once, save new keys straight to 1Password, or move existing ones there without breaking anything.' },
         { icon: 'server', href: '#env-secrets', title: 'Deploy keys locked to one server', text: 'Each deploy key is encrypted for the one server install that uses it, and build-time keys never reach the running app.' },
         { icon: 'team', href: '#boundaries', title: 'Share use, or share the value', text: 'Let teammates use an account or a pool through the broker without holding it, or give them the value itself. The app always says which one you are doing.' },
         { icon: 'lock', href: '#reveal', title: 'Only people reveal, every reveal logged', text: 'Revealing a value asks first and is logged with who, when and on which device. Agents can never reveal one.' },
@@ -578,6 +578,10 @@ export default {
           '1Password, HashiCorp Vault and Infisical ship bundled. Values are read on demand with no local copy. Bitwarden, AWS/GCP Secrets Manager, and Doppler are not bundled; they can be added as third-party plugins through the public Plugin SDK.',
         ],
         [
+          'Do I need 1Password or another password manager?',
+          'No. Happier saves your keys itself: end-to-end encrypted by default, on all your devices, ready for presets, deploys and model sources. 1Password, HashiCorp Vault and Infisical are there for people who already keep their keys in one of them. You can also mix: some keys saved in Happier, others linked.',
+        ],
+        [
           'Do my 1Password secrets get copied into Happier?',
           'No. Linking stores where the item lives in 1Password and reads it on demand on the Machine that uses it. You can also save new keys straight into 1Password or move existing Happier secrets there with Move to 1Password while keeping every connection working.',
         ],
@@ -603,9 +607,9 @@ export default {
 
   close: {
     title: 'Give the next task its key, not your chat.',
-    text: 'Connect every account once, pool agent accounts so a usage limit hands off to the next one, answer secrets in masked fields, keep your vault in 1Password, and share with your team knowing who holds what.',
+    text: 'Connect every account once, pool agent accounts so a usage limit hands off to the next one, answer secrets in masked fields, save your keys in Happier or link the vault you already use, and share with your team knowing who holds what.',
     gaTitle: 'Give the next task its key, not your chat.',
     gaText:
-      'Connect every account once, pool agent accounts for failover, approve secrets in masked fields, keep your vault in 1Password, and share team credentials with clear boundaries.',
+      'Connect every account once, pool agent accounts for failover, approve secrets in masked fields, save keys in Happier or link the vault you already use, and share team credentials with clear boundaries.',
   },
 };
