@@ -1,5 +1,5 @@
 import { isPluginError, type PluginWorkItemV1 } from '@happier-dev/plugin-sdk';
-import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoReturnAcceptanceV1 } from '@happier-dev/plugin-sdk/protocol';
+import { hasTodoEarlierWorkV1, readTodoClaimedSessionIdV1, readTodoReturnAcceptanceV1, sameTriageEntryReference } from '@happier-dev/plugin-sdk/protocol';
 import type { TriageDataActionContext } from '../actions/dataContext.js';
 import { triageTaskWriteInvocationFailureV1 } from '../actions/taskWriteFailure.js';
 
@@ -81,10 +81,22 @@ export type IssueLinkedTask = Readonly<{ address: TriageEntryRefV1; title: strin
 
 export type IssueTaskChoice = IssueLinkedTask & Readonly<{ linked: boolean }>;
 
-/** Project the issue's links and editable choices from the same authorized inventory. */
-export function projectIssueTaskLinks(pass: TaskList, webUrl: string) {
+export type DetailTaskReturn = Readonly<{
+  pullRequest: NonNullable<Task['handoff']>['prRef'];
+  sessionId: string;
+  at?: number;
+  report?: string;
+}>;
+
+/** Both detail pages consume the same authorized Task inventory. */
+export function projectDetailTaskLinks(
+  pass: TaskList,
+  webUrl: string,
+  issueRef: TriageEntryRefV1 | undefined,
+) {
   const seen = new Set<string>();
   const tasks: IssueLinkedTask[] = [];
+  const returns: DetailTaskReturn[] = [];
   const openChoices: IssueTaskChoice[] = [];
   const closedChoices: IssueTaskChoice[] = [];
   for (const task of pass.todos) {
@@ -92,7 +104,20 @@ export function projectIssueTaskLinks(pass: TaskList, webUrl: string) {
     const key = taskKey(task.id, owner);
     if (seen.has(key)) continue;
     seen.add(key);
-    const linked = task.links?.some(link => link.url === webUrl) ?? false;
+    const linked = issueRef !== undefined && task.links?.some(link => link.url === webUrl) === true;
+    const { about, handoff, lastReturned, report } = task;
+    if (handoff !== undefined && lastReturned !== undefined && handoff.returnVersion === lastReturned.version
+      && (issueRef === undefined ? handoff.prRef.url === webUrl
+        : linked || (about !== undefined && sameTriageEntryReference(about, issueRef)))) {
+      returns.push({
+        pullRequest: handoff.prRef,
+        sessionId: lastReturned.by.sessionId,
+        // Later Task writes advance both the version and the update time.
+        ...(task.version === lastReturned.version ? { at: task.updatedAt } : {}),
+        ...(report === undefined ? {} : { report }),
+      });
+    }
+    if (issueRef === undefined) continue;
     if (!linked && task.access === 'view') continue;
     const projected = { address: taskRef(task.id, owner, pass.scope.accountId), title: task.title, state: task.state };
     if (linked) tasks.push(projected);
@@ -100,7 +125,7 @@ export function projectIssueTaskLinks(pass: TaskList, webUrl: string) {
     const choices = internalTaskStateV1(task.state).presentation === 'active' ? openChoices : closedChoices;
     choices.push({ ...projected, linked });
   }
-  return { tasks, choices: [...openChoices, ...closedChoices] };
+  return { tasks, choices: [...openChoices, ...closedChoices], returns };
 }
 
 function blockerRef(blocker: NonNullable<Task['blockedBy']>[number], ownerAccountId: string, viewerAccountId: string): TriageEntryRefV1 {

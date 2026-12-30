@@ -155,6 +155,17 @@ export type HappierWorkTextRole =
   | 'cardWord'
   | 'cardMeta'
   | 'cardFact'
+  | 'standsTitle'
+  | 'standsRowTitle'
+  | 'standsDetail'
+  | 'standsNote'
+  | 'backName'
+  | 'backFact'
+  | 'backSay'
+  | 'backMore'
+  | 'backTitle'
+  | 'backWords'
+  | 'backAddress'
   | 'mapLabel'
   | 'mapLabelCompact'
   | 'mapHeading'
@@ -203,6 +214,19 @@ export const HAPPIER_WORK_TEXT: Readonly<Record<HappierWorkTextRole, HappierWork
   cardWord: { weight: 'regular', fontSize: 12.5, lineHeight: 18 },
   cardMeta: { weight: 'regular', fontSize: 12, lineHeight: 18, tabular: true },
   cardFact: { weight: 'regular', fontSize: 12, lineHeight: 16, tabular: true },
+  // Where a thing stands (agents-at-work lab, story 10 `.cm-st`): a step's name, below each other one size up, and who, where or when.
+  standsTitle: { ...HAPPIER_TYPE_SCALE.body, weight: 'medium', lineHeight: 17 },
+  standsRowTitle: { ...HAPPIER_TYPE_SCALE.label, weight: 'medium', lineHeight: 17 },
+  standsDetail: { ...HAPPIER_TYPE_SCALE.meta, lineHeight: 15 },
+  standsNote: { ...HAPPIER_TYPE_SCALE.meta, weight: 'medium', lineHeight: 15 },
+  // What came back (the same story, `.cm-bk`): the sentence for the person leads at title size.
+  backName: { ...HAPPIER_TYPE_SCALE.body, weight: 'medium' },
+  backFact: { ...HAPPIER_TYPE_SCALE.body, tabular: true },
+  backSay: HAPPIER_TYPE_SCALE.title,
+  backMore: HAPPIER_TYPE_SCALE.reading,
+  backTitle: HAPPIER_TYPE_SCALE.heading,
+  backWords: HAPPIER_TYPE_SCALE.reading,
+  backAddress: { ...HAPPIER_TYPE_SCALE.micro, lineHeight: 24 },
   mapLabel: { weight: 'semiBold', fontSize: HAPPIER_TYPE_SCALE.body.fontSize, lineHeight: HAPPIER_TYPE_SCALE.body.lineHeight },
   // A small map's step names read as words, not headings (lab `.wm.sm .wm-c .t`, DESIGN-9 P5).
   mapLabelCompact: { weight: 'medium', fontSize: 12, lineHeight: 16 },

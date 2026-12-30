@@ -85,12 +85,19 @@ export type PullRequestGlanceFreshnessV1 =
       /** The sources whose existing setup page can bring this PR's repository in; present only with that failure. */
       configureSources?: readonly TriageConfigureSourceOfferV1[];
     }>;
+export type PullRequestQueueFactV1 = Readonly<{
+  position: number | null;
+  etaSeconds: number | null;
+}>;
+
 /** Checks · Review · Merge and head → base: the status facts every PR presentation shares. */
 export type PullRequestStatusFactsV1 = Readonly<{
   branch: Readonly<{ head: string; base: string }> | null;
   checks: PullRequestGlanceChecksV1;
   review: PullRequestGlanceReviewV1;
   merge: PullRequestGlanceMergeV1;
+  /** Queue membership is independent of readiness. */
+  queue?: PullRequestQueueFactV1;
 }>;
 export type PullRequestGlanceV1 = PullRequestStatusFactsV1 & Readonly<{
   number: number;
@@ -162,6 +169,7 @@ function projectMerge(
   linkState: TriageSessionPullRequestBindingV1['link']['state'],
   status: Status | null,
   checks: PullRequestGlanceChecksV1,
+  queued: boolean,
 ): PullRequestGlanceMergeV1 {
   if (linkState === 'merged') return { kind: 'merged' };
   if (linkState === 'closed') return { kind: 'closed' };
@@ -172,7 +180,7 @@ function projectMerge(
   if (operations?.readiness === 'ready')
     return {
       kind: 'ready',
-      queued: merge?.queue != null,
+      queued,
       autoMerge: merge?.autoMerge?.enabled === true,
       ...(checks.kind === 'failing' ? { failingChecks: true as const } : {}),
       ...(status?.projectionTruncated === true || status?.checks?.incomplete === true || status?.review?.incomplete === true
@@ -233,6 +241,14 @@ function projectWatch(
 
 const READING: PullRequestGlanceUnknownV1 = Object.freeze({ kind: 'unknown', reading: true });
 
+export function projectPullRequestQueueV1(value: TriagePullRequestStatusV1 | null): PullRequestQueueFactV1 | null {
+  const queue = value?.merge?.queue;
+  return queue == null ? null : {
+    position: queue.position,
+    etaSeconds: queue.estimatedTimeToMergeSeconds ?? null,
+  };
+}
+
 /**
  * The shared status facts from one admitted 06 status. `null` when it could not be read; with `reading`, when its
  * read is still under way, so every fact says "Reading…" until it lands (the one loading word on the page).
@@ -245,13 +261,15 @@ export function projectPullRequestStatusFactsV1(
   const reading = value === null && options.reading === true;
   const checks = reading ? READING : projectChecks(value?.checks ?? null);
   const review = reading ? READING : projectReview(value?.review ?? null);
-  const merge = projectMerge(linkState, value, checks);
+  const queue = projectPullRequestQueueV1(value);
+  const merge = projectMerge(linkState, value, checks, queue !== null);
   return {
     branch: value?.branch?.head !== undefined && value.branch.base !== undefined
       ? { head: value.branch.head, base: value.branch.base } : null,
     checks,
     review,
     merge: reading && merge.kind === 'unknown' ? READING : merge,
+    ...(queue === null ? {} : { queue }),
   };
 }
 
@@ -259,9 +277,10 @@ export function projectPullRequestGlanceV1(
   binding: TriageSessionPullRequestBindingV1,
 ): PullRequestGlanceV1 {
   const native = binding.nativeStatus;
-  const facts = projectPullRequestStatusFactsV1(native.kind === 'unavailable' ? null : native.value, binding.link.state);
+  const { queue, ...facts } = projectPullRequestStatusFactsV1(native.kind === 'unavailable' ? null : native.value, binding.link.state);
   return {
     ...facts,
+    ...(native.kind === 'current' && queue !== undefined ? { queue } : {}),
     ...(native.kind !== 'unavailable' && native.value.branch?.fromFork ? { visitorText: binding.watch.visitorText ?? null } : {}),
     merge: native.kind === 'stale' && facts.merge.kind === 'ready' ? { kind: 'stale' } : facts.merge,
     number: binding.link.number,

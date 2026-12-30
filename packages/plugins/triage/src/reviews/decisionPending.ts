@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import {
   reviewDetailResourceReference,
@@ -28,8 +29,8 @@ const workOf = (snapshot: PluginUiResourceProjectionSnapshot<ReviewRead>): Triag
   return read.human.needsYou.needsYou ? 'decide' : 'fix';
 };
 
-const foundNothingOf = ({ value, freshness }: PluginUiResourceProjectionSnapshot<ReviewRead>): boolean =>
-  freshness === 'fresh' && value?.review.state === 'completed' && value.review.counts.total === 0;
+const freshReviewOf = ({ value, freshness }: PluginUiResourceProjectionSnapshot<ReviewRead>): ReviewRead | undefined =>
+  freshness === 'fresh' ? value : undefined;
 
 /**
  * The Review entry's work, `null` for any other entry. Fix needs findings from the Review's own read.
@@ -50,18 +51,26 @@ export function useReviewEntryWorkV1(
 export type TriageShownReviewV1 = Readonly<{ reviewId: string; roundOrdinal: number; observedHead?: string }>;
 
 /**
- * The pull request's Review of the commit shown says "Nothing to fix", read as its card on the page reads it (the same
- * Resource and the same head decision). An older commit's Review, or one that didn't finish, says nothing about it.
+ * The PR's own admitted Review read and the same head selection used by its Review card.
+ * A moved or failed read supplies no current delivery step.
  */
-export function useShownReviewFoundNothingV1(review: TriageShownReviewV1 | undefined): boolean {
+export function useShownReviewFactsV1(review: TriageShownReviewV1 | undefined) {
   const evidence = useHappierReviewPublicationEvidence(
     review?.reviewId, review?.roundOrdinal, review?.observedHead, { includeWalkthrough: false },
   );
-  const foundNothing = useLivePluginResourceProjection(
-    reviewDetailResourceReference(review?.reviewId ?? '', review?.roundOrdinal, false),
+  const currentRound = evidence.status === 'current' ? evidence.roundOrdinal : undefined;
+  const read = useLivePluginResourceProjection(
+    reviewDetailResourceReference(review?.reviewId ?? '', currentRound, false),
     reviewRead,
-    foundNothingOf,
-    { enabled: review !== undefined },
+    freshReviewOf,
+    { enabled: review !== undefined && currentRound !== undefined },
   ).value;
-  return foundNothing && evidence.status === 'current';
+  return useMemo(() => ({
+    nothingFound: read?.review.state === 'completed' && read.review.counts.total === 0,
+    current: read === undefined || currentRound === undefined ? undefined : { read, roundOrdinal: currentRound },
+  }), [currentRound, read]);
+}
+
+export function useShownReviewFoundNothingV1(review: TriageShownReviewV1 | undefined): boolean {
+  return useShownReviewFactsV1(review).nothingFound;
 }

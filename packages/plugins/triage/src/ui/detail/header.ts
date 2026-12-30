@@ -154,6 +154,14 @@ function readPullRequestLinkState(
   return presentation === 'resolved' ? 'merged' : presentation === 'closed' ? 'closed' : undefined;
 }
 
+/** The header and delivery steps use the same forge reviewers when a contributor supplies detail facts. */
+export function readTriageDetailForgeReviewV1(
+  sourceStatus: TriageDetailHeaderV1['sourceStatus'],
+  review: PullRequestStatusFactsV1['review'],
+): PullRequestStatusFactsV1['review'] {
+  return sourceStatus?.review === 'reading' ? { kind: 'unknown', reading: true } : sourceStatus?.review ?? review;
+}
+
 function selectedObservation(row: TriageListRowV1): ProjectedObservationV1 | null {
   const selectedInstanceId = row.selected.kind === 'selected' ? row.selected.sourceInstanceId : null;
   if (selectedInstanceId !== null) {

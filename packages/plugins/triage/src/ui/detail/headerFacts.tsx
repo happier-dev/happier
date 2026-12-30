@@ -14,7 +14,9 @@ import {
 import { presentTriageStatusWordV1, resolveTriageRowFactStatusToneV1 } from '@happier-dev/triage-protocol/v1';
 import { useChecksRollupLine } from '@happier-dev/triage-sources/ui';
 import { checksFact, mergeFact, reviewFact } from '../../sessions/pullRequestGlance/factPresentation.js';
-import type { TriageDetailHeaderV1 } from './header.js';
+import { TriageWhereItStandsLine } from './delivery.js';
+import type { TriageWhereItStands } from './deliveryFacts.js';
+import { readTriageDetailForgeReviewV1, type TriageDetailHeaderV1 } from './header.js';
 
 /** A Reviewers cell names this many people before it counts the rest. */
 const NAMES_SHOWN = 1;
@@ -33,7 +35,7 @@ function cellTone(tone: TextTone): Pick<HappierFactStripFact, 'tone'> {
  * a linked fix PR is drawn once, by its own step in the story.
  */
 export function TriageDetailHeaderFacts(
-  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'statusOffered' | 'sourceLabel'>; narrow?: boolean }>,
+  props: Readonly<{ header: Pick<TriageDetailHeaderV1, 'pullRequestFacts' | 'attention' | 'sourceStatus' | 'statusOffered' | 'sourceLabel'>; stands?: TriageWhereItStands; narrow?: boolean }>,
 ): React.ReactElement | null {
   const text = usePluginTranslation();
   const { palette } = resolveHappierWorkTheme(usePluginTheme());
@@ -56,8 +58,7 @@ export function TriageDetailHeaderFacts(
     : { value: line.lead ?? line.label, tone: line.state === 'failed' ? 'danger' : 'neutral',
         sub: rollup?.failing?.[0]?.name ?? (line.lead === null ? line.line : line.line.replace(/^\u00b7 /, '')) };
   const sourceMerge = source?.merge;
-  const reviewStatus = source?.review === 'reading' ? { kind: 'unknown', reading: true } as const
-    : source?.review ?? facts.review;
+  const reviewStatus = readTriageDetailForgeReviewV1(source, facts.review);
   const review = reviewStatus.kind === 'unknown' && reviewStatus.reading !== true
     ? { ...unavailable, person: null } : reviewFact(text, reviewStatus);
   // A Review made in Happier stands on the same page, so an empty answer says whose reviewers it is about.
@@ -86,6 +87,7 @@ export function TriageDetailHeaderFacts(
   return (
     <HappierPageSheet colors={palette} rowDividers={false} testID="triage-detail-facts">
       <FactStrip facts={cells} layout="columns" divided reserveDetail narrow={props.narrow === true} />
+      {props.stands === undefined ? null : <TriageWhereItStandsLine steps={props.stands} narrow={props.narrow === true} />}
     </HappierPageSheet>
   );
 }

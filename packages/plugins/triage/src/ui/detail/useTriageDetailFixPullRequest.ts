@@ -8,6 +8,7 @@ import type {
   TriageEntryRefV1,
   TriageRowFactV1,
   TriageSourceDetailTabV1,
+  TriageSourceEntrySnapshotV1,
   TriageSourceWorkflowSubjectV1,
   TriageFixPullRequestV1,
   TriageConfiguredSourceInstanceV1,
@@ -50,6 +51,10 @@ export type TriageDetailFixPullRequestV1 = Readonly<{
   detailTabs: readonly TriageSourceDetailTabV1[] | undefined;
   /** The fix PR's own facts, including its source-owned status summary for an off-page association. */
   facts: readonly TriageRowFactV1[] | undefined;
+  /** The same primary fix snapshot used for its facts and navigation. */
+  primarySnapshot: TriageSourceEntrySnapshotV1 | undefined;
+  /** The URL from the same observation as the snapshot. */
+  primaryUrl: string | undefined;
   /** Pull requests the reader can link, from their own projection. */
   pickable: readonly TriageFixPullRequestPickV1[];
   navigation: TriageDetailFixPullRequestNavigationV1 | null;
@@ -247,6 +252,9 @@ export function useTriageDetailFixPullRequest(input: Readonly<{
       : []
   ), [hasFix, rows, workflowSubjectOf]);
 
-  const facts = selected?.observation.snapshot.facts;
-  return useMemo(() => ({ state, mount, detailTabs, facts, pickable, navigation }), [detailTabs, facts, mount, navigation, pickable, state]);
+  const primarySnapshot = selected?.observation.snapshot;
+  const primaryUrl = selected?.observation.locator.webUrl;
+  const facts = primarySnapshot?.facts;
+  return useMemo(() => ({ state, mount, detailTabs, facts, primarySnapshot, primaryUrl, pickable, navigation }),
+    [detailTabs, facts, mount, navigation, pickable, primarySnapshot, primaryUrl, state]);
 }

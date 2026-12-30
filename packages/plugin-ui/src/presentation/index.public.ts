@@ -1562,6 +1562,19 @@ export {
   type PiecePictureWords,
 } from './work/pieces/PiecePicture.js';
 export {
+  WhatCameBack,
+  WhatCameBackSmall,
+  type WhatCameBackPicture,
+  type WhatCameBackProps,
+  type WhatCameBackSmallProps,
+} from './work/WhatCameBack.js';
+export {
+  WhereItStands,
+  type WhereItStandsProps,
+  type WhereItStandsState,
+  type WhereItStandsStep,
+} from './work/WhereItStands.js';
+export {
   HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_TEXT,
   resolveHappierWorkTextStep,

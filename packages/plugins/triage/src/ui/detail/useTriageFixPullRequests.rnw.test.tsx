@@ -106,6 +106,6 @@ it('identifies same-titled pull requests by repository in More and links the sel
       v: 1, linked: true, entryRef, displayAtMark: display,
       fixPullRequest: selected.entryRef, displayAtLink: { title, scopeLabel: selected.scopeLabel },
     }]));
-    await expect(fixture.getByText('example/cli')).resolves.toBeDefined();
+    await vi.waitFor(async () => { await expect(fixture.getByText('Open · example/cli')).resolves.toBeDefined(); });
   } finally { await act(async () => { await fixture.dispose(); }); }
 });

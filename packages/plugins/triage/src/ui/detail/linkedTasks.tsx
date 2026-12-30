@@ -5,14 +5,14 @@ import { presentTriageStatusWordV1, type TriageEntryRefV1 } from '@happier-dev/t
 
 import { internalTaskStateV1, type IssueLinkedTask } from '../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../projection/listWindow.js';
-import type { useIssueTaskLinks } from './useIssueTaskLinks.js';
+import type { useDetailTaskLinks } from './useDetailTaskLinks.js';
 
 /**
  * The Happier Tasks this issue belongs to, each one press away. It stands only while a Task is linked or the person
  * is choosing one, or when the Tasks could not be read: an issue without a Task says nothing about Tasks. Linking writes to the Task, never to the tracker.
  */
 export function TriageLinkedTasks(props: Readonly<{
-  links: ReturnType<typeof useIssueTaskLinks>;
+  links: ReturnType<typeof useDetailTaskLinks>;
   choosing: boolean;
   onChoosingChange: (choosing: boolean) => void;
 }>): React.ReactElement | null {

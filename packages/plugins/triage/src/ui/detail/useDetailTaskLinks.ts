@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { usePluginHostApi, usePluginUiDataClientOrNull } from '@happier-dev/plugin-ui';
+import { usePluginHostApi, usePluginUiDataClientOrNull, useSurfaceContext } from '@happier-dev/plugin-ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import type { TriageEntryRefV1, TriageSourceWorkflowSubjectV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -7,7 +7,7 @@ import { entryReferenceComponents } from '../../corpus/identity/components.js';
 import { isHostCancellation } from '../../hostCancellation.js';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
 import {
-  projectIssueTaskLinks, readPassInternalTaskList, type IssueLinkedTask, type IssueTaskChoice, type TaskLinkEntry, type TaskList,
+  projectDetailTaskLinks, readPassInternalTaskList, type DetailTaskReturn, type IssueLinkedTask, type IssueTaskChoice, type TaskLinkEntry, type TaskList,
 } from '../../internalTasks/source.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 
@@ -18,18 +18,31 @@ export type IssueTaskLinkFailure =
   | Readonly<{ status: 'refused'; reason: 'issueAddressMissing' | 'invalidTaskAddress' | 'taskVersionMissing' }>
   | Readonly<{ status: 'failed'; error: unknown }>;
 
-const EMPTY_LINKS = { tasks: [] as readonly IssueLinkedTask[], choices: [] as readonly IssueTaskChoice[] };
+const EMPTY_LINKS = {
+  tasks: [] as readonly IssueLinkedTask[],
+  choices: [] as readonly IssueTaskChoice[],
+  returns: [] as readonly DetailTaskReturn[],
+};
 
-type IssueTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
+type DetailTaskLinkEntry = TaskLinkEntry & Readonly<{ workflowSubject: TriageSourceWorkflowSubjectV1 | null }>;
 
-/** The detail header supplies the source's declared workflow subject. */
-export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntry | null }>) {
+/** The detail header supplies the subject and whether a PR already has a linked Session. */
+export function useDetailTaskLinks({ entry, hasLinkedSession = false }: Readonly<{
+  entry: DetailTaskLinkEntry | null;
+  hasLinkedSession?: boolean;
+}>) {
   const host = usePluginHostApi();
   const data = usePluginUiDataClientOrNull();
+  const { accountScope } = useSurfaceContext();
+  const accountId = accountScope?.accountId;
+  const serverId = accountScope?.serverId;
   const issue = entry?.workflowSubject === 'issue' ? entry : null;
-  const webUrl = issue?.locator.webUrl;
-  const key = issue === null ? null : JSON.stringify([entryReferenceComponents(issue.entryRef), webUrl]);
-  const readScope = React.useMemo(() => ({ host, data, key }), [host, data, key]);
+  const subject = issue ?? (entry?.workflowSubject === 'pullRequest' && hasLinkedSession ? entry : null);
+  const webUrl = subject?.locator.webUrl;
+  const issueRef = issue?.entryRef;
+  const key = subject === null ? null
+    : JSON.stringify([subject.workflowSubject, entryReferenceComponents(subject.entryRef), webUrl]);
+  const readScope = React.useMemo(() => ({ host, data, key, accountId, serverId }), [host, data, key, accountId, serverId]);
   const [inventory, setInventory] = React.useState<Readonly<{
     scope: typeof readScope; pass: TaskList | null; readFailed: boolean;
   }> | null>(null);
@@ -75,8 +88,8 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
   const read = inventory?.scope === readScope ? inventory : null;
   const taskPass = read?.pass ?? null;
   const links = React.useMemo(
-    () => webUrl === undefined || taskPass === null ? EMPTY_LINKS : projectIssueTaskLinks(taskPass, webUrl),
-    [taskPass, webUrl],
+    () => webUrl === undefined || taskPass === null ? EMPTY_LINKS : projectDetailTaskLinks(taskPass, webUrl, issueRef),
+    [issueRef, taskPass, webUrl],
   );
   const [operation, setOperation] = React.useState<Readonly<{
     host: typeof host; key: string; busy: boolean; failure: IssueTaskLinkFailure | null;
@@ -122,6 +135,7 @@ export function useIssueTaskLinks({ entry }: Readonly<{ entry: IssueTaskLinkEntr
   };
   return {
     ...links,
+    returns: read?.readFailed === true ? EMPTY_LINKS.returns : links.returns,
     /** The person's Tasks have answered at least once, so an empty list means there are none. */
     known: taskPass !== null,
     readFailed: read?.readFailed ?? false,

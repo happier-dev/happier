@@ -12,7 +12,7 @@ import {
   Status,
   Step,
   Text,
-  WidgetFrame,
+  WhatCameBackSmall,
   usePluginTranslation,
   type StepMarker,
 } from '@happier-dev/plugin-ui';
@@ -20,6 +20,8 @@ import { TRIAGE_SET_FIX_PULL_REQUEST_ACTION_LOCAL_ID_V1, presentTriageStatusWord
 
 import { ActionFailureDetails } from '../ActionFailureDetails.js';
 import type { TriageFixPullRequestV1 } from '../../corpus/marks/fixPullRequests.js';
+import { TriageWhereItStandsLine, triageEarlierCode, triageStandsAsLine } from './delivery.js';
+import type { TriageWhatCameBack, TriageWhereItStands } from './deliveryFacts.js';
 import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
 
 /** A pull request the reader can pick, as their projection renders it. */
@@ -72,9 +74,14 @@ function fixMarker(candidate: TriageFixPullRequestV1, text: Translate): StepMark
   }
 }
 
-/** "Fix #2512" when the source's address carries the number; the generic name when it does not. */
+/** "#2512", when the source's address carries it. */
+function fixNumber(candidate: TriageFixPullRequestV1): string | undefined {
+  return candidate.display.displayPath?.match(/#\d+$/u)?.[0];
+}
+
+/** "Fix #2512", or the generic name without a number. */
 function fixHeading(candidate: TriageFixPullRequestV1, text: Translate): string {
-  const number = candidate.display.displayPath?.match(/#\d+$/u)?.[0];
+  const number = fixNumber(candidate);
   return number === undefined
     ? text('plugins.triage.surface.detail.fixPr.title', 'Fix pull request')
     : text('plugins.triage.surface.detail.fixPr.numbered', 'Fix {number}', { number });
@@ -87,13 +94,20 @@ export function TriageFixPullRequests(props: Readonly<{
   chapter?: number;
   /** Opens the primary fix pull request in place, when its read is admitted. */
   onOpenPrimary?: () => void;
+  /** Opens any pull request of the fix on its own page. */
+  onOpenOther?: (entryRef: TriageEntryRefV1) => void;
+  /** What an Agent gave back in the leading pull request, as far as this page knows it. */
+  returned?: TriageWhatCameBack;
+  /** Where the entry's fix stands. Several pull requests each say their own state instead. */
+  stands?: TriageWhereItStands;
+  narrow?: boolean;
   onRetry?: () => void;
   /** The fix's checks in its source's words; nothing is inferred here. */
   checksSummary?: TriageRowFactValueV1;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [menuOpen, setMenuOpen] = React.useState(false);
-  const [leadMenuOpen, setLeadMenuOpen] = React.useState(false);
+  const [cardMenu, setCardMenu] = React.useState<string | null>(null);
   const { state } = props;
   const heading = text('plugins.triage.surface.detail.fixPr.title', 'Fix pull request');
   // The chapter holds its place through every state before a fix is known, so nothing after it shifts or renumbers.
@@ -148,7 +162,10 @@ export function TriageFixPullRequests(props: Readonly<{
   );
   const moreLabel = (candidate: TriageFixPullRequestV1) => text('plugins.triage.surface.detail.fixPr.more', 'More for {title}',
     { title: titleOf(candidate) });
-  const others = state.candidates.filter((candidate) => candidate !== lead);
+  // Each pull request that still counts is a card of its own; one that was given up is a line below them.
+  const cards = state.candidates.filter((candidate) => candidate === lead || candidate.status !== 'closed');
+  if (lead !== null) cards.sort((a, b) => Number(b === lead) - Number(a === lead));
+  const others = state.candidates.filter((candidate) => !cards.includes(candidate));
   // Linking one more is a rare correction beside a fix that already stands: it joins Unlink behind the card's ⋯.
   const linkItemId = (offer: TriageFixPullRequestPickV1) => `link:${refKey(offer.entryRef)}`;
   const linkItems = offers.map((offer) => ({
@@ -176,6 +193,65 @@ export function TriageFixPullRequests(props: Readonly<{
       onSelect={selectLink}
     />
   );
+
+  const card = (candidate: TriageFixPullRequestV1) => {
+    const key = refKey(candidate.entryRef);
+    const title = titleOf(candidate);
+    const returned = candidate === lead ? props.returned ?? undefined : undefined;
+    const steps = cards.length === 1 ? props.stands ?? [] : [];
+    const stands = triageStandsAsLine(steps);
+    const number = fixNumber(candidate);
+    const { onOpenOther } = props;
+    // The primary's own way in needs its read; until then it opens as any other does.
+    const open = candidate === state.primary && props.onOpenPrimary !== undefined ? props.onOpenPrimary
+      : onOpenOther === undefined ? undefined : () => { onOpenOther(candidate.entryRef); };
+    const openLabel = text('plugins.triage.surface.detail.fixPr.openPullRequest', 'Open pull request');
+    // What Open opens, whether what came back is of an earlier commit, then what tells two of them apart. Its state is said here only while no line of steps says it.
+    const kind = [
+      number === undefined ? undefined : text('plugins.triage.surface.detail.fixPr.kind', 'Pull request {number}', { number }),
+      !stands ? statusDetail(candidate, text) : undefined,
+      returned?.earlierCode === true ? triageEarlierCode(text) : undefined,
+      cards.length > 1 || returned?.firstSentence === undefined ? candidate.display.scopeLabel : undefined,
+    ].filter((part): part is string => part !== undefined && part.length > 0).join(' · ');
+    return (
+      <WhatCameBackSmall
+        key={key}
+        narrow={props.narrow === true}
+        mark={<Icon name={candidate.status === 'merged' ? 'change-complete' : 'change-open'} size="small" tone="secondary" />}
+        title={title}
+        {...(kind.length === 0 ? {} : { kind })}
+        {...(returned?.firstSentence === undefined ? {} : { say: returned.firstSentence })}
+        {...(open === undefined || props.narrow !== true ? {} : { open: { label: openLabel, onPress: open } })}
+        actions={(
+          <Row gap="xsmall" align="center">
+            {open === undefined || props.narrow === true ? null : (
+              <Button titleKey="plugins.triage.surface.detail.fixPr.openIt" title="Open" accessibilityLabel={openLabel}
+                variant="secondary" size="small" onPress={open} />
+            )}
+            {/* Unlinking is a rare correction: behind ⋯, so the leading card offers one press (lab c8). */}
+            {candidate !== lead ? unlink(candidate) : <Menu
+              open={cardMenu === key}
+              onOpenChange={(next) => { setCardMenu(next ? key : null); }}
+              trigger={moreLabel(candidate)}
+              triggerAccessibilityLabel={moreLabel(candidate)}
+              triggerIcon="more"
+              items={[{ id: 'unlink', label: unlinkLabel, disabled: state.busy }]}
+              {...(offers.length === 0 ? {} : {
+                groups: [{ id: 'link', accessibilityLabel: linkLabel, items: linkItems }],
+                showGroupLabels: true,
+              })}
+              onSelect={(id) => {
+                if (id === 'unlink') { if (!state.busy) state.unlink(candidate.entryRef); return; }
+                selectLink(id);
+              }}
+            />}
+          </Row>
+        )}
+      >
+        {!stands ? null : <TriageWhereItStandsLine steps={steps} narrow={props.narrow === true} />}
+      </WhatCameBackSmall>
+    );
+  };
 
   // What became of a link, and a read that could not check every Session: said inside the step, on its text edge.
   const notes = (
@@ -223,55 +299,15 @@ export function TriageFixPullRequests(props: Readonly<{
       ) : (
         // The fix is a step of the entry's story: its number names it, its state is the marker, its card says the rest.
         // A chapter keeps its number once a fix is found (the card says its state); a lone fix step wears the state.
-        <Step marker={props.chapter === undefined ? fixMarker(lead, text) : unsettled} title={fixHeading(lead, text)} testID="triage-story-fix-pr"
-          {...(props.checksSummary?.kind !== 'status' || lead !== state.primary ? {} : {
+        <Step marker={props.chapter === undefined ? fixMarker(lead, text) : unsettled} title={cards.length > 1 ? text('plugins.triage.surface.detail.fixPr.several', 'Fix') : fixHeading(lead, text)} testID="triage-story-fix-pr"
+          {...(cards.length > 1 ? {
+            trailing: <Text variant="micro" tone="secondary" value={text('plugins.triage.surface.detail.fixPr.mergedOf', '{merged} of {total} merged',
+              { merged: String(cards.filter(({ status }) => status === 'merged').length), total: String(cards.length) })} />,
+          } : props.checksSummary?.kind !== 'status' || lead !== state.primary ? {} : {
             trailing: <Text variant="micro" tone={resolveTriageRowFactStatusToneV1(props.checksSummary.tone)} value={presentTriageStatusWordV1(props.checksSummary.value, text)} />,
           })}>
           <Stack gap="small">
-            <WidgetFrame
-              frameStyle="card"
-              placement="companion"
-              anatomy="row"
-              mark={<Icon name="change-open" size="small" tone="secondary" />}
-              title={titleOf(lead)}
-              accessibilityLabel={titleOf(lead)}
-              {...(() => {
-                // Its state in words, then where it lives: the marker's glyph is never the only carrier of state.
-                const line = [statusDetail(lead, text), lead.display.scopeLabel]
-                  .filter((part): part is string => part !== undefined && part.length > 0)
-                  .join(' · ');
-                return line.length === 0 ? {} : { source: line };
-              })()}
-              accessory={(
-                <Row gap="xsmall" align="center">
-                  {props.onOpenPrimary === undefined || lead !== state.primary ? null : (
-                    <Button titleKey="plugins.triage.surface.detail.fixPr.openPullRequest" title="Open pull request"
-                      variant="secondary" size="small" onPress={props.onOpenPrimary} />
-                  )}
-                  {/* Unlinking is a rare correction: behind ⋯, so the card offers one press (lab c8). */}
-                  <Menu
-                    open={leadMenuOpen}
-                    onOpenChange={setLeadMenuOpen}
-                    trigger={moreLabel(lead)}
-                    triggerAccessibilityLabel={moreLabel(lead)}
-                    triggerIcon="more"
-                    items={[{ id: 'unlink', label: unlinkLabel, disabled: state.busy }]}
-                    {...(offers.length === 0 ? {} : {
-                      groups: [{
-                        id: 'link',
-                        accessibilityLabel: linkLabel,
-                        items: linkItems,
-                      }],
-                      showGroupLabels: true,
-                    })}
-                    onSelect={(id) => {
-                      if (id === 'unlink') { if (!state.busy) state.unlink(lead.entryRef); return; }
-                      selectLink(id);
-                    }}
-                  />
-                </Row>
-              )}
-            />
+            {cards.map(card)}
             {others.length === 0 ? null : (
               <ItemGroup accessibilityLabel={heading}>
                 {others.map((candidate) => {

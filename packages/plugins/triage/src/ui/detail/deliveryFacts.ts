@@ -1,0 +1,224 @@
+import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
+import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
+import type { TriageSourceEntrySnapshotV1 } from '@happier-dev/triage-protocol/v1';
+import type { TriageDetailStatusOfferV1 } from '@happier-dev/triage-sources/ui';
+
+import type { DetailTaskReturn } from '../../internalTasks/source.js';
+import { readTriageDetailForgeReviewV1, type TriageDetailHeaderV1 } from './header.js';
+import type { TriageFixPullRequestsStateV1 } from './useTriageFixPullRequests.js';
+
+export type TriageDeliveryStep = {
+  key: 'reviewed' | 'accepted' | 'merged' | 'deployed' | 'issueClosed';
+  state: 'open' | 'busy' | 'done' | 'half' | 'bad';
+  by?: { you: true } | { name: string };
+  place?: string;
+  waitsFor?: string;
+  at?: number;
+  note?: { kind: 'takenBack'; reference: string };
+};
+
+export type TriageWhereItStands = readonly TriageDeliveryStep[];
+
+export type TriageWhatCameBack = Readonly<{
+  by?: string;
+  brandPluginId?: string;
+  at?: number;
+  firstSentence?: string;
+  earlierCode?: true;
+  open?: TriageWhereItStands;
+}> | null;
+
+type ReadyFixes = Extract<TriageFixPullRequestsStateV1, { kind: 'ready' }>;
+type FixLinks = Pick<ReadyFixes, 'kind' | 'candidates' | 'primary' | 'incomplete' | 'nativeFailure'>
+  | Readonly<{ kind: 'reading' | 'unreachable' }>;
+
+type ReviewRead = PluginActionResultById['review.get'];
+export type CurrentTriageHappierReview = Readonly<{
+  /** A fresh Review resource selected by the page's existing head decision. */
+  read: Pick<ReviewRead, 'review' | 'human'>;
+  roundOrdinal: number;
+  viewerAccountId?: string;
+  /** Resolve a name only from the caller's existing Review participant labels. */
+  nameOf?: (participant: ReviewRead['human']['requests'][number]['principal']) => string | undefined;
+}>;
+
+type DeliveryInput = Readonly<{
+  header: TriageDetailHeaderV1;
+  snapshot?: Pick<TriageSourceEntrySnapshotV1, 'designation' | 'reviewRevision'>;
+  readFailed?: boolean;
+  statusOfferKind?: TriageDetailStatusOfferV1['kind'];
+  fixes?: FixLinks | null;
+  /** The already loaded observation for the fix-link owner's selected primary. */
+  primaryFixSnapshot?: Pick<TriageSourceEntrySnapshotV1, 'authorLabel' | 'createdAtMs' | 'reviewRevision'>;
+  primaryFixUrl?: string;
+  pullRequestUrl?: string;
+  taskReturns?: readonly DetailTaskReturn[];
+  returnAgent?: (sessionId: string) => Pick<NonNullable<SessionStateV1['agent']>, 'displayName' | 'brand'> | undefined;
+  happierReview?: CurrentTriageHappierReview;
+}>;
+
+function forgeReview(header: TriageDetailHeaderV1): TriageDeliveryStep | null {
+  const facts = header.pullRequestFacts;
+  if (facts === null) return null;
+  const review = readTriageDetailForgeReviewV1(header.sourceStatus, facts.review);
+  if (review.kind === 'unknown' || review.kind === 'none') return null;
+
+  const people = review.people.length === 0 ? undefined : review.people.join(', ');
+  const origin = header.sourceLabel === null ? {} : { place: header.sourceLabel };
+  if (review.kind === 'reviewRequired') {
+    return { key: 'reviewed', state: 'open', ...origin, ...(people === undefined ? {} : { waitsFor: people }) };
+  }
+  return { key: 'reviewed', state: review.kind === 'changesRequested' ? 'bad' : 'done', ...origin,
+    ...(people === undefined ? {} : { by: { name: people } }) };
+}
+
+function happierReviewStep({ read, roundOrdinal, viewerAccountId, nameOf }: CurrentTriageHappierReview): TriageDeliveryStep | null {
+  const step = { key: 'reviewed', place: 'Happier' } as const;
+  const verdicts = read.human.verdicts.filter(verdict => verdict.roundOrdinal === roundOrdinal);
+  // A request for changes remains the verdict shown even if someone else answered later.
+  const changes = verdicts.filter(verdict => verdict.verdict === 'request_changes');
+  const answer = (changes.length === 0 ? verdicts : changes).reduce<typeof verdicts[number] | undefined>(
+    (latest, verdict) => latest === undefined || verdict.submittedAt > latest.submittedAt ? verdict : latest,
+    undefined,
+  );
+  if (answer !== undefined) {
+    const name = nameOf?.({ kind: 'account', accountId: answer.accountId });
+    const by = answer.accountId === viewerAccountId ? { you: true as const } : name === undefined ? undefined : { name };
+    return { ...step, state: answer.verdict === 'request_changes' ? 'bad' : 'done', at: answer.submittedAt,
+      ...(by === undefined ? {} : { by }) };
+  }
+  const requests = read.human.requests.filter(request => request.roundOrdinal === roundOrdinal);
+  if (requests.length > 0) {
+    const people = requests.flatMap(({ principal }) => {
+      const name = nameOf?.(principal);
+      return name === undefined ? [] : [name];
+    });
+    return { ...step, state: 'open', ...(people.length === 0 ? {} : { waitsFor: people.join(', ') }) };
+  }
+  if (read.review.currentRoundOrdinal !== roundOrdinal) return null;
+  if (read.review.state === 'running') return { ...step, state: 'busy' };
+  if (read.review.state === 'completed') {
+    return { ...step, state: 'done', ...(read.review.finishedAt === null ? {} : { at: read.review.finishedAt }) };
+  }
+  return null;
+}
+
+function fixMergeState(fixes: FixLinks | null | undefined): TriageDeliveryStep['state'] | null {
+  if (fixes?.kind !== 'ready') return null;
+  const { candidates, incomplete, nativeFailure } = fixes;
+  const merged = candidates.filter(candidate => candidate.status === 'merged').length;
+  const open = candidates.some(candidate => candidate.status === 'open');
+  const closed = candidates.some(candidate => candidate.status === 'closed');
+  const complete = !incomplete && nativeFailure === undefined && candidates.every(candidate => candidate.status !== 'unknown');
+  if (merged > 0) return complete && merged === candidates.length ? 'done' : 'half';
+  if (open) return 'open';
+  return closed && complete ? 'bad' : null;
+}
+
+/** One selected page's settled delivery facts. The page supplies its existing reads. */
+export function projectTriageWhereItStands(input: DeliveryInput): TriageWhereItStands {
+  const { header, happierReview, statusOfferKind } = input;
+  if (input.readFailed || header.presence !== 'present') return [];
+  const steps: TriageDeliveryStep[] = [];
+  if (header.workflowSubject === 'pullRequest') {
+    if (header.pullRequestFacts === null) return steps;
+    const failedStatus = statusOfferKind === 'unavailable' || statusOfferKind === 'stale';
+    const forge = failedStatus ? null : forgeReview(header);
+    if (forge !== null) steps.push(forge);
+    const review = happierReview === undefined ? null : happierReviewStep(happierReview);
+    if (review !== null) steps.push(review);
+    const { merge, queue } = header.pullRequestFacts;
+    const state = merge.kind === 'merged' ? 'done' : merge.kind === 'closed' ? 'bad'
+      : failedStatus ? null
+      : queue !== undefined ? 'busy'
+      : header.lifecyclePresentation === 'active' ? 'open' : null;
+    if (state !== null) {
+      steps.push({ key: 'merged', state, ...(header.branches === null ? {} : { place: header.branches.base }) });
+    }
+  } else if (header.workflowSubject === 'issue' || header.workflowSubject === 'errorIssue') {
+    const merge = fixMergeState(input.fixes);
+    if (merge !== null) steps.push({ key: 'merged', state: merge });
+    const lifecycle = header.lifecyclePresentation;
+    const state = lifecycle === 'closed' || lifecycle === 'resolved' ? 'done' : lifecycle === 'active' ? 'open' : null;
+    const designation = input.snapshot?.designation;
+    if (state !== null) {
+      steps.push({ key: 'issueClosed', state, ...(designation === undefined ? {} : { place: designation }) });
+    }
+  }
+  return steps;
+}
+
+function selectTaskReturn(
+  returns: readonly DetailTaskReturn[],
+  pullRequestUrl: string,
+  headSha: string | undefined,
+): DetailTaskReturn | undefined {
+  const matching = returns.filter(item => item.pullRequest.url === pullRequestUrl);
+  if (matching.length <= 1) return matching[0];
+  if (headSha === undefined) return undefined;
+  const current = matching.filter(item => item.pullRequest.headSha === headSha);
+  if (current.length <= 1) return current[0];
+
+  // Versions are local to each Task. Only recorded return times can order two Tasks at the same head.
+  const times = current.flatMap(item => item.at === undefined ? [] : [item.at]);
+  if (times.length !== current.length) return undefined;
+  const newestAt = times.reduce((latest, at) => Math.max(latest, at));
+  const newest = current.filter(item => item.at === newestAt);
+  return newest.length === 1 ? newest[0] : undefined;
+}
+
+function projectTaskReturn(
+  input: DeliveryInput,
+  pullRequestUrl: string | undefined,
+  headSha: string | undefined,
+  open: TriageWhereItStands,
+): TriageWhatCameBack {
+  if (input.taskReturns === undefined || pullRequestUrl === undefined) return null;
+  const returned = selectTaskReturn(input.taskReturns, pullRequestUrl, headSha);
+  if (returned === undefined) return null;
+  const agent = input.returnAgent?.(returned.sessionId);
+  const firstSentence = returned.report?.trim().split(/(?<=[.!?])\s/u, 1)[0];
+  const returnedHead = returned.pullRequest.headSha;
+  return {
+    ...(agent === undefined ? {} : { by: agent.displayName }),
+    ...(agent?.brand === undefined ? {} : { brandPluginId: agent.brand.pluginId }),
+    ...(returned.at === undefined ? {} : { at: returned.at }),
+    ...(firstSentence ? { firstSentence } : {}),
+    ...(headSha !== undefined && returnedHead !== undefined && headSha !== returnedHead ? { earlierCode: true } : {}),
+    ...(open.length === 0 ? {} : { open }),
+  };
+}
+
+function projectFixReturn(input: DeliveryInput): TriageWhatCameBack {
+  if (input.fixes?.kind !== 'ready' || input.fixes.primary === null) return null;
+  const open: TriageWhereItStands = input.fixes.primary.status === 'open' ? [{ key: 'merged', state: 'open' }] : [];
+  const returned = projectTaskReturn(input, input.primaryFixUrl, input.primaryFixSnapshot?.reviewRevision?.headSha, open);
+  if (returned !== null) return returned;
+  const by = input.primaryFixSnapshot?.authorLabel;
+  const at = input.primaryFixSnapshot?.createdAtMs;
+  if (by === undefined && at === undefined && open.length === 0) return null;
+  return {
+    ...(by === undefined ? {} : { by }),
+    ...(at === undefined ? {} : { at }),
+    ...(open.length === 0 ? {} : { open }),
+  };
+}
+
+/** Project delivery facts from the page's admitted source, Review and Task reads. */
+export function projectTriageDeliveryFacts(input: DeliveryInput): Readonly<{
+  whereItStands: TriageWhereItStands;
+  whatCameBack: TriageWhatCameBack;
+}> {
+  const whereItStands = projectTriageWhereItStands(input);
+  const { header } = input;
+  let whatCameBack: TriageWhatCameBack = null;
+  if (!input.readFailed && header.presence === 'present') {
+    if (header.workflowSubject === 'pullRequest') {
+      whatCameBack = projectTaskReturn(input, input.pullRequestUrl, input.snapshot?.reviewRevision?.headSha,
+        whereItStands.filter(step => step.state === 'open' || step.state === 'busy'));
+    } else if (header.workflowSubject === 'issue' || header.workflowSubject === 'errorIssue') {
+      whatCameBack = projectFixReturn(input);
+    }
+  }
+  return { whereItStands, whatCameBack };
+}

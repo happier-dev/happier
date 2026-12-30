@@ -269,7 +269,7 @@ describe('mounted change-request header and Overview', () => {
             if (typeof resource === 'string' || !('hostRead' in resource)) throw new Error('Unexpected Resource read');
             const value = resource.hostRead === 'review.get' ? {
               review: { reviewId: 'pr-review', state: 'completed', currentRoundOrdinal: 1, counts: { total: 0, needsDecision: 0 } },
-              human: { needsYou: { needsYou: false } }, roundRevision: { roundOrdinal: 1, reviewedHead: 'a'.repeat(40) },
+              human: { needsYou: { needsYou: false }, verdicts: [], requests: [] }, roundRevision: { roundOrdinal: 1, reviewedHead: 'a'.repeat(40) },
             } : { status: 'loaded', cursor: null, pending: {}, comments: [], rows: [], unavailableFindings: [] };
             return { contentType: 'application/json', digest: `sha256:${'1'.repeat(64)}`,
               bytes: new TextEncoder().encode(JSON.stringify(value)) };

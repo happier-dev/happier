@@ -2022,6 +2022,19 @@ export {
   type PiecePictureProps,
   type PiecePictureWords,
 } from '../presentation/work/pieces/PiecePicture.js';
+export {
+  WhatCameBack,
+  WhatCameBackSmall,
+  type WhatCameBackPicture,
+  type WhatCameBackProps,
+  type WhatCameBackSmallProps,
+} from '../presentation/work/WhatCameBack.js';
+export {
+  WhereItStands,
+  type WhereItStandsProps,
+  type WhereItStandsState,
+  type WhereItStandsStep,
+} from '../presentation/work/WhereItStands.js';
 export { type PiecePictureMark } from '../presentation/work/pieces/piecePictureLayout.js';
 export {
   PIECE_GROUP_ORDER,

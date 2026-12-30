@@ -5,13 +5,14 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction, type AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import type { PluginUiDataClient } from '@happier-dev/plugin-sdk/ui';
 import { createTestkitAccountKv } from '../../settings/testkit/accountKv.test-support.js';
 import { parseTriageRouteSubPathV1 } from '../navigation/location.js';
-import { useIssueTaskLinks } from './useIssueTaskLinks.js';
+import { useDetailTaskLinks } from './useDetailTaskLinks.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -110,9 +111,9 @@ it('links existing Tasks with their current version, opens them, refreshes from 
   const issue = { ...observation, locator, workflowSubject: 'issue' as const };
   const pr = { ...observation, workflowSubject: 'pullRequest' as const };
   let entry: typeof issue | typeof pr = pr;
-  let controls!: ReturnType<typeof useIssueTaskLinks>;
+  let controls!: ReturnType<typeof useDetailTaskLinks>;
   const surface = defineUiSurface(() => {
-    controls = useIssueTaskLinks({ entry });
+    controls = useDetailTaskLinks({ entry });
     return null;
   });
   const adapter = createPluginUiRnwSemanticSurfaceAdapter();
@@ -214,6 +215,89 @@ it('links existing Tasks with their current version, opens them, refreshes from 
     await act(async () => { await controls.link(one); });
     expect(controls.failure).toEqual({ status: 'refused', reason: 'issueAddressMissing' });
     expect(writes).toHaveLength(priorWrites);
+  } finally {
+    await act(async () => { await kit.dispose(); });
+  }
+});
+
+it.each([2, 20])('uses one authorized list per linked pull request with %i Tasks', async size => {
+  const observation = createTriageSourceV1Fixture().detailInput.observation;
+  const scope = { serverId: 'home', accountId: 'viewer' };
+  const prUrl = 'https://github.com/acme/work/pull/42';
+  const otherUrl = 'https://github.com/acme/work/pull/43';
+  const withheldUrl = 'https://github.com/acme/work/pull/44';
+  const returnedBy = { sessionId: 'worker' };
+  const headSha = 'a'.repeat(40);
+  const todos = Array.from({ length: size }, (_, index) => {
+    const id = `task-${index}`;
+    const task = { id, title: 'Work', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 200, version: 3 };
+    if (index >= 2) return task;
+    return { ...task, lastReturned: { by: returnedBy, version: 3 }, report: index === 0 ? 'Matching report.' : 'Other report.',
+      handoff: { taskId: id, kind: 'mark_completed_on_merge', returnVersion: 3, attempt: returnedBy,
+        prRef: { url: index === 0 ? prUrl : otherUrl, headSha } } };
+  });
+  const list = InternalTaskListOutputSchema.parse({
+    status: 'ok', scope, undoneOrder: [], completedOrder: [], todos,
+    unavailableTasks: [{ ownerAccountId: 'other', taskId: 'withheld', error: 'task_content_unavailable',
+      reason: 'resource_encryption_material_unavailable' }],
+  });
+  const pullRequest = (url: string, entryId: string) => ({
+    entryRef: { ...observation.entryRef, kindId: 'pull-request', entryId },
+    locator: { ...observation.locator, webUrl: url },
+    workflowSubject: 'pullRequest' as const,
+  });
+  let entry = pullRequest(prUrl, '42');
+  let hasLinkedSession = false;
+  let controls!: ReturnType<typeof useDetailTaskLinks>;
+  const surface = defineUiSurface(() => {
+    const input = { entry, hasLinkedSession };
+    controls = useDetailTaskLinks(input);
+    return null;
+  });
+  let listCalls = 0;
+  const adapter = createPluginUiRnwSemanticSurfaceAdapter();
+  let mount!: Awaited<ReturnType<typeof adapter.mount>>;
+  let kit!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  await act(async () => {
+    kit = await createPluginUiTestkit({
+      identity: { instanceId: 'pr-task-links', mountNonce: 'pr-task-links' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface,
+      surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
+      adapter: { mount: async input => (mount = await adapter.mount(input)) },
+      handlers: {
+        executeAction: async ({ action, input }) => {
+          expect(action).toBe('tasks.internal.list');
+          expect(input).toEqual({});
+          listCalls++;
+          return list;
+        },
+      },
+    });
+  });
+  const update = () => act(async () => { await mount.update(kit.context); });
+  try {
+    expect(listCalls).toBe(0);
+    expect(controls.returns).toEqual([]);
+    hasLinkedSession = true;
+    await update();
+    expect(listCalls).toBe(1);
+    expect(controls.returns).toEqual([{
+      pullRequest: { url: prUrl, headSha }, sessionId: 'worker', at: 200, report: 'Matching report.',
+    }]);
+    expect(controls.choices).toEqual([]);
+    await update();
+    expect(listCalls).toBe(1);
+
+    entry = pullRequest(withheldUrl, '44');
+    await update();
+    expect(listCalls).toBe(2);
+    expect(controls.returns).toEqual([]);
+
+    hasLinkedSession = false;
+    await update();
+    expect(listCalls).toBe(2);
+    expect(controls.returns).toEqual([]);
   } finally {
     await act(async () => { await kit.dispose(); });
   }

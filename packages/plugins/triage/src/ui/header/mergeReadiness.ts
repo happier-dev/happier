@@ -3,6 +3,8 @@ import type { TriagePluralCountV1 } from '../pluralCount.js';
 import type { TriagePullRequestStatusV1, TriageSourceFailureV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailPrimaryWriteV1 } from '@happier-dev/triage-sources/ui';
 
+import { projectPullRequestQueueV1, type PullRequestQueueFactV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
+
 /**
  * How a source's offered merge reads beside Merge (plan 06, lab 'forge-ci/b4'): one line naming what is left,
  * and the rows it opens. Presentation only. It formats the source's native status and the requirement names the
@@ -36,10 +38,7 @@ export type TriageMergeReadinessV1 = Readonly<{
   sub: string | null;
   rows: readonly TriageReadinessRowV1[];
   /** The native queue entry, only while GitHub reports this pull request in it. */
-  queue: Readonly<{
-    position: number | null;
-    etaSeconds: number | null;
-  }> | null;
+  queue: PullRequestQueueFactV1 | null;
   /** The native auto-merge, only while the source reports it on. */
   autoMerge: Readonly<{ method: NonNullable<NonNullable<TriagePullRequestStatusV1['merge']>['autoMerge']>['method'] }> | null;
   /** When the shown status was last read successfully, and whether the latest refresh failed. */
@@ -357,13 +356,7 @@ export function presentTriageMergeReadinessV1(
     status.branch?.base ?? text('plugins.triage.surface.merge.baseFallback', 'the base branch');
   const rows = readRows(status, write, text, count, source);
   const marks = rows.map((row) => MARK_TONE[row.state]);
-  const queue =
-    merge?.queue == null
-      ? null
-      : {
-          position: merge.queue.position,
-          etaSeconds: merge.queue.estimatedTimeToMergeSeconds ?? null,
-        };
+  const queue = projectPullRequestQueueV1(status);
   const autoMerge =
     merge?.autoMerge?.enabled === true
       ? { method: merge.autoMerge.method }

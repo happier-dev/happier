@@ -1,0 +1,143 @@
+// @vitest-environment jsdom
+import * as React from 'react';
+import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
+  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1, TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1 } from '@happier-dev/triage-protocol/v1';
+import { createTriageSourceV1Fixture } from '@happier-dev/triage-protocol/testing/v1';
+import { describe, expect, it, vi } from 'vitest';
+
+import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../../actions/entryDetailProtocol.js';
+import { testkitEntryRef, testkitObservation, testkitPresentOutcome, testkitSnapshot } from '../../corpus/testkit/observations.test-support.js';
+import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
+import { projectPullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
+import { TriageCameBack } from './delivery.js';
+import type { TriageWhereItStands } from './deliveryFacts.js';
+import { TriageFixPullRequests } from './fixPullRequests.js';
+import { TRIAGE_UNREAD_ACTIONS_V1 } from '../actions/actionsCommand.js';
+import type { TriageMountedActionsV1 } from '../actions/useTriageActions.js';
+import { projectTriageWindowRow } from '../marks/pinnedRows.js';
+import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
+import { TriageDetailHeaderFacts } from './headerFacts.js';
+import { TriageDetailRegion } from './region.js';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const mount = (element: React.ReactElement) => createPluginUiTestkit({
+  identity: { instanceId: 'delivery', mountNonce: 'delivery-mount' },
+  authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+  surface: defineUiSurface(() => element),
+  surfaceContext: createSurfaceContextFixture(),
+  adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+});
+const words = (id: string) => document.querySelector(`[data-testid="${id}"]`)?.textContent;
+const ref = (entryId: string, collisionScope = 'kiln/shop') => ({ source: { pluginId: 'happier.example.source', localId: 'example-forge' }, kindId: 'pull-request', collisionScope, entryId });
+const merged: TriageWhereItStands = [
+  { key: 'reviewed', state: 'done', by: { name: 'Codex' } },
+  { key: 'merged', state: 'done', by: { you: true }, place: 'main', note: { kind: 'takenBack', reference: '#61' } },
+  { key: 'issueClosed', state: 'open', place: '#47' },
+];
+
+describe('where a pull request stands', () => {
+  it('closes the header facts with its steps, each in the tense of what is known', async () => {
+    const facts = { attention: null, sourceLabel: null, pullRequestFacts: projectPullRequestStatusFactsV1(null, undefined, { reading: true }) };
+    const waiting = await mount(<TriageDetailHeaderFacts header={facts} stands={[
+      { key: 'reviewed', state: 'open', waitsFor: 'Sam' }, { key: 'merged', state: 'open', place: 'main' },
+    ]} />);
+    try {
+      expect(words('triage-stands.reviewed')).toBe('ReviewWaiting for Sam');
+      expect(words('triage-stands.merged')).toBe('Mergeinto main');
+    } finally { await waiting.dispose(); }
+    const done = await mount(<TriageDetailHeaderFacts header={facts} stands={merged} />);
+    try {
+      expect(words('triage-stands.reviewed')).toBe('Reviewedby Codex');
+      expect(words('triage-stands.merged')).toBe('Mergedby youTaken back in #61');
+      expect(words('triage-stands.issueClosed')).toBe('Close the issue#47');
+    } finally { await done.dispose(); }
+  });
+
+  it('gives each pull request of one fix its own card, state and way in', async () => {
+    const shop = { entryRef: ref('48'), origins: ['session' as const], status: 'merged' as const, display: { title: 'Postcodes keep their zero', displayPath: 'kiln/shop#48', scopeLabel: 'kiln/shop' } };
+    const server = { entryRef: ref('62', 'kiln/server'), origins: ['user' as const], status: 'open' as const, display: { title: 'The server takes postcodes as typed', displayPath: 'kiln/server#62', scopeLabel: 'kiln/server' } };
+    const given = { entryRef: ref('44'), origins: ['user' as const], status: 'closed' as const, display: { title: 'First try', displayPath: 'kiln/shop#44', scopeLabel: 'kiln/shop' } };
+    const opened: string[] = [];
+    const kit = await mount(<TriageFixPullRequests chapter={2} pickable={[]} onOpenPrimary={() => { opened.push('primary'); }}
+      onOpenOther={(entryRef) => { opened.push(entryRef.entryId); }}
+      returned={{ firstSentence: 'Norway can pay again.', earlierCode: true }}
+      state={{ kind: 'ready', candidates: [shop, server, given], primary: shop, incomplete: false, busy: false, refusal: null,
+        link: () => undefined, unlink: () => undefined, unlinkControl: () => ({ prepare: () => null, onSettled() {} }) }} />);
+    try {
+      const step = words('triage-story-fix-pr');
+      expect(step).toContain('1 of 2 merged');
+      expect(step).toContain('Pull request #48 · Merged · An earlier state of the code · kiln/shopNorway can pay again.');
+      expect(step).toContain('Pull request #62 · Open · kiln/server');
+      expect(step).toContain('Closed without merging');
+      const open = await kit.getAllByRole('button', { name: 'Open pull request' });
+      expect(open).toHaveLength(2);
+      await React.act(async () => { await kit.press(open[1]!); });
+      expect(opened).toEqual(['62']);
+    } finally { await kit.dispose(); }
+  });
+
+  it("puts what the page itself read into the issue's Fix step", async () => {
+    const fixture = createTriageSourceV1Fixture();
+    const issue = testkitEntryRef({ kindId: 'issue' });
+    const url = (path: string) => `https://forge.example/kiln/shop/${path}`;
+    const present = (path: string, state: 'active' | 'resolved') => testkitObservation({ outcome: testkitPresentOutcome({
+      locator: { v: 1, webUrl: url(path) }, snapshot: testkitSnapshot({ state: { presentation: state } }) }) });
+    const observation = present('issues/47', 'active');
+    const pullRequest = { ...issue, kindId: 'pull-request', entryId: '48' };
+    const [row, fixRow] = [issue, pullRequest].map((entryRef) => foldTriageListWindow({ observations: [
+      { ...(entryRef === issue ? observation : present('pull/48', 'resolved')), entryRef }], lanes: [], configuredSourcesStatus: 'complete',
+      activeSourceInstanceIds: [observation.sourceInstanceId], lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: 10 }).rows[0]!);
+    const protocol = { id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 };
+    const point = { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol };
+    const sourceCustody = { kind: 'development', registeredRootId: 'root' } as const;
+    const contributor = { pluginId: issue.source.pluginId, contributionId: issue.source.localId, occurrenceId: 'source', sourceCustody };
+    const descriptor = { ...fixture.descriptor, kinds: fixture.descriptor.kinds.map((kind) => (
+      { ...kind, detailTabs: [{ kind: 'shared', id: 'overview', scrollOwner: 'scrollArea' }] })) };
+    const actions: TriageMountedActionsV1 = { read: TRIAGE_UNREAD_ACTIONS_V1, revision: 'r', actions: [], loaded: true, busy: false, notice: null,
+      unavailableReason: null, retry() {}, resolveForExecution: () => new Promise(() => {}), administer: async () => null } as never;
+    const fix = { entryRef: pullRequest, origins: ['native'], status: 'merged',
+      display: { title: 'Postcodes keep their zero', displayPath: 'kiln/shop#48' } };
+    const kit = await createPluginUiTestkit({
+      identity: { instanceId: 'delivery-page', mountNonce: 'delivery-page' }, authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageDetailRegion row={row!} rows={[row!, fixRow!]} lanes={[]} pushed={false} connectionLabel="Forge"
+        completePostMutation={async () => {}} exactRead={{}} actions={actions} originComposer={null}
+        target={{ kind: 'entry', sectionId: null, entryRef: issue, sourceInstanceId: observation.sourceInstanceId } as never}
+        pin={{ row: projectTriageWindowRow(row!, new Map()), handlers: { busyKey: null, unavailableReason: null, onSetPinned() {} } } as never}
+        tabSelection={{ value: 'overview', onChange() {} } as never}
+        sessionSelection={{ value: null, onChange() {}, onAvailableSessionsChange() {}, onLoadMore() {} }} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions: { target: { pluginId: 'happier.triage', occurrenceId: 'triage', sourceCustody },
+        points: [{ pointId: point.pointId, protocols: [{ protocol, contributions: [{ contributor, protocol, descriptor, operations: [],
+          surfaces: [{ point, contributor, role: TRIAGE_SOURCE_DETAIL_SURFACE_ROLE_V1, presentation: 'content' }] }] }] }] } } as never),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(), overlays: true, sessions: true }),
+      // The host answers the entry, its fix's links and the Task that worked on it; every other read is still on its way.
+      handlers: { executeAction: async ({ action }) => {
+        const id = typeof action === 'string' ? action : action.localId;
+        if (id === TRIAGE_READ_FIX_PULL_REQUESTS_ACTION_LOCAL_ID_V1) return { v: 1, candidates: [fix], primary: fix, incomplete: false } as never;
+        if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) return { kind: 'read', instance: { ...fixture.configuredInstance,
+          instance: { source: issue.source, sourceInstanceId: observation.sourceInstanceId } }, linkedSessions: [] } as never;
+        if (id === 'tasks.internal.list') return { status: 'ok', scope: { serverId: 'home', accountId: 'reader' }, undoneOrder: [], completedOrder: [], unavailableTasks: [], todos: [{
+          id: 'task', title: 'Postcodes', done: false, state: 'ready_for_review', createdAt: 1, updatedAt: 2, version: 3, about: issue, links: [],
+          lastReturned: { by: { sessionId: 'returner' }, version: 3 }, report: 'Norway can pay again. I tried twelve countries.',
+          handoff: { taskId: 'task', kind: 'mark_completed_on_merge', returnVersion: 3, attempt: { sessionId: 'returner' }, prRef: { url: url('pull/48') } } }] } as never;
+        return await new Promise<never>(() => {});
+      } },
+    });
+    try {
+      await vi.waitFor(() => expect(words('triage-stands.merged'), document.body.textContent ?? '').toBe('Merged'));
+      expect(words('triage-stands.issueClosed')).toBe('Close the issue');
+      await vi.waitFor(() => expect(words('triage-story-fix-pr')).toContain('Pull request #48Norway can pay again.'));
+      expect(words('triage-story-fix-pr')).not.toContain('twelve countries');
+    } finally { await kit.dispose(); }
+  });
+
+  it('shows what came back only when there is a sentence for the person', async () => {
+    const silent = await mount(<TriageCameBack returned={{ by: 'Claude', at: 1 }} />);
+    try { expect(words('triage-came-back')).toBeUndefined(); } finally { await silent.dispose(); }
+    const said = await mount(<TriageCameBack returned={{ by: 'Claude', earlierCode: true, firstSentence: 'Norway can pay again.' }} />);
+    try { expect(words('triage-came-back')).toBe('What came backClaudeAn earlier state of the codeNorway can pay again.'); } finally { await said.dispose(); }
+  });
+});
