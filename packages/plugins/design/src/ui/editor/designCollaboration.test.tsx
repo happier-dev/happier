@@ -459,6 +459,54 @@ describe('Design collaboration', () => {
         expect(editor.button('Cancel')).toBeDefined();
     });
 
+    it('restores a pending Tell receipt on reopening and releases Send when that approval settles', async () => {
+        const work = createPricingWork();
+        const frameId = 'pricing-page';
+        const layerId = work.frames[frameId]!.layerTree.roots[0]!;
+        const handoff = readDesignHandoff({
+            kind: 'approval_request_created', artifactId: 'tell-approval', actionId: 'session.input.handoff',
+        });
+        const onAskAgent = vi.fn(async () => ({ accepted: false, handoff }));
+        let stored = {};
+        const request: NonNullable<PluginUiHostApi['deviceState']> = async mutation => {
+            if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+            return { status: 'ready', value: stored };
+        };
+        let settle!: (result: { settled: boolean; handoff: { delivered: boolean; outcome: string } }) => void;
+        const settlement = new Promise<Parameters<typeof settle>[0]>(resolve => { settle = resolve; });
+        const observe = vi.fn(() => settlement);
+        const open = (chrome: 'studio' | 'touch') => mount({ work, chrome, onComment: async () => ({ accepted: true }),
+            initialFeedback: { frameId, layerId, audience: chrome === 'studio' ? 'agent' : 'discussion' }, onAskAgent, tellsThisSession: true,
+            onSettleMarkupApproval: observe, commentDraftDevice: { request, key: 'pricing-draft' },
+        });
+        const desktop = await open('studio');
+        try {
+            await writeNote(desktop.container.querySelector('.dce-thread')!, 'Review the footer.');
+            await act(async () => desktop.button('Send')!.click());
+            expect(desktop.container.textContent).toContain('Waiting for approval');
+        } finally { await desktop.unmount(); }
+
+        const phone = await open('touch');
+        try {
+            const composer = phone.container.querySelector('.dce-thread')!;
+            expect(composer.querySelector<HTMLTextAreaElement>('textarea[aria-label="Feedback for the agent"]')?.value).toBe('Review the footer.');
+            expect(composer.textContent).toContain('Waiting for approval');
+            expect(phone.button('Send')?.disabled).toBe(true);
+            await act(async () => phone.button('Send')!.click());
+            expect(onAskAgent).toHaveBeenCalledOnce();
+            expect(observe).toHaveBeenLastCalledWith(handoff.approvalPending, expect.any(AbortSignal));
+            await act(async () => settle({ settled: true, handoff: { delivered: false, outcome: 'Not sent.' } }));
+            expect(composer.textContent).toContain('Not sent.');
+            expect(phone.button('Send')?.disabled).toBe(false);
+        } finally { await phone.unmount(); }
+
+        const reopened = await open('touch');
+        onTestFinished(reopened.unmount);
+        expect(reopened.container.querySelector('.dce-thread')?.textContent).not.toContain('Waiting for approval');
+        expect(reopened.button('Send')?.disabled).toBe(false);
+        expect(onAskAgent).toHaveBeenCalledOnce();
+    });
+
     it('shows failed note saves and clears, and retries them for the next surface', async () => {
         const work = createPricingWork();
         const frameId = 'pricing-page';
@@ -810,6 +858,78 @@ describe('Design collaboration', () => {
         expect(onComment.mock.calls[2]?.[1]).toBe(text);
         expect(onComment.mock.calls[2]?.[4]).toBeUndefined();
     });
+
+    it.each(['refused', 'accepted', 'uncertain'] as const)(
+        'retries Alex’s exact reply after Bella’s older sticker is %s', async outcome => {
+            const work = createPricingWork();
+            const frameId = 'pricing-page';
+            const layerId = layerIdByName(work, frameId, 'Start a Team');
+            const guest = (id: string, name: string) => ({
+                id, createdAt: 1, hidden: false, author: 'guest' as const,
+                content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+            });
+            const alex = guest('first-guest', 'Alex');
+            const bella = guest('second-guest', 'Bella');
+            const comments = projectDesignLinkReview([alex, { ...bella, replyTo: alex.id }],
+                { artifactId: 'work-1', shareId: 'share-1' }, work);
+            const sticker = Promise.withResolvers<{ accepted: boolean; outcomeUnknown?: true }>();
+            const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
+                .mockReturnValueOnce(sticker.promise)
+                .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+                .mockResolvedValue({ accepted: true });
+            let stored = { text: '' };
+            const request: PluginUiHostApi['deviceState'] = async mutation => {
+                if (mutation.operation === 'update') stored = { ...stored, ...mutation.set };
+                return { status: 'ready', value: stored };
+            };
+            const editor = await mount({ work, chrome: 'touch', comments, initialSelection: null, onComment,
+                commentDraftDevice: { request, key: 'pricing-draft' },
+                expressionHost: { openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: refusedMedia[0] }) } });
+            onTestFinished(editor.unmount);
+            const thread = () => editor.container.querySelector('.dce-thread')!;
+            const recipient = () => thread().querySelector<HTMLButtonElement>('button[aria-haspopup="menu"]')!;
+            const open = () => act(async () => editor.container.querySelector<HTMLButtonElement>('.dce-pin')!.click());
+            const close = () => act(async () => editor.button('Cancel')!.click());
+            const choose = async (name: string) => {
+                await act(async () => recipient().click());
+                const option = [...thread().querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')]
+                    .find(item => item.textContent?.trim() === name);
+                await act(async () => option!.click());
+            };
+
+            await open();
+            await choose('Bella');
+            await writeNote(thread(), 'Bella’s companion note');
+            await act(async () => editor.button('Add expression')!.click());
+            expect(onComment.mock.calls[0]?.[4]).toBe(bella.id);
+            await close();
+
+            await open();
+            await choose('Alex');
+            const text = 'Reply for Alex';
+            await writeNote(thread(), text);
+            await act(async () => editor.button('Post comment')!.click());
+            const alexAttempt = onComment.mock.calls[1];
+            expect(alexAttempt?.[1]).toBe(text);
+            expect(alexAttempt?.[4]).toBeUndefined();
+            expect(alexAttempt?.[5]).toEqual(expect.any(String));
+            await close();
+            await act(async () => sticker.resolve(outcome === 'uncertain'
+                ? { accepted: false, outcomeUnknown: true }
+                : { accepted: outcome === 'accepted' }));
+
+            await open();
+            expect(thread().querySelector('textarea')?.value).toBe(text);
+            const retainedRecipient = recipient().getAttribute('aria-label');
+            const remove = editor.button('Remove Wave') ?? editor.button('Wave ×');
+            if (outcome !== 'accepted') {
+                expect(remove).toBeDefined();
+                await act(async () => remove!.click());
+            } else expect(remove).toBeUndefined();
+            await act(async () => editor.button('Post comment')!.click());
+            expect(onComment.mock.calls[2]).toEqual(alexAttempt);
+            expect(retainedRecipient).toBe(outcome === 'accepted' ? 'Alex' : 'Bella');
+        });
 
     it.each(['Alex', 'Bella'])('reopens a guest reply after a lost response and posts to %s', async finalGuest => {
         const work = createPricingWork();

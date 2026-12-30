@@ -4,7 +4,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError, type JsonValue } from '@happier-dev/plugin-sdk';
 import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
-import type { ActionExecutionOptions, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import { DiscussionCreateInputV1Schema, type ActionExecutionOptions, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginHostedWebArtifactBinaryOperationV1, ResourceSubscriptionEvent } from '@happier-dev/plugin-sdk/ui';
@@ -485,6 +485,110 @@ it('keeps the open System thread unchanged when an earlier comment or reply fini
     expect(messages()).toBe(before);
     expect(sheet.querySelector('button[aria-label="Back"]')).not.toBeNull();
 });
+
+it.each(['refused edit', 'late refusal', 'lost sticker answer'] as const)(
+    'reopens the latest System note after a sticker and a %s', async scenario => {
+        const { root, artifact, context } = studioFixture(390);
+        const home = await createDesignMixFixture();
+        onTestFinished(home.dispose);
+        const system = {
+            v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+            tokenModes: [], provenance: [], assets: [], specimens: [],
+        };
+        const finalNote = 'Final revision';
+        const lostAnswer = scenario === 'lost sticker answer';
+        const lateRefusal = Promise.withResolvers<void>();
+        const stored = new Map<string, Record<string, JsonValue>>();
+        let allowNote = true;
+        let holdRefusal = scenario === 'late refusal';
+        let allowReceipt = !lostAnswer;
+        const deviceState: PluginUiHostApi['deviceState'] = async request => {
+            const value = stored.get(request.key);
+            if (request.operation === 'update') {
+                if ((!allowNote && request.set?.text === finalNote) || (!allowReceipt && request.set?.standalonePost)) {
+                    if (holdRefusal) {
+                        holdRefusal = false;
+                        await lateRefusal.promise;
+                    }
+                    return { status: 'unavailable', reason: 'scope_unavailable' };
+                }
+                stored.set(request.key, { ...(value ?? request.initial), ...request.set });
+            }
+            return { status: 'ready', value: stored.get(request.key) ?? null };
+        };
+        const sticker = { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '2', label: 'Wave' } as const;
+        const attempts: Array<ReturnType<typeof DiscussionCreateInputV1Schema.parse>> = [];
+        const receipts = new Map<string, unknown>();
+        const executeAction = async (id: string, input: Parameters<typeof home.executeNative>[1]) => {
+            if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', storageMode: 'plain',
+                header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+            if (id !== 'discussion.create') return home.executeNative(id, input);
+            const attempt = DiscussionCreateInputV1Schema.parse(input);
+            attempts.push(attempt);
+            const key = JSON.stringify(attempt);
+            if (receipts.has(key)) return receipts.get(key);
+            const receipt = await home.executeNative(id, input);
+            receipts.set(key, receipt);
+            if (lostAnswer && attempts.length === 1) throw new PluginError({ code: 'action_outcome_unknown' });
+            return receipt;
+        };
+        const hostApi = {
+            version: () => ({ apiVersion: '1.10.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
+            openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice: sticker }),
+            executeAction, deviceState,
+        } satisfies Partial<PluginUiHostApi>;
+        await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+            launchInput: undefined, hostApi }));
+        const control = (label: string) => [...root.querySelectorAll('button')]
+            .find(button => button.getAttribute('aria-label') === label || button.textContent?.trim() === label);
+        const click = (label: string) => act(async () => {
+            const button = control(label);
+            expect(button, label).toBeDefined();
+            button!.click();
+        });
+        await click('Comment');
+        const sheet = control('Add a comment')!.closest('.dce')!;
+        const back = () => act(async () => sheet.querySelector<HTMLButtonElement>('button[aria-label="Back"]')!.click());
+        const field = () => sheet.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+        const write = (value: string) => act(async () => {
+            const note = field();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, value);
+            note.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+
+        await click('Add a comment');
+        await write('Old draft');
+        expect([...stored.values()]).toContainEqual(expect.objectContaining({ text: 'Old draft' }));
+        allowNote = false;
+        if (lostAnswer) await click('Add expression');
+        await write(finalNote);
+        if (!lostAnswer) await click('Add expression');
+        await act(async () => lateRefusal.resolve());
+        expect(attempts.map(attempt => attempt.firstMessage.content.parts.map(part => part.t))).toEqual([['expression']]);
+
+        allowNote = true;
+        allowReceipt = true;
+        const retryNote = sheet.querySelector<HTMLButtonElement>('.dce-thread .tell.failed button');
+        if (retryNote) {
+            expect(retryNote.disabled).toBe(false);
+            await act(async () => retryNote.click());
+        }
+        if (lostAnswer) {
+            await back();
+            await click('Add a comment');
+            expect(field().value).toBe(finalNote);
+            expect(control('Remove Wave')).toBeDefined();
+            await click('Post comment');
+            expect(attempts[1]).toEqual(attempts[0]);
+        }
+        await back();
+        await click('Add a comment');
+        const reopenedRoot = field().value;
+        await back();
+        await act(async () => sheet.querySelector<HTMLButtonElement>('.dce-cms button.dce-cm')!.click());
+        expect([reopenedRoot, field().value].filter(Boolean)).toEqual([finalNote]);
+        expect(receipts.size).toBe(1);
+    });
 
 it.each(['comment', 'reply'] as const)('retries the same System %s after the answer is lost and the System changes', async kind => {
     const first = studioFixture(1440);

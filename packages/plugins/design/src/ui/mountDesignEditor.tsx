@@ -1946,18 +1946,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   /** Retry and reconnect finish reopening the acknowledged save through the same queued operation. */
   function enqueueReopeningMutation<Saved extends { result: unknown }>(
-    send: (refuse: RefuseSave) => Promise<Saved | undefined>,
+    send: (refuse: RefuseSave, snapshot: DesignWorkV1) => Promise<Saved | undefined>,
     onReopened: (saved: Saved) => void,
+    reopenWork = () => reopen(undefined, undefined, 'own-write'),
   ) {
-    const write: SaveWrite = async (_snapshot, refuse) => {
-      const saved = await send(refuse);
+    const write: SaveWrite = async (snapshot, refuse) => {
+      const saved = await send(refuse, snapshot);
       if (!saved) return;
-      write.reopenSaved = async () => {
-        await reopen(undefined, undefined, 'own-write');
-        if (!stopped()) onReopened(saved);
+      const finish = () => { if (!stopped()) onReopened(saved); };
+      if (!repo) write.reopenSaved = async () => {
+        await reopenWork();
+        finish();
       };
-      await adoptMutation(saved.result);
-      await write.reopenSaved();
+      if (!await adoptMutation(saved.result, undefined, undefined, refuse)) return;
+      if (write.reopenSaved) await write.reopenSaved();
+      else finish();
     };
     return enqueue(write);
   }
@@ -2024,23 +2027,29 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return true;
   }
 
-  async function createPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
+  async function sendPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
     const pageId = globalThis.crypto.randomUUID();
     const result = await input.executeAction(DESIGN_ACTION_IDS.pages, {
       ...mutationBasis(), roots: [...snapshot.roots, pageId],
       nodes: { ...snapshot.nodes, [pageId]: { kind: 'screen', title: say('plugins.design.ui.page3', 'Page {value}', { value: snapshot.roots.length + 1 }), children: [] } },
     }, options);
-    if (awaitingApproval(result, 'page', refuse)) return null;
-    return await adoptMutation(result, undefined, undefined, refuse) ? pageId : null;
+    if (awaitingApproval(result, 'page', refuse)) return;
+    return { result, pageId };
+  }
+
+  async function createPage(snapshot: DesignWorkV1, refuse: RefuseSave) {
+    const saved = await sendPage(snapshot, refuse);
+    return saved && await adoptMutation(saved.result, undefined, undefined, refuse) ? saved.pageId : null;
   }
 
   /** One page through the write queue; resolves with it once the reopened Work shows it (the editor opens it). */
   function addPage() {
     let pageId: string | undefined;
-    return enqueue(async (snapshot, refuse) => {
-      pageId = await createPage(snapshot, refuse) ?? undefined;
-      if (!repo) await reopen();
-    }).then(() => (pageId && work.nodes[pageId] ? pageId : undefined));
+    return enqueueReopeningMutation(async (refuse, snapshot) => {
+      const saved = await sendPage(snapshot, refuse);
+      if (!saved && !repo) await reopen();
+      return saved;
+    }, saved => { pageId = saved.pageId; }, () => reopen()).then(() => (pageId && work.nodes[pageId] ? pageId : undefined));
   }
 
   /** A frame on a page (the Work's first page is made first when it has none), optionally seeded with layers. */
@@ -2552,37 +2561,30 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
 
   async function insertTemplate(template: Readonly<{ id: string; label: string; frameIds?: readonly string[] }>, pageId: string | null) {
     let frameId: string | undefined;
-    let before: number | undefined;
-    let step: RestoreStep | undefined;
-    await enqueue(async (snapshot, refuse) => {
-      if (!repo) before = artifactBasis().revision.bodyVersion;
+    await enqueueReopeningMutation(async (refuse, snapshot) => {
+      const before = repo ? undefined : artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
         ...mutationBasis(), parentId: pageId !== null && snapshot.nodes[pageId] ? pageId : null,
         fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
       }, options);
-      const waiting = awaitingApproval(result, 'template', refuse);
-      let savedBodyVersion: number | undefined;
-      if (!waiting) {
-        await adoptMutation(result);
-        if (!repo) savedBodyVersion = artifactBasis().revision.bodyVersion;
-        if (isRecord(result) && Array.isArray(result.frameIds) && typeof result.frameIds[0] === 'string') frameId = result.frameIds[0];
+      if (awaitingApproval(result, 'template', refuse)) {
+        if (!repo) await reopen(undefined, undefined, 'own-write');
+        return;
       }
-      if (!repo) await reopen(undefined, undefined, 'own-write');
-      if (before !== undefined && savedBodyVersion === artifactBasis().revision.bodyVersion
-        && frameId !== undefined && committed?.frames[frameId]) {
-        step = { restore: { bodyVersion: before, work: committed } };
-        layerHistory.record(step);
-      }
-    });
-    if (frameId === undefined || !work.frames[frameId]) return undefined;
-    if (step) {
-      const added = step;
+      return { result, before };
+    }, ({ result, before }) => {
+      if (!isRecord(result) || !Array.isArray(result.frameIds) || typeof result.frameIds[0] !== 'string') return;
+      frameId = result.frameIds[0];
+      if (before === undefined || readRevision(result).bodyVersion !== artifactBasis().revision.bodyVersion
+        || !committed?.frames[frameId]) return;
+      const step: RestoreStep = { restore: { bodyVersion: before, work: committed } };
+      layerHistory.record(step);
       input.onStatus(say('plugins.design.ui.added3', 'Added {label}.', { label: template.label }), {
         label: say('plugins.design.ui.undo', 'Undo'),
-        run: async () => { await replay('undo', added); },
+        run: async () => { await replay('undo', step); },
       });
-    }
-    return frameId;
+    });
+    return frameId !== undefined && work.frames[frameId] ? frameId : undefined;
   }
 
   const browseMedia = input.hostApi?.version?.().methods.includes('browseMedia') ? input.hostApi.browseMedia?.bind(input.hostApi) : undefined;
@@ -4017,15 +4019,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return await adoptLayerWrite(frameId, result, allowLocked, { snapshot, operations, expectedFrameRevision, ...write });
     } catch (error) {
-      if (isPluginError(error) && error.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
-        refuse(error);
-        void refusalText(error, error.message).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
+      const refusal = isPluginError(error) ? error : undefined;
+      if (refusal?.code === PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE) {
+        refuse(refusal);
+        void refusalText(refusal, refusal.message).then(message => { if (root && !input.signal.aborted) input.onStatus(message); });
         return false;
       }
-      const replayConflict = write.replaying && isPluginError(error) && error.code === 'version_mismatch';
-      // A revision conflict reopens the Work. Let its overlap check decide which steps still apply.
+      const refusedEntry = refusal ? write.replaying?.entry : undefined;
+      const replayConflict = refusedEntry && refusal?.code === 'version_mismatch';
+      // The queue reopens after a typed refusal. Its overlap check decides whether the attempted step still applies.
       if (!repo && !replayConflict && !isDesignNetworkFailure(error)) {
-        layerHistory.invalidate(entry => 'frameId' in entry && entry.frameId === frameId);
+        layerHistory.invalidate(entry => entry !== refusedEntry && 'frameId' in entry && entry.frameId === frameId);
       }
       throw error;
     }
@@ -4422,7 +4426,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }
     // Resolve queued presses in order, and keep the first attempted step through Retry or reconnect.
     let attempted: DesignLayerHistoryEntry | undefined;
-    return enqueue(async (snapshot, refuse) => {
+    return enqueueReopeningMutation(async (refuse, snapshot) => {
       const entry = layerHistory.peek(direction);
       if (attempted && (entry !== attempted || !editable())) {
         const message = say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.');
@@ -4449,9 +4453,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         edits: steps.map(step => ({ frameId: step.frameId, operations: step.inverse as unknown as JsonValue })),
       }, options);
       if (awaitingApproval(result, 'edit', refuse)) return;
-      const inverse = readLayerHistorySteps(result);
-      await adoptMutation(result);
-      await reopen(undefined, undefined, 'own-write');
+      return { result, inverse: readLayerHistorySteps(result), entry };
+    }, ({ inverse, entry }) => {
       if (!inverse.every(step => committed?.frames[step.frameId]?.frameRevision === step.frameRevision)) return;
       const first = inverse[0];
       if (first) layerHistory.record({ ...first, group: inverse }, { direction, entry });

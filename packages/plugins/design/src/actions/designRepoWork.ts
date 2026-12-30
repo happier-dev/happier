@@ -39,7 +39,7 @@ type RepoMedia = Readonly<{ assets: readonly DesignPackageAssetV1[]; fontFaces?:
 type CopyInput = Readonly<{ ref: DesignRepoRef; title: string; work: DesignWorkV1; media?: RepoMedia }>;
 type SaveInput = Omit<CopyInput, 'title'> & Readonly<{
     repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation;
-    linkedTokens?: true;
+    linkedTokens?: true; preserveTokenBindings?: true;
 }>;
 
 function fail(code: string, message: string, details?: JsonValue): never {
@@ -465,11 +465,12 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
     const { ref, repoSaveBasis, confirmUnsupportedMarkup, edit } = input;
     const { frameId, expectedFrameRevision, operations, allowLocked } = edit;
     const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
-    const { opened, operands } = await openDesignRepoManifest(checkout, ref, manifest, {
+    const source = await openDesignRepoManifest(checkout, ref, manifest, {
         includeAssets: false, repoSaveBasis, verifyAllObserved: false,
         // A token edit needs the linked tokens; every other edit reads only its frames.
         linkedTokens: operations.some(designLayerEditUsesMode),
     });
+    const { opened } = source;
     const before = opened.work;
     const frame = before.frames[frameId];
     if (frame?.frameRevision !== expectedFrameRevision) {
@@ -480,40 +481,15 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
         effective => applyDesignFrameOperations(effective, frameId, operations, 1, allowLocked, image?.assetId));
     const updated = DesignWorkV1Schema.safeParse(next.work);
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
-    const tokenRemovals = operations.filter(designLayerEditRemovesToken);
-    let guardedFrameFiles: string[] | undefined;
-    if (tokenRemovals.length) {
-        const effective = designWorkWithEffectiveTokens(updated.data, opened.repoTokenModes);
-        const removed = tokenRemovals.flatMap(({ modeId, token }) => {
-            const previousMode = before.themeModes.find(mode => mode.id === modeId);
-            const mode = effective.themeModes.find(mode => mode.id === modeId);
-            return mode && previousMode && Object.hasOwn(previousMode.tokens, token) && !Object.hasOwn(mode.tokens, token)
-                ? [{ mode, token }] : [];
-        });
-        if (removed.length) {
-            // Other frames can add a binding without touching the manifest. Use their admitted bytes
-            // for the dependency check and the same hashes when publishing the token removal.
-            guardedFrameFiles = Object.values(manifest.value.frames).flatMap(frameFiles);
-            for (const file of guardedFrameFiles) {
-                if (repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
-            }
-            for (const { mode, token } of removed) {
-                const tokenScope = { ...effective, themeModes: [mode] };
-                if (Object.values(effective.frames).some(frame => projectDesignFrameHandoff(tokenScope, frame).tokenNames.includes(token))) {
-                    fail('design_invalid_edit', 'The updated work has invalid scene references.');
-                }
-            }
-        }
-    }
     const asset = image && await image.acquire();
     if (asset && !updated.data.assets.includes(asset.assetId)) {
         fail('design_invalid_edit', 'The updated work has invalid scene references.');
     }
     const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work: updated.data, confirmUnsupportedMarkup,
         ...(opened.repoTokenModes ? { linkedTokens: true } : {}),
+        ...(operations.some(designLayerEditRemovesToken) ? { preserveTokenBindings: true } : {}),
         ...(asset ? { media: { assets: [asset] } } : {}),
-        guardedFrameFiles,
-    }, manifest, operands);
+    }, manifest, source);
     const frameRevision = saved.frameRevisions[frameId]!;
     updated.data.frames[frameId] = { ...updated.data.frames[frameId]!, frameRevision };
     const [designCheck] = await checksAfterEdit({ ref, repoSaveBasis: saved.repoSaveBasis }, updated.data, [frameId],
@@ -525,14 +501,15 @@ export async function editDesignRepoFrame(checkout: DesignRepoCheckout, input: z
 export async function updateDesignRepoPages(checkout: DesignRepoCheckout, input: z.output<typeof DesignRepoPagesInputSchema>) {
     const { ref, repoSaveBasis, confirmUnsupportedMarkup, pages } = input;
     const manifest = await readManifest(checkout, ref, repoSaveBasis.manifestHash);
-    const { opened, operands } = await openDesignRepoManifest(checkout, ref, manifest, {
+    const source = await openDesignRepoManifest(checkout, ref, manifest, {
         includeAssets: false, repoSaveBasis, verifyAllObserved: false,
     });
+    const { opened, operands } = source;
     const before = opened.work;
     const updated = DesignWorkV1Schema.safeParse(setDesignWorkPages(before, pages));
     if (!updated.success) fail('design_invalid_edit', 'The updated work has invalid scene references.');
     const work = updated.data;
-    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, operands);
+    const saved = await writeDesignRepoWork(checkout, { ref, repoSaveBasis, before, work, confirmUnsupportedMarkup, observeSceneAssets: true }, manifest, source);
     // This receipt includes the full Work, so it can also acknowledge the retained frames it read.
     const files = { ...saved.repoSaveBasis.files };
     for (const id of Object.keys(work.frames)) {
@@ -547,17 +524,30 @@ export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
 }
 
+function removedWorkTokenNames(previous: DesignRepoManifest, work: DesignWorkV1) {
+    const next = new Map(work.themeModes.map(mode => [mode.id, mode.tokens]));
+    return previous.themeModes.flatMap(({ id, tokens }) => {
+        const retained = next.get(id);
+        const names = Object.keys(tokens).filter(name => !retained || !Object.hasOwn(retained, name));
+        return names.length ? [{ id, names }] : [];
+    });
+}
+
 async function writeDesignRepoWork(checkout: DesignRepoCheckout,
-    input: SaveInput & { observeSceneAssets?: true; guardedFrameFiles?: readonly string[] },
-    observed?: ObservedManifest, operands?: Awaited<ReturnType<typeof openDesignRepoManifest>>['operands']): Promise<DesignRepoSaveResult> {
+    input: SaveInput & { observeSceneAssets?: true },
+    observed?: ObservedManifest, source?: Awaited<ReturnType<typeof openDesignRepoManifest>>): Promise<DesignRepoSaveResult> {
     const { ref, repoSaveBasis, before, work, media } = input;
     const write = writer(checkout);
     const folder = folderPath(ref);
-    const { value: previous, eol, manifestHash } = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const manifestBasis = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
+    const { value: previous, eol, manifestHash } = manifestBasis;
+    // Restores can remove a token incidentally. Explicit token-map replacement has its own intent.
+    const removedNames = input.preserveTokenBindings ? removedWorkTokenNames(previous, work) : [];
+    let operands = source?.operands;
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
     const pathsToGuard: Record<string, string | null> = {};
-    if (input.linkedTokens) {
+    if (input.linkedTokens || removedNames.length) {
         for (const file of linkedSystemPaths(previous.designSystemRef)) {
             const hash = repoSaveBasis.systemFiles?.[file];
             if (hash === undefined) conflict(file);
@@ -570,7 +560,33 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
     };
-    for (const file of input.guardedFrameFiles ?? []) guard(file);
+    if (removedNames.length) {
+        const read = source ?? await openDesignRepoManifest(checkout, ref, manifestBasis, {
+            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: true,
+        });
+        operands = read.operands;
+        const effective = designWorkWithEffectiveTokens(work, read.opened.repoTokenModes);
+        const modes = new Map(effective.themeModes.map(mode => [mode.id, mode]));
+        const removed = removedNames.flatMap(({ id, names }) => {
+            const mode = modes.get(id) ?? effective.themeModes[0];
+            const missing = names.filter(name => !mode || !Object.hasOwn(mode.tokens, name));
+            return missing.length ? [{ mode, names: new Set(missing) }] : [];
+        });
+        if (removed.length) {
+            // Sibling edits can bind a token without changing the manifest. Guard the checked frame
+            // versions through publication, including frames that this save leaves untouched.
+            for (const file of Object.values(previous.frames).flatMap(frameFiles)) {
+                if (repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
+                guard(file);
+            }
+            for (const { mode, names } of removed) {
+                const tokenScope = { ...effective, themeModes: mode ? [mode] : [] };
+                const stillBound = Object.values(effective.frames).some(frame =>
+                    projectDesignFrameHandoff(tokenScope, frame).tokenNames.some(name => names.has(name)));
+                if (stillBound) fail('design_invalid_edit', 'The updated work has invalid scene references.');
+            }
+        }
+    }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
         const file = previous.assets[assetId]?.file;
         if (file) guard(file, selectedBytes);

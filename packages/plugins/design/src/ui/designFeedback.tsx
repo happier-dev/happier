@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { DiscussionCreateResultV1Schema, DiscussionPostResultV1Schema, isPluginActionApprovalRequestCreated,
   prepareCanvasDiscussionMutationV1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, type CanvasDiscussionNoteV1 } from '@happier-dev/plugin-sdk/actions';
@@ -159,6 +159,10 @@ export function DesignFeedbackSheet(props: Readonly<{
   const device = attached?.device;
   const scene = attached?.scene;
   const waitForMarkupApproval = props.waitForMarkupApproval;
+  const observeTellApproval = useMemo((): TellApprovalObserver | undefined =>
+    waitForMarkupApproval && ((approval, observer) =>
+      observeDesignMarkupApproval(waitForMarkupApproval, hostApi, approval, AbortSignal.any([signal, observer]))),
+  [hostApi, signal, waitForMarkupApproval]);
   useEffect(() => {
     if (!subject || !receipt || !submittedDraft || !device || !scene || !waitForMarkupApproval) return;
     const controller = new AbortController();
@@ -248,7 +252,8 @@ export function DesignFeedbackSheet(props: Readonly<{
   }
   return <DesignCommentSheet presentation={props.presentation} where={where} target={target}
     itemEncryptionMode={subject.storageMode} executeAction={props.executeAction} signal={signal}
-    presentFailure={props.presentFailure} tellDrawing={tellDrawing} onTellAgent={tell} onPosted={props.onPosted} onClose={props.onClose} />;
+    presentFailure={props.presentFailure} tellDrawing={tellDrawing} onTellAgent={tell}
+    observeTellApproval={observeTellApproval} onPosted={props.onPosted} onClose={props.onClose} />;
 }
 
 type FeedbackPresentation = Pick<RenderContext, 'hostApi' | 'surface'> & { expressionHost: DesignCommentExpressionHost };
@@ -271,6 +276,8 @@ export function DesignFeedbackFlowSheet(props: Readonly<{
   );
 }
 
+type TellApprovalObserver = ComponentProps<typeof DesignCommentPopover>['observeTellApproval'];
+
 type CommittedComment = Exclude<Awaited<ReturnType<typeof postDesignComment>>, { kind: 'approval' }>;
 
 type DesignCommentComposerProps = Readonly<{
@@ -283,6 +290,7 @@ type DesignCommentComposerProps = Readonly<{
   signal: AbortSignal;
   tellDrawing?: DesignTellDrawing;
   onTellAgent?(draft: DesignCommentInput): Promise<DesignCommentSubmissionResult>;
+  observeTellApproval?: TellApprovalObserver;
   onCommitted?(result: CommittedComment): void;
   canComment?: boolean;
   thread?: DesignCommentThread | null;
@@ -333,6 +341,7 @@ export function DesignCommentComposer(props: DesignCommentComposerProps) {
       <DesignCommentPopover thread={thread ?? null} where={where} placement="sheet" style={{}} canComment={props.canComment ?? true}
         {...(props.onTellAgent ? { tell: { inSession: true }, onAskAgent: props.onTellAgent, tellDrawing: props.tellDrawing } : {})}
         expressionHost={props.presentation.expressionHost}
+        observeTellApproval={props.observeTellApproval}
         itemEncryptionMode={props.itemEncryptionMode} accountEncryptionMode={props.presentation.surface.accountEncryptionMode}
         draftDevice={draftRequest && designFeedbackDraftTarget({ request: draftRequest, key: designFeedbackDraftKey(target.ref) },
           'frameId' in target ? target : null, thread?.id ?? null)}

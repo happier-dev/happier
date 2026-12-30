@@ -291,8 +291,12 @@ export const DesignStylesheetV1Schema = z.string().transform((source, context) =
     return z.NEVER;
 });
 
-export function readDesignRepoStylesheet(source: string, report: (line: number, message: string) => void): string {
-    return sanitizeDesignCss(source, report)?.toString() ?? '';
+export function readDesignRepoStylesheet(source: string, report: (line: number, message: string) => void) {
+    const stylesheet = sanitizeDesignCss(source, report);
+    return {
+        source: stylesheet?.toString() ?? '',
+        get affectsTextLayout() { return stylesheet?.walkDecls(/^(?:display|white-space)$/u, () => false) === false; },
+    };
 }
 
 function allowedAttribute(namespace: 'html' | 'svg', name: string, value: string): boolean {
@@ -530,6 +534,7 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
         html.slice(node.startIndex!, node.endIndex! + 1);
     let roots = svgIssue ? [readDesignSvgRoot(document)] : document.children;
     let framePreservesBreaks = false;
+    let compactFrame = false;
     if (repoDocument && repo) {
         const ordinaryComment = (node: (typeof roots)[number]) => node.type === 'comment' && !node.data.startsWith(repoTextPrefix);
         const meaningful = roots.filter(node => !ordinaryComment(node) && (node.type !== 'text' || node.data.trim() !== ''));
@@ -544,9 +549,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             framePreservesBreaks = repoPreservesBreaks(styles['white-space'], false);
             roots = wrapper.children;
             const first = roots[0];
-            if (repo.compactFrame && first && !(first.type === 'text' && /^\r?\n[\t ]*$/u.test(repoSourceText(first)))) {
-                repo.compactFrame();
-            }
+            compactFrame = first !== undefined && !(first.type === 'text' && /^\r?\n[\t ]*$/u.test(repoSourceText(first)));
+            if (compactFrame) repo.compactFrame?.();
         }
     }
     const repoLinePrefix = (offset: number | null) => html.slice(html.lastIndexOf('\n', offset! - 1) + 1, offset!);
@@ -698,7 +702,8 @@ export function importDesignHtml(html: string, options?: MarkupImport): DesignLa
             if (!gaps) continue;
             // A stylesheet edit can change the style of an existing pretty-printed frame. Recognize its
             // named child lines before interpreting indentation as text under the new style.
-            const formatted = siblings[0]?.type === 'text' && /^\r?\n *$/u.test(repoSourceText(siblings[0]))
+            const formatted = !compactFrame && siblings[0]?.type === 'text'
+                && /^\r?\n *$/u.test(repoSourceText(siblings[0]))
                 && siblings.every(node => {
                     if (node.type === 'text') return node.prev?.type === 'comment' && node.prev.data.startsWith(repoTextPrefix)
                         || /^\r?\n *$/u.test(repoSourceText(node));

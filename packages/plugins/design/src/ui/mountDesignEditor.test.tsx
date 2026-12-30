@@ -5064,7 +5064,7 @@ describe('Studio editing commands', () => {
                     services: { ...artifactBoundary.services, localInference: { run: infer, async status() { throw new Error('Unexpected status request'); } } },
                 } as Parameters<typeof designBackgroundRemovalActions[typeof id]['run']>[1]);
             }
-            if (id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
+            if (id === DESIGN_ACTION_IDS.pages || id === DESIGN_ACTION_IDS.viewports) return designActions[id].run(value, artifactBoundary);
             if (handoffs) {
                 if (id === DESIGN_ACTION_IDS.duplicate) return { artifactId: 'copy' };
                 if (id === DESIGN_ACTION_IDS.exportCode) return { code: '<main>Pricing</main>' };
@@ -5757,7 +5757,7 @@ describe('Studio editing commands', () => {
         return new Uint8Array(await readFile(resolve(process.cwd(), '../../../apps/website/public/r11/media/design/fonts/instrument-serif.woff2')));
     }
 
-    it.each(['insert', 'undo', 'upload', 'rename', 'single writer'] as const)('keeps template history safe during %s', async scenario => {
+    it.each(['insert', 'undo', 'upload', 'rename', 'single writer', 'reopen Retry', 'peer before Retry'] as const)('keeps template history safe during %s', async scenario => {
         const template = createPricingWork();
         const f = await studio({ observeSaves: 'plain', template });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
@@ -5783,9 +5783,29 @@ describe('Studio editing commands', () => {
         const peerText = () => f.saveObservedText(textId, 'Peer text');
         if (scenario === 'insert') reopenAfter(peerText);
         if (scenario === 'rename') reopenAfter(() => f.executeAction(DESIGN_ACTION_IDS.update, { title: 'Renamed by peer' }));
+        const retryingReopen = scenario === 'reopen Retry' || scenario === 'peer before Retry';
+        if (retryingReopen) f.reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
         await insertTemplate();
         const framesAfterInsert = Object.keys(f.scene().frames);
-        expect(framesAfterInsert.length).toBeGreaterThan(startingFrames.length);
+        expect(framesAfterInsert).toHaveLength(startingFrames.length + Object.keys(template.frames).length);
+        if (retryingReopen) {
+            expect(f.persist).toHaveBeenCalledOnce();
+            const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(retry?.label).toBe('Retry');
+            if (scenario === 'peer before Retry') await peerText();
+            const beforeRetry = f.persist.mock.calls.length;
+            await act(async () => retry!.run());
+            expect(f.persist).toHaveBeenCalledTimes(beforeRetry);
+            expect(Object.keys(f.scene().frames)).toEqual(framesAfterInsert);
+            if (scenario === 'peer before Retry') {
+                expect(band('Undo').disabled).toBe(true);
+                await f.reload();
+                expect(f.nodes()[textId]).toMatchObject({ text: 'Peer text' });
+                expect(Object.keys(f.scene().frames)).toEqual(framesAfterInsert);
+                return;
+            }
+            expect(band('Undo').disabled).toBe(false);
+        }
         if (scenario === 'upload') {
             await insertTemplate();
             expect(Object.keys(f.scene().frames).length).toBeGreaterThan(framesAfterInsert.length);
@@ -5819,6 +5839,27 @@ describe('Studio editing commands', () => {
         }
         expect(restores()).toHaveLength(scenario === 'insert' ? 0 : 1);
         expect(Object.keys(f.scene().frames)).toEqual(scenario === 'insert' || scenario === 'upload' ? framesAfterInsert : startingFrames);
+    });
+
+    it('reopens the page saved by Add Page when the first Work read is refused', async () => {
+        const f = await studio({ observeSaves: 'plain' });
+        const pageNames = () => [...f.host.querySelectorAll('.dce-pg .t')].map(page => page.textContent);
+        const startingNames = pageNames();
+        const startingRoots = f.scene().roots;
+        f.reopen.mockRejectedValueOnce(new PluginError({ code: 'design_content_unavailable' }));
+        await act(async () => f.host.querySelector<HTMLButtonElement>('button[aria-label="New page"]')!.click());
+        expect(f.persist).toHaveBeenCalledOnce();
+        const savedRoots = f.scene().roots;
+        expect(savedRoots).toHaveLength(startingRoots.length + 1);
+        const added = f.scene().nodes[savedRoots.at(-1)!]!;
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledOnce();
+        expect(f.scene().roots).toEqual(savedRoots);
+        expect(pageNames()).toEqual([...startingNames, added.title]);
+        await f.reload();
+        expect(pageNames()).toEqual([...startingNames, added.title]);
     });
 
     it.each(['edit', 'view then reopen', 'view then watch'] as const)(
@@ -7044,6 +7085,38 @@ describe('Studio editing commands', () => {
         expect(f.nodes()[peerText]).toMatchObject({ text: 'Unseen peer on Hero' });
         expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toEqual(direction === 'Undo'
             ? { ...originalOther, text: 'Earlier on Other' } : originalOther);
+    });
+
+    it('retries the same Undo after an artifact write is temporarily refused', async () => {
+        const f = await studio({ observeSaves: 'e2ee', sameLayersInCheckout: true });
+        const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;
+        const textLayer = () => [...f.host.querySelectorAll('[data-dce-placement]')]
+            .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${f.layerId}"]`)).find(Boolean)!;
+        const baseline = textLayer().textContent;
+        const other = { kind: 'agent', accountId: 'owner', sessionId: 'side-chat' } as const;
+        await f.saveObservedText(textId, 'Earlier on Other', other, 'checkout');
+        await act(async () => f.publishRevision());
+        await act(async () => {
+            const layer = textLayer();
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            layer.textContent = 'Local on Hero';
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        expect(textLayer().textContent).toBe('Local on Hero');
+        const persistedBeforeUndo = f.persist.mock.calls.length;
+        const undo = f.host.querySelector<HTMLButtonElement>('.dce-band button[aria-label="Undo"]')!;
+        expect(undo.disabled).toBe(false);
+        f.conflict(new PluginError({ code: 'action_failed', message: 'Failed to update artifact: 503' }));
+        await act(async () => undo.click());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBeforeUndo);
+        const retry = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+        expect(retry?.label).toBe('Retry');
+        f.recover();
+        await act(async () => retry!.run());
+        expect(f.persist).toHaveBeenCalledTimes(persistedBeforeUndo + 1);
+        await f.reload();
+        expect(textLayer().textContent).toBe(baseline);
+        expect(f.scene().frames.checkout!.layerTree.nodes[textId]).toMatchObject({ text: 'Earlier on Other' });
     });
 
     it('refuses the stale Side Chat Undo without touching its earlier edit on Other', async () => {

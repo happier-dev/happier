@@ -91,7 +91,7 @@ import { DesignWorkHistory, type DesignHistoryActions } from './DesignWorkHistor
 import { errorMessage } from '../designMessages.js';
 import { DesignForm } from '../DesignForm.js';
 import { DesignAssetImportPicker, type DesignAssetImportExecuteAction, type DesignAssetImportSelection, type OpenDesignAssetPack } from '../DesignAssetImportPicker.js';
-import { createDesignMarkupDrafts, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
+import { createDesignMarkupDrafts, EMPTY_DESIGN_MARKUP_DRAFT, designFeedbackDraftTarget, designPanelMarkupScene, type DesignDraftDevice } from './designMarkupDrafts.js';
 import { captureDesignMarkup, type SavedMarkupScene } from './designMarkupHandoff.js';
 import { DesignMenu, DesignOverflowMenu } from './DesignMenu.js';
 import { DesignLayerRowMenu, type DesignLayerRowActions } from './DesignLayerRowMenu.js';
@@ -779,7 +779,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     : JSON.stringify([pageId, playing ? playFrameId : nodeId ?? pageId, modeForFrame()]);
   useEffect(() => { markupDrafts.open(markupScene); }, [markupDrafts, markupScene]);
   const readMarkup = useCallback(() => markupDrafts.get(markupScene), [markupDrafts, markupScene]);
-  const markupDraft = useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
+  const { status: markupReadStatus, draft: markupDraft = EMPTY_DESIGN_MARKUP_DRAFT } =
+    useSyncExternalStore(markupDrafts.subscribe, readMarkup, readMarkup);
   const { strokes, note: markNote, view: markView, failure: markupFailure, approvalPending: markupApprovalPending } = markupDraft;
   const { onSettleMarkupApproval: settleMarkupApproval, onMarkupApprovalOutcome } = props;
   useEffect(() => {
@@ -1756,6 +1757,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       expressionHost={props.expressionHost}
       itemEncryptionMode={props.commentItemEncryptionMode} accountEncryptionMode={props.commentAccountEncryptionMode}
       draftDevice={props.commentDraftDevice && designFeedbackDraftTarget(props.commentDraftDevice, thread, thread.threadId)}
+      observeTellApproval={settleMarkupApproval}
       readCommentTarget={() => thread.frameId ? props.readCommentTarget?.({ frameId: thread.frameId, nodeId: thread.nodeId }) : undefined}
       onReply={async (draft, itemEncryptionMode, linkReplyTo, localId, commentTarget) => {
         const target = { frameId: thread.frameId, nodeId: thread.nodeId };
@@ -1776,15 +1778,17 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   ) : null;
   const markupLayer = (
     <>
-      <DesignMarkupLayer store={store} active={tool === 'draw' && !markupSending && !markupApprovalPending} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
+      <DesignMarkupLayer store={store} active={tool === 'draw' && markupReadStatus === 'ready' && !markupSending && !markupApprovalPending} strokes={strokes} strokeStyle={strokeStyle} onStroke={addStroke} />
       {tool === 'draw' ? <DesignPencilPill style={strokeStyle} onStyle={setStrokeStyle} onDone={() => store.setTool('select')} /> : null}
     </>
   );
   const sendMarkup = props.onSendMarkup;
-  const markupBar = strokes.length ? (
+  const markupBar = strokes.length || markupReadStatus === 'unavailable' ? (
     <DesignMarkupBar
       raised={chrome === 'touch' && Boolean(selectedId) && live && tool !== 'draw'}
       count={strokes.length}
+      readStatus={markupReadStatus}
+      onRetryRead={() => markupDrafts.retry(markupScene)}
       note={markNote}
       pending={markupSending}
       failure={markupSending ? null : typeof markupFailure === 'string' ? markupFailure : markupFailure?.message ?? null}
@@ -1792,10 +1796,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       onNote={note => markupDrafts.edit(markupScene, { set: { note } })}
       onClear={() => markupDrafts.edit(markupScene, 'clear')}
       onSend={sendMarkup && (async () => {
-        if (markupSending || markupApprovalPending) return;
+        if (markupSending) return;
         setMarkupSending(true);
         try {
-          if (await markupDrafts.adoptPendingHandoff(markupScene)) return;
+          if (!await markupDrafts.prepareHandoff(markupScene)) return;
           const result = await sendMarkup(strokes, markNote, saved =>
             captureDesignMarkup(document, saved, placements, strokes, markView ?? { modeOverride, appearance: props.appearance }))
             .catch(error => ({ delivered: false, outcome: errorMessage(error, say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.')) }));

@@ -2331,8 +2331,8 @@ describe('Design Panel journeys from the mounted card', () => {
                 } }),
             } } : {}),
         }));
-        async function click(label: string) {
-            const button = [...element.querySelectorAll('button')].find(item =>
+        async function click(label: string, within: ParentNode = element) {
+            const button = [...within.querySelectorAll('button')].find(item =>
                 item.textContent?.trim() === label || item.getAttribute('aria-label') === label);
             expect(button, label).toBeDefined();
             expect(button?.disabled).toBe(false);
@@ -3555,7 +3555,9 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'late card approval' }, { width: 390, scenario: 'late card refusal' },
         { width: 1440, scenario: 'late card composition' }, { width: 390, scenario: 'late Details refusal' },
         { width: 1440, scenario: 'Details settles first with approval' }, { width: 390, scenario: 'Details settles first with denial' },
-        { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'Details draft read fails before send' },
+        { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'local drawing without storage' },
+        { width: 390, scenario: 'drawing read rejects on reopen' }, { width: 1440, scenario: 'drawing read unavailable on reopen with approval' },
+        { width: 390, scenario: 'drawing read rejects before send' }, { width: 1440, scenario: 'drawing read unavailable before send' },
         { width: 1440, scenario: 'receipt could not be saved' },
         { width: 1440, scenario: 'adopts receipt after redraw' }, { width: 390, scenario: 'matches receipt after redraw' },
         { width: 1440, scenario: 'redraw before direct send' }, { width: 390, scenario: 'redraw before direct refusal' },
@@ -3604,7 +3606,14 @@ describe('Design Panel journeys from the mounted card', () => {
         const overlappingDenials = scenario === 'card denies A before Details' || scenario === 'Details denies A before card';
         const secondApproval = Promise.withResolvers<{ bytes: Uint8Array }>();
         const secondApprovalId = 'drawing-approval-b';
-        let markupReadUnavailable = false;
+        const reopenWithReadFailure = scenario.includes('on reopen');
+        const preSendReadFailure = scenario.startsWith('drawing read') && scenario.endsWith('before send');
+        let unreadableDrawingKey: string | undefined;
+        function failDrawingRead() {
+            unreadableDrawingKey = [...values.keys()].find(key => key.startsWith('designMarkup:'));
+            expect(unreadableDrawingKey).toBeDefined();
+        }
+        let submittedText: string | undefined;
         const approvalId = 'drawing-approval';
         let approvalResultRequested = false;
         const resolveApproval = (ok: boolean, resolve = approvalResult.resolve) => resolve({ bytes: new TextEncoder().encode(JSON.stringify({
@@ -3616,8 +3625,10 @@ describe('Design Panel journeys from the mounted card', () => {
         const hostApi: Partial<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi> = {
             openSurface,
             async deviceState(request) {
-                if (request.operation === 'read' && markupReadUnavailable && request.key.startsWith('designMarkup:')) {
-                    throw new Error('Drawing storage could not be read');
+                if (request.operation === 'read' && request.key === unreadableDrawingKey) {
+                    unreadableDrawingKey = undefined;
+                    if (scenario.includes('rejects')) throw new Error('Drawing storage could not be read');
+                    return { status: 'unavailable', reason: 'storage_unavailable' };
                 }
                 if (scenario === 'receipt could not be saved' && request.operation === 'update' && request.set?.approvalPending) {
                     throw new Error('Approval receipt could not be saved');
@@ -3673,7 +3684,8 @@ describe('Design Panel journeys from the mounted card', () => {
                             return { kind: 'failed', phase: 'compose',
                                 failure: { ok: false, errorCode: 'permission_denied', error: 'The first composition was refused.' } };
                         }
-                        if (scenario !== 'unsent' && scenario !== 'Details draft read fails before send'
+                        submittedText = request.input.text;
+                        if (scenario !== 'unsent' && scenario !== 'local drawing without storage'
                             && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
                             if (delaysReceipt) await initialReceipt.promise;
@@ -3699,13 +3711,17 @@ describe('Design Panel journeys from the mounted card', () => {
         const card = await mountJourney(runId, hostApi, undefined, surface);
         await card.click('Open in Details');
         const launch = openSurface.mock.lastCall?.[1];
-        const details = await mountJourney(runId, hostApi, launch, surface);
+        const detailsHost = scenario === 'local drawing without storage' ? { ...hostApi, deviceState: undefined } : hostApi;
+        let details = await mountJourney(runId, detailsHost, launch, surface);
         await details.click('Draw');
-        const markup = details.element.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
-        Object.defineProperty(markup, 'setPointerCapture', { value: () => {} });
-        const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(markup.querySelector('g')!.getAttribute('transform')!)!;
-        const [, tx, ty, zoom] = camera.map(Number);
+        const drawing = () => details.element.querySelector<SVGSVGElement>('svg[aria-label="Markup"]')!;
+        const drawingControls = () => details.element.querySelector<HTMLElement>('[role="region"][aria-label="Markup"]')!;
+        const noteInput = () => drawingControls()?.querySelector('input');
         async function draw(xStart: number, yStart: number, text: string) {
+            const markup = drawing();
+            Object.defineProperty(markup, 'setPointerCapture', { configurable: true, value: () => {} });
+            const camera = /translate\(([-\d.]+) ([-\d.]+)\) scale\(([-\d.]+)\)/u.exec(markup.querySelector('g')!.getAttribute('transform')!)!;
+            const [, tx, ty, zoom] = camera.map(Number);
             await act(async () => {
                 for (const [type, x, y] of [
                     ['pointerdown', xStart, yStart], ['pointermove', xStart + 70, yStart + 40], ['pointerup', xStart + 70, yStart + 40],
@@ -3716,20 +3732,61 @@ describe('Design Panel journeys from the mounted card', () => {
                 }
             });
             await act(async () => {
-                const note = details.element.querySelector<HTMLInputElement>('.dce-markbar input')!;
+                const note = noteInput();
+                if (!note || note.disabled) return;
                 Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(note, text);
                 note.dispatchEvent(new Event('input', { bubbles: true }));
             });
         }
         await draw(10, 20, 'Give this more room');
-        if (scenario === 'Details draft read fails before send') {
+        if (scenario === 'local drawing without storage') {
             refused = false;
-            markupReadUnavailable = true;
             await details.click('Tell the agent');
             expect(staged).toEqual([expect.objectContaining({ session: targetSession, content: expect.objectContaining({
                 text: expect.stringContaining('Give this more room'), mediaSource: expect.objectContaining({ pngBase64 }),
             }) })]);
             expect(native.sends).toHaveLength(0);
+            return;
+        }
+        if (reopenWithReadFailure) {
+            const alreadyPending = scenario.endsWith('with approval');
+            if (alreadyPending) await details.click('Tell the agent');
+            const savedDrawing = () => [...values.entries()].find(([key]) => key.startsWith('designMarkup:'))?.[1];
+            const original = savedDrawing();
+            expect(original).toMatchObject({ note: 'Give this more room', strokes: [expect.any(Object)],
+                approvalPending: alreadyPending ? expect.objectContaining({ artifactId: approvalId }) : null });
+            await act(async () => details.close());
+            failDrawingRead();
+            details = await mountJourney(runId, hostApi, launch, surface);
+            await details.click('Draw');
+            await draw(30, 40, 'Replace the hidden note');
+            const prematureSend = [...details.element.querySelectorAll<HTMLButtonElement>('.dce-markbar button')]
+                .find(button => button.textContent?.trim() === 'Tell the agent');
+            expect.soft(prematureSend?.disabled ?? true).toBe(true);
+            expect.soft(savedDrawing()).toEqual(original);
+            expect.soft(details.element.querySelector('.dce-markbar [role="alert"]')).toBeTruthy();
+
+            await details.click('Retry', drawingControls());
+            expect(noteInput()?.value).toBe('Give this more room');
+            expect(drawing().querySelectorAll('path.mark')).toHaveLength(1);
+            if (alreadyPending) {
+                expect(noteInput()?.disabled).toBe(true);
+                expect(details.element.querySelector('.dce-markbar [role="status"]')).toBeTruthy();
+                expect(pendingRequests).toBe(1);
+                await details.click('Clear');
+                expect(savedDrawing()).toMatchObject({ note: '', strokes: [], approvalPending: null });
+                return;
+            }
+            await draw(30, 40, 'Keep both marks');
+            expect(drawing().querySelectorAll('path.mark')).toHaveLength(2);
+            await details.click('Tell the agent');
+            expect(submittedText).toContain('Keep both marks');
+            expect(pendingRequests).toBe(1);
+            await act(async () => details.close());
+            details = await mountJourney(runId, hostApi, launch, surface);
+            expect(noteInput()?.value).toBe('Keep both marks');
+            expect(drawing().querySelectorAll('path.mark')).toHaveLength(2);
+            expect(details.element.querySelector('.dce-markbar [role="status"]')).toBeTruthy();
             return;
         }
         if (scenario === 'approval from Details') {
@@ -3738,7 +3795,7 @@ describe('Design Panel journeys from the mounted card', () => {
                 .toBe('Waiting for approval before it is sent.');
         }
         if (!detailsSettlesFirst && !overlappingDenials && !redrawBeforeCardSend && scenario !== 'Details already open' && scenario !== 'card already open'
-            && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting' && !delaysReceipt && !overlapsInitialHandoffs) {
+            && scenario !== 'cleared while waiting' && scenario !== 'replaced while waiting' && !delaysReceipt && !overlapsInitialHandoffs && !preSendReadFailure) {
             await act(async () => details.close());
         }
         expect(staged).toEqual([]);
@@ -3757,6 +3814,22 @@ describe('Design Panel journeys from the mounted card', () => {
                 .toBe('Waiting for approval before it is sent.');
             expect(preview()).toBeTruthy();
         };
+        if (preSendReadFailure) {
+            await card.click('Send');
+            expectCardWaiting();
+            expect(pendingRequests).toBe(1);
+            failDrawingRead();
+            await details.click('Tell the agent');
+            expect.soft(pendingRequests).toBe(1);
+            expect(noteInput()?.value).toBe('Give this more room');
+            expect.soft(details.element.querySelector('.dce-markbar [role="alert"]')).toBeTruthy();
+            await details.click('Retry', drawingControls());
+            expect(noteInput()?.value).toBe('Give this more room');
+            expect(noteInput()?.disabled).toBe(true);
+            expect(details.element.querySelector('.dce-markbar [role="status"]')).toBeTruthy();
+            expect(pendingRequests).toBe(1);
+            return;
+        }
         if (overlapsInitialHandoffs) {
             const closeFeedback = async () => {
                 const close = card.element.querySelector<HTMLElement>('[aria-label="Close"]');

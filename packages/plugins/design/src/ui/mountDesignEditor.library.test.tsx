@@ -871,7 +871,7 @@ describe('Studio component library', () => {
     expect(layers.nodes).toEqual(opened.work.frames[frameId]!.layerTree.nodes);
   });
 
-  it.each(['single placement', 'grouped placements', 'competing save', 'group conflict'] as const)(
+  it.each(['single placement', 'grouped placements', 'competing save', 'group conflict', 'reopening Undo', 'reopening Redo'] as const)(
     'preserves separate Hide and Library Update history for %s', async scenario => {
       const library = 'acme';
       const otherFrame = 'checkout';
@@ -879,7 +879,7 @@ describe('Studio component library', () => {
       const server = versionedHome(createPricingWork(), {
         [library]: [{ title: 'Card', html: `<section data-name="${layerName}">Library one</section>`, revision: 1 }],
       });
-      const grouped = scenario === 'grouped placements' || scenario === 'group conflict';
+      const grouped = scenario !== 'single placement' && scenario !== 'competing save';
       const frames = grouped ? [frameId, otherFrame] : [frameId];
       for (const target of frames) {
         await server.execute(DESIGN_BLOCK_ACTION_IDS.insert, {
@@ -894,7 +894,8 @@ describe('Studio component library', () => {
       });
 
       const peerStylesheet = '.peer { color: red; }';
-      const status = vi.fn();
+      const status = vi.fn<Parameters<typeof mountDesignEditor>[0]['onStatus']>();
+      const reopen = vi.fn(server.reopen);
       const { host } = await mount(opened.work, async (id, value) => {
         const result = await server.execute(id, value);
         if (id === DESIGN_BLOCK_ACTION_IDS.refresh && scenario === 'competing save') {
@@ -906,7 +907,7 @@ describe('Studio component library', () => {
           });
         }
         return result;
-      }, { opened, reopen: server.reopen, onStatus: status, editorOptions: { initialSelection: { frameId, layerId: placedNode } } });
+      }, { opened, reopen, onStatus: status, editorOptions: { initialSelection: { frameId, layerId: placedNode } } });
       const historyButton = (direction: 'Undo' | 'Redo') =>
         host.querySelector<HTMLButtonElement>(`.dce-band button[aria-label="${direction}"]`)!;
       const press = async (direction: 'Undo' | 'Redo') => {
@@ -963,16 +964,39 @@ describe('Studio component library', () => {
         expect(status).toHaveBeenLastCalledWith('This Design version is unavailable.');
         return;
       }
-      await press('Undo');
-      await expectSaved(3, 1, true);
+      const replayGroup = async (direction: 'Undo' | 'Redo', step: number, version: number) => {
+        const failRead = scenario === `reopening ${direction}`;
+        if (failRead) reopen.mockRejectedValueOnce(new PluginError({ code: 'network_error' }));
+        await press(direction);
+        await expectSaved(step, version, true);
+        if (!failRead) return;
+        const beforeRetry = server.head('work');
+        const retry = status.mock.lastCall?.[1];
+        expect(retry?.label).toBe('Retry');
+        await act(async () => retry!.run());
+        expect(server.head('work')).toEqual(beforeRetry);
+        await expectSaved(step, version, true);
+      };
+      await replayGroup('Undo', 3, 1);
       await press('Undo');
       await expectSaved(4, 1, false);
       expect(historyButton('Undo').disabled).toBe(true);
       await press('Redo');
       await expectSaved(5, 1, true);
-      await press('Redo');
-      await expectSaved(6, 2, true);
+      await replayGroup('Redo', 6, 2);
       expect(historyButton('Redo').disabled).toBe(true);
+      if (scenario === 'reopening Redo') {
+        await press('Undo');
+        await expectSaved(7, 1, true);
+      }
+      if (scenario === 'reopening Undo' || scenario === 'reopening Redo') {
+        const saved = await server.reopen();
+        const remounted = await mount(saved.work, server.execute, { opened: saved, reopen: server.reopen });
+        const placed = [...remounted.host.querySelectorAll('[data-dce-placement]')]
+          .map(placement => placement.shadowRoot?.querySelector(`[data-sc-layer="${layerIdByName(saved.work, frameId, layerName)}"]`))
+          .find(Boolean);
+        expect(placed?.textContent).toBe(scenario === 'reopening Undo' ? 'Library two' : 'Library one');
+      }
     },
   );
 

@@ -189,11 +189,11 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
     } : undefined;
     const cssPath = entry.stylesheetFile;
     const stylesheetFile = css && cssPath ? readText(cssPath, css) : undefined;
-    let stylesheet: string | undefined;
+    let stylesheet: ReturnType<typeof readDesignRepoStylesheet> | undefined;
     const readStylesheet = () => stylesheet ??= stylesheetFile && cssPath
         ? readDesignRepoStylesheet(stylesheetFile.source, (line, message) => {
             diagnostics.push({ code: 'unsupported_markup', file: cssPath, frameId: entry.id, line, message });
-        }) : '';
+        }) : { source: '', affectsTextLayout: false };
     const identity = { frameId: entry.id, frameRevision: computeRepoFrameRevision(html, css),
         ...(entry.viewportId === undefined ? {} : { viewportId: entry.viewportId }),
         ...(entry.modeId === undefined ? {} : { modeId: entry.modeId }) };
@@ -206,17 +206,15 @@ export function decodeDesignRepoFrame(entry: FrameEntry, html: Uint8Array, css?:
         },
         frameStyles(value) { styles = value; },
         resolveTextStyles(layerTree) {
-            const stylesheet = readStylesheet();
-            if (/\b(?:display|white-space)\s*:/iu.test(stylesheet)) {
-                return inlineDesignCascade({ ...identity, layerTree, styles, stylesheet });
-            }
+            const { source: stylesheet, affectsTextLayout } = readStylesheet();
+            if (affectsTextLayout) return inlineDesignCascade({ ...identity, layerTree, styles, stylesheet });
         },
         ...(layout && {
             authoredText(id, text, source) { layout.authoredText.set(id, { text, source }); },
             compactFrame() { layout.compact = true; },
         }),
     } });
-    const frame: DesignFrameV1 = { ...identity, layerTree, styles, stylesheet: readStylesheet() };
+    const frame: DesignFrameV1 = { ...identity, layerTree, styles, stylesheet: readStylesheet().source };
     return { frame, diagnostics, layout, eol: { html: markup.eol, ...(stylesheetFile ? { css: stylesheetFile.eol } : {}) } };
 }
 

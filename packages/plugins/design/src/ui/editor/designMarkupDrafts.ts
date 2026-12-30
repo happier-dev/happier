@@ -70,23 +70,23 @@ type MarkupDraft = Readonly<{
   failure: string | Readonly<{ message: string; cause: NonNullable<DesignHandoff['failure']> }> | null;
   approvalPending: ActionApprovalRequestCreatedResult | null;
 }>;
-const EMPTY = { strokes: [], note: '', view: null, failure: null, approvalPending: null } satisfies MarkupDraft;
+export const EMPTY_DESIGN_MARKUP_DRAFT = { strokes: [], note: '', view: null, failure: null, approvalPending: null } satisfies MarkupDraft;
 
 type MarkupEdit = 'clear' | Readonly<{ stroke: DesignMarkupStroke; view?: MarkupDraft['view'] }>
   | Readonly<{ set: Partial<Omit<MarkupDraft, 'strokes'>> }>;
 
 function applyEdit(draft: MarkupDraft, edit: MarkupEdit): MarkupDraft {
-  if (edit === 'clear') return EMPTY;
+  if (edit === 'clear') return EMPTY_DESIGN_MARKUP_DRAFT;
   return 'stroke' in edit ? { ...draft, strokes: [...draft.strokes, edit.stroke], view: edit.view ?? draft.view } : { ...draft, ...edit.set };
 }
 
 function persistMarkupEdit(device: DesignDraftDevice, scene: string, edit: MarkupEdit) {
-  const mutation = edit === 'clear' ? { set: EMPTY } : 'stroke' in edit ? {
+  const mutation = edit === 'clear' ? { set: EMPTY_DESIGN_MARKUP_DRAFT } : 'stroke' in edit ? {
     ...(edit.view ? { set: { view: projectNativeJsonValueForTransport(edit.view) } } : {}),
     append: { field: 'strokes', items: [{ points: edit.stroke.points.map(point => [...point]), width: edit.stroke.width,
       ...(edit.stroke.color === undefined ? {} : { color: edit.stroke.color }) }] },
   } : { set: projectNativeJsonValueForTransport(edit.set) as Record<string, JsonValue> };
-  return device.request({ operation: 'update', scope: 'plugin', key: markupKey(device, scene), initial: EMPTY, ...mutation });
+  return device.request({ operation: 'update', scope: 'plugin', key: markupKey(device, scene), initial: EMPTY_DESIGN_MARKUP_DRAFT, ...mutation });
 }
 
 function markupHandoffEdit(result: DesignHandoff): MarkupEdit {
@@ -102,9 +102,9 @@ export function sameDesignMarkupDrawing(left: MarkupDraft, right: MarkupDraft) {
 
 export async function readDesignMarkupDraft(device: DesignDraftDevice, scene: string): Promise<MarkupDraft> {
   const result = await device.request({ operation: 'read', scope: 'plugin', key: markupKey(device, scene) });
-  if (result.status !== 'ready') throw new Error(say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.'));
-  const stored = MarkupDraftSchema.safeParse(result.value);
-  if (!stored.success) return EMPTY;
+  if (result.status === 'ready' && result.value === null) return EMPTY_DESIGN_MARKUP_DRAFT;
+  const stored = MarkupDraftSchema.safeParse(result.status === 'ready' ? result.value : undefined);
+  if (!stored.success) throw new Error(say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.'));
   const { approvalPending, ...draft } = stored.data;
   return { ...draft, view: draft.view ?? null, approvalPending: typeof approvalPending === 'object' ? approvalPending : null,
     // Earlier drafts recorded a lock without its Ask identity. Retain the
@@ -147,38 +147,57 @@ function observationFailure(observation?: MarkupApprovalObservation): MarkupDraf
   return cause ? { cause, message } : message;
 }
 
+export type MarkupDraftRead = Readonly<{ status: 'ready'; draft: MarkupDraft }>
+  | Readonly<{ status: 'loading' | 'unavailable'; draft?: MarkupDraft }>;
+
+const LOADING = { status: 'loading' } satisfies MarkupDraftRead;
+const LOCAL = { status: 'ready', draft: EMPTY_DESIGN_MARKUP_DRAFT } satisfies MarkupDraftRead;
+
 /** The in-view projection of the plugin's device draft. Only a completed stroke is persisted. */
 export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, onSaveFailure: () => void) {
-  type SceneDraft = { value: MarkupDraft; duringRead?: MarkupEdit[] };
+  type SceneDraft = { value: MarkupDraftRead };
   const scenes = new Map<string, SceneDraft>();
   const listeners = new Set<() => void>();
-  const changed = () => listeners.forEach(listener => listener());
+  const initial = device ? LOADING : LOCAL;
+
+  function publish(entry: SceneDraft, value: MarkupDraftRead) {
+    entry.value = value;
+    listeners.forEach(listener => listener());
+  }
+
+  function publishRead(entry: SceneDraft, stored: MarkupDraft) {
+    const local = entry.value.draft;
+    // A pre-send read and its retry only update the receipt on a drawing already edited in this view.
+    const draft = local && stored.approvalPending
+      ? { ...local, approvalPending: stored.approvalPending, failure: stored.failure }
+      : local ?? stored;
+    publish(entry, { status: 'ready', draft });
+  }
+
+  function read(scene: string, entry: SceneDraft, device: DesignDraftDevice) {
+    void readDesignMarkupDraft(device, scene).then(
+      stored => publishRead(entry, stored),
+      () => publish(entry, { status: 'unavailable', draft: entry.value.draft }),
+    );
+  }
 
   function open(scene: string): SceneDraft {
     const seen = scenes.get(scene);
     if (seen) return seen;
-    const entry: SceneDraft = { value: EMPTY };
+    const entry: SceneDraft = { value: initial };
     scenes.set(scene, entry);
-    if (device) {
-      entry.duringRead = [];
-      const finish = (value: MarkupDraft) => {
-        entry.value = (entry.duringRead ?? []).reduce(applyEdit, value);
-        entry.duringRead = undefined;
-        changed();
-      };
-      void readDesignMarkupDraft(device, scene).then(finish, () => finish(EMPTY));
-    }
+    if (device) read(scene, entry, device);
     return entry;
   }
 
   function projectEdit(entry: SceneDraft, edit: MarkupEdit) {
-    entry.duringRead?.push(edit);
-    entry.value = applyEdit(entry.value, edit);
-    changed();
+    if (entry.value.draft) publish(entry, { ...entry.value, draft: applyEdit(entry.value.draft, edit) });
   }
 
   function editDraft(scene: string, edit: MarkupEdit) {
-    projectEdit(open(scene), edit);
+    const entry = open(scene);
+    if (entry.value.status !== 'ready') return;
+    projectEdit(entry, edit);
     if (!device) return;
     void persistMarkupEdit(device, scene, edit).then(result => {
       if (result.status !== 'ready') onSaveFailure();
@@ -187,19 +206,29 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
 
   return {
     open,
-    get: (scene: string) => scenes.get(scene)?.value ?? EMPTY,
+    get: (scene: string): MarkupDraftRead => scenes.get(scene)?.value ?? initial,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    async adoptPendingHandoff(scene: string) {
-      if (!device) return false;
-      const stored = await readDesignMarkupDraft(device, scene).catch(() => undefined);
-      if (!stored?.approvalPending) return false;
+    retry(scene: string) {
       const entry = open(scene);
-      entry.value = { ...entry.value, approvalPending: stored.approvalPending, failure: stored.failure };
-      changed();
-      return true;
+      if (!device || entry.value.status !== 'unavailable') return;
+      publish(entry, { ...entry.value, status: 'loading' });
+      read(scene, entry, device);
+    },
+    async prepareHandoff(scene: string) {
+      const entry = open(scene);
+      if (entry.value.status !== 'ready' || entry.value.draft.approvalPending) return false;
+      if (!device) return true;
+      const stored = await readDesignMarkupDraft(device, scene).catch(() => undefined);
+      if (!stored) {
+        publish(entry, { status: 'unavailable', draft: entry.value.draft });
+        return false;
+      }
+      if (!stored.approvalPending) return true;
+      publishRead(entry, stored);
+      return false;
     },
     async recordHandoff(scene: string, submitted: MarkupDraft, handoff: DesignHandoff, presentOutcome?: (message: string) => void) {
       const { draft, matched, saveFailed } = await reconcileDesignMarkupHandoff(device, scene, submitted, handoff);
@@ -211,7 +240,7 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
       observation: MarkupApprovalObservation | undefined, signal: AbortSignal,
       presentOutcome?: (message: string) => void) {
       const entry = open(scene);
-      const isCurrent = () => !signal.aborted && entry.value.approvalPending === receipt;
+      const isCurrent = () => !signal.aborted && entry.value.draft?.approvalPending === receipt;
       if (!isCurrent()) return;
       if (!device) {
         editDraft(scene, observation?.settled ? markupHandoffEdit(observation.handoff)

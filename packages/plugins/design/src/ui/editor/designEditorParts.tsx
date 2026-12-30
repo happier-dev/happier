@@ -17,6 +17,7 @@ import { parseDesignCssDeclarations } from '../../artifacts/designMarkup.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import type { DesignCanvasStore } from '../../render/designCanvasStore.js';
 import { DesignIcon, type DesignIconName } from './designIcons.js';
+import type { MarkupDraftRead } from './designMarkupDrafts.js';
 import {
   designFoldCrumbs,
   type DesignLevel,
@@ -1193,6 +1194,8 @@ export function DesignMarkupLayer(props: {
 
 export function DesignMarkupBar(props: {
   count: number;
+  readStatus: MarkupDraftRead['status'];
+  onRetryRead: () => void;
   note: string;
   onNote: (note: string) => void;
   onClear: () => void;
@@ -1203,28 +1206,39 @@ export function DesignMarkupBar(props: {
   /** A phone's selection bar stands under it. */
   raised?: boolean;
 }) {
+  const readable = props.readStatus === 'ready';
+  const unavailable = props.readStatus === 'unavailable';
+  const failure = unavailable ? say('plugins.design.ui.theMarkupCouldNotBe', 'The markup could not be sent.') : props.failure;
+  const actionLabel = unavailable ? say('plugins.design.ui.retry', 'Retry')
+    : props.pending ? say('plugins.design.ui.sending', 'Sending…')
+      : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval')
+        : failure ? say('plugins.design.ui.retry', 'Retry') : say('plugins.design.ui.tellTheAgent', 'Tell the agent');
   return (
     <div className={`dce-flt dce-markbar${props.raised ? ' raised' : ''}`} role="region" aria-label={say('plugins.design.ui.markup', 'Markup')}>
-      <span className="cnt">
-        <i />
-        {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
-      </span>
-      <input
-        className="dce-prompt"
-        value={props.note}
-        disabled={props.pending || props.waitingForApproval}
-        placeholder={say('plugins.design.ui.sayWhatToChange', 'Say what to change…')}
-        onChange={(event) => props.onNote(event.target.value)}
-      />
-      <button type="button" className="dce-btn ghost" disabled={props.pending} onClick={props.onClear}>
-        {say('plugins.design.ui.clear', 'Clear')}
+      {props.count ? <>
+        <span className="cnt">
+          <i />
+          {sayCount(props.count, ['plugins.design.ui.1Mark', '1 mark'], ['plugins.design.ui.marks', '{count} marks'])}
+        </span>
+        <input
+          className="dce-prompt"
+          value={props.note}
+          disabled={!readable || props.pending || props.waitingForApproval}
+          placeholder={say('plugins.design.ui.sayWhatToChange', 'Say what to change…')}
+          onChange={(event) => props.onNote(event.target.value)}
+        />
+        <button type="button" className="dce-btn ghost" disabled={!readable || props.pending} onClick={props.onClear}>
+          {say('plugins.design.ui.clear', 'Clear')}
+        </button>
+      </> : null}
+      <button type="button" className="dce-btn primary"
+        disabled={!unavailable && (!readable || !props.onSend || props.pending || props.waitingForApproval)}
+        onClick={unavailable ? props.onRetryRead : props.onSend}>
+        {!unavailable ? <DesignIcon name="arrowUp" /> : null}
+        {actionLabel}
       </button>
-      <button type="button" className="dce-btn primary" disabled={!props.onSend || props.pending || props.waitingForApproval} onClick={props.onSend}>
-        <DesignIcon name="arrowUp" />
-        {props.pending ? say('plugins.design.ui.sending', 'Sending…') : props.waitingForApproval ? say('plugins.design.ui.waitingForApproval', 'Waiting for approval') : props.failure ? say('plugins.design.ui.retry', 'Retry') : say('plugins.design.ui.tellTheAgent', 'Tell the agent')}
-      </button>
-      {props.failure ? <span role="alert">{props.failure}</span> : null}
-      {props.waitingForApproval ? <span role="status">{say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.')}</span> : null}
+      {failure ? <span role="alert">{failure}</span> : null}
+      {readable && props.waitingForApproval ? <span role="status">{say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.')}</span> : null}
     </div>
   );
 }

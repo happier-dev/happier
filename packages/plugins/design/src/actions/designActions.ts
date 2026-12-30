@@ -236,7 +236,9 @@ export function conflict(expected: z.infer<typeof revision>, actual: z.infer<typ
     });
 }
 
-type RepoMutationBasis = OpenRepoWork & Readonly<{ expectedRepoSaveBasis: DesignRepoSaveBasis; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation }>;
+type RepoMutationBasis = OpenRepoWork & Readonly<{
+    expectedRepoSaveBasis: DesignRepoSaveBasis; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation; preserveTokenBindings?: true;
+}>;
 type ArtifactMutationBasis = OpenArtifactWork & Readonly<{ restoredFromBodyVersion?: number }>;
 type WorkMutationBasis = ArtifactMutationBasis | RepoMutationBasis;
 
@@ -257,9 +259,11 @@ type PickedImageUpload = Readonly<{
 
 async function saveRepo(context: PluginAccountActionContext, basis: RepoMutationBasis, work: DesignWorkV1,
     title?: string, media?: DesignParameterMedia) {
+    const changesThemeModes = !pluginJsonValuesEqual(basis.work.themeModes, work.themeModes);
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
-        ...(basis.repoTokenModes || !pluginJsonValuesEqual(basis.work.themeModes, work.themeModes) ? { linkedTokens: true } : {}),
+        ...(basis.repoTokenModes || changesThemeModes ? { linkedTokens: true } : {}),
+        ...(changesThemeModes && basis.preserveTokenBindings ? { preserveTokenBindings: true } : {}),
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
         ...(media ? { media: encodeRepoMedia(media) } : {}),
@@ -1116,7 +1120,7 @@ export const designActions = {
                 if (current) assertDesignFrameWritePreservesLocks(current, frame);
             }
             const media = input.media && decodeDesignRepoActionMedia(input.media);
-            return save(context, basis, input.draft, undefined, media);
+            return save(context, { ...basis, preserveTokenBindings: true }, input.draft, undefined, media);
         }
         if ('store' in input) {
             const { kind, source } = input.store;

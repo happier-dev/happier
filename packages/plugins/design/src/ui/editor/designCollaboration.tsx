@@ -10,7 +10,7 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
  */
 import { flushSync } from 'react-dom';
 import { Fragment, createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
+import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, isPluginActionApprovalRequestCreated, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
@@ -20,7 +20,7 @@ import { messageReactionKey } from '@happier-dev/plugin-ui/data';
 import { resolveMessageReactionToggle, summarizeMessageReactions, usePostedGif, type PostedGifResolution } from '@happier-dev/plugin-ui/data';
 
 import { designLayerLocation, editDesignWorkLayers, type DesignLayerEditV1, type DesignWorkV1 } from '../../artifacts/designWorkV1.js';
-import { readableDesignMessage, type DesignHandoff } from '../designMessages.js';
+import { readableDesignMessage, readDesignHandoff, type DesignHandoff, type DesignMarkupApprovalObservation } from '../designMessages.js';
 import { DesignFramePreview, designPreviewViewport, type DesignPanelPreview } from '../designPanelCard.js';
 import { useDesignCommentShortcodes, type ReadDesignCommentShortcodes } from './designCommentShortcodes.js';
 import { Segmented } from './designEffectControls.js';
@@ -578,6 +578,7 @@ type StandalonePost = Readonly<{
     linkReplyTo?: string;
     itemEncryptionMode?: 'plain' | 'e2ee';
 }>;
+type TellApproval = NonNullable<DesignHandoff['approvalPending']>;
 type FeedbackDraft = DesignCommentDraft & Readonly<{
     audience?: DesignFeedbackTarget;
     localId?: string;
@@ -585,14 +586,17 @@ type FeedbackDraft = DesignCommentDraft & Readonly<{
     submittedLinkReplyTo?: string;
     standalonePost?: StandalonePost;
     outcomeUnknown?: true;
+    tellApproval?: TellApproval;
 }>;
 
 function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThread: boolean): FeedbackDraft {
     const text = typeof stored?.text === 'string' ? stored.text : '';
     const expressions = readStoredDraftExpressions(stored?.expressions);
     const linkReplyTo = linkThread && typeof stored?.linkReplyTo === 'string' ? stored.linkReplyTo : undefined;
+    const tellApproval = isPluginActionApprovalRequestCreated(stored?.tellApproval) ? stored.tellApproval : undefined;
     let audience: DesignFeedbackTarget | undefined;
-    if (text || expressions.length) {
+    if (tellApproval) audience = 'agent';
+    else if (text || expressions.length) {
         if (stored?.audience === 'comment' || stored?.audience === 'agent') audience = stored.audience;
         // Only older link replies have a defined recipient independent of the entry point.
         else if (stored?.audience == null) audience = linkThread ? 'comment' : undefined;
@@ -614,7 +618,7 @@ function readFeedbackDraft(stored: Record<string, unknown> | undefined, linkThre
         itemEncryptionMode: post.itemEncryptionMode === 'plain' || post.itemEncryptionMode === 'e2ee' ? post.itemEncryptionMode : undefined,
     } : undefined;
     return { text, expressions, linkReplyTo, audience, localId, commentTarget, submittedLinkReplyTo, standalonePost,
-        outcomeUnknown: localId && stored?.outcomeUnknown === true ? true : undefined };
+        outcomeUnknown: localId && stored?.outcomeUnknown === true ? true : undefined, tellApproval };
 }
 /** Who reads it, always true and read from nowhere: no share list, no counts. */
 function designFeedbackAudience(target: DesignFeedbackTarget, inSession: boolean, thread: DesignCommentThread | null) {
@@ -660,6 +664,7 @@ export function DesignCommentPopover(props: {
     canComment: boolean;
     expressionHost?: DesignCommentExpressionHost;
     draftDevice?: DesignFeedbackDraftDevice;
+    observeTellApproval?: (approval: TellApproval, signal: AbortSignal) => Promise<DesignMarkupApprovalObservation>;
     focusedMessageId?: string;
     onThreadCreated?: (threadId: string) => void;
     onCommentSettled?: () => void;
@@ -742,7 +747,10 @@ export function DesignCommentPopover(props: {
     const draft = value.text;
     const pendingExpressions = value.expressions ?? [];
     const emptyDraft = { text: '', expressions: [] };
-    const retrySettlement = useRef<() => Promise<void>>(undefined);
+    const draftRecovery = useRef<{
+        note?: Promise<boolean>;
+        settlement?: { retry: () => Promise<void>; keepsNote?: boolean };
+    }>({});
     const draftParts = (draft: DesignCommentDraft) => [...buildDesignCommentParts({ text: '', expressions: draft.expressions })];
     function showDraft(next: FeedbackDraft) {
         latestDraft.current = next;
@@ -760,6 +768,25 @@ export function DesignCommentPopover(props: {
             },
         });
     }
+    function saveDraft(next: FeedbackDraft) {
+        const save = async () => {
+            const result = await writeDraft(next);
+            return !result || result.status === 'ready';
+        };
+        const attempt = save().catch(() => false);
+        draftRecovery.current.note = attempt;
+        void attempt.then(saved => {
+            if (draftRecovery.current.note !== attempt) return;
+            if (saved) draftRecovery.current.note = undefined;
+            setDraftSaveFailed(!saved || Boolean(draftRecovery.current.settlement));
+        });
+        return attempt;
+    }
+    function writeTellApproval(approval: TellApproval | undefined) {
+        if (!draftDevice || !draftKey) return;
+        return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
+            initial: emptyDraft, set: { tellApproval: approval ?? null } });
+    }
     function writeStandalonePost(post: StandalonePost | undefined) {
         if (!draftDevice || !draftKey) return;
         return draftDevice({ operation: 'update', scope: 'plugin', key: draftKey, initial: emptyDraft,
@@ -769,6 +796,14 @@ export function DesignCommentPopover(props: {
                 itemEncryptionMode: post.itemEncryptionMode ?? null,
             } : null },
         });
+    }
+    async function keepStandalonePost(post: StandalonePost, kept: FeedbackDraft | undefined) {
+        // The active composer can replay the original submission even when the device cannot keep it yet.
+        showDraft({ ...latestDraft.current, standalonePost: kept?.standalonePost ?? post });
+        if (!kept) return false;
+        if (kept.standalonePost) return true;
+        const saved = await writeStandalonePost(post);
+        return !saved || saved.status === 'ready';
     }
     async function clearStandalonePost(expectedId = latestDraft.current.standalonePost?.localId) {
         const kept = await readStoredDraft();
@@ -794,14 +829,14 @@ export function DesignCommentPopover(props: {
             submittedLinkReplyTo: sameComment ? previous.submittedLinkReplyTo : undefined,
             standalonePost: previous.standalonePost,
             outcomeUnknown: sameComment ? previous.outcomeUnknown : undefined,
+            tellApproval: previous.tellApproval,
         };
-        // Edits to the note can supersede its settlement, but the standalone retry has its own identity.
-        if (!next.standalonePost) retrySettlement.current = undefined;
+        // Edits can supersede a note submission, but a standalone sticker has its own settlement.
+        if (!next.standalonePost && !draftRecovery.current.settlement?.keepsNote) {
+            draftRecovery.current.settlement = undefined;
+        }
         showDraft(next);
-        void writeDraft(next)?.then(
-            result => { if (latestDraft.current === next) setDraftSaveFailed(result.status !== 'ready' || Boolean(retrySettlement.current)); },
-            () => { if (latestDraft.current === next) setDraftSaveFailed(true); },
-        );
+        void saveDraft(next);
     }
     async function readStoredDraft() {
         if (!draftDevice || !draftKey) return latestDraft.current;
@@ -817,13 +852,19 @@ export function DesignCommentPopover(props: {
             && (draft.localId === submitted.localId || (allowUnstoredId && draft.localId === undefined))
             && pluginJsonValuesEqual(draft.expressions, readStoredDraftExpressions(draftParts(submitted))), draft };
     }
-    async function settleDraft(operation: () => Promise<boolean>, afterRetry?: () => void) {
+    async function settleDraft(
+        operation: () => Promise<boolean>,
+        { afterRetry, keepsNote }: { afterRetry?: () => void; keepsNote?: boolean } = {},
+    ) {
         const settle = async () => {
             const saved = await operation().catch(() => false);
-            retrySettlement.current = saved ? undefined : async () => {
-                if (await settle()) afterRetry?.();
+            draftRecovery.current.settlement = saved ? undefined : {
+                keepsNote,
+                retry: async () => {
+                    if (await settle()) afterRetry?.();
+                },
             };
-            setDraftSaveFailed(!saved);
+            if (!saved || !draftRecovery.current.note) setDraftSaveFailed(!saved);
             return saved;
         };
         return settle();
@@ -839,6 +880,35 @@ export function DesignCommentPopover(props: {
     const audience = useId();
     const [submittedStatus, setStatus] = useState<DesignTellStatus | null>(null);
     const clearStatus = () => setStatus(current => current?.approvalPending ? current : null);
+    const { tellApproval } = value;
+    const { observeTellApproval } = props;
+    useEffect(() => {
+        if (!tellApproval || !observeTellApproval) return;
+        const observer = new AbortController();
+        const settleApproval = async ({ settled, handoff }: DesignMarkupApprovalObservation) => {
+            if (!settled || observer.signal.aborted) return;
+            await settleDraft(async () => {
+                if (observer.signal.aborted) return true;
+                const kept = (await readStoredDraft()).tellApproval;
+                if (observer.signal.aborted) return true;
+                if (kept && kept.artifactId !== tellApproval.artifactId) {
+                    showDraft({ ...latestDraft.current, tellApproval: kept });
+                    return true;
+                }
+                if (kept) {
+                    const saved = await writeTellApproval(undefined);
+                    if (saved && saved.status !== 'ready') return false;
+                }
+                if (!observer.signal.aborted) {
+                    showDraft({ ...latestDraft.current, tellApproval: undefined });
+                    setStatus(designTellStatus({ accepted: handoff.delivered, handoff }, inSession, Boolean(threadId)));
+                }
+                return true;
+            }, { keepsNote: true });
+        };
+        void observeTellApproval(tellApproval, observer.signal).then(settleApproval, () => {});
+        return () => observer.abort();
+    }, [draftDevice, draftKey, inSession, observeTellApproval, tellApproval, threadId]);
     useGrowingField(composer, draft);
     const pickerRequest = useRef<AbortController | null>(null);
     useEffect(() => () => pickerRequest.current?.abort(), [threadId]);
@@ -880,11 +950,13 @@ export function DesignCommentPopover(props: {
         ? { tone: approvalOutcome.delivered ? 'done' : 'failed', text: approvalOutcome.outcome }
         : waitingForDrawingApproval
             ? { tone: 'waiting', text: say('plugins.design.ui.waitingForApprovalBeforeIt', 'Waiting for approval before it is sent.') }
-            : telling ? submittedStatus : null;
+            : telling && tellApproval
+                ? { tone: 'waiting', text: readDesignHandoff(tellApproval).outcome }
+                : telling ? submittedStatus : null;
     const hasContent = Boolean(draft.trim() || drawing?.kind === 'ready' || (!telling && (pendingExpressions.length > 0 || value.standalonePost)));
     // An open thread can go to the agent as it is, without another word.
     const canSendToTarget = draftReadable && !submitting && (telling
-        ? Boolean(props.tell) && !submittedStatus?.approvalPending && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
+        ? Boolean(props.tell) && !tellApproval && !submittedStatus?.approvalPending && (!drawing || drawing.kind === 'ready' && !waitingForDrawingApproval)
         : props.canComment);
     const canSend = canSendToTarget && (hasContent || (telling && Boolean(threadId)));
     const send = async (standalone?: DesignDraftExpression) => {
@@ -922,14 +994,7 @@ export function DesignCommentPopover(props: {
                         && submitted.outcomeUnknown === outcomeUnknown;
                     submitted = { ...submitted, audience: 'comment', localId, commentTarget, outcomeUnknown, submittedLinkReplyTo: recipient };
                     latestDraft.current = submitted;
-                    if (!alreadyStored || draftSaveFailed) {
-                        try {
-                            const saved = await writeDraft(submitted);
-                            setDraftSaveFailed(saved !== undefined && saved.status !== 'ready');
-                        } catch {
-                            setDraftSaveFailed(true);
-                        }
-                    }
+                    if (!alreadyStored || draftSaveFailed || draftRecovery.current.note) await saveDraft(submitted);
                     setValue(submitted);
                 }
             }
@@ -942,21 +1007,37 @@ export function DesignCommentPopover(props: {
         }
         try {
             const created = result?.threadId;
-            if (!telling && (result?.accepted || created)) {
-                if (!standalone) showDraft(emptyDraft);
+            const pending = telling && !drawing ? result?.handoff?.approvalPending : undefined;
+            if (pending && observeTellApproval) {
+                await settleDraft(async () => {
+                    const saved = await writeTellApproval(pending);
+                    return !saved || saved.status === 'ready';
+                }, { keepsNote: true });
+                showDraft({ ...latestDraft.current, tellApproval: pending, audience: 'agent' });
+            } else if (!telling && (result?.accepted || created)) {
+                if (!standalone) {
+                    draftRecovery.current.note = undefined;
+                    showDraft(emptyDraft);
+                }
+                const threadCreated = () => {
+                    if (composer.current && created) props.onThreadCreated?.(created);
+                };
                 const commentSettled = () => {
                     if (composer.current) props.onCommentSettled?.();
                 };
                 const settled = await settleDraft(async () => {
+                    // Switching slots after a sticker would drop a companion note the device refused.
+                    if (standalone && composer.current && await draftRecovery.current.note === false) return false;
+                    const companion = standalone && composer.current ? latestDraft.current : submitted;
                     if (replay && !(await clearStandalonePost(replay.localId))) return false;
-                    const { same, draft: kept } = await readSubmittedDraft(submitted, !standalone);
+                    const { same, draft: kept } = await readSubmittedDraft(companion, !standalone);
                     if (!same) return true;
                     if (standalone && !threadId && created && props.onThreadCreated && kept.outcomeUnknown) {
                         showDraft(emptyDraft);
                         return true;
                     }
                     if (standalone && !threadId && created && props.onThreadCreated
-                        && draftDevice && props.draftDevice && (submitted.text || submitted.expressions?.length)) {
+                        && draftDevice && props.draftDevice && (companion.text || companion.expressions?.length)) {
                         const destination = props.draftDevice.keyForThread(created);
                         const existing = await draftDevice({ operation: 'read', scope: 'plugin', key: destination });
                         if (existing.status !== 'ready') return false;
@@ -973,8 +1054,14 @@ export function DesignCommentPopover(props: {
                         if (cleared && cleared.status !== 'ready') return false;
                     }
                     return true;
-                }, commentSettled);
-                if (composer.current && created) props.onThreadCreated?.(created);
+                }, {
+                    keepsNote: Boolean(standalone),
+                    afterRetry: () => {
+                        if (standalone) threadCreated();
+                        commentSettled();
+                    },
+                });
+                if (!standalone || settled) threadCreated();
                 if (settled) commentSettled();
             } else if (!telling && !standalone && result && (result.outcomeUnknown || markRootUnconfirmed)) {
                 const outcomeUnknown = result.outcomeUnknown ? true : undefined;
@@ -987,22 +1074,22 @@ export function DesignCommentPopover(props: {
                     });
                     return saved.status === 'ready';
                 });
-            } else if (post && result?.outcomeUnknown && !replay) {
+            } else if (post && !replay) {
+                const sticker = post;
                 await settleDraft(async () => {
-                    const kept = await readStoredDraft().catch(() => undefined);
-                    // The active composer can replay the original submission even when the device cannot keep it yet.
-                    showDraft({ ...latestDraft.current, standalonePost: kept?.standalonePost ?? post });
-                    if (!kept) return false;
-                    if (kept.standalonePost) return true;
-                    const saved = await writeStandalonePost(post);
-                    return !saved || saved.status === 'ready';
-                });
-            } else if (!telling && standalone && !replay) {
-                const restored: FeedbackDraft = { ...submitted, expressions: [...(submitted.expressions ?? []), standalone], audience: 'comment', localId: undefined, commentTarget: undefined };
-                showDraft(restored);
-                await settleDraft(async () => {
+                    if (result?.outcomeUnknown) {
+                        return keepStandalonePost(sticker, await readStoredDraft().catch(() => undefined));
+                    }
                     const { same, draft: kept } = await readSubmittedDraft(submitted);
-                    const next = same ? restored : { ...kept, expressions: [...(kept.expressions ?? []), standalone], localId: undefined, commentTarget: undefined };
+                    // The other note owns its recipient and any unresolved submission identity.
+                    if (kept.outcomeUnknown || kept.linkReplyTo !== sticker.linkReplyTo) {
+                        return keepStandalonePost(sticker, kept);
+                    }
+                    const next: FeedbackDraft = {
+                        ...kept, expressions: [...(kept.expressions ?? []), sticker.expression],
+                        audience: same ? 'comment' : kept.audience, localId: undefined, commentTarget: undefined,
+                    };
+                    if (same) showDraft(next);
                     const saved = same ? await writeDraft(next) : draftDevice && draftKey
                         ? await draftDevice({ operation: 'update', scope: 'plugin', key: draftKey,
                             initial: emptyDraft, set: { expressions: draftParts(next), localId: null, commentTarget: null },
@@ -1015,6 +1102,7 @@ export function DesignCommentPopover(props: {
         } finally {
             setSubmitting(false);
             if (telling) setStatus(drawing?.kind === 'ready' && result && (!result.handoff || result.handoff.approvalPending)
+                || observeTellApproval && result?.handoff?.approvalPending
                 ? null : designTellStatus(result, inSession, Boolean(threadId)));
         }
     };
@@ -1232,12 +1320,11 @@ export function DesignCommentPopover(props: {
                             setReadAttempt(attempt => attempt + 1);
                             return;
                         }
-                        const retry = retrySettlement.current;
-                        if (!retry) {
-                            updateDraft({ ...latestDraft.current });
-                            return;
-                        }
                         setSubmitting(true);
+                        const retry = async () => {
+                            if (await draftRecovery.current.note === false) await saveDraft(latestDraft.current);
+                            await draftRecovery.current.settlement?.retry();
+                        };
                         void retry().finally(() => setSubmitting(false));
                     }}>{say('plugins.design.ui.retry', 'Retry')}</button>
             </p> : null}
