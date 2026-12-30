@@ -46,13 +46,14 @@ it('starts exactly the selected saved Team Crew row as the member’s standalone
         })).toMatchObject({ ok: true });
 
         const machine = await fixture.enrollDaemon(member, { env: { HAPPIER_CLAUDE_PATH: agent.executablePath } });
-        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
         const placement = {
             executionTarget: machine.target,
             directory: { kind: 'path', path: machine.workspaceDir },
             terminal: { mode: 'plain' },
         };
-        const control = await fixture.assertKnownGoodSessionControl(member, machine, { agentTarget, surface: 'person' });
+        const control = await fixture.assertKnownGoodSessionControl(member, machine, {
+            target: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+        });
         const controlPrompt = 'Confirm the member’s ordinary Session reaches its Agent.';
         expect(await member.executeAsPerson('session.message.send', {
             sessionId: control.sessionId, message: controlPrompt, reply: 'none',

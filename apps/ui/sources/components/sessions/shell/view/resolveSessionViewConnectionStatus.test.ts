@@ -79,7 +79,7 @@ describe('resolveSessionViewConnectionStatus', () => {
             .toMatchObject({ text: 'wakes · team pays', detail: 'computer offline' });
         expect(resolveSessionViewConnectionStatus({ ...peer, sessionStatusState: 'failed', sessionStatusText: 'Lead failed' })?.text)
             .not.toContain('wakes');
-        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: { text: 'waits for Alice', color: 'quiet' }, countText: null } })?.text)
+        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: { text: 'waits for Alice', action: null, color: 'quiet' }, countText: null } })?.text)
             .toBe('waits for Alice');
         expect(resolveSessionViewConnectionStatus({ ...baseInput, peerWake: { running: true, effect: 'running', payer: 'team pays' } }))
             .toMatchObject({ text: 'ready · team pays' });

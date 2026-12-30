@@ -11,6 +11,7 @@ import {
     type PluginProjectedComposerAttachmentEntryV1,
     type PluginProjectionV2,
 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { SessionPeerWakeV1 } from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import { SessionPendingMessageComposerAdmissionPrepareRequestV1Schema } from '@happier-dev/protocol/sessions/userMessageRpc';
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities/machineAgentInventory';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
@@ -4365,15 +4366,19 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             } finally { await screen.unmount(); }
         });
 
-        it.each([
+        it.each<Readonly<{
+            wake: SessionPeerWakeV1 | null;
+            text: string | null;
+            active?: boolean;
+            accessLevel?: 'view';
+        }>>([
             { wake: { kind: 'running', payer: 'team_connection' }, text: `Auth fix · ${line}.running · ${line}.paidByTeam` },
             { wake: { kind: 'wakes_on_send' }, text: `Auth fix · ${line}.wakes` },
             { wake: { kind: 'held_by_person' }, text: `Auth fix · ${line}.held(owner=Alice Martin)` },
             { wake: null, text: `Auth fix · ${line}.wakesIfComputerOn` },
             { wake: null, active: true, text: `Auth fix · ${line}.running` },
             { wake: null, accessLevel: 'view', text: null },
-        ])('says it beside a Session chosen with @, and only then ($text)', async ({ wake, text, active, accessLevel }: Readonly<{
-            wake: Readonly<Record<string, string>> | null; text: string | null; active?: boolean; accessLevel?: 'view' }>) => {
+        ])('says it beside a Session chosen with @, and only then ($text)', async ({ wake, text, active, accessLevel }) => {
             await knowAlice();
             updateSession({ access: createSessionAccessFixture('owner') });
             answerPeerWake(() => wake);
