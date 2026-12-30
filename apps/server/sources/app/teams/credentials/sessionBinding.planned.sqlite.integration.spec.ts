@@ -2230,7 +2230,33 @@ describe("planned Session Team credential selection (SQLite)", () => {
             where: { sessionId_turnId: { sessionId: staleSession.id, turnId: "turn-after-policy-edit" } },
             select: { teamCredentialResourceId: true, credentialDeliveryMode: true },
         })).resolves.toEqual({ teamCredentialResourceId: current.resource.id, credentialDeliveryMode: "brokered" });
-        // Losing the grant still refuses the turn's credential witness.
+        // The Agent already took the input when a brokered share is paused or its grant is gone.
+        // The turn stays on record; the broker refuses the provider request with the reason.
+        const withdrawals = [
+            ["paused", () => db.teamCredentialResource.update({ where: { id: current.resource.id }, data: { enabled: false } })],
+            ["removed", async () => {
+                await db.teamCredentialResource.update({ where: { id: current.resource.id }, data: { enabled: true } });
+                await db.teamCredentialMemberGrant.deleteMany({ where: { resourceId: current.resource.id } });
+            }],
+        ] as const;
+        for (const [index, [name, withdraw]] of withdrawals.entries()) {
+            await withdraw();
+            await expect(applySessionTurnMutation({
+                actorUserId: current.creator.id,
+                authentication: TEST_AUTHENTICATION,
+                mutation: {
+                    v: 1,
+                    sessionId: staleSession.id,
+                    mutationId: `begin-${name}`,
+                    turnId: `turn-${name}`,
+                    action: "begin",
+                    observedAt: 202 + index,
+                },
+            })).resolves.toMatchObject({ ok: true, didApply: true });
+        }
+        await expect(db.usageEvent.count({ where: { sessionId: staleSession.id } })).resolves.toBe(0);
+
+        // Without the grant, a direct share still refuses the turn's credential witness.
         const refusedSession = await db.session.create({ data: {
             accountId: current.creator.id,
             tag: `refused-turn-${crypto.randomUUID()}`,
@@ -2240,12 +2266,11 @@ describe("planned Session Team credential selection (SQLite)", () => {
         } });
         await db.sessionTeamCredentialBinding.create({ data: {
             sessionId: refusedSession.id,
-            slotKind: "provider_model:brokered",
+            slotKind: "provider_model:direct",
             slotKey: Buffer.from(encodeSessionTeamCredentialSlotKeyV1({ kind: "provider_model" })),
             resourceId: current.resource.id,
             resourceRevision: current.resource.revision,
         } });
-        await db.teamCredentialResource.update({ where: { id: current.resource.id }, data: { enabled: false } });
         await expect(applySessionTurnMutation({
             actorUserId: current.creator.id,
             authentication: TEST_AUTHENTICATION,
@@ -2255,7 +2280,7 @@ describe("planned Session Team credential selection (SQLite)", () => {
                 mutationId: "begin-refused",
                 turnId: "turn-refused",
                 action: "begin",
-                observedAt: 202,
+                observedAt: 204,
             },
         })).resolves.toMatchObject({ ok: false, code: "session_team_credential_binding_rejected" });
         await expect(db.sessionTurn.count({ where: { sessionId: refusedSession.id } })).resolves.toBe(0);
