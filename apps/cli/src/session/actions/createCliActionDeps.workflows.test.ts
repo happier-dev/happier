@@ -63,6 +63,8 @@ import { createAgentRuntimeDaemonServiceAuthorityPath, publishAgentRuntimeDaemon
 import { AGENT_RUNTIME_DAEMON_SERVICES_PATH, AgentRuntimeDaemonServiceRequestV1Schema, AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
+import { HomeSessionDefaultsProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
 import { AccountSettingsSchema } from '@happier-dev/protocol/account/settings/accountSettings';
@@ -1319,10 +1321,16 @@ describe('createCliActionDeps workflow boundary', () => {
     });
     const basePost = http.post.getMockImplementation()!;
     http.post.mockImplementation(async (url: string, body: Readonly<Record<string, unknown>>) => {
+      if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`)) return { status: 200, data: { status: 'listed', coverage: 'complete', rows: [] } };
       if (url.endsWith(`${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`)) return { status: 200, data: { status: 'absent' } };
       return new URL(url).pathname.startsWith('/v1/artifacts') ? approvalHttp('POST', url, body) : basePost(url, body);
     });
-    http.request.mockImplementation(async ({ method, url }) => {
+    http.request.mockImplementation(async ({ method, url, data }) => {
+      if (url === `${homeUrl}/v1/home/governance/get`) {
+        expect(method?.toUpperCase()).toBe('POST');
+        expect(HomeGovernanceGetInputV1Schema.parse(data)).toEqual({ projection: 'session_defaults' });
+        return { status: 200, data: HomeSessionDefaultsProjectionV1Schema.parse({ homeDefaults: null }) };
+      }
       expect(method).toBe('GET');
       expect(url).toBe(`${homeUrl}${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`);
       return { status: 200, data: { v: 1, rows: [] } };
