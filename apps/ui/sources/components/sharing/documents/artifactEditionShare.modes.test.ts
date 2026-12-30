@@ -33,6 +33,7 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storage';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { deriveContentPublicKey } from '@/sync/encryption/encryption';
+import type { ResourceDataKey } from '@/sync/encryption/resourceDataKey';
 import { resourceStoredContentContext } from '@/sync/encryption/resourceStoredContent';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -155,14 +156,16 @@ it.each([
         messages: [] as Readonly<{ localId: string; content: unknown }>[] };
     let openedId: string = copyId;
     const crewKey = new Uint8Array(32).fill(9);
+    const crewDataKey: ResourceDataKey = mode === 'plain' ? { mode, dataKey: null, dataEncryptionKey: null } : { mode, dataKey: crewKey,
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy',
+            dataKey: crewKey, recipientPublicKey: await deriveContentPublicKey(ownerSecret), randomBytes: length => new Uint8Array(length).fill(33) })) };
     const crewContent = async (value: object) => {
-        const sealed = await sealSessionStoredContent(resourceStoredContentContext(mode === 'plain' ? { mode } : { mode, dataKey: crewKey }), value as never);
+        const sealed = await sealSessionStoredContent(resourceStoredContentContext(crewDataKey), value as never);
         if (sealed.status !== 'ready') throw new Error('Discussion fixture content');
         return sealed.content;
     };
     const crew = { titleContent: await crewContent({ v: 1, title: 'Shop crew' }), content: await crewContent({ v: 1, parts: [{ t: 'text', text: 'Hello' }] }),
-        dataEncryptionKey: mode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'discussion', suite: 'legacy',
-            dataKey: crewKey, recipientPublicKey: await deriveContentPublicKey(ownerSecret), randomBytes: length => new Uint8Array(length).fill(33) })) };
+        dataEncryptionKey: crewDataKey.dataEncryptionKey };
     const task = { ownerAccountId: reader, taskId: 'return-task' };
     let explicitOwner = scenario === 'return without Take it' ? owner : undefined;
     let ask: import('@happier-dev/protocol/todos/todoSessionLinkV1').TodoItemV1['ask'] =

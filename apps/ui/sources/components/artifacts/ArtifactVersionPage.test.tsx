@@ -143,7 +143,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     if (input.held) act(() => getStorage().getState().applyArtifacts([{ ...head, header: { kind: 'html', mime: 'text/html', title: 'Summer sale' },
         title: 'Summer sale', body: undefined, provenance: undefined, isDecrypted: true, storageMode: 'plain' }]));
     const href = artifactViewRoute('report', { serverId, bodyVersion: input.bodyVersion ?? 2 });
-    let address = href;
+    let address: string = href;
     if (input.otherHome) {
         const push = vi.fn<DestinationNavigation['push']>();
         const report = await renderScreen(

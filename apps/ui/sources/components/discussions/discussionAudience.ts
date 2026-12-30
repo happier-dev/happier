@@ -36,7 +36,7 @@ const LOADING = { status: 'loading' } as const;
 export function useDiscussionReviewedAudience(input: Readonly<{
     /** What is being reviewed: this draft, or a refused post. `null` needs no review. */
     subject: string | null;
-    readAudience: ReturnType<typeof useDiscussionPost>['readAudience'];
+    readAudience: (signal: AbortSignal) => ReturnType<ReturnType<typeof useDiscussionPost>['readAudience']>;
 }>): Readonly<{ audience: DiscussionReviewedAudience; retry: () => void }> {
     const { subject, readAudience } = input;
     const [read, setRead] = React.useState<Readonly<{ subject: string; audience: DiscussionReviewedAudience }> | null>(null);
