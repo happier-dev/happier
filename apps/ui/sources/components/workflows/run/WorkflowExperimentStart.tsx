@@ -43,6 +43,7 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     });
     const [start] = React.useState(() => readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT });
     const target = startPlacement?.target ?? null;
+    const directory = typeof target?.directory === 'string' ? target.directory : null;
     const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);
     const [chosenAgents, setChosenAgents] = React.useState<readonly RoleOverrideV1[]>([]);
     const agentChoices = retainedRequest?.input.roleOverrides ?? chosenAgents;
@@ -63,21 +64,21 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
             scope: accountLifetime.scope, isCurrent: () => accountLifetime.isCurrent(),
             seed: { prompt: describeExperimentRequest(start.subject, draft),
                 ...(target ? { placement: { kind: 'exactTarget', serverId: accountLifetime.scope.serverId, machineId: target.machineId,
-                    ...(typeof target.directory === 'string' ? { directory: target.directory } : {}) } } : {}),
+                    ...(directory === null ? {} : { directory }) } } : {}),
                 // Without a Project the computer makes the folder: an intent, not a path.
                 ...(target?.directory && typeof target.directory === 'object' ? { directoryIntent: target.directory } : {}) },
         });
         if (outcome.kind === 'opened') onCancel?.();
         else setAskRefusal(t('pluginRuntime.actionUnavailable'));
         return false;
-    }, [accountLifetime, onCancel, onRun, original, roles.startOverrides, start.subject, target]);
+    }, [accountLifetime, onCancel, onRun, original, roles.startOverrides, start.subject, target, directory]);
     return (
         <WorkflowAccountLifetimeProvider value={accountLifetime}>
             <ExperimentStartWindow {...start} onClose={props.onClose} setChrome={props.setChrome} onStart={begin}
                 busy={props.pending === true} blocked={props.startDisabled === true} problem={props.startProblem?.message ?? askRefusal}
                 notice={props.pendingApproval ? <WorkflowPendingRunApprovalNotice approval={props.pendingApproval} testID="experiment-start-approval" /> : null}
                 agents={roleIds.length > 0 ? <WorkflowRunRoles roles={roles} overrides={agentChoices} onChange={setChosenAgents} pending={props.pending === true || retainedRequest != null}
-                    prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={target?.directory ?? null} /> : undefined}
+                    prefix="experiment-start" engineOnly serverId={props.serverId} machineId={target?.machineId ?? null} directory={directory} /> : undefined}
                 place={startPlacement ? (
                     <FieldItem label={t('experiments.placeTitle')}>
                         <WorkflowProjectTargetControl purpose="workflow" presentation={retainedRequest || !startPlacement.onChange ? 'value' : 'inline'} title={t('experiments.placeTitle')} accountLifetime={accountLifetime}

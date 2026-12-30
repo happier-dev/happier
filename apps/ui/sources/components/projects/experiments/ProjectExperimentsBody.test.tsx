@@ -49,7 +49,7 @@ it('reopens the selected Environment test from Project Experiments in the same d
         { id: 'preview', name: 'Preview', choice: 'Preview offer' },
         { id: 'production', name: 'Production', choice: 'Production offer' },
     ];
-    const headers = [];
+    const headers: ReturnType<typeof createDeploymentEnvironmentHeaderV1>[] = [];
     for (const { id, name } of environments) {
         const environment = createDeploymentEnvironmentHeaderV1({ id, serverId: serverIdentityId, projectSourceId,
             owner: { kind: 'account', accountId }, createdByAccountId: accountId, contentArtifactId: `art-${id}` });

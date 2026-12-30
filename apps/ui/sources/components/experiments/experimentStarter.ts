@@ -9,9 +9,9 @@ export function findExperimentStarter(): BuiltinWorkflowCatalogEntryV1 | undefin
     return getBuiltinWorkflowCatalogV1().find((entry) => entry.id === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN);
 }
 
-function writeProgram({ inputs, blocks, alwaysAtEnd = null, onRunFailure = null }: WorkflowDefinitionV1): string {
+function writeProgram({ inputs, blocks, alwaysAtEnd, onRunFailure }: WorkflowDefinitionV1): string {
     // JSON first: a draft can hold fields that are undefined.
-    return createCanonicalJsonSigningInput(JSON.parse(JSON.stringify({ inputs, blocks, alwaysAtEnd, onRunFailure })));
+    return createCanonicalJsonSigningInput(JSON.parse(JSON.stringify({ inputs, blocks, alwaysAtEnd: alwaysAtEnd ?? null, onRunFailure: onRunFailure ?? null })));
 }
 
 /**

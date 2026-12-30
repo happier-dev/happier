@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readExperimentStartProblem } from './experimentStartDraft';
-import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
+import { readExperimentMeasurement, readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
 
 const goal = { kind: 'measure', id: 'speed', name: 'Product page', mustStay: false, proof: 'self', measure: 'load', subject: 'product page', unit: 'seconds', comparator: 'lt', target: '2', precision: 1 } as const;
 const paying = { kind: 'measure', id: 'paying', name: 'Paying with a card works', mustStay: true, proof: 'self', measure: 'failed payments', subject: 'checkout', unit: 'payments', comparator: 'eq', target: '0', precision: 0 } as const;
@@ -11,6 +11,15 @@ const proposed = {
 };
 
 describe('the window and the inputs of the experiment', () => {
+    it('requires both labels before offering a repair example for the measurement command', () => {
+        expect(readExperimentMeasurement(proposed)).toMatchObject({
+            command: proposed.measurement, asked: { measure: goal.measure, subject: goal.subject, unit: goal.unit },
+        });
+        const { measure: _measure, subject: _subject, ...criterion } = goal;
+        const unnamed = { ...criterion, source: { kind: 'command', input: { command: proposed.measurement }, report: { kind: 'reading' } } };
+        expect(readExperimentMeasurement({ ...proposed, goodEnough: unnamed, conditions: [unnamed] })).toBeNull();
+    });
+
     it('gives a proposal back unchanged when nothing was changed', () => {
         const start = readExperimentStart(proposed)!;
         expect(writeExperimentStartInputs(start.subject, start.draft, proposed)).toEqual(proposed);

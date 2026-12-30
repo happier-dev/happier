@@ -14,10 +14,10 @@ import {
     type WorkflowGoalVerdictV1,
 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { WorkflowExperimentKeepDecisionV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
-import { WorkflowAddressedReadingV1Schema, type WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WorkflowRevisionAddressedReadingV1Schema, type WorkflowAddressedReadingV1, type WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { compareInvocationOrder } from '@/sync/store/domains/workflowRuns';
 
-type ExperimentBest = WorkflowAddressedReadingV1['source']['invocation'];
+type ExperimentBest = ExperimentReading['source']['invocation'];
 type ExperimentLoop = 'trials' | 'compare-trials';
 type ExperimentStepName = 'what-counts-now' | 'build' | 'measure' | 'evaluate';
 type ExperimentState = 'queued' | 'running' | 'waiting' | 'completed' | 'failed' | 'cancelled' | 'skipped' | 'outcome_uncertain';
@@ -27,7 +27,7 @@ export type ExperimentInvocation = Readonly<{
     progress?: WorkflowProgressEnvelopeV1;
 }>;
 
-export type ExperimentReading = WorkflowAddressedReadingV1;
+export type ExperimentReading = WorkflowRevisionAddressedReadingV1;
 
 export type ExperimentConditionAnswer = Readonly<{
     id: string;
@@ -135,8 +135,13 @@ function invocationAddress({ runId, id, attempt }: WorkflowRunInvocationIndexV1)
     return { runId, invocationRecordId: id, invocationAttempt: attempt };
 }
 
+function isWorkspaceReading(reading: WorkflowAddressedReadingV1): reading is ExperimentReading {
+    return !('kind' in reading.source);
+}
+
 function reportedReading(row: CurrentInvocation): ExperimentReading | undefined {
-    return isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) ? row.progress.reading : undefined;
+    const reading = row.progress.reading;
+    return isTerminalWorkflowInvocationLifecycleV1(row.index.lifecycle) && reading && isWorkspaceReading(reading) ? reading : undefined;
 }
 
 function readStep(row: CurrentInvocation | undefined): ExperimentStep | undefined {
@@ -180,7 +185,7 @@ function readVerdict(evaluation: CurrentInvocation, readings: readonly Experimen
 function readReadingList(value: unknown): readonly ExperimentReading[] | undefined {
     if (!Array.isArray(value)) return undefined;
     return value.flatMap((item) => {
-        const reading = WorkflowAddressedReadingV1Schema.safeParse(item).data;
+        const reading = WorkflowRevisionAddressedReadingV1Schema.safeParse(item).data;
         return reading ? [reading] : [];
     });
 }
@@ -229,8 +234,8 @@ function readConfirmation(row: CurrentInvocation | undefined, rows: CurrentInvoc
     const result = settledResult(row);
     const status = result?.status;
     const measurementSource = result?.measurementSource;
-    const chosen = WorkflowAddressedReadingV1Schema.safeParse(result?.chosen).data;
-    const reading = WorkflowAddressedReadingV1Schema.safeParse(result?.reading).data;
+    const chosen = WorkflowRevisionAddressedReadingV1Schema.safeParse(result?.chosen).data;
+    const reading = WorkflowRevisionAddressedReadingV1Schema.safeParse(result?.reading).data;
     const chosenReadings = readReadingList(result?.chosenReadings) ?? (chosen ? [chosen] : []);
     const revision = chosen?.source.revision ?? chosenReadings[0]?.source.revision;
     return {

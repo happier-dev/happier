@@ -27,6 +27,7 @@ import { WorkflowRunAcceptedContextV1Schema, type WorkflowRunGetResultV1 } from 
 import { createRecoveredWorkflowInvocationProgress } from '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowAuthoredInputV1Schema, projectWorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { WorkflowAddressedReadingV1, WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { materializeWorkflowStepInput, WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
@@ -55,6 +56,11 @@ const cardCondition = {
   kind: 'qualitative', id: 'card', name: 'Paying with a card works',
   words: 'Paying with a card works', mustStay: true, proof: 'independent',
 } as const;
+function readWorkspaceSource(reading: WorkflowAddressedReadingV1 | undefined): WorkflowRevisionAddressedReadingV1['source'] | undefined {
+  const source = reading?.source;
+  return source && !('kind' in source) ? source : undefined;
+}
+
 const originalRevision = 'a'.repeat(40);
 const candidateRevision = 'b'.repeat(40);
 type ExperimentSample = { value: number; revision: string; condition?: typeof latencyCondition | typeof paymentsCondition };
@@ -486,10 +492,10 @@ describe('workflow loop outcomes', () => {
         { value: 1.7, revision: candidateRevision }],
     });
     const versions = historical.retained.flatMap(row => {
-      const reading = row?.progress?.reading;
+      const source = readWorkspaceSource(row?.progress?.reading);
       const leaf = row?.progress?.invocationPath.blockId;
-      return reading && (leaf === 'baseline' || leaf === 'measure') ? [{
-        revision: reading.source.revision, invocations: [reading.source.invocation],
+      return source?.revision !== undefined && (leaf === 'baseline' || leaf === 'measure') ? [{
+        revision: source.revision, invocations: [source.invocation],
         ...(leaf === 'measure' ? { name: 'Faster price page' } : {}),
       }] : [];
     });
@@ -523,9 +529,10 @@ describe('workflow loop outcomes', () => {
       ],
     });
     const revisions = historical.retained.flatMap(row => {
-      const reading = row?.progress?.reading;
+      const source = readWorkspaceSource(row?.progress?.reading);
       const leaf = row?.progress?.invocationPath.blockId;
-      return reading && (leaf === 'baseline' || leaf === 'measure') ? [reading] : [];
+      const reading = row?.progress?.reading;
+      return source && reading && (leaf === 'baseline' || leaf === 'measure') ? [{ source, reading: reading.reading }] : [];
     });
     const versions: WorkflowJsonValue[] = [
       { revision: originalRevision, invocations: revisions.filter(row => row.source.revision === originalRevision)
@@ -662,7 +669,8 @@ describe('workflow loop outcomes', () => {
       invocations: historical.retained.flatMap(row => {
         if (!row) return [];
         const { progress, index } = row;
-        if (progress.reading?.source.revision === revision) return [progress.reading.source.invocation];
+        const source = readWorkspaceSource(progress.reading);
+        if (source?.revision === revision) return [source.invocation];
         const intent = progress.workspace?.creationIntent;
         return progress.invocationPath.blockId === 'check-candidate' && intent?.kind === 'git_worktree'
           && intent.baseRef === revision ? [{ runId: index.runId, invocationRecordId: index.id, invocationAttempt: index.attempt }] : [];
@@ -702,7 +710,8 @@ describe('workflow loop outcomes', () => {
       invocations: earlier.retained.flatMap(row => {
         if (!row) return [];
         const { progress, index } = row;
-        if (progress.reading?.source.revision === revision) return [progress.reading.source.invocation];
+        const source = readWorkspaceSource(progress.reading);
+        if (source?.revision === revision) return [source.invocation];
         return revision === candidateRevision && progress.invocationPath.blockId === 'check-candidate'
           ? [{ runId: index.runId, invocationRecordId: index.id, invocationAttempt: index.attempt }] : [];
       }),
@@ -751,7 +760,10 @@ describe('workflow loop outcomes', () => {
     const versions = [originalRevision, candidateRevision].map(revision => ({
       revision,
       invocations: [
-        ...held.flatMap(row => row?.progress.reading?.source.revision === revision ? [row.progress.reading.source.invocation] : []),
+        ...held.flatMap(row => {
+          const source = readWorkspaceSource(row?.progress.reading);
+          return source?.revision === revision ? [source.invocation] : [];
+        }),
         ...(revision === candidateRevision ? [{ runId: retry.index.runId, invocationRecordId: retryId, invocationAttempt: '1' }] : []),
       ],
     }));

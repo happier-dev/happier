@@ -98,6 +98,7 @@ describe('routeSessionGoalControl', () => {
           return settled.result;
         }
         metadata = { ...metadata, sessionWorkStateV1: op.kind === 'set' ? op.value : null };
+        return undefined;
       },
     });
     await expect(route('set', { objective: 'Finish the work' })).resolves.toMatchObject({
@@ -135,7 +136,9 @@ describe('routeSessionGoalControl', () => {
     await expect(route('set', { status: 'complete', expectedRevision: revised.revision })).resolves.toMatchObject({
       ok: false, errorCode: 'goal_conditions_open',
     });
-    const suppliedReceipt = { expectedRevision: revised.revision, conditionAnswer: {
+    // A valid person answer still cannot include a caller-invented check receipt.
+    const suppliedReceipt = { conditionAnswer: {
+      answer: 'yes' as const,
       conditionId: 'review', revision: revised.revision, verdict: 'met',
       invocation: { runId: 'caller-supplied', invocationRecordId: 'invented', invocationAttempt: '0' },
       reason: 'Caller-supplied proof.',

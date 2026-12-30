@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 
 import { StrictJsonValueSchema, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '@happier-dev/protocol/workflows/workflowExperimentV1';
-import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowLoopOutcomeV1, type WorkflowProgressEnvelopeV1, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 
 import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { projectExperimentRun, type ExperimentInvocation } from '@/sync/domains/workflows/experimentRun';
@@ -14,8 +13,8 @@ import { t } from '@/text';
 import { describeExperimentHeadline } from './experimentCopy';
 import { readExperimentView, type ExperimentViewLabels } from './experimentViewFromRun';
 
-type Measure = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
 type Phase = Parameters<typeof executeWorkflowExperimentV1>[0];
+type Measure = Extract<Extract<Phase, { phase: 'rule' }>['conditions'][number], { kind: 'measure' }>;
 type Scope = WorkflowProgressEnvelopeV1['invocationPath']['scope'];
 
 const speed = {
@@ -92,7 +91,7 @@ function occurrence() {
 
     function measurements(blockId: string, scope: Scope, revision: string, observations: readonly Observation[], repeatBlock: string, firstIndex = 0) {
         return Promise.all(observations.map(async ({ metric, value }, i) => {
-            const reading: WorkflowAddressedReadingV1 = {
+            const reading: WorkflowRevisionAddressedReadingV1 = {
                 source: { invocation: { runId: run.id, invocationRecordId: `${blockId}-${rows.length}`, invocationAttempt: '0' },
                     revision, environment: 'bench', runner: 'runner' },
                 reading: { kind: 'value', measure: metric.measure, subject: metric.subject, unit: metric.unit,
@@ -240,6 +239,20 @@ async function compare(primary: Measure, values: [number, number, number], confi
 }
 
 describe('experiment Run page evidence', () => {
+    it('does not count a catalog report as a measurement of the baseline version', async () => {
+        const run = occurrence();
+        run.row('baseline', [at('baseline-repeats', 0)], {
+            reading: {
+                source: { kind: 'catalog', invocation: { runId: 'catalog-run', invocationRecordId: 'catalog-report', invocationAttempt: '0' },
+                    action: { pluginId: 'com.acme.metrics', localId: 'latency' } },
+                reading: { kind: 'value', measure: speed.measure, subject: speed.subject, unit: speed.unit,
+                    period: { from: 100, to: 200 }, value: 41, coverage: 'complete' },
+            },
+        });
+        await run.measurements('baseline', [], revisions[0]!, samples(speed, 3.4), 'baseline-repeats', 1);
+        expect(run.view().before).toMatchObject({ value: 3.4, readings: [3.4] });
+    });
+
     it('shows the faster broken try and every must-stay answer beside the earlier kept version', async () => {
         const run = improve({ guards: [card, receipt], before: [...samples(speed, 3.4), ...samples(card, 100), ...samples(receipt, 100)] });
         await run.trial([...samples(speed, 1.8), ...samples(card, 100), ...samples(receipt, 100)]);

@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from '@happier-dev/protocol/workflows/workflowGoalComparisonV1';
 import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import type { WorkflowRevisionAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     sealWorkflowProgressStoredEnvelopeV1,
@@ -459,7 +459,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
             return {
                 reading: { kind: 'value', measure, unit, value, subject, period, coverage: 'complete' },
                 source: { invocation: { runId, invocationRecordId: id, invocationAttempt: '0' }, revision, runner: 'bench', environment: 'pricing' },
-            } satisfies WorkflowAddressedReadingV1;
+            } satisfies WorkflowRevisionAddressedReadingV1;
         }
         const baseline = reading('baseline-price', 'original', 'load', 's', 3.4);
         const baselinePayments = reading('baseline-payments', 'original', 'payment-success', '%', 100);
@@ -498,7 +498,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
         const compareFirst = coordinate('compare-trials', 0);
         const compareSecond = coordinate('compare-trials', 1);
         const row = { accountId, runId };
-        function report(accepted: WorkflowAddressedReadingV1, blockId: string, scope: ReturnType<typeof coordinate>[], ordinal: number) {
+        function report(accepted: WorkflowRevisionAddressedReadingV1, blockId: string, scope: ReturnType<typeof coordinate>[], ordinal: number) {
             return createSealedProgressRow({ ...row, ordinal, id: accepted.source.invocation.invocationRecordId,
                 progress: { invocationPath: { blockId, scope }, reading: accepted } });
         }

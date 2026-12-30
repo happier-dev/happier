@@ -2,8 +2,7 @@ import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/sameStrictJsonValue';
 import type { ReviewRoundBindingV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
 import { areSessionGoalConditionsMetV1, hasRemovedSessionGoalCasesV1, readCurrentSessionGoalConditionAnswersV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
-import type { SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
-import type { WorkflowAcceptedInvocationAddressV1 } from '@happier-dev/protocol/workflows/workflowIdsV1';
+import type { SessionGoalCheckAnswerV1, SessionGoalConditionAnswerV1, SessionGoalConditionHistoryEntryV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import type { WorkflowGoalConditionV1, WorkflowGoalEvidenceReasonV1, WorkflowGoalMeasurementSourceV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
 
 import type { SessionWorkStateItem } from '@/sync/domains/session/workState/sessionWorkStateTypes';
@@ -15,6 +14,15 @@ import type { GoalConditionLineState } from './GoalConditionLines';
 import type { SessionGoalConditionDraft, SessionGoalConditionView, SessionGoalPastAnswerView } from './SessionGoalConditions';
 
 type ConditionWords = SessionGoalConditionAnswerV1['condition'];
+type WorkflowAcceptedInvocationAddressV1 = SessionGoalCheckAnswerV1['invocation'];
+
+function isGoalCheckAnswer(answer: SessionGoalConditionAnswerV1): answer is SessionGoalCheckAnswerV1 {
+    return !('person' in answer);
+}
+
+function historyConditionId(entry: SessionGoalConditionHistoryEntryV1): string {
+    return entry.answer === undefined ? entry.conditionId : entry.answer.conditionId;
+}
 
 const TARGET_WORDS = {
     lt: 'goalControl.conditions.targetLt', lte: 'goalControl.conditions.targetLte', eq: 'goalControl.conditions.targetEq',
@@ -90,7 +98,7 @@ function readMeasuredTarget(before: MeasuredCondition, target: string): Measured
  * reader's language.
  */
 function describeAnswer(
-    answer: SessionGoalConditionAnswerV1 | undefined,
+    answer: SessionGoalCheckAnswerV1 | undefined,
     kind: ConditionWords['kind'],
     proof: WorkflowGoalConditionV1['proof'] | undefined,
 ): string | undefined {
@@ -114,7 +122,7 @@ function answerState(
     proof?: WorkflowGoalConditionV1['proof'],
     fewerCases = false,
 ): GoalConditionLineState {
-    if (answer && 'person' in answer) {
+    if (answer && !isGoalCheckAnswer(answer)) {
         const { accountId, answer: said, answeredAt } = answer.person;
         const name = people.nameOf(accountId);
         const when = formatRelativeTime(answeredAt, people.now);
@@ -141,8 +149,7 @@ function answerState(
 export type ConditionPeople = Readonly<{ nameOf: (accountId: string) => string | null; isYou?: (accountId: string) => boolean; now: number }>;
 
 /** Where an answer comes from: the reading that was compared, or the check that gave it. A person's has no run. */
-function readGoalAnswerInvocation(answer: SessionGoalConditionAnswerV1 | undefined): WorkflowAcceptedInvocationAddressV1 | undefined {
-    if (!answer || 'person' in answer) return undefined;
+function readGoalAnswerInvocation(answer: SessionGoalCheckAnswerV1): WorkflowAcceptedInvocationAddressV1 {
     const reading = answer.sourceFailure?.invocation
         ?? answer.evidence?.find(reference => reference.kind === 'invocation')?.invocation;
     return answer.condition.kind === 'measure' && reading ? reading : answer.invocation;
@@ -153,16 +160,16 @@ function goalAnswerLink(
     openInvocation: (invocation: WorkflowAcceptedInvocationAddressV1) => void,
     openReview?: (round: ReviewRoundBindingV1) => void,
 ): { onOpen?: () => void } {
-    if (!answer || 'person' in answer) return {};
+    if (!answer || !isGoalCheckAnswer(answer)) return {};
     const review = answer.evidence?.find(reference => reference.kind === 'review')?.round;
     if (review && openReview && answer.condition.kind === 'qualitative') return { onOpen: () => openReview(review) };
     const invocation = readGoalAnswerInvocation(answer);
-    return invocation ? { onOpen: () => openInvocation(invocation) } : {};
+    return { onOpen: () => openInvocation(invocation) };
 }
 
 /** One headline for the Goal surfaces. The stored standing already considered the required evidence. */
 export function projectSessionGoalHeadline(goal: SessionWorkStateItem) {
-    const answers = readCurrentSessionGoalConditionAnswersV1(goal) ?? [];
+    const answers = (readCurrentSessionGoalConditionAnswersV1(goal) ?? []).filter(isGoalCheckAnswer);
     const coverage = goal.conditions?.map(condition => answers.find(answer => answer.conditionId === condition.id && answer.coverage)?.coverage)
         .find(value => value !== undefined);
     const status = t(resolveGoalStatusLabelKey(goal));
@@ -173,7 +180,7 @@ export function projectSessionGoalHeadline(goal: SessionWorkStateItem) {
 /** Everybody whose answer to this Goal is kept. */
 export function readGoalConditionPeople(goal: SessionWorkStateItem | null): readonly string[] {
     const answers = [...goal?.conditionAnswers ?? [], ...(goal?.conditionHistory ?? []).map(entry => entry.answer)];
-    return [...new Set(answers.flatMap(answer => answer && 'person' in answer ? [answer.person.accountId] : []))];
+    return [...new Set(answers.flatMap(answer => answer && !isGoalCheckAnswer(answer) ? [answer.person.accountId] : []))];
 }
 
 /**
@@ -190,16 +197,16 @@ export function buildSessionGoalConditionViews(
     const earlier: readonly SessionGoalConditionHistoryEntryV1[] = goal.conditionHistory ?? [];
     const items = (goal.conditions ?? []).map((condition): SessionGoalConditionView => {
         const answers = currentAnswers.filter(candidate => candidate.conditionId === condition.id);
-        const check = answers.find(candidate => !('person' in candidate));
-        const said = answers.find(candidate => 'person' in candidate);
+        const check = answers.find(isGoalCheckAnswer);
+        const said = answers.find(candidate => !isGoalCheckAnswer(candidate));
         // Another condition was changed since: what was said about this one stays readable until it is said again.
         const kept = goal.conditionAnswers?.filter(candidate => candidate.conditionId === condition.id && candidate.revision !== goal.revision);
-        const keptSaid = condition.proof === 'person' ? kept?.find(candidate => 'person' in candidate) : undefined;
+        const keptSaid = condition.proof === 'person' ? kept?.find(candidate => !isGoalCheckAnswer(candidate)) : undefined;
         // A number somebody confirms has to be right as well.
         const answer = condition.kind === 'measure' && check && check.verdict !== 'met' ? check
-            : said ?? keptSaid ?? check ?? kept?.find(candidate => !('person' in candidate));
+            : said ?? keptSaid ?? check ?? kept?.find(isGoalCheckAnswer);
         const fewerCases = earlier.some(entry => {
-            const id = entry.answer?.conditionId ?? entry.conditionId;
+            const id = historyConditionId(entry);
             const scope = entry.answer === undefined ? entry.condition : entry.answer.condition;
             return id === condition.id && entry.reason && hasRemovedSessionGoalCasesV1(scope.caseIds, condition.caseIds);
         });
@@ -212,19 +219,19 @@ export function buildSessionGoalConditionViews(
             ...(open ? { open } : {}),
             ...(condition.caseIds?.length ? { needsReason: true as const } : {}),
             ...goalAnswerLink(answer, openInvocation, openReview),
-            ...(condition.proof === 'person' ? { personAnswer: said && 'person' in said ? said.person.answer : null } : {}),
+            ...(condition.proof === 'person' ? { personAnswer: said?.person.answer ?? null } : {}),
             // Asked and not answered: by a person who hasn't looked, or by a check that couldn't tell.
-            ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && !(said && 'person' in said && said.person.answer === 'yes')) ? { stuck: true as const } : {}),
+            ...(answer?.verdict === 'not_known' || (condition.proof === 'person' && said?.person.answer !== 'yes') ? { stuck: true as const } : {}),
         };
     });
     const current = new Set((goal.conditions ?? []).map(condition => condition.id));
     // The last thing kept about a condition that is gone is what the Goal no longer says. What went with an earlier
     // sentence belonged to another Goal: a new sentence dates the Goal anew.
     const began = goal.createdAt;
-    const lastKept = new Map(earlier.map((entry, index) => [entry.answer?.conditionId ?? entry.conditionId, index]));
+    const lastKept = new Map(earlier.map((entry, index) => [historyConditionId(entry), index]));
     const past = earlier.map((entry, index): SessionGoalPastAnswerView => {
-        const conditionId = entry.answer?.conditionId ?? entry.conditionId;
-        const leftOut = conditionId !== undefined && !current.has(conditionId) && lastKept.get(conditionId) === index
+        const conditionId = historyConditionId(entry);
+        const leftOut = !current.has(conditionId) && lastKept.get(conditionId) === index
             && (began === undefined || entry.changedAt > began) ? { leftOut: true as const } : {};
         const when = formatRelativeTime(entry.changedAt, people.now);
         const reason = entry.reason === undefined ? {} : { reason: entry.reason };
@@ -277,13 +284,16 @@ export function goalConditionsFromDrafts(
             const number = readGoalTargetNumber(target);
             if (!unit || number === null) return before ? [before] : [];
             const called = name || measures?.measure || describeGoalSourceName(from);
-            const next: WorkflowGoalConditionV1 = {
-                id: draft.id, name: called, kind: 'measure', mustStay: before?.mustStay ?? false, proof: draft.proof,
+            const criterion = {
+                id: draft.id, name: called, kind: 'measure' as const, mustStay: before?.mustStay ?? false, proof: draft.proof,
                 ...(before?.caseIds ? { caseIds: before.caseIds } : {}),
-                ...measures, unit, comparator, target: number, source: from,
+                unit, comparator, target: number,
                 precision: before?.kind === 'measure' && before.target === number ? before.precision
                     : Math.max(COMPARED_DECIMALS, number.split('.')[1]?.length ?? 0),
             };
+            const next: WorkflowGoalConditionV1 = from.kind === 'reading'
+                ? { ...criterion, measure: measures?.measure ?? from.binding.measure, subject: measures?.subject ?? from.binding.subject, source: from }
+                : { ...criterion, ...measures, source: from };
             return [before && sameStrictJsonValue(before, next) ? before : next];
         }
         const sourceTaken = before?.kind === 'measure' && before.source !== undefined;
