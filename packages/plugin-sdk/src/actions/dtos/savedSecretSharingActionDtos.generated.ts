@@ -177,6 +177,7 @@ export type SavedSecretSharingActionInputById = {
                     t: 'plain';
                     v: {
                         v: 1;
+                        accountGrants: ActionDtoShape_820e811cb0b1d3f6[];
                         connections: {
                             v: 1;
                             id: string;
@@ -228,13 +229,11 @@ export type SavedSecretSharingActionInputById = {
                             lastDisplayName: string;
                             deletedAt: number;
                         }[];
-                        accountGrants: ActionDtoShape_820e811cb0b1d3f6[];
                         machineGrants: ActionDtoShape_5229b11fb0a20968[];
                         secretBindingsByConnectionId: Record<string, ActionDtoShape_b5912f6b7b30d36d>;
                         manualModelsByConnectionId: Record<string, ActionDtoShape_9e08ac7537e827c3[]>;
                         modelVisibilityByRef: Record<string, 'hidden'>;
                         experimentalBindingConfirmations: ActionDtoShape_8390df203952fbbb[];
-                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                         migration?: undefined | {
                             v: 1;
                             completedSources: ({
@@ -264,6 +263,7 @@ export type SavedSecretSharingActionInputById = {
                             }[];
                             migratedAt?: number | undefined;
                         };
+                        modelPickerVisibilityByConnectionId?: Record<string, boolean> | undefined;
                     };
                 };
                 referencedSavedSecretIds: string[];

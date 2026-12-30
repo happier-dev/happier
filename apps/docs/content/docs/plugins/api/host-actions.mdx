@@ -12293,13 +12293,15 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 **Input guidance**
 
-- `requestId` (text, required): Request id
-- `target` (json, required): Target
-- `action` (select, required): Action
-- `undoKey` (text): Undo key
-- `confirmationNonce` (text): Confirmation nonce
-- `force` (boolean): Force
-- `expectedEffectDigest` (text): Expected effect digest
+- `machineId` (json): Machine id
+- `correlation` (json): Correlation
+- `requestId` (json): Request id
+- `target` (json): Target
+- `action` (json): Action
+- `undoKey` (json): Undo key
+- `confirmationNonce` (json): Confirmation nonce
+- `force` (json): Force
+- `expectedEffectDigest` (json): Expected effect digest
 - `choice` (json): Choice
 
 ## `localServices.actions.terminateDetected`
@@ -12444,6 +12446,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `machineId` (text, required): Machine id
 - `targetId` (text, required): Target id
+- `runDatabase` (json): Run database
 - `sessionId` (text): Session id
 - `workspaceId` (text): Workspace id
 - `choice` (json): Choice

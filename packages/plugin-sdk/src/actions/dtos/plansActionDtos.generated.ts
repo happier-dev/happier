@@ -355,6 +355,7 @@ export type PlansActionResultById = {
         backupVaultSubscription?: undefined | {
             storageBytes: number;
             subscriptionId?: string | undefined;
+            nextStorageLimitBytes?: number | undefined;
             renews?: boolean | undefined;
             endsAt?: null | number | undefined;
         };
@@ -497,6 +498,7 @@ export type PlansActionResultById = {
             purchasedMinutes?: number | undefined;
         };
         checkoutRefunded?: true | undefined;
+        backupVaultCheckoutEnded?: true | undefined;
     };
     readonly "supporter.profile.get": ActionDtoShape_2125ac3f6493ddd6;
     readonly "supporter.profile.update": {
