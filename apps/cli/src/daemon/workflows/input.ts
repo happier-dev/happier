@@ -1,6 +1,6 @@
 import { previousCalendarMonth } from '@happier-dev/protocol/automations/automationSchedule';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
-import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { projectNativeJsonValueForTransport, sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { isWorkflowSeriesCondition, readWorkflowValuePathV1, WorkflowArtifactImageInputV1Schema, type WorkflowArtifactImageInputV1, type WorkflowAuthoredResultReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionFailureCauseV1';
 import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
@@ -263,7 +263,9 @@ export async function resolveWorkflowValueReference(
     }
     case 'session_context': {
       if (!runtime.resolveSessionContext) throw new WorkflowInputResolutionError('invalid_reference_scope');
-      return WorkflowSessionContextV1Schema.parse(await runtime.resolveSessionContext(reference.recentTurns));
+      return projectNativeJsonValueForTransport(
+        WorkflowSessionContextV1Schema.parse(await runtime.resolveSessionContext(reference.recentTurns)),
+      );
     }
     case 'session_context_field': {
       if (reference.field === 'goal.revision') {
@@ -612,7 +614,7 @@ export async function materializeWorkflowStepInput(params: Readonly<{
       const context = WorkflowSessionContextV1Schema.parse(entry.value);
       const projected = projection.find(projected => projected.reference === entry.reference);
       const dropOldestTurns = (count: number) => {
-        entry.value = { ...context, turns: context.turns.slice(count), truncated: true };
+        entry.value = projectNativeJsonValueForTransport({ ...context, turns: context.turns.slice(count), truncated: true });
         projectedValues[index] = entry.value;
         if (projected) projected.value = entry.value;
         return renderProjection();

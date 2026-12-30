@@ -151,6 +151,7 @@ import {
   resolveWorkflowInvocationStructure,
   type WorkflowInvocationBindingRow,
   type WorkflowProducerBinding,
+  type WorkflowStepProducerBinding,
   type WorkflowScopeFrame,
 } from './workflowScopeBinding';
 
@@ -351,7 +352,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   tools?: readonly [];
   /** Opaque preparation produced by the target's canonical conversation owner before workspace effects. */
   preparedStep?: unknown;
-  producerBinding?: WorkflowProducerBinding;
+  producerBinding?: WorkflowStepProducerBinding;
   conversationBinding?: WorkflowConversationBinding;
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
@@ -706,7 +707,7 @@ async function resolveInvocationLeaf(
   input: Parameters<typeof prepareEffectiveLeaf>[0],
   step: WorkflowStep,
   frame: WorkflowScopeFrame,
-  binding: WorkflowProducerBinding,
+  binding: WorkflowStepProducerBinding,
   execution?: WorkflowCoordinatorInvocation['execution'],
 ) {
   const prepared = prepareEffectiveLeaf(input, step);
@@ -723,7 +724,7 @@ async function resolveInvocationLeaf(
     : native?.kind === 'session' || native?.kind === 'session_ready' ? 'session' : undefined;
   return {
     leaf: prepared.select(target, prepared.inheritedEngineBinding ? loopFrame?.item?.value : undefined),
-    producerBinding: resolved ? { resolve: (ref: Parameters<WorkflowProducerBinding['resolve']>[0]) => ref.blockId === previous.blockId && ref.scope.kind === 'previous_iteration'
+    producerBinding: resolved ? { ...binding, resolve: (ref: Parameters<WorkflowProducerBinding['resolve']>[0]) => ref.blockId === previous.blockId && ref.scope.kind === 'previous_iteration'
       && ref.scope.loopBlockId === previous.scope.loopBlockId ? resolved : binding.resolve(ref) } : binding,
   };
 }
@@ -915,7 +916,7 @@ function createResolutionRuntime(
   frame: Frame,
   store: WorkflowCoordinatorStore,
   sessionContext?: Pick<WorkflowValueResolutionRuntime, 'resolveSessionContext' | 'resolveSessionContextField' | 'createSessionContextFieldResolver' | 'resolveDiscussionContext'>,
-): WorkflowValueResolutionRuntime & { producerBinding: WorkflowProducerBinding } {
+): WorkflowValueResolutionRuntime & { producerBinding: WorkflowStepProducerBinding } {
   const seed = frame.resultContext.seed;
   store = seed?.results ?? store;
   const runId = frame.scopeRunId;

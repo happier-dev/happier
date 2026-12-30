@@ -214,6 +214,35 @@ describe('routeSessionGoalControl', () => {
     } finally { clock.mockRestore(); }
   });
 
+  it('saves a new Goal with its conditions while an Agent without its own Goal is running', async () => {
+    let metadata: Record<string, unknown> = { machineId: 'machine-local', path: '/repo',
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { definitionId: 'configured-test' } } };
+    const conditions = [{ kind: 'qualitative', id: 'offer', name: 'Offer and dates', words: 'The same everywhere',
+      mustStay: false, proof: 'self' }] as const;
+    const answers = { live: 'unsupported_session_runtime_method' as string };
+    const set = (objective: string) => routeSessionGoalControl({
+      token: 'token', credentials: createTokenOnlyCredentials(), sessionId: 'sess_1',
+      rawSession: createRawSession({ active: true }), metadata, currentMachineId: 'machine-local',
+      operation: 'set', request: { objective, conditions: [...conditions] }, executionAuthority: 'present_user',
+      callLiveSessionRpc: async () => ({ ok: false, errorCode: answers.live }),
+      stageWorkStateMutation: async ({ op }) => {
+        if (op.kind !== 'set' || !op.goalEdit) throw new Error('A Goal with conditions is written as one edit');
+        const candidate = SessionWorkStateV1Schema.parse(op.value);
+        const settled = settleSessionGoalEditV1(metadata, op.goalEdit,
+          (current, edit) => rebaseSessionWorkStateGoalConditionsV1(candidate, current, { edit }));
+        metadata = settled.metadata;
+        return settled.result;
+      },
+    });
+    await expect(set('Sell the last forty planters')).resolves.toMatchObject({
+      workState: { items: [{ kind: 'goal', title: 'Sell the last forty planters', status: 'active', conditions }] },
+    });
+    // An older Session doesn't know conditions: nothing may be written around it.
+    answers.live = RPC_ERROR_CODES.METHOD_NOT_FOUND;
+    await expect(set('Sell every planter')).resolves.toEqual({ ok: false, errorCode: RPC_ERROR_CODES.METHOD_NOT_FOUND });
+    expect(metadata).toMatchObject({ sessionWorkStateV1: { items: [{ title: 'Sell the last forty planters' }] } });
+  });
+
   it('uses the live writer for a condition edit and preserves an older Computer’s typed refusal', async () => {
     const request = { conditions: [], expectedRevision: 'goal-2' };
     const stage = vi.fn();
@@ -385,6 +414,24 @@ describe('routeSessionGoalControl', () => {
 
   // A DEFINITIVE capability signal (the runtime genuinely cannot serve the method) still falls back
   // to the inactive metadata adapter — only transport failures are excluded (G-4).
+  it('returns the native answer for a stopped Session whose Agent is unknown', async () => {
+    const unsupported = { ok: false, status: 'unsupported', errorCode: 'inactive_agent_control_unsupported' };
+
+    await expect(routeSessionGoalControl({
+      token: 'token',
+      credentials: createCredentials(),
+      sessionId: 'sess_1',
+      rawSession: createRawSession(),
+      metadata: { machineId: 'machine-local' },
+      currentMachineId: 'machine-local',
+      operation: 'set',
+      request: { objective: 'Ship the release', status: 'active' },
+      callLiveSessionRpc: vi.fn(),
+      resolveAdapter: vi.fn(async () => ({ setGoal: vi.fn(async () => unsupported) })),
+      stageWorkStateMutation: vi.fn(async () => {}),
+    })).resolves.toEqual(unsupported);
+  });
+
   it('still falls back to the adapter on an active session when the runtime cannot serve the method', async () => {
     const nextMetadata = {
       machineId: 'machine-local',

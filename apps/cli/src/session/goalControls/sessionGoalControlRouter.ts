@@ -191,8 +191,12 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
   if (params.rawSession.active === true) {
     const liveResult = await params.callLiveSessionRpc();
     phase('live_rpc');
-    if (params.operation === 'set' && params.request && hasSessionGoalConditionMutationV1(params.request)) return liveResult;
-    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult, params.operation === 'set' && params.request?.expectedRevision !== undefined)) {
+    const writesConditions = params.operation === 'set' && params.request !== undefined && hasSessionGoalConditionMutationV1(params.request);
+    // The running Session writes its own conditions. A Goal that comes with them still needs Happier's Goal where the
+    // Agent keeps none, exactly as the sentence alone does.
+    if (writesConditions && params.request && !sessionGoalMutationHasNativeField(params.request)) return liveResult;
+    if (!shouldFallbackFromLiveSessionGoalRpc(liveResult, writesConditions
+      || (params.operation === 'set' && params.request?.expectedRevision !== undefined))) {
       return liveResult;
     }
   }
@@ -396,11 +400,11 @@ async function executeSessionGoalControl(params: RouteSessionGoalControlParams):
     });
     if (!saved) throw new Error('Stopped Goal updater did not run');
     if (!saved.ok) return stableError(saved.errorCode);
-    const result = { ok: true, status: 'pending', nativeGoalOwner: true,
+    const pending = { ok: true, status: 'pending', nativeGoalOwner: true,
       workState: readSessionWorkStateV1FromMetadata(updated.metadata) };
-    if (!initialGoal?.success) return result;
+    if (!initialGoal?.success) return pending;
     const resumed = await resume(inactiveSession, params.credentials, updated.metadata, false);
-    return resumed.ok ? result : { ok: false, errorCode: resumed.code, error: resumed.message };
+    return resumed.ok ? pending : { ok: false, errorCode: resumed.code, error: resumed.message };
   }
   if (request.expectedRevision !== undefined && result && typeof result === 'object'
     && 'status' in result && (result.status === 'pending' || result.status === 'scheduledForResume')) {

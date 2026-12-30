@@ -15,6 +15,8 @@ import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/protocol/provi
 import { SessionStateAcpConfigOptionValueSchema } from '@happier-dev/protocol/sessions/state/valueSchemas/acpConfigOption';
 import {
   SessionGoalApplicationFailureV1Schema,
+  SessionGoalControlFailureV1Schema,
+  SessionWorkStateIdentifierV1Schema,
   SessionWorkStateItemKindV1Schema,
   SessionWorkStateItemV1Schema,
   SessionWorkStateTruncationV1Schema,
@@ -143,9 +145,9 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   /** A refused attempt to apply the persisted native Goal, keyed to its saved revision. */
   deferredGoalRefusal: z.optional(z.strictObject({
     goalId: asHostProtocolZod(SessionWorkStateItemV1Schema.shape.id),
-    revision: asHostProtocolZod(SessionWorkStateItemV1Schema.shape.revision),
+    revision: z.optional(asHostProtocolZod(SessionWorkStateIdentifierV1Schema)),
     errorCode: asHostProtocolZod(SessionGoalApplicationFailureV1Schema.shape.errorCode),
-    goalControlFailure: asHostProtocolZod(SessionGoalApplicationFailureV1Schema.shape.goalControlFailure),
+    goalControlFailure: z.optional(asHostProtocolZod(SessionGoalControlFailureV1Schema)),
     updatedAt: z.number().check(z.int(), z.nonnegative()),
   })),
   /** The wait this runner's limit started, or the new turn that ends one; the daemon keeps the wait. */

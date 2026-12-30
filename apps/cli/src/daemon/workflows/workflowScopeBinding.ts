@@ -14,6 +14,10 @@ type ProducerStore<T extends ProducerInvocation> = Readonly<{
 export type WorkflowProducerBinding<T extends ProducerInvocation = WorkflowCoordinatorInvocation> = Readonly<{
   resolve: (producer: WorkflowAuthoredProducerRef) => Promise<T | undefined>;
 }>;
+/** What a running step can read: the producing invocation and the block it was started from. */
+export type WorkflowStepProducerBinding<T extends ProducerInvocation = WorkflowCoordinatorInvocation> = WorkflowProducerBinding<T> & Readonly<{
+  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | WorkflowParallelBranch | undefined }>;
+}>;
 
 export type WorkflowInvocationBindingRow = WorkflowInvocationBindingRowV1;
 type WorkflowInvocationBindingParams = WorkflowInvocationBindingParamsV1;
@@ -147,9 +151,7 @@ export function createWorkflowProducerBinding<T extends ProducerInvocation>(para
   /** Test Step can supply an exact loop result even without historical frame rows. */
   readLoopMock?: (path: WorkflowCoordinatorInvocation['path']) => T | undefined;
   resolveIndex?: (reference: WorkflowValueReference) => Promise<unknown>;
-}>): WorkflowProducerBinding<T> & Readonly<{
-  resolveWithBlock: (producer: WorkflowAuthoredProducerRef) => Promise<{ row: T | undefined; block: WorkflowBlock | WorkflowParallelBranch | undefined }>;
-}> {
+}>): WorkflowStepProducerBinding<T> {
   const resolve = async <R>(producer: WorkflowAuthoredProducerRef, project: (row: T | undefined, blocks?: readonly WorkflowBlock[]) => R): Promise<R> => {
     const levels: WorkflowScopeFrame[] = [];
     for (let frame: WorkflowScopeFrame | undefined = params.frame; frame; frame = frame.parent) levels.unshift(frame);

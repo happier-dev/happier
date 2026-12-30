@@ -291,7 +291,7 @@ export function completeSessionGoalByPersonV1(
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
   const goal = readSessionWorkStatePrimaryGoalV1(workState);
-  if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' };
+  if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' as const };
   if (goal.status === 'complete') return { ok: true as const, metadata, workState };
   const finished = mergeGoalStanding({ ...goal, updatedAt: now }, goal, { source: 'person' });
   return { ok: true as const, ...replaceGoalInSnapshot(metadata, goal, finished) };
@@ -307,7 +307,7 @@ export function writeSessionGoalConditionFieldsV1(
   if (request.expectedRevision !== undefined && !matchesSessionGoalRevisionV1(workState, request.expectedRevision)) {
     return { ok: false as const, errorCode: SESSION_GOAL_REVISION_CONFLICT };
   }
-  if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' };
+  if (!workState || !goal) return { ok: false as const, errorCode: 'goal_objective_required' as const };
   const conditions = request.conditions ?? goal.conditions;
   if (conditions === goal.conditions || pluginJsonValuesEqual(conditions, goal.conditions)) {
     return { ok: true as const, metadata, workState };
