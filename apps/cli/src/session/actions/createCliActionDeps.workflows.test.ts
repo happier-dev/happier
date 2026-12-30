@@ -3047,14 +3047,15 @@ describe('createCliActionDeps workflow boundary', () => {
       } };
       throw new Error(`unexpected_effect:${String(body.operation)}`);
     });
+    const invocationHome = { serverId: 'profile', serverApiUrl: 'https://session-home.test' };
     if (viaSession) setActiveAccountSettingsSnapshot({ source: 'network', settings: AccountSettingsSchema.parse({}),
       rawSettings: {}, settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-      scopeKey: runWithServerHttpBaseUrl('https://session-home.test', () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
+      scopeKey: runWithServerHttpBaseUrl(invocationHome, () => resolveAccountSettingsScopeKeyForToken(credentials.token)),
       promptLibraryCatalog: { status: 'ready', rows: [{ revision: 1,
         record: PromptLibraryRecordV1Schema.parse({ key: 'role-overrides', value: { v: 1, overrides: {} } }) }],
         tombstones: [], diagnostics: [] },
     });
-    const deps = createCliActionDeps({ token: credentials.token, credentials,
+    const deps = runWithServerHttpBaseUrl(invocationHome, () => createCliActionDeps({ token: credentials.token, credentials,
       serverId: 'profile', serverIdentityId: 'home', serverHttpBaseUrl: 'https://session-home.test',
       sessionId: machineRouted ? 'cli-global' : sessionId,
       ...(machineRouted ? {} : { rawSession: { path: '/repo', machineId: 'machine-1' } }),
@@ -3063,19 +3064,19 @@ describe('createCliActionDeps workflow boundary', () => {
       resolveServerFeaturesSnapshot: () => enabledFeatures as never, mode: 'plain', ctx: null,
       ...(hasSigner ? { externalActionMachineRequestPrivateKey: identity.privateKeyBase64,
         externalActionMachineInstallationId: identity.installationId } : {}),
-    });
-    const guest = guestSession ? await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, homeServerIdentityId: 'home',
+    }));
+    const guest = guestSession ? await runWithServerHttpBaseUrl(invocationHome, () => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials, homeServerIdentityId: 'home',
       attribution: { serverId: 'profile', accountId: 'account-1', machineId: 'machine-1', installationId: identity.installationId },
       preparedSessionId: sessionId, boundSessionId: sessionId,
       boundary: { serverId: 'profile', serverHttpBaseUrl: 'https://session-home.test', happyHomeDir: configuration.happyHomeDir },
       machineAdmission: { actorAccountId: 'account-1', custodianAccountId: 'machine-owner', role: 'use' },
-      verifyMachineAdmissionCurrent: async () => true }) : null;
+      verifyMachineAdmissionCurrent: async () => true })) : null;
     if (guestSession && !guest) throw new Error('guest_session_bootstrap_required');
     onTestFinished(async () => { await guest?.admitted.dispose(); });
     const selectionRpcCount = () => sessionRpc.mock.calls.filter(([request]) =>
       request.method.endsWith(`:${SESSION_RPC_METHODS.SESSION_AGENT_START_SELECTION_READ_V1}`)).length;
     if (machineRouted) {
-      await runWithServerHttpBaseUrl('https://session-home.test', () =>
+      await runWithServerHttpBaseUrl(invocationHome, () =>
         deps.resolveAgentStartContext!(context, { purpose: 'session_scope' }));
       expect(selectionRpcCount()).toBe(0);
     }
@@ -3145,7 +3146,7 @@ describe('createCliActionDeps workflow boundary', () => {
           // Startup's withSessionAccountHome scopes the entire daemon call,
           // including the global executor's later caller metadata lookup.
           boundary = 'transport.daemon_execute';
-          const outcome = await runWithServerHttpBaseUrl('https://session-home.test', () => daemon(operation,
+          const outcome = await runWithServerHttpBaseUrl(invocationHome, () => daemon(operation,
             { sessionId: request.context.sessionId, isCurrent: async () => true }));
           boundary = 'transport.response_parse';
           return AgentRuntimeDaemonServiceResponseV1Schema.parse({ ok: true,
