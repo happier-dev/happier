@@ -7,15 +7,16 @@ import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
-import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Typography } from '@/constants/Typography';
+import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { addSuiteMomentStep, trySetSuiteTestData, type SuiteMoment } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import { useWorkflowReferenceLibrary } from '../presentation/workflowReferenceOptions';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
-import { dataRefusal, momentLabel, readSuiteOffers } from './suiteStartingStatePresentation';
+import { dataRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import { useSuiteRead, type SuiteReadState } from './useSuiteRead';
 
 const SEARCH_FROM = 8;
@@ -42,11 +43,12 @@ function PickList(props: Readonly<{
             {value.length < SEARCH_FROM ? null : (
                 <CompactSearchField testID={`${props.testID}-search`} value={query} onChangeText={setQuery} placeholder={t('common.search')} />
             )}
-            <ItemGroup header="none" constrainToContentWidth={false}>
+            <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
                 {shown.map(row => (
-                    <Item key={row.id} testID={`${props.testID}-pick:${row.id}`} title={row.title} {...(row.detail ? { subtitle: row.detail } : {})}
-                        {...(row.tag ? { detail: row.tag } : {})} showChevron={false} onPress={() => props.onPick(row.id)}
-                        icon={<Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />} />
+                    <Item key={row.id} testID={`${props.testID}-pick:${row.id}`} title={row.title} {...(row.detail ? { subtitle: row.detail, subtitleStyle: Typography.mono() } : {})}
+                        titleQualifier={row.tag ?? null} showChevron={false} onPress={() => props.onPick(row.id)}
+                        icon={<Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+                        rightElement={<Icon name="plus" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />} />
                 ))}
             </ItemGroup>
         </>
@@ -57,19 +59,18 @@ export const SuiteNoPlace = (props: Readonly<{ testID: string }>) => (
     <SurfaceStateCard testID={`${props.testID}-no-place`} kind="empty" size="line" title={t('workflowSuites.start.noPlace')} reason={t('workflowSuites.start.noPlaceNote')} />
 );
 
-function MomentField(props: Readonly<{ moments: readonly SuiteMoment[]; value: SuiteMoment; onChange: (moment: SuiteMoment) => void; testID: string }>) {
-    if (props.moments.length < 2) return null;
-    return <SegmentedChoiceItem presentation="flow" title={t('workflowSuites.start.when')} testIDPrefix={`${props.testID}-when`} value={props.value} onChange={props.onChange}
-        options={props.moments.map(moment => ({ id: moment, label: momentLabel(moment) }))} />;
-}
+/** Under a list: when what is picked will run, and the way out without picking. */
+const PickFooter = (props: Readonly<{ moment: SuiteMoment; onClose: () => void; testID: string }>) => (
+    <ModalCardFooterActions cancel={{ onPress: props.onClose, testID: `${props.testID}-cancel` }} note={t(`workflowSuites.start.runs.${props.moment}`)} />
+);
 
-/** `data`: the script becomes what the suite's data comes from. `step`: it is one more thing done around the tests. */
-type ScriptSheetProps = SuiteSheetProps & Readonly<{ use: 'data' | 'step' }>;
+/** `data`: the script becomes what the suite's data comes from. A moment: it is one more thing done around the tests, then. */
+type ScriptSheetProps = SuiteSheetProps & Readonly<{ use: 'data' | SuiteMoment }>;
+const scriptTitle = (use: ScriptSheetProps['use']) => t(use === 'data' ? 'workflowSuites.start.scriptTitle' : 'workflowSuites.start.addScriptTitle');
 
 function ScriptSheet(props: ScriptSheetProps): React.ReactElement {
     const { draftStore, onChange, onClose, sources, testID, use } = props;
-    const [moments] = React.useState(() => readSuiteOffers(draftStore.get()).moments.filter(moment => use === 'step' || moment === 'beforeAll' || moment === 'beforeEach'));
-    const [moment, setMoment] = React.useState<SuiteMoment>(moments.includes('beforeEach') ? 'beforeEach' : 'beforeAll');
+    const [moment] = React.useState<SuiteMoment>(() => use !== 'data' ? use : readSuiteOffers(draftStore.get()).moments.includes('beforeEach') ? 'beforeEach' : 'beforeAll');
     const [failure, setFailure] = React.useState<string | null>(null);
     const scripts = useSuiteRead(sources?.readScripts ?? null);
     const rows = React.useMemo(() => ({ ...scripts, value: scripts.value?.map(script => ({ id: script.name, title: script.name, detail: script.command, tag: script.source })) ?? null }), [scripts]);
@@ -87,11 +88,11 @@ function ScriptSheet(props: ScriptSheetProps): React.ReactElement {
         }
         onClose();
     };
+    const footer = React.useMemo(() => <PickFooter moment={moment} onClose={onClose} testID={testID} />, [moment, onClose, testID]);
     return (
-        <SuiteSheetBody setChrome={props.setChrome} title={t('workflowSuites.start.scriptTitle')} subtitle={null} testID={testID}>
+        <SuiteSheetBody width="list" setChrome={props.setChrome} title={scriptTitle(use)} subtitle={sources?.directory ?? null} testID={testID} footer={footer}>
             {sources === null ? <SuiteNoPlace testID={testID} /> : (
                 <>
-                    <MomentField moments={moments} value={moment} onChange={setMoment} testID={testID} />
                     {failure === null ? null : <SurfaceStateCard testID={`${testID}-refused`} kind="warning" size="line" title={failure} />}
                     <PickList rows={rows} empty={t('workflowSuites.start.noScripts')} icon="terminal" onPick={pick} testID={testID} />
                 </>
@@ -100,11 +101,13 @@ function ScriptSheet(props: ScriptSheetProps): React.ReactElement {
     );
 }
 
-export const showSuiteScriptSheet = (target: SuiteSheetTarget, use: 'data' | 'step'): void =>
-    showSuiteSheet<ScriptSheetProps>(ScriptSheet, { title: t('workflowSuites.start.scriptTitle'), subtitle: null }, { ...target, use });
+export const showSuiteScriptSheet = (target: SuiteSheetTarget, use: ScriptSheetProps['use']): void =>
+    showSuiteSheet<ScriptSheetProps>(ScriptSheet, { title: scriptTitle(use), subtitle: target.sources?.directory ?? null, width: 'list' }, { ...target, use });
 
-function ServiceSheet(props: SuiteSheetProps): React.ReactElement {
-    const { draftStore, onChange, onClose, sources, testID } = props;
+type StepSheetProps = SuiteSheetProps & Readonly<{ moment: SuiteMoment }>;
+
+function ServiceSheet(props: StepSheetProps): React.ReactElement {
+    const { draftStore, moment, onChange, onClose, sources, testID } = props;
     const services = useSuiteRead(sources?.readServices ?? null);
     const rows = React.useMemo(() => ({ ...services, value: services.value?.map(service => ({ id: service.id, title: service.name, detail: service.command })) ?? null }), [services]);
     const pick = (id: string) => {
@@ -112,26 +115,25 @@ function ServiceSheet(props: SuiteSheetProps): React.ReactElement {
         if (!service) return;
         const draft = draftStore.get();
         const block = createWorkflowLeafBlock({ kind: 'action', actionId: 'localServices.launcher.start', name: service.name }, collectWorkflowBlockIds(draft));
-        onChange(addSuiteMomentStep(draft, 'beforeAll', { ...block, input: service.input } as WorkflowBlock));
+        onChange(addSuiteMomentStep(draft, moment, { ...block, input: service.input } as WorkflowBlock));
         onClose();
     };
+    const footer = React.useMemo(() => <PickFooter moment={moment} onClose={onClose} testID={testID} />, [moment, onClose, testID]);
     return (
-        <SuiteSheetBody setChrome={props.setChrome} title={t('workflowSuites.start.serviceTitle')} subtitle={null} testID={testID}>
+        <SuiteSheetBody width="list" setChrome={props.setChrome} title={t('workflowSuites.start.newService')} subtitle={sources?.directory ?? null} testID={testID} footer={footer}>
             {sources === null ? <SuiteNoPlace testID={testID} />
                 : <PickList rows={rows} empty={t('workflowSuites.start.noServices')} icon="hard-drives" onPick={pick} testID={testID} />}
         </SuiteSheetBody>
     );
 }
 
-export const showSuiteServiceSheet = (target: SuiteSheetTarget): void =>
-    showSuiteSheet(ServiceSheet, { title: t('workflowSuites.start.serviceTitle'), subtitle: null }, target);
+export const showSuiteServiceSheet = (target: SuiteSheetTarget, moment: SuiteMoment): void =>
+    showSuiteSheet<StepSheetProps>(ServiceSheet, { title: t('workflowSuites.start.newService'), subtitle: target.sources?.directory ?? null, width: 'list' }, { ...target, moment });
 
-type TestSheetProps = SuiteSheetProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime | null | undefined }>;
+type TestSheetProps = StepSheetProps & Readonly<{ accountLifetime: ServerAccountScopeLifetime | null | undefined }>;
 
 function TestSheet(props: TestSheetProps): React.ReactElement {
-    const { accountLifetime, draftStore, onChange, onClose, testID } = props;
-    const [moments] = React.useState(() => readSuiteOffers(draftStore.get()).moments);
-    const [moment, setMoment] = React.useState<SuiteMoment>('beforeAll');
+    const { accountLifetime, draftStore, moment, onChange, onClose, testID } = props;
     const library = useWorkflowReferenceLibrary({ enabled: true, ...(accountLifetime === undefined ? {} : { accountLifetime }) });
     const tests = React.useMemo(() => library.options.filter(option => option.purpose === 'test' && option.unavailableReason === undefined), [library.options]);
     const { failure, hasMore, loadMore, loadMoreFailed, loadingMore, retry, status } = library;
@@ -147,13 +149,13 @@ function TestSheet(props: TestSheetProps): React.ReactElement {
         onChange(addSuiteMomentStep(draft, moment, { ...createWorkflowLeafBlock({ kind: 'workflow', workflowRef: ref }, collectWorkflowBlockIds(draft)), name: test.title }));
         onClose();
     };
+    const footer = React.useMemo(() => <PickFooter moment={moment} onClose={onClose} testID={testID} />, [moment, onClose, testID]);
     return (
-        <SuiteSheetBody setChrome={props.setChrome} title={t('workflowSuites.start.testTitle')} subtitle={null} testID={testID}>
-            <MomentField moments={moments} value={moment} onChange={setMoment} testID={testID} />
+        <SuiteSheetBody width="list" setChrome={props.setChrome} title={t('workflowSuites.start.testTitle')} subtitle={null} testID={testID} footer={footer}>
             <PickList rows={rows} empty={t('workflowSuites.start.noTests')} icon="check-square" onPick={pick} testID={testID} />
         </SuiteSheetBody>
     );
 }
 
-export const showSuiteTestSheet = (target: SuiteSheetTarget, accountLifetime: TestSheetProps['accountLifetime']): void =>
-    showSuiteSheet<TestSheetProps>(TestSheet, { title: t('workflowSuites.start.testTitle'), subtitle: null }, { ...target, accountLifetime });
+export const showSuiteTestSheet = (target: SuiteSheetTarget, moment: SuiteMoment, accountLifetime: TestSheetProps['accountLifetime']): void =>
+    showSuiteSheet<TestSheetProps>(TestSheet, { title: t('workflowSuites.start.testTitle'), subtitle: null, width: 'list' }, { ...target, moment, accountLifetime });

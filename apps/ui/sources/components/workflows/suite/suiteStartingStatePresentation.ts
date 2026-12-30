@@ -3,8 +3,9 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
-    readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, trySetSuiteTestData,
+    readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
     type SuiteMoment, type SuiteTestData, type SuiteTestDataWriteResult,
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
@@ -13,28 +14,35 @@ import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
 
 export const momentLabel = (moment: SuiteMoment): string => t(`workflowSuites.start.moment.${moment}`);
 
-/** A value and the quiet words that go on with it: "db:reset  before each test". */
-export type SuiteValue = Readonly<{ name: string; detail: string | null }>;
+/** What a line says: a name of its own first ("db:reset"), what goes on with it in the same ink, and quieter words after both. `quiet`: nothing was chosen. */
+export type SuiteValue = Readonly<{ named?: string; text: string; detail: string | null; quiet?: boolean }>;
 
 /** What the Data line says; null while the suite starts from the app's own data. */
 export function describeTestData(data: SuiteTestData): SuiteValue | null {
     switch (data.kind) {
         case 'app': return null;
-        case 'script': return { name: data.script, detail: t(data.when === 'each' ? 'workflowSuites.start.each' : 'workflowSuites.start.once') };
-        case 'branch': return { name: t('workflowSuites.start.branch'), detail: [
+        case 'script': return { named: data.script, text: t(data.when === 'each' ? 'workflowSuites.start.each' : 'workflowSuites.start.once'), detail: null };
+        case 'branch': return { text: t('workflowSuites.start.branch'), detail: [
+            SUITE_BRANCH_PLATFORM,
             data.link.copy === 'data' ? t('workflowSuites.start.withCopy') : null,
             data.scripts.length > 0 ? t('workflowSuites.start.thenScript', { script: data.scripts.join(', ') }) : null,
-        ].filter(Boolean).join(', ') || null };
+        ].filter(Boolean).join(', ') };
     }
 }
 
-export function describeService(service: BrowserRequestServiceV1): string {
+function describeService(service: BrowserRequestServiceV1): string {
     const name = { name: service.name };
     switch (service.mode) {
         case 'passThrough': return t('workflowSuites.start.isLive', name);
         case 'answers': return t('workflowSuites.start.isFaked', name);
         case 'block': return t('workflowSuites.start.isBlocked', name);
     }
+}
+
+/** The page's one line about them: what a run answers for them, else what it holds back, else what it reaches. */
+export function describeServices(services: readonly BrowserRequestServiceV1[]): string {
+    const named = (['answers', 'block', 'passThrough'] as const).map(mode => services.filter(service => service.mode === mode)).find(some => some.length > 0);
+    return (named ?? []).map(describeService).join(' · ');
 }
 
 /** The one plain sentence of what a run does with a service. */
@@ -50,6 +58,12 @@ export function momentStepGlyph(block: WorkflowBlock): IconName {
     if (block.kind === 'action' && block.actionId === 'projects.script.run') return 'terminal';
     if (block.kind === 'action' && block.actionId === 'localServices.launcher.start') return 'hard-drives';
     return workflowBlockGlyph(block);
+}
+
+/** What a step does, said beside its name only where its glyph doesn't say it already: a script, a service and a test do. */
+export function describeMomentStep(block: WorkflowBlock, name: string): string | null {
+    const said = block.kind === 'workflow' || (block.kind === 'action' && (block.actionId === 'projects.script.run' || block.actionId === 'localServices.launcher.start'));
+    return said ? null : workflowBlockCardSubtitle(block, name);
 }
 
 const PROBE_SERVICE: BrowserRequestServiceV1 = { id: 'probe', name: 'probe', origins: ['https://probe.invalid'], mode: 'block' };

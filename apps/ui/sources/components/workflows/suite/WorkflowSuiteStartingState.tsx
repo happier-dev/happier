@@ -1,12 +1,17 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { Text } from '@/components/ui/text/Text';
+import { EntityFlatReorderList } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { readSuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
@@ -16,9 +21,10 @@ import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
 import { SuiteStartingStateLine, SuiteStartingStateValue } from './SuiteStartingStateLine';
 import { SuiteAddMenu, SuiteDataMenu, SuiteSignInMenu, useSuiteSignIns } from './SuiteStartingStateMenus';
-import { describeService, describeTestData, momentLabel, branchRefusal } from './suiteStartingStatePresentation';
+import { describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
+import { useSuiteStepReorder } from './useSuiteStepReorder';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 
@@ -43,7 +49,7 @@ export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProp
     return <SuiteStartingStateSection {...props} sources={sources} />;
 }
 
-/** The section itself: quiet lines of what is set, and "Add…" for the rest. A line that would say nothing isn't there. */
+/** The section itself: quiet lines of what is set, and "Add…" for the rest. While nothing is set it is one sentence beside its name. */
 export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps & Readonly<{ sources: SuiteStartingStateSources | null }>): React.ReactElement {
     const { draftStore, editable, onChange, signIn = true, sources, testIDPrefix } = props;
     const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
@@ -56,24 +62,30 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const [signInOpen, setSignInOpen] = React.useState(false);
     const signIns = useSuiteSignIns(sources, state.signedInAs !== null || signInOpen);
 
+    const pointer = useHoverCapablePrimaryPointer();
+    const activeScope = useActiveServerAccountScope();
+    const reorder = useSuiteStepReorder(target, state, editable && pointer ? props.accountLifetime?.scope ?? activeScope : null);
+
     const data = describeTestData(state.data);
+    const offersSignIn = React.useMemo(() => signIn && readSuiteOffers(draft).signIn, [draft, signIn]);
+    const bare = data === null && state.services.length === 0 && state.moments.length === 0;
     const signedIn = state.signedInAs === null ? null : signIns.value === null ? t('workflowSuites.start.profile')
         : signIns.value.find(profile => profile.profileId === state.signedInAs)?.name ?? t('workflowSuites.start.profileGone');
+    const signInMenu = signedIn === null && !offersSignIn ? null : (
+        <SuiteSignInMenu offers={offersSignIn} target={target} state={state} signIns={signIns} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
+            <SuiteStartingStateValue testID={`${testIDPrefix}-sign-in`} label={t('workflowSuites.start.signedInAs')} inline={bare} editable={editable} expanded={open} onPress={toggle}
+                value={{ detail: null, quiet: bare && signedIn === null, text: !bare ? signedIn ?? t('workflowSuites.start.nobody') : signedIn === null ? t('workflowSuites.start.nobodySignedIn') : t('workflowSuites.start.signedInWith', { name: signedIn }) }} />
+        )} />
+    );
     const lines: { key: string; label: string; content: React.ReactNode }[] = [
         ...(data === null ? [] : [{ key: 'data', label: t('workflowSuites.start.data'), content: (
             <SuiteDataMenu target={target} state={state} trigger={({ open, toggle }) => (
                 <SuiteStartingStateValue testID={`${testIDPrefix}-data`} label={t('workflowSuites.start.data')} value={data} editable={editable} expanded={open} onPress={toggle} />
             )} />
         ) }]),
-        // "Add… Sign-in" opens the line it is about to fill.
-        ...(signedIn === null && !signInOpen ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: (
-            <SuiteSignInMenu offers={signIn} target={target} state={state} signIns={signIns} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
-                <SuiteStartingStateValue testID={`${testIDPrefix}-sign-in`} label={t('workflowSuites.start.signedInAs')} value={{ name: signedIn ?? t('common.choose'), detail: null }}
-                    editable={editable} expanded={open} onPress={toggle} />
-            )} />
-        ) }]),
+        ...(bare || signInMenu === null ? [] : [{ key: 'sign-in', label: t('workflowSuites.start.signedInAs'), content: signInMenu }]),
         ...(state.services.length === 0 ? [] : [{ key: 'services', label: t('workflowSuites.start.services'), content: (
-            <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ name: state.services.map(describeService).join(' · '), detail: null }}
+            <SuiteStartingStateValue testID={`${testIDPrefix}-services`} label={t('workflowSuites.start.services')} value={{ text: describeServices(state.services), detail: null }}
                 editable={editable} onPress={() => showSuiteServicesSheet({ ...target, testID: `${testIDPrefix}-services-sheet` }, editable)} />
         ) }]),
         ...state.availableMoments.flatMap(moment => [
@@ -89,17 +101,29 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     ];
     return (
         <View ref={anchorRef} collapsable={false} testID={testIDPrefix}>
-            <ItemGroup title={t('workflowSuites.start.title')} constrainToContentWidth={false} surface={lines.length === 0 ? 'none' : undefined}
-                {...(lines.length === 0 ? { description: t('workflowSuites.start.asItIs'), descriptionPlacement: 'inline' as const } : {})}
-                action={editable ? <SuiteAddMenu target={target} state={state} {...(signIn ? { onAddSignIn: () => setSignInOpen(true) } : {})} /> : undefined}>
-                {lines.length === 0 ? null : (
-                    <View>
+            <ItemGroup title={t('workflowSuites.start.title')} constrainToContentWidth={false} surface={bare ? 'none' : 'sheet'}
+                titleAccessory={!bare ? undefined : (
+                    <View style={styles.sentence}>
+                        <Text variant="body" style={styles.quiet}>{t('workflowSuites.start.asItIs')}</Text>
+                        {signInMenu === null ? null : <Text variant="body" style={[styles.quiet, styles.dot]}>·</Text>}
+                        {signInMenu}
+                    </View>
+                )}
+                action={editable ? <SuiteAddMenu target={target} state={state} /> : undefined}>
+                {bare ? null : (
+                    <EntityFlatReorderList binding={reorder} testID={`${testIDPrefix}-steps`}>
                         {lines.map((line, index) => (
                             <SuiteStartingStateLine key={line.key} label={line.label} first={index === 0} testID={`${testIDPrefix}-line:${line.key}`}>{line.content}</SuiteStartingStateLine>
                         ))}
-                    </View>
+                    </EntityFlatReorderList>
                 )}
             </ItemGroup>
         </View>
     );
 }
+
+const styles = StyleSheet.create(theme => ({
+    sentence: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.space.s4 },
+    quiet: { color: theme.colors.text.secondary },
+    dot: { marginStart: theme.space.s4 },
+}));

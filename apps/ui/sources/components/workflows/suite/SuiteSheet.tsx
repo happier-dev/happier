@@ -25,14 +25,15 @@ export type SuiteSheetProps = SuiteSheetTarget & Partial<CustomModalInjectedProp
 type SuiteSheetHead = Readonly<{
     title: string;
     subtitle: string | null;
-    /** Its rows hold a name, an address and a choice side by side. */
-    wide?: boolean;
+    /** How wide the sheet stands on a computer: a list to pick from, a question, or rows that hold a choice beside their name. */
+    width: SuiteSheetWidth;
 }>;
-const WIDE_SHEET_PX = 640;
+type SuiteSheetWidth = 'list' | 'question' | 'rows';
+const SHEET_PX: Readonly<Record<SuiteSheetWidth, number>> = { list: 560, question: 600, rows: 640 };
 
 const chromeOf = (head: SuiteSheetHead, testID: string, footer?: React.ReactNode): CustomModalChromeCardConfig => ({
     kind: 'card', header: 'question', title: head.title, subtitle: head.subtitle, testID, screenKey: testID, phonePresentation: 'sheet',
-    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: head.wide ? { size: 'lg', width: WIDE_SHEET_PX } : { size: 'md' }, ...(footer ? { footer } : {}),
+    scrollHost: 'bounded', bodyScroll: 'auto', dimensions: { size: head.width === 'rows' ? 'lg' : 'md', width: SHEET_PX[head.width] }, ...(footer ? { footer } : {}),
 });
 
 /** One question of a suite's Starting state: the App's flow sheet, a bottom sheet on a phone. */
@@ -46,14 +47,14 @@ export function SuiteSheetBody(props: Readonly<{
     setChrome: CustomModalInjectedProps['setChrome'] | undefined;
     title: string;
     subtitle: string | null;
-    wide?: boolean;
+    width: SuiteSheetWidth;
     testID: string;
     footer?: React.ReactNode;
     children: React.ReactNode;
 }>): React.ReactElement {
-    const { footer, subtitle, testID, title, wide } = props;
+    const { footer, subtitle, testID, title, width } = props;
     const gutter = useFlowSheetGutterPx();
-    const chrome = React.useMemo(() => chromeOf({ title, subtitle, wide }, testID, footer), [footer, subtitle, testID, title, wide]);
+    const chrome = React.useMemo(() => chromeOf({ title, subtitle, width }, testID, footer), [footer, subtitle, testID, title, width]);
     useModalCardChrome(props.setChrome, chrome);
     return (
         <CorePluginUiPresentationScope inherit>

@@ -1,5 +1,5 @@
 import { BrowserRequestRulesV1Schema, type BrowserRequestServiceV1 } from '@happier-dev/protocol/browser/requestRules/v1';
-import { HappierField } from '@happier-dev/plugin-ui/presentation';
+import { HappierField, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -9,15 +9,20 @@ import { randomUUID } from '@/platform/randomUUID';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dropdown/renderDropdownItemTriggerRightElement';
+import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { ItemAddRow } from '@/components/ui/lists/ItemAddRow';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { readSuiteStartingState, setSuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { RecordingFileField, showSuiteAnswersSheet, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
@@ -25,6 +30,7 @@ import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTa
 import { describeServiceRun } from './suiteStartingStatePresentation';
 
 const MODES = ['passThrough', 'answers', 'block'] as const satisfies readonly BrowserRequestServiceV1['mode'][];
+const MODE_MENU_PX = 346;
 const modeWords = (mode: BrowserRequestServiceV1['mode']) => mode === 'passThrough' ? { title: t('workflowSuites.start.live'), subtitle: t('workflowSuites.start.liveNote') }
     : mode === 'answers' ? { title: t('workflowSuites.start.faked'), subtitle: t('workflowSuites.start.fakedNote') }
         : { title: t('workflowSuites.start.blocked'), subtitle: t('workflowSuites.start.blockedNote') };
@@ -32,9 +38,10 @@ const modeWords = (mode: BrowserRequestServiceV1['mode']) => mode === 'passThrou
 /** The host a person knows the service by; an unusual scheme stays in sight. */
 const shownAddress = (origins: readonly string[]) => origins.map(origin => origin.replace(/^https:\/\//u, '')).join(', ');
 
-function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean }>): React.ReactElement | null {
+function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean; first: boolean }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
+    const phone = useDeviceType() === 'phone';
     const service = useSuiteService(props.draftStore, props.serviceId);
     if (service === null) return null;
     const testID = `${props.testID}-service:${service.id}`;
@@ -47,22 +54,39 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
         // The answers stay with the service, so choosing it back brings them back.
         writeSuiteService(props, service.id, mode === 'answers' ? { ...service, mode } : { ...rest, mode });
     };
-    const beneath = service.mode !== 'answers' ? null : !withoutAnswers ? (
-        <TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta"
-            onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service)} />
-    ) : props.editable ? <RecordingFileField {...props} testID={testID} service={service} /> : null;
+    const words = modeWords(service.mode).title;
     return (
-        <View testID={testID}>
-            <DropdownMenu testID={`${testID}-mode`} open={open} onOpenChange={setOpen} selectedId={service.mode} separateCategories matchTriggerWidth={false} minWidth={300} popoverAnchorAlign="end"
-                items={[...MODES.map(mode => ({ id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode' })),
-                    { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'remove' }]}
-                onSelect={choose}
-                itemTrigger={{
-                    title: service.name, showSelectedSubtitle: false, subtitle: describeServiceRun(service),
-                    icon: <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
-                    itemProps: { titleQualifier: shownAddress(service.origins), subtitleLines: 0, hoverFill: false, disabled: !props.editable,
-                        ...(beneath ? { bottomElement: beneath, bottomElementInset: 'text', bottomElementOutsidePressable: true } : {}) },
-                }} />
+        <View testID={testID} style={[styles.row, phone ? styles.rowPhone : null, props.first ? null : styles.ruled]}>
+            <View style={styles.what}>
+                <Icon name="globe" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                <View style={styles.facts}>
+                    <View style={[styles.named, phone ? styles.namedPhone : null]}>
+                        <Text variant="body" style={styles.title}>{service.name}</Text>
+                        <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>
+                    </View>
+                    <Text variant="meta" style={styles.sentence}>{describeServiceRun(service)}</Text>
+                    {withoutAnswers && props.editable ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
+                </View>
+                {service.mode !== 'answers' || withoutAnswers ? null : (
+                    <View><TextLinkButton testID={`${testID}-answers`} label={t('workflowSuites.start.seeAnswers')} size="meta" tone="strong"
+                        onPress={() => showSuiteAnswersSheet({ ...props, testID: `${testID}-saved` }, service, props.editable)} /></View>
+                )}
+            </View>
+            {!props.editable ? <Text variant="body" style={styles.mode}>{words}</Text> : (
+                <View style={phone ? styles.modePhone : styles.mode}>
+                    <DropdownMenu testID={`${testID}-mode-menu`} open={open} onOpenChange={setOpen} selectedId={service.mode} separateCategories matchTriggerWidth={false} minWidth={MODE_MENU_PX} maxWidthCap={MODE_MENU_PX} popoverAnchorAlign="end"
+                        popoverPhonePresentation="sheet" popoverAccessibilityLabel={service.name}
+                        items={[...MODES.map(mode => ({ id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === service.mode })),
+                            { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'remove' }]}
+                        onSelect={choose}
+                        trigger={({ toggle }) => (
+                            <HappierPressable testID={`${testID}-mode`} accessibilityRole="button" accessibilityLabel={[service.name, words].join('. ')} expanded={open} onPress={toggle}>
+                                {renderDropdownItemTriggerRightElement({ detail: words, open, detailColor: theme.colors.text.secondary, chevronColor: theme.colors.text.secondary,
+                                    field: resolveFieldBoxColors(theme, open ? 'focused' : 'idle'), fieldSpan: 'row' })}
+                            </HappierPressable>
+                        )} />
+                </View>
+            )}
         </View>
     );
 }
@@ -123,12 +147,12 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
         <ModalCardFooterActions><RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} /></ModalCardFooterActions>
     ), [onClose, testID]);
     return (
-        <SuiteSheetBody wide setChrome={props.setChrome} title={t('workflowSuites.start.services')} subtitle={t('workflowSuites.start.servicesLead')} testID={testID} footer={footer}>
+        <SuiteSheetBody width="rows" setChrome={props.setChrome} title={t('workflowSuites.start.services')} subtitle={t('workflowSuites.start.servicesLead')} testID={testID} footer={footer}>
             {ids.length > 0 || adding ? null : (
                 <SurfaceStateCard testID={`${testID}-empty`} kind="empty" size="line" title={t('workflowSuites.start.noOutside')} reason={t('workflowSuites.start.noOutsideNote')} />
             )}
-            <ItemGroup header="none" constrainToContentWidth={false}>
-                {ids.map(id => <ServiceRow key={id} {...target} serviceId={id} editable={props.editable} />)}
+            <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
+                {ids.map((id, index) => <ServiceRow key={id} {...target} serviceId={id} editable={props.editable} first={index === 0} />)}
                 {!props.editable ? null : adding ? <NewService {...target} onDone={() => setAdding(false)} />
                     : <ItemAddRow testID={`${testID}-add`} title={t('workflowSuites.start.newService')} onPress={() => setAdding(true)} />}
             </ItemGroup>
@@ -137,9 +161,22 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
 }
 
 export const showSuiteServicesSheet = (target: SuiteSheetTarget, editable: boolean): void =>
-    showSuiteSheet<ServicesSheetProps>(ServicesSheet, { title: t('workflowSuites.start.services'), subtitle: t('workflowSuites.start.servicesLead'), wide: true }, { ...target, editable });
+    showSuiteSheet<ServicesSheetProps>(ServicesSheet, { title: t('workflowSuites.start.services'), subtitle: t('workflowSuites.start.servicesLead'), width: 'rows' }, { ...target, editable });
 
 const styles = StyleSheet.create(theme => ({
+    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minHeight: 56, paddingVertical: theme.space.s10, paddingStart: theme.space.s14, paddingEnd: theme.space.s12 },
+    rowPhone: { flexDirection: 'column', alignItems: 'stretch', gap: theme.space.s8 },
+    ruled: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    what: { flexGrow: 1, flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
+    facts: { flex: 1, minWidth: 0 },
+    named: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8 },
+    namedPhone: { flexDirection: 'column', alignItems: 'flex-start' },
+    title: { color: theme.colors.text.primary, ...Typography.default('medium') },
+    host: { color: theme.colors.text.tertiary, flexShrink: 1 },
+    sentence: { color: theme.colors.text.secondary },
+    file: { marginTop: theme.space.s8 },
+    mode: { width: 196, color: theme.colors.text.primary },
+    modePhone: { marginStart: ICON_SIZE.sm + theme.space.s12 },
     form: { gap: theme.space.s12, padding: theme.space.s14 },
     pair: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s12 },
     name: { flexGrow: 1, flexBasis: 160 },

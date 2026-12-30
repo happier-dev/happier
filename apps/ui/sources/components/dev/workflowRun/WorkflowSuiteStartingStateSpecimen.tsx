@@ -7,6 +7,7 @@ import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/ed
 import type { SuiteStartingStateSources } from '@/components/workflows/suite/suiteStartingStateSources';
 import { SuiteStartingStateSection } from '@/components/workflows/suite/WorkflowSuiteStartingState';
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
 type Binding = WorkflowActionLeafV1['input'][string];
@@ -61,7 +62,7 @@ const RECORDING = JSON.stringify({ log: { entries: [
 
 /** What the pickers would read on the suite's computer; no request leaves the page. */
 export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = {
-    context: { workspace }, machineName: 'MacBook Pro', accountLifetime: undefined,
+    context: { workspace }, directory: '~/shop', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [
         { name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'db:seed', command: 'pnpm db:seed', source: 'package.json' },
         { name: 'db:seed-qa', command: 'node scripts/seedQa.mjs', source: 'happier.json' }, { name: 'uploads:clear', command: 'make uploads-clear', source: 'Makefile' },
@@ -76,6 +77,9 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     writeTestData: async () => false,
 };
 
+/** Steps are moved within one Account; the page has none signed in. */
+const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+
 /** Dev-only: a suite's Starting state (QA lab "Nightly"), with a real draft that keeps what is chosen. `readOnly` shows it to a person who can't edit. */
 export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: SceneId; readOnly?: boolean; noPlace?: boolean; noSignIn?: boolean }>): React.ReactElement {
     const [draft, setDraft] = React.useState((): WorkflowEditorDraft => {
@@ -87,7 +91,7 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
         <ScrollView style={styles.page} contentContainerStyle={styles.column}>
             <View>
                 <ListPresentationProvider value="page" pageInsets="contained">
-                    <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} testIDPrefix="suite-start"
+                    <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} accountLifetime={LIFETIME} testIDPrefix="suite-start"
                         sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} signIn={!props.noSignIn} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
                 </ListPresentationProvider>
             </View>

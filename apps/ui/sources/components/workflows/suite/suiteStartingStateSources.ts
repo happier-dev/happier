@@ -18,6 +18,8 @@ export type SuiteRead<T> = (signal: AbortSignal) => Promise<T>;
 export type SuiteStartingStateSources = Readonly<{
     context: SuiteStartingStateContext;
     machineName: string | null;
+    /** The project's folder as the person knows it: "~/code/ledger". */
+    directory: string | null;
     accountLifetime: ServerAccountScopeLifetime | null | undefined;
     readScripts: SuiteRead<readonly SuiteScriptChoice[]>;
     readServices: SuiteRead<readonly SuiteServiceChoice[]>;

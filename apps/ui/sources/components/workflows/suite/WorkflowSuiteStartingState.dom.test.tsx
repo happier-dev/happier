@@ -26,6 +26,7 @@ vi.mock('react-native-keyboard-controller', async () => {
 });
 
 const { ModalProvider } = await import('@/modal/ModalProvider');
+const { ListPresentationProvider } = await import('@/components/ui/lists/listPresentation');
 const { SuiteStartingStateSection } = await import('./WorkflowSuiteStartingState');
 const { createWorkflowEditorReadable } = await import('../editor/workflowEditorDraftStore');
 const { createWorkflowEditorDraft } = await import('@/sync/domains/workflows/workflowEditorDraft');
@@ -49,7 +50,7 @@ const suite = (...blocks: WorkflowBlock[]): Draft => ({ ...createWorkflowEditorD
 const setup = (...body: WorkflowBlock[]): WorkflowBlock => ({ kind: 'group', purpose: 'setup', id: 'setup', body });
 
 const sources = (over: Partial<Sources> = {}): Sources => ({
-    context: { workspace }, machineName: 'MacBook Pro', accountLifetime: undefined,
+    context: { workspace }, directory: '~/work/shop', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [{ name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'uploads:clear', command: null, source: null }],
     readServices: async () => [],
     readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }, { profileId: 'viewer', name: 'Viewer' }],
@@ -79,7 +80,9 @@ async function open(draft: Draft, over: Partial<React.ComponentProps<typeof Suit
     const store = createWorkflowEditorReadable(draft);
     await act(async () => root.render(
         <ModalProvider>
-            <SuiteStartingStateSection key={Math.random()} draftStore={store} onChange={next => store.set(next)} editable sources={sources()} testIDPrefix="start" {...over} />
+            <ListPresentationProvider value="page" pageInsets="contained">
+                <SuiteStartingStateSection key={Math.random()} draftStore={store} onChange={next => store.set(next)} editable sources={sources()} testIDPrefix="start" {...over} />
+            </ListPresentationProvider>
         </ModalProvider>,
     ));
     return store;
@@ -120,7 +123,7 @@ it('takes a project script as the test data and shows it again after the suite i
     await press('start-add');
     await choose('data');
     await choose('script');
-    await press('start-script-when:beforeEach');
+    expect((await shown('start-script')).textContent).toContain('Runs before each test');
     await press('start-script-pick:db:reset');
     await gone('start-script');
     expect(find('start-data')?.textContent).toContain('db:reset');
@@ -212,8 +215,8 @@ it('offers no sign-in when told so, yet shows and takes out one the suite carrie
 it('chooses, reopens, changes and clears sign-in for a suite with only called tests', async () => {
     const draft = suite(test);
     const store = await open(draft);
-    await press('start-add');
-    await choose('sign-in');
+    expect(find('start-sign-in')?.textContent).toContain('nobody signed in');
+    await press('start-sign-in');
     await choose('profile_accountant');
     const expectProfile = async (profile: string) => {
         await vi.waitFor(async () => {
@@ -232,14 +235,14 @@ it('chooses, reopens, changes and clears sign-in for a suite with only called te
     expect(readSuiteStartingState(await reopen(reopened.get())).signedInAs).toBe('viewer');
     await press('start-sign-in');
     await choose('none');
-    await gone('start-line:sign-in');
+    await expectProfile('nobody signed in');
     expect(readSuiteStartingState(await reopen(reopened.get())).signedInAs).toBeNull();
 });
 
 it('opens with a saved profile and says which one after a reopen', async () => {
     const store = await open(suite(setup(browser), test));
-    await press('start-add');
-    await choose('sign-in');
+    expect(find('start-line:sign-in')?.textContent).toContain('Nobody');
+    await press('start-sign-in');
     await choose('profile_accountant');
     const saved = await reopen(store.get());
     expect(readSuiteStartingState(saved).signedInAs).toBe('accountant');
@@ -267,6 +270,45 @@ it('keeps what a run does with a service, and its saved answers when it is live 
     expect(readSuiteStartingState(store.get()).services).toEqual([MAPS]);
     await press('start-services-sheet-done');
     await gone('start-services-sheet');
+});
+
+it('adds a script, a service and a test at the moment chosen in the menu, before each test unless the person says otherwise', async () => {
+    const input = { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') };
+    const store = await open(suite(test), { sources: sources({ readServices: async () => [{ id: 'web', name: 'shop-web', command: 'pnpm dev', input }] }) });
+    const order = () => readSuiteStartingState(store.get()).moments.map(({ moment, block }) => [moment, block.kind === 'workflow' ? 'test' : block.name]);
+    await press('start-add');
+    expect((await shown('start-add-when:beforeEach')).getAttribute('aria-checked')).toBe('true');
+    await choose('step-script');
+    const sheet = await shown('start-step-script');
+    expect(sheet.textContent).toContain('~/work/shop');
+    expect(sheet.textContent).toContain('Runs before each test');
+    await press('start-step-script-pick:db:reset');
+    await gone('start-step-script');
+
+    await press('start-add');
+    await press('start-add-when:beforeAll');
+    await choose('step-service');
+    expect((await shown('start-step-service')).textContent).toContain('Runs before all tests');
+    await press('start-step-service-pick:web');
+    await gone('start-step-service');
+    await press('start-add');
+    await press('start-add-when:afterAll');
+    await choose('step-script');
+    await press('start-step-script-pick:uploads:clear');
+    await gone('start-step-script');
+    // A script first before each test is what the suite's data comes from; it has its own line.
+    expect(readSuiteStartingState(store.get()).data).toMatchObject({ kind: 'script', when: 'each', script: 'db:reset' });
+    expect(order()).toEqual([['beforeAll', 'shop-web'], ['afterAll', 'uploads:clear']]);
+});
+
+it('names in one line only the services a run answers for, and says of a step what the name alone does not', async () => {
+    const rates: BrowserRequestServiceV1 = { id: 'rates', name: 'Rates', origins: ['https://rates.example'], mode: 'passThrough' };
+    const script: WorkflowBlock = { kind: 'action', id: 'clear', name: 'uploads:clear', actionId: 'projects.script.run', input: { workspace, selection: literal({ kind: 'named', name: 'uploads:clear' }) } };
+    await open({ ...suite(setup(outside([MAPS, rates]), browser), test), alwaysAtEnd: [script] });
+    expect(find('start-services')?.textContent).toBe('Maps faked');
+    expect(find('start-step-clear')?.textContent).toBe('uploads:clear');
+    await open(suite(setup(outside([rates]), browser), test));
+    expect(find('start-services')?.textContent).toBe('Rates live');
 });
 
 it('refuses an address it could not match and adds a service with a good one', async () => {
@@ -342,7 +384,7 @@ it('shows the steps only one of three tests has under that test, and takes them 
     const other = (id: string, name: string): WorkflowBlock => ({ ...test, id, name });
     const store = await open(await reopen(suite(other('sign-in', 'Sign in'), own, other('refund', 'Refund'))));
     const lines = () => [...document.querySelectorAll('[data-testid^="start-line:"]')].map(line => line.textContent);
-    expect(lines()).toEqual([expect.stringMatching(/^Before Checkout.*Fill the basket.*Add a coupon/), expect.stringMatching(/^After Checkout.*Empty the basket/)]);
+    expect(lines()).toEqual(['Signed in asNobody', expect.stringMatching(/^Before Checkout.*Fill the basket.*Add a coupon/), expect.stringMatching(/^After Checkout.*Empty the basket/)]);
     await press('start-step-fill-menu');
     await option('down');
     expect(find('dropdown-option-beforeAll')).toBeNull();
@@ -360,4 +402,21 @@ it('keeps the setup readable when a saved test runs before all', async () => {
     const { addSuiteMomentStep } = await import('@/sync/domains/workflows/workflowSuiteStartingState');
     const next = addSuiteMomentStep(suite(setup(browser), test), 'beforeAll', { ...test, id: 'sign-in-first', name: 'Sign in' });
     expect(readSuiteStartingState(next).moments.map(step => `${step.moment}:${step.block.id}`)).toEqual(['beforeAll:open', 'beforeAll:sign-in-first']);
+});
+
+it('takes a dropped step to the moment of the step it lands beside, and leaves one dropped at its own place alone', async () => {
+    const { useSuiteStepReorder } = await import('./useSuiteStepReorder');
+    const code = (id: string): WorkflowBlock => ({ kind: 'code', id, name: id, code: 'return null;', input: [] });
+    const store = createWorkflowEditorReadable<Draft>({ ...suite(setup(code('warm'), code('seed')), test), alwaysAtEnd: [code('tidy')] });
+    let binding: ReturnType<typeof useSuiteStepReorder> | undefined;
+    const scope = { serverId: 'home', accountId: 'me' };
+    const target = { draftStore: store, onChange: (next: Draft) => store.set(next), sources: null, testID: 'start' };
+    const state = readSuiteStartingState(store.get());
+    function Steps() { binding = useSuiteStepReorder(target, state, scope); return null; }
+    await act(async () => root.render(<Steps />));
+    expect(binding!.resolve('warm', { anchorId: 'seed', placement: 'before' })).toMatchObject({ status: 'refused' });
+    const drop = binding!.resolve('tidy', { anchorId: 'seed', placement: 'before' });
+    expect(drop.status).toBe('allowed');
+    if (drop.status === 'allowed') expect(await binding!.execute(drop.effect)).toEqual({ status: 'applied' });
+    expect(readSuiteStartingState(store.get()).moments.map(step => `${step.moment}:${step.block.id}`)).toEqual(['beforeAll:warm', 'beforeAll:tidy', 'beforeAll:seed']);
 });

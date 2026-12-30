@@ -1,15 +1,16 @@
 import * as React from 'react';
 import { useUnistyles } from 'react-native-unistyles';
 
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
-import { setSuiteSignIn, setSuiteTestData, type SuiteStartingState, type SuiteTestData } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { setSuiteSignIn, setSuiteTestData, SUITE_BRANCH_PLATFORM, type SuiteMoment, type SuiteStartingState, type SuiteTestData } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import { type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import { showSuiteAgentSheet } from './SuiteAgentSheet';
 import { showSuiteBranchSheet } from './SuiteBranchSheet';
+import { SuiteMomentChoice } from './SuiteMomentChoice';
 import { showSuiteScriptSheet, showSuiteServiceSheet, showSuiteTestSheet } from './SuitePickSheet';
 import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
@@ -17,6 +18,8 @@ import { describeTestData, readSuiteOffers } from './suiteStartingStatePresentat
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteRead } from './useSuiteRead';
 
+/** The choices with their sentences on one line; the popover's own edges take 16 of it. */
+const DATA_MENU_PX = 356;
 type MenuProps = Readonly<{
     target: SuiteSheetTarget;
     state: SuiteStartingState;
@@ -30,12 +33,10 @@ function useOffers(draftStore: WorkflowEditorDraftStore, open: boolean) {
 
 function dataItems(data: SuiteTestData, icon: React.ReactNode): DropdownMenuItem[] {
     const current = describeTestData(data);
-    const words = current === null ? null : [current.name, current.detail].filter(Boolean).join(', ');
     return [
         { id: 'app', title: t('workflowSuites.start.appData'), subtitle: t('workflowSuites.start.appDataNote'), checked: data.kind === 'app', category: 'data' },
-        { id: 'script', title: t('workflowSuites.start.script'), subtitle: data.kind === 'script' && words ? words : t('workflowSuites.start.scriptNote'), subtitleLines: 2, checked: data.kind === 'script', category: 'data' },
-        { id: 'branch', title: t('workflowSuites.start.branch'), subtitle: data.kind === 'branch' && current?.detail ? current.detail : t('workflowSuites.start.branchNote'),
-            subtitleLines: 2, checked: data.kind === 'branch', category: 'data' },
+        { id: 'script', title: t('workflowSuites.start.script'), subtitle: data.kind === 'script' && current ? [current.named, current.text].join(', ') : t('workflowSuites.start.scriptNote'), subtitleLines: 2, checked: data.kind === 'script', category: 'data' },
+        { id: 'branch', title: t('workflowSuites.start.branch'), subtitle: t('workflowSuites.start.branchNote', { platform: SUITE_BRANCH_PLATFORM }), subtitleLines: 2, checked: data.kind === 'branch', category: 'data' },
         { id: 'agent', title: t('workflowSuites.start.agent'), subtitle: t('workflowSuites.start.agentNote'), subtitleLines: 2, icon, category: 'agent' },
     ];
 }
@@ -52,7 +53,7 @@ export function SuiteDataMenu({ state, target, trigger }: MenuProps): React.Reac
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     return (
-        <DropdownMenu testID={`${target.testID}-data-menu`} open={open} onOpenChange={setOpen} matchTriggerWidth={false} minWidth={340} separateCategories popoverAnchorAlign="start"
+        <DropdownMenu testID={`${target.testID}-data-menu`} open={open} onOpenChange={setOpen} matchTriggerWidth={false} minWidth={DATA_MENU_PX} maxWidthCap={DATA_MENU_PX} separateCategories popoverAnchorAlign="start"
             popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.data')} selectedId={state.data.kind}
             items={dataItems(state.data, <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />)}
             onSelect={id => { setOpen(false); chooseData(id, target); }} trigger={trigger} />
@@ -72,18 +73,16 @@ export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open,
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }>): React.ReactElement {
-    const { theme } = useUnistyles();
     const machine = target.sources?.machineName;
     const items: DropdownMenuItem[] = [
-        ...(signIns.value ?? []).filter(profile => offers || profile.profileId === state.signedInAs).map(profile => ({ id: `profile:${profile.profileId}`, title: profile.name, category: 'profiles', checked: profile.profileId === state.signedInAs,
-            icon: <Icon name="key" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> })),
-        ...(state.signedInAs === null ? [] : [{ id: 'none', title: t('workflowSuites.start.dontSignIn'), category: 'none' }]),
+        ...(signIns.value ?? []).filter(profile => offers || profile.profileId === state.signedInAs).map(profile => ({ id: `profile:${profile.profileId}`, title: profile.name, category: 'profiles', checked: profile.profileId === state.signedInAs })),
+        { id: 'none', title: t('workflowSuites.start.dontSignIn'), category: 'profiles', checked: state.signedInAs === null },
     ];
-    const nothing = target.sources === null ? t('workflowSuites.start.noPlace') : signIns.error ?? (signIns.value === null ? t('common.loading') : t('workflowSuites.start.noProfiles'));
+    const nothing = signIns.value?.length ? null : target.sources === null ? t('workflowSuites.start.noPlace') : signIns.error ?? (signIns.value === null ? t('common.loading') : t('workflowSuites.start.noProfiles'));
     return (
         <DropdownMenu testID={`${target.testID}-sign-in-menu`} open={open} onOpenChange={onOpenChange} matchTriggerWidth={false} minWidth={300} separateCategories
-            categoryTitles={machine ? { profiles: t('workflowSuites.start.profilesOn', { machine }) } : undefined} popoverAnchorAlign="start" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.signedInAs')}
-            selectedId={state.signedInAs === null ? null : `profile:${state.signedInAs}`} items={items} emptyLabel={nothing}
+            categoryTitles={machine ? { profiles: t('workflowSuites.start.profilesOn', { machine }) } : undefined} popoverAnchorAlign="start" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.signInTitle')}
+            selectedId={state.signedInAs === null ? 'none' : `profile:${state.signedInAs}`} items={items} {...(nothing ? { footerNote: { icon: 'info', text: nothing } as const } : {})}
             onSelect={id => {
                 onOpenChange(false);
                 const profile = id === 'none' ? null : id.slice('profile:'.length);
@@ -92,38 +91,43 @@ export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open,
     );
 }
 
-/** "Add…": the lines the suite doesn't have yet, then what can be done around its tests. */
-export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: SuiteStartingState; onAddSignIn?: () => void }>): React.ReactElement {
+/** "Add…": the lines the suite doesn't have yet, then what can be done around its tests, at the moment chosen above it. */
+export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: SuiteStartingState }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { state, target } = props;
     const [open, setOpen] = React.useState(false);
+    const [wanted, setWanted] = React.useState<SuiteMoment>('beforeEach');
     const offers = useOffers(target.draftStore, open);
-    const missing = { data: state.data.kind === 'app', signIn: state.signedInAs === null, services: state.services.length === 0 };
+    const moments = state.availableMoments;
+    const moment = moments.includes(wanted) ? wanted : 'beforeAll';
+    const missing = { data: state.data.kind === 'app', services: state.services.length === 0 };
     const item = (id: string, title: string, glyph: IconName, category: string): DropdownMenuItem =>
         ({ id, title, category, icon: <Icon name={glyph} size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> });
     const items = offers === null ? [] : [
-        ...(missing.data ? [{ ...item('data', t('workflowSuites.start.addData'), 'database', 'state'), submenu: { inPlace: true as const, title: t('workflowSuites.start.data'), separateCategories: true,
-            items: dataItems(state.data, <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />).flatMap(({ checked: _current, ...entry }) => entry.id === 'app' ? [] : [entry]) } }] : []),
-        ...(props.onAddSignIn && missing.signIn && offers.signIn ? [item('sign-in', t('workflowSuites.start.addSignIn'), 'key', 'state')] : []),
+        ...(missing.data ? [{ ...item('data', t('workflowSuites.start.addData'), 'database', 'state'), submenu: { inPlace: true as const, maxWidthCap: DATA_MENU_PX, title: t('workflowSuites.start.data'), separateCategories: true,
+            items: dataItems(state.data, <Icon name="sparkle" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />) } }] : []),
         ...(missing.services && offers.services ? [item('services', t('workflowSuites.start.addServices'), 'globe', 'state')] : []),
+        ...(moments.length < 2 ? [] : [{ id: 'when', title: t('workflowSuites.start.when'), category: 'when', keepMenuOpen: true }]),
         item('step-script', t('workflowSuites.start.addScript'), 'terminal', 'steps'),
         item('step-service', t('workflowSuites.start.addService'), 'hard-drives', 'steps'),
         item('step-test', t('workflowSuites.start.addTest'), 'check-square', 'steps'),
     ];
     return (
         <DropdownMenu testID={`${target.testID}-add-menu`} open={open} onOpenChange={setOpen} items={items} matchTriggerWidth={false}
-            minWidth={240} separateCategories popoverAnchorAlign="end" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.add')}
+            minWidth={300} separateCategories popoverAnchorAlign="end" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('common.add')}
+            renderItem={(entry, render) => entry.id === 'when' ? <SuiteMomentChoice moments={moments} value={moment} onChange={setWanted} testID={`${target.testID}-add-when`} /> : render(entry)}
             onSelect={id => {
+                // The moments choose in place; their row itself is no choice.
+                if (id === 'when') return;
                 setOpen(false);
-                if (id === 'sign-in') props.onAddSignIn?.();
-                else if (id === 'services') showSuiteServicesSheet({ ...target, testID: `${target.testID}-services` }, true);
-                else if (id === 'step-script') showSuiteScriptSheet({ ...target, testID: `${target.testID}-step-script` }, 'step');
-                else if (id === 'step-service') showSuiteServiceSheet({ ...target, testID: `${target.testID}-step-service` });
-                else if (id === 'step-test') showSuiteTestSheet({ ...target, testID: `${target.testID}-step-test` }, target.sources?.accountLifetime);
+                if (id === 'services') showSuiteServicesSheet({ ...target, testID: `${target.testID}-services` }, true);
+                else if (id === 'step-script') showSuiteScriptSheet({ ...target, testID: `${target.testID}-step-script` }, moment);
+                else if (id === 'step-service') showSuiteServiceSheet({ ...target, testID: `${target.testID}-step-service` }, moment);
+                else if (id === 'step-test') showSuiteTestSheet({ ...target, testID: `${target.testID}-step-test` }, moment, target.sources?.accountLifetime);
                 else chooseData(id, target);
             }}
             trigger={({ open: expanded, toggle }) => (
-                <RoundButton testID={`${target.testID}-add`} size="small" display="ghost" title={t('workflowSuites.start.add')} expanded={expanded} onPress={toggle} />
+                <TextLinkButton testID={`${target.testID}-add`} tone="strong" label={t('workflowSuites.start.add')} expanded={expanded} onPress={toggle} />
             )} />
     );
 }

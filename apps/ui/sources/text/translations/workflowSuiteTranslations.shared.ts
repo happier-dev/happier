@@ -114,19 +114,24 @@ export type WorkflowSuiteCopy = Readonly<{
         title: string; asItIs: string;
         add: string;
         data: string; signedInAs: string; services: string;
+        /** The menu's own name, and what the line says while nobody is signed in: on its own, and beside "The app as it is". */
+        signInTitle: string; nobody: string; nobodySignedIn: string; signedInWith: (params: Readonly<{ name: string }>) => string;
         moment: Readonly<{ beforeAll: string; beforeEach: string; afterEach: string; afterAll: string }>;
+        /** Under the list something is picked from: when it will run. */
+        runs: Readonly<{ beforeAll: string; beforeEach: string; afterEach: string; afterAll: string }>;
         /** Follow a script's name: "db:reset before each test". */
         each: string; once: string;
         appData: string; appDataNote: string;
         script: string; scriptNote: string;
-        branch: string; branchNote: string;
+        branch: string; branchNote: (params: Readonly<{ platform: string }>) => string;
         /** Follow the branch: "Neon, then db:seed". */
         thenScript: (params: Readonly<{ script: string }>) => string; withCopy: string;
         agent: string; agentNote: string;
         /** The menu of what can be added. */
-        addData: string; addSignIn: string; addServices: string; addScript: string; addService: string; addTest: string;
+        addData: string; addServices: string; addScript: string; addService: string; addTest: string;
+        /** Names the choice of when something added will run. */
         when: string;
-        scriptTitle: string; serviceTitle: string; testTitle: string;
+        scriptTitle: string; addScriptTitle: string; testTitle: string;
         noScripts: string; noServices: string; noTests: string; noPlace: string; noPlaceNote: string;
         profilesOn: (params: Readonly<{ machine: string }>) => string; dontSignIn: string; noProfiles: string; profileGone: string; profile: string;
         stepMenu: (params: Readonly<{ name: string }>) => string; moveTo: (params: Readonly<{ moment: string }>) => string; moveUp: string; moveDown: string;
@@ -148,7 +153,7 @@ export type WorkflowSuiteCopy = Readonly<{
         isLive: (params: Readonly<{ name: string }>) => string; isFaked: (params: Readonly<{ name: string }>) => string; isBlocked: (params: Readonly<{ name: string }>) => string;
         seeAnswers: string; newService: string; address: string; addressInvalid: string; addressTaken: string; removeService: string;
         answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFileInvalid: string;
-        noAnswers: string; noAnswersNote: string; keysMaskedNote: string;
+        noAnswers: string; noAnswersNote: string; keysRemoved: string; keysMaskedNote: string; besideCode: string;
     }>;
 }>;
 

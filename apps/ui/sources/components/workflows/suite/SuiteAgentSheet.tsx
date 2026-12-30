@@ -31,14 +31,14 @@ function AgentSheet(props: SuiteSheetProps): React.ReactElement {
         </ModalCardFooterActions>
     );
     return (
-        <SuiteSheetBody setChrome={props.setChrome} title={t('workflowSuites.start.agentTitle')} subtitle={t('workflowSuites.start.agentLead')} testID={testID} footer={footer}>
+        <SuiteSheetBody width="question" setChrome={props.setChrome} title={t('workflowSuites.start.agentTitle')} subtitle={t('workflowSuites.start.agentLead')} testID={testID} footer={footer}>
             {sources === null ? <SuiteNoPlace testID={testID} /> : (
                 <FieldTextInput testID={`${testID}-request`} accessibilityLabel={t('workflowSuites.start.agentTitle')} placeholder={t('workflowSuites.start.agentExample')}
-                    value={request} onChangeText={setRequest} multiline minLines={4} growWithText autoFocus editable={!opening} />
+                    value={request} onChangeText={setRequest} multiline minLines={3} growWithText autoFocus editable={!opening} />
             )}
         </SuiteSheetBody>
     );
 }
 
 export const showSuiteAgentSheet = (target: SuiteSheetTarget): void =>
-    showSuiteSheet(AgentSheet, { title: t('workflowSuites.start.agentTitle'), subtitle: t('workflowSuites.start.agentLead') }, target);
+    showSuiteSheet(AgentSheet, { title: t('workflowSuites.start.agentTitle'), subtitle: t('workflowSuites.start.agentLead'), width: 'question' }, target);

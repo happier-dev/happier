@@ -465,6 +465,8 @@ function editWrappedMoment(
     });
 }
 
+/** Whose database a fresh branch is made on: the one platform the steps below know. */
+export const SUITE_BRANCH_PLATFORM = 'Neon';
 const CREATE_BRANCH = 'happier.deploy.neon/actions/branches-create';
 const REMOVE_BRANCH = 'happier.deploy.neon/actions/branches-delete';
 

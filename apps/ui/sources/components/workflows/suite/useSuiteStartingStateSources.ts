@@ -30,6 +30,7 @@ import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
+import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 
 import type { SuiteDatabaseChoice, SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 
@@ -82,6 +83,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 return workspaceId === undefined ? {} : { workspace: { kind: 'literal' as const, value: { serverId: binding.scope.serverId, workspaceId, machineId, rootPath: directory } } };
             },
             machineName,
+            get directory() { return formatPathRelativeToHome(directory, storage.getState().machines[machineId]?.metadata?.homeDir ?? undefined); },
             accountLifetime,
             readScripts: async signal => {
                 const workspaceId = readWorkspaceRef()?.id;

@@ -57,7 +57,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
             <RoundButton testID={`${testID}-use`} title={t('workflowSuites.start.useBranch')} disabled={!database} onPress={apply} />
         </ModalCardFooterActions>
     );
-    const addApp = () => { onClose(); showSuiteServiceSheet({ draftStore, onChange, sources, testID: `${testID}-app` }); };
+    const addApp = () => { onClose(); showSuiteServiceSheet({ draftStore, onChange, sources, testID: `${testID}-app` }, 'beforeAll'); };
     const glyph = (name: 'database' | 'terminal') => <Icon name={name} size={ICON_SIZE.xs} color={theme.colors.text.secondary} />;
     const scriptField = (
         <FlowSelectField testID={`${testID}-script`} label={t('workflowSuites.start.script')} selectedId={script} leading={script === NO_SCRIPT ? undefined : glyph('terminal')}
@@ -66,7 +66,7 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
                 ...(scripts.value ?? []).map(entry => ({ id: `script:${entry.name}`, title: entry.name, ...(entry.command ? { subtitle: entry.command } : {}) }))]} />
     );
     return (
-        <SuiteSheetBody setChrome={props.setChrome} title={title} subtitle={subtitle} testID={testID} footer={footer}>
+        <SuiteSheetBody width="question" setChrome={props.setChrome} title={title} subtitle={subtitle} testID={testID} footer={footer}>
             {refusal !== null ? <SurfaceStateCard testID={`${testID}-refused`} kind="empty" size="line" title={refusal}
                 {...(refused.kind === 'unavailable' && refused.reason === 'missing_app_launch' ? { action: { label: t('workflowSuites.start.newService'), onPress: addApp } } : {})} />
                 : sources === null ? <SuiteNoPlace testID={testID} />
@@ -95,4 +95,4 @@ function BranchSheet(props: SuiteSheetProps): React.ReactElement {
 }
 
 export const showSuiteBranchSheet = (target: SuiteSheetTarget): void =>
-    showSuiteSheet(BranchSheet, { title: t('workflowSuites.start.branch'), subtitle: t('workflowSuites.start.branchLead') }, target);
+    showSuiteSheet(BranchSheet, { title: t('workflowSuites.start.branch'), subtitle: t('workflowSuites.start.branchLead'), width: 'question' }, target);
