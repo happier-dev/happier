@@ -9,9 +9,14 @@ import { Text } from '@/components/ui/text/Text';
 import { SessionWorkSourcesProvider } from '@/components/sessions/work/sessionWorkSources';
 import { SessionUsageLimitRecoveryCard } from '@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner';
 import { WorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
+import { HandOverBoard, type HandOverGood } from '@/components/sessions/stayInCharge/HandOverBoard';
+import { WorkItemRow } from '@/components/sessions/work/WorkItemRow';
+import type { WorkItem } from '@/components/sessions/work/workProjection';
 import type { WorkWentOnRow } from '@/components/sessions/stayInCharge/WorkWentOn';
 import { UsageLimitWays } from '@/components/sessions/usageLimitRecovery/UsageLimitWays';
 import { UsageLimitWentOn } from '@/components/sessions/usageLimitRecovery/UsageLimitWentOn';
+import { SelectionTiles } from '@/components/ui/forms/SelectionTiles';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { t } from '@/text';
 
 import { FIXTURE_NOW, FIXTURE_RESET_AT, stayInChargeWorkSources } from './stayInChargeFixture';
@@ -26,6 +31,26 @@ const wentOn: readonly WorkWentOnRow[] = [
     { key: 'lead', title: 'Claude', agentId: 'claude', line: 'Looks at what came back', changed: 'done', wentOn: 'seen' },
     { key: 'page', title: 'Page', agentId: 'claude', line: 'Not yet', changed: 'done', wentOn: 'pending' },
     { key: 'checkout', title: 'Checkout', agentId: 'claude', line: 'Not yet', changed: 'pending', wentOn: 'pending' },
+];
+
+const helpers = ['Page', 'Checkout', 'Email', 'Codes', 'Tests'].map(title => ({ key: title, title, stays: title === 'Tests' }));
+const goods = (state: HandOverGood['state']): readonly HandOverGood[] => [
+    { key: 'goal', icon: 'target', title: t('stayInCharge.goalGood'), line: 'Gift cards are live on Friday at 9:00', state },
+    { key: 'back', icon: 'tray', title: t('stayInCharge.cameBack', { count: 18 }), state },
+    { key: 'todo', icon: 'circle', title: t('stayInCharge.stillToDo', { count: 4 }), line: 'New work in Email stays paused', state },
+    { key: 'question', icon: 'circle', attention: true, title: t('stayInCharge.openQuestions', { count: 1 }), line: 'What happens with the rest on a card?', state },
+    { key: 'helpers', icon: 'users', title: t('stayInCharge.helpersGood', { count: 5 }), helpers, state },
+];
+const partly = goods('over').map((good): HandOverGood => good.key === 'question' ? { ...good, state: 'failed', line: 'Checkout couldn\u2019t be told who answers now.', onTryAgain: noop } : good);
+
+const workflow = (key: string, title: string, word: string, workflowPause?: WorkItem['workflowPause']): WorkItem => ({
+    key, kind: 'workflow_run', title, agentId: null, facts: [], parentKey: null, level: 0, progress: { completed: 11, total: 22 },
+    status: { state: 'running', bucket: 'working', tone: 'neutral', attentionType: null, word }, open: { kind: 'workflow_run', runId: key }, workflowPause,
+});
+const pausing: readonly WorkItem[] = [
+    workflow('r1', 'Spring catalogue', 'Working', { action: 'pause', runId: 'r1', expectedRevision: 1, workingWithinCount: 2, workingBesideCount: 1 }),
+    workflow('r2', 'Gift cards', 'Working', { action: 'resume', runId: 'r2', expectedRevision: 1, workingWithinCount: 2, workingBesideCount: 1 }),
+    workflow('r3', 'Prices', 'Waiting', { action: 'resume', runId: 'r3', expectedRevision: 1, workingWithinCount: 0, workingBesideCount: 0 }),
 ];
 
 const usedWorkers = [['lead', 'Leading', 'claude'], ['page', 'Page', 'claude'], ['checkout', 'Checkout', 'claude'], ['email', 'Email', 'codex'], ['codes', 'Codes', 'codex'], ['tests', 'Tests', 'codex']]
@@ -73,7 +98,18 @@ export function StayInChargeSpecimen({ only }: Readonly<{ only: string | null }>
                 <UsageLimitWentOn rows={rows} account="shop@example.com" onTryAgain={noop} onClose={noop} />
             </View>) : null}
             {shows('used') ? [usedRows, []].map((rows, index) => <View key={index} style={styles.scene}>
-                <WorkUsed rows={rows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'at_least' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={1} />
+                <WorkUsed rows={rows} workers={usedWorkers} tokens={{ amount: 7_062_000, bound: 'at_least' }} money={{ amount: 2.4, bound: 'exact' }} elsewhere={1} readAtMs={FIXTURE_NOW} />
+            </View>) : null}
+            {shows('pause') ? <View style={styles.scene}>{pausing.map(item => <WorkItemRow key={item.key} item={item} onOpen={noop} />)}</View> : null}
+            {shows('hand') ? ['here', 'over'].map(state => <View key={state} style={styles.scene}>
+                <HandOverBoard goods={state === 'here' ? goods('here') : partly} onToggleHelper={noop}
+                    from={{ title: 'Claude', line: state === 'here' ? t('stayInCharge.leadsUntilNow') : t('stayInCharge.ledUntil', { time: '15:34' }), mark: <AgentIcon agentId="claude" size={26} />, past: state === 'over' }}
+                    to={{ title: 'The new checkout', line: 'Codex', mark: <AgentIcon agentId="codex" size={26} /> }}
+                    choice={state === 'here' ? <SelectionTiles value="chat" onChange={noop} options={[
+                        { id: 'chat', title: t('stayInCharge.anotherChat'), subtitle: t('stayInCharge.anotherChatWhy'), icon: 'chat' },
+                        { id: 'person', title: t('stayInCharge.aPerson'), subtitle: t('stayInCharge.aPersonWhy'), icon: 'user-circle' },
+                    ]} maximumColumns={1} density="compact" tileGap="tight" /> : null}
+                    notes={[{ key: 'stays', text: t('stayInCharge.oldChatStays', { agent: 'Claude', summary: t('stayInCharge.summaryWord') }) }]} />
             </View>) : null}
         </ScrollView>
     );

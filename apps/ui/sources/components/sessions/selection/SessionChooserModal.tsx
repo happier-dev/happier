@@ -94,6 +94,10 @@ function PagedChooserModal(props: SessionChooserModalProps & Readonly<{ readPage
     const { width, height } = useWindowDimensions();
     const keyboardHeight = useKeyboardHeight();
     const layout = resolveSessionSelectionModalLayout({ windowWidth: width, windowHeight: height, keyboardHeight });
+    useModalCardChrome(props.setChrome, React.useMemo(() => ({
+        kind: 'card' as const, title: props.title, subtitle: props.subtitle, testID: `${props.testID}-modal`,
+        dimensions: { width: SESSION_SELECTION_MODAL_WIDTH, maxHeightRatio: layout.maxHeightRatio, size: SESSION_SELECTION_MODAL_SIZE },
+    }), [layout.maxHeightRatio, props.subtitle, props.testID, props.title]));
     return (
         <View testID={`${props.testID}-modal-body`} style={styles.body}>
             <PagedSessionSelectionList

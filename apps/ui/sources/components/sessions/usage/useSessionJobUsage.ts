@@ -55,6 +55,8 @@ export function useSessionJobUsage({ serverId, accountId, jobId, members, omitsJ
         contributions: accounting?.contributions ?? null,
         excluded: membership.excluded,
         decision: limit ? decideWorkSpendingLimitV1(limit, accounting, omitsJobMembersFromTotals) : null,
+        /** When the shown accounting was read, where the read says so. */
+        readAtMs: model.slice?.sources.find(source => source.source === 'accounting')?.asOfMs ?? null,
         settled: accounting != null || query === null,
         pending: model.pending,
         error: model.error?.code ?? model.slice?.sources.find(source => source.source === 'accounting')?.errorCode,

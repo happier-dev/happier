@@ -49,6 +49,7 @@ export function RightSidebarPaneHeader(props: Readonly<{
     const tabTitle = getRightSidebarTabLabel(tab);
     // A tab showing one of its own sub-views: the band names it and Back returns to the tab, by the tab's name.
     const subpage = published?.subpage ?? null;
+    const closes = subpage?.closes === true;
     const title = subpage?.title ?? tabTitle;
     const publishedLine = published?.line ?? null;
     const line = props.context
@@ -60,14 +61,14 @@ export function RightSidebarPaneHeader(props: Readonly<{
         <PaneHeader
             testID={props.testID}
             mainRestoreChip={showMainChip}
-            onBack={subpage?.onBack ?? props.onBack}
-            backLabel={subpage ? tabTitle : undefined}
+            onBack={closes ? undefined : subpage?.onBack ?? props.onBack}
+            backLabel={subpage && !closes ? tabTitle : undefined}
             leading={props.leading}
             title={title}
             line={line}
-            actions={<PaneHeaderActions published={published} title={title} paneMenuActions={menuActions} testID={props.testID} />}
+            actions={closes ? undefined : <PaneHeaderActions published={published} title={title} paneMenuActions={menuActions} testID={props.testID} />}
             size={props.size}
-            onClose={props.onClose}
+            onClose={closes ? subpage?.onBack : props.onClose}
         />
         </PaneHeaderScrollKey>
     );

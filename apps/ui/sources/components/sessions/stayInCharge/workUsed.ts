@@ -2,6 +2,8 @@ import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/proto
 import { addUsageMeasurements, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import type { UsageAnalyticsContribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
 /** Who a counted row is paid through. `unknown` is what the record leaves open, never a guess from the agent. */
 export type WorkPayer = Readonly<{
     key: string;
@@ -44,6 +46,14 @@ export function readWorkUsed(rows: readonly UsageAnalyticsContribution[], worker
         return tokens ? [{ payerKey, workerKey: key, tokens }] : [];
     }));
     return { payers: [...payers.values()], flows };
+}
+
+/** One unit for the whole picture, chosen by its sum, so every number in it compares with every other. */
+export function readWorkUsedScale(total: number) {
+    const [unit, size, digits] = total >= 1_000_000 ? ['million', 1_000_000, 2] as const
+        : total >= 1000 ? ['thousand', 1000, 1] as const : ['one', 1, 0] as const;
+    const options = { minimumFractionDigits: digits, maximumFractionDigits: digits };
+    return { unit, format: (tokens: number) => formatWithCachedNumberFormatter(tokens / size, undefined, options) };
 }
 
 export type WorkUsedPlace = Readonly<{ key: string; tokens: number; top: number; height: number; center: number }>;

@@ -4,6 +4,8 @@ import { ComposerAuxiliaryFrame } from '@/components/sessions/shell/view/Compose
 import { QuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 
+import { useHandOverOpen } from '@/components/sessions/stayInCharge/handOverPageState';
+
 import type { SessionWorkSources } from './sessionWorkSources';
 import { useSessionWorkOpeners } from './useSessionWorkOpeners';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
@@ -40,6 +42,8 @@ function WaitingQuestion(props: Readonly<{ scopeId: string | null; sources: Sess
     const choice = useWorkerQuestionChoice(sources.sessionId);
     const index = Math.max(0, waiting.findIndex(({ item }) => item.key === choice.itemKey));
     const { item, target } = waiting[index]!;
+    // While the lead changes hands the question keeps its place in one line, so the page keeps the room.
+    const handingOver = useHandOverOpen({ sessionId: sources.sessionId, serverId: sources.serverId ?? '' });
     const demanded = React.useMemo(() => [item], [item]);
     useWorkReportContentDemand(demanded, sources.serverId, true, true);
     const { openItem } = useSessionWorkOpeners({
@@ -55,6 +59,7 @@ function WaitingQuestion(props: Readonly<{ scopeId: string | null; sources: Sess
                 <WorkNeedsYouCard
                     item={item}
                     {...target}
+                    startsFolded={handingOver}
                     onOpen={openItem}
                     pager={waiting.length > 1 ? { position: index + 1, total: waiting.length, onNext: () => show(nextKey) } : undefined}
                 />

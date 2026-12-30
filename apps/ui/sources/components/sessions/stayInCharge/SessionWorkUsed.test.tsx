@@ -16,7 +16,6 @@ import {
 } from '@/dev/testkit';
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
-import { Modal, ModalProvider } from '@/modal';
 import { invalidateUsageQueryResources } from '@/sync/api/account/usageQueryResource';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
@@ -24,9 +23,8 @@ import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { formatUsageCost } from '@/utils/format/usageNumbers';
 
-import { useSessionWorkUsedAction, WorkUsed } from './SessionWorkUsed';
+import { useSessionWorkUsed, WorkUsed } from './SessionWorkUsed';
 
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
 vi.mock('socket.io-client', async (importOriginal) =>
     (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
 
@@ -42,16 +40,21 @@ const sum = { amount: 3_000_000, bound: 'at_least' as const };
 const nothing = { amount: null, bound: 'unknown' as const };
 const billed = (amount: number) => t('stayInCharge.usedBilled', { amount: formatUsageCost(amount, 'USD') });
 
-function WorkMenu({ scope }: Readonly<{ scope: ServerAccountScope }>) {
+function WorkMenu({ scope, inHead = false }: Readonly<{ scope: ServerAccountScope; inHead?: boolean }>) {
     const address = { sessionId: 'lead', serverId: scope.serverId };
     const agentActivity = useSessionAgentActivity(address);
     const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
-    const action = useSessionWorkUsedAction({
+    const { action, amount, page, close } = useSessionWorkUsed({
         sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
         recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true,
         archivedReports: { coverageComplete: true, readingMembership: false }, scope,
     });
-    return action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null;
+    return <>
+        {action ? <Pressable testID="work-used-action" onPress={action.onPress} /> : null}
+        {inHead ? amount : null}
+        {page}
+        {page ? <Pressable testID="work-used-close" onPress={close} /> : null}
+    </>;
 }
 
 async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) {
@@ -97,7 +100,6 @@ async function setupHome({ rejectUsage = false, hasMoreSessions = false } = {}) 
         requests: () => home.http.requests.filter(request =>
             new URL(request.path, request.serverUrl).pathname === '/v2/usage/query-batch'),
         async dispose() {
-            Modal.hideAll();
             standardCleanup();
             invalidateUsageQueryResources();
             await home.dispose();
@@ -123,9 +125,9 @@ function installJob(scope: ServerAccountScope, rows: Readonly<Record<string, Ret
 
 describe('What it used', () => {
     it('shows a lower bound and lights the ways of a pressed name', async () => {
-        const screen = await renderScreen(<WorkUsed rows={[row('lead', 1_000_000), row('page', 2_000_000)]} workers={workers} tokens={sum} money={nothing} elsewhere={0} />);
+        const screen = await renderScreen(<WorkUsed rows={[row('lead', 1_000_000), row('page', 2_000_000)]} workers={workers} tokens={sum} money={nothing} elsewhere={0} readAtMs={null} />);
         expect(screen.getTextContent()).toContain('Page');
-        expect(screen.getTextContent()).toContain(t('usage.board.page.atLeast'));
+        expect(screen.getTextContent()).toContain(t('stayInCharge.usedMissing'));
         expect(screen.getTextContent()).toContain(t('stayInCharge.usedUnknownPayer'));
         const page = () => screen.findByTestId('session-work-used-picture:worker:page')!;
         expect(page().props.accessibilityState).toEqual({ selected: false });
@@ -134,28 +136,36 @@ describe('What it used', () => {
     });
 
     it('shows a partial token reading and an exact bill independently of diagram eligibility', async () => {
-        const screen = await renderScreen(<WorkUsed rows={[]} workers={workers} tokens={{ amount: 41, bound: 'partial' }} money={{ amount: 2, bound: 'exact' }} elsewhere={1} />);
-        expect(screen.getTextContent()).toContain(t('usage.board.charts.coveragePartialShort'));
+        const screen = await renderScreen(<WorkUsed rows={[]} workers={workers} tokens={{ amount: 41, bound: 'partial' }} money={{ amount: 2, bound: 'exact' }} elsewhere={1} readAtMs={null} />);
+        expect(screen.getTextContent()).toContain(t('stayInCharge.usedMissing'));
         expect(screen.getTextContent()).toContain(billed(2));
         expect(screen.getTextContent()).toContain(t('stayInCharge.usedWithoutOthers', { count: 1 }));
-        expect(screen.getTextContent()).not.toContain(t('usage.board.page.atLeast'));
         expect(screen.findByTestId('session-work-used-picture')).toBeNull();
     });
 
-    it('distinguishes an unobserved token total from a measured zero bill', async () => {
-        const screen = await renderScreen(<WorkUsed rows={[]} workers={workers} tokens={nothing} money={{ amount: 0, bound: 'exact' }} elsewhere={0} />);
-        expect(screen.getTextContent()).toContain(t('usage.board.sources.coverageUnknown'));
-        expect(screen.getTextContent()).toContain(billed(0));
-        expect(screen.findByTestId('session-work-used-picture')).toBeNull();
+    it('says that all of it is in the plans only when every counted row says so and nothing was billed', async () => {
+        const inPlan = (sessionId: string): UsageAnalyticsContribution => {
+            const counted = row(sessionId, 1_000_000);
+            return { ...counted, cost: { ...counted.cost, billingContext: 'subscription_included' } };
+        };
+        const total = { amount: 2_000_000, bound: 'exact' as const };
+        const show = (rows: readonly UsageAnalyticsContribution[], money: typeof total | typeof nothing) =>
+            <WorkUsed rows={rows} workers={workers} tokens={total} money={money} elsewhere={0} readAtMs={null} />;
+        const screen = await renderScreen(show([inPlan('lead'), inPlan('page')], nothing));
+        expect(screen.getTextContent()).toContain(t('stayInCharge.usedInPlans'));
+        expect(screen.getTextContent()).not.toContain(t('stayInCharge.usedMissing'));
+        await screen.update(show([inPlan('lead'), row('page', 1_000_000)], nothing));
+        expect(screen.getTextContent()).not.toContain(t('stayInCharge.usedInPlans'));
+        await screen.update(show([inPlan('lead'), inPlan('page')], { amount: 2, bound: 'exact' }));
+        expect(screen.getTextContent()).not.toContain(t('stayInCharge.usedInPlans'));
+        expect(screen.getTextContent()).toContain(billed(2));
     });
 
-    it('distinguishes unobserved money from a measured bill and unresolved usage from an empty read', async () => {
-        const screen = await renderScreen(<WorkUsed rows={[]} workers={workers} tokens={{ amount: 41, bound: 'exact' }} money={nothing} elsewhere={0} />);
-        expect(screen.getTextContent()).toContain(t('usage.board.page.noCostFactsTitle'));
-        expect(screen.getTextContent()).not.toContain(billed(0));
-        await screen.update(<WorkUsed rows={[]} workers={workers} tokens={nothing} money={nothing} elsewhere={0} />);
-        expect(screen.getTextContent()).toContain(t('usage.board.sources.coverageUnknown'));
-        expect(screen.getTextContent()).not.toContain(t('stayInCharge.usedNothing'));
+    it('says that usage may be missing when none was observed', async () => {
+        const screen = await renderScreen(<WorkUsed rows={[]} workers={workers} tokens={nothing} money={nothing} elsewhere={0} readAtMs={null} />);
+        expect(screen.findByTestId('session-work-used-empty')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('stayInCharge.usedMissing'));
+        expect(screen.findByTestId('session-work-used-picture')).toBeNull();
     });
 
     it('uses only the recording-visible branch and discloses incomplete coverage without hidden details', async () => {
@@ -173,27 +183,27 @@ describe('What it used', () => {
                     [buildSessionOrganizationSessionKey(home.scope.serverId, 'hidden')]: { sessionId: 'hidden', tagIds: ['private'] },
                 },
             }));
-            const screen = await renderScreenWithHappierUi(<ModalProvider><WorkMenu scope={home.scope} /></ModalProvider>);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
             await screen.pressByTestIdAsync('work-used-action');
             await expect.poll(() => screen.getTextContent()).toContain('Helper behind hidden branch');
             expect(screen.getTextContent()).toContain('Hidden helper');
-            expect(screen.getTextContent()).not.toContain(t('usage.board.page.atLeast'));
+            expect(screen.getTextContent()).not.toContain(t('stayInCharge.usedMissing'));
             const requestSessionIds = () => home.requests().flatMap(request => UsageAnalyticsQueryBatchRequestSchema.parse(request.input)
                 .queries.map(query => query.filters?.sessionIds));
             expect(requestSessionIds()).toEqual([['behindHidden', 'helper', 'hidden', 'lead']]);
 
             await React.act(async () => { setScreenSharingPrivacyActive(true); });
-            await expect.poll(() => screen.getTextContent()).toContain(t('usage.board.charts.coveragePartialShort'));
+            await expect.poll(() => screen.getTextContent()).toContain(t('screenCapture.privacy.hiddenSessionsWhileRecording'));
             expect(screen.getTextContent()).not.toContain('Hidden helper');
             expect(screen.getTextContent()).not.toContain('Helper behind hidden branch');
             expect(screen.findByTestId('session-work-used')).toBeNull();
             expect(home.requests()).toHaveLength(1);
 
-            await React.act(async () => { Modal.hideAll(); });
+            await screen.pressByTestIdAsync('work-used-close');
             await screen.pressByTestIdAsync('work-used-action');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
             const visible = screen.getTextContent();
-            expect(visible).toContain(t('usage.board.page.atLeast'));
+            expect(visible).toContain(t('stayInCharge.usedMissing'));
             expect(visible).not.toContain('Hidden helper');
             expect(visible).not.toContain('Helper behind hidden branch');
             expect(visible).not.toContain(t('stayInCharge.usedWithoutOthers', { count: 1 }));
@@ -218,7 +228,7 @@ describe('What it used', () => {
                 recipient: report('recipient', 'Recipient helper', 'archived', 4, true),
                 missing: { ...report('missing', 'Shell awaiting access', 'lead', null), access: undefined },
             });
-            const screen = await renderScreenWithHappierUi(<ModalProvider><WorkMenu scope={home.scope} /></ModalProvider>);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
             await screen.pressByTestIdAsync('work-used-action');
             await expect.poll(() => screen.getTextContent()).toContain('Archived descendant');
             expect(screen.getTextContent()).toContain(t('stayInCharge.usedWithoutOthers', { count: 2 }));
@@ -233,6 +243,20 @@ describe('What it used', () => {
         }
     });
 
+    it('says the amount where the job is named, and a press on it opens the page', async () => {
+        const home = await setupHome();
+        try {
+            installJob(home.scope, { lead: report('lead', 'Lead', null, null), helper: report('helper', 'Visible helper', 'lead', null) });
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} inHead />);
+            await expect.poll(() => screen.findByTestId('session-work-used-amount')?.props.accessibilityLabel).toBe(`${t('stayInCharge.usedTitle')}, 37`);
+            await screen.pressByTestIdAsync('session-work-used-amount');
+            await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
+            await screen.unmount();
+        } finally {
+            await home.dispose();
+        }
+    });
+
     it('keeps Usage incomplete until the ordinary Home listing has finished', async () => {
         const home = await setupHome({ hasMoreSessions: true });
         try {
@@ -240,10 +264,10 @@ describe('What it used', () => {
                 lead: report('lead', 'Lead', null, null),
                 helper: report('helper', 'Visible helper', 'lead', null),
             });
-            const screen = await renderScreenWithHappierUi(<ModalProvider><WorkMenu scope={home.scope} /></ModalProvider>);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
             await screen.pressByTestIdAsync('work-used-action');
             await expect.poll(() => screen.getTextContent()).toContain('Visible helper');
-            expect(screen.getTextContent()).toContain(t('usage.board.page.atLeast'));
+            expect(screen.getTextContent()).toContain(t('stayInCharge.usedMissing'));
             await screen.unmount();
         } finally {
             await home.dispose();
@@ -257,7 +281,7 @@ describe('What it used', () => {
                 lead: report('lead', 'Lead', null, null),
                 helper: report('helper', 'Helper', 'lead', null),
             });
-            const screen = await renderScreenWithHappierUi(<ModalProvider><WorkMenu scope={home.scope} /></ModalProvider>);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
             await screen.pressByTestIdAsync('work-used-action');
             await expect.poll(() => screen.findByTestId('session-work-used-error')).not.toBeNull();
             expect(screen.getTextContent()).toContain(t('common.retry'));
@@ -276,10 +300,10 @@ describe('What it used', () => {
                 lead: report('lead', 'Lead', null, null, true),
                 helper: report('helper', 'Helper from another Account', 'lead', null, true),
             });
-            const screen = await renderScreenWithHappierUi(<ModalProvider><WorkMenu scope={home.scope} /></ModalProvider>);
+            const screen = await renderScreenWithHappierUi(<WorkMenu scope={home.scope} />);
             await screen.pressByTestIdAsync('work-used-action');
             expect(screen.getTextContent()).toContain(t('stayInCharge.usedWithoutOthers', { count: 2 }));
-            expect(screen.getTextContent()).toContain(t('usage.board.sources.coverageUnknown'));
+            expect(screen.getTextContent()).toContain(t('stayInCharge.usedMissing'));
             expect(screen.findByTestId('session-work-used-loading')).toBeNull();
             expect(home.requests()).toHaveLength(0);
             await screen.unmount();

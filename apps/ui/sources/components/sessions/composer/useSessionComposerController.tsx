@@ -471,7 +471,8 @@ import { type SessionAuthSurfaceState } from "@/components/sessions/shell/sessio
 import { selectSessionViewShellSessionForRouteState } from "@/components/sessions/shell/sessionViewStableSession";
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
-import { readHandOverHelpers, showHandOver } from "@/components/sessions/stayInCharge/HandOverSheet";
+import { readHandOverHelpers } from "@/components/sessions/stayInCharge/handOverFacts";
+import { openHandOver as openHandOverPage, useHandOverOpen } from "@/components/sessions/stayInCharge/handOverPageState";
 import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
 import { UsageLimitAccountFlow } from "@/components/sessions/usageLimitRecovery/UsageLimitAccountFlow";
 import { SessionUsageLimitRecoveryCard } from "@/components/sessions/usageLimitRecovery/SessionUsageLimitRecoveryBanner";
@@ -2135,9 +2136,10 @@ export function useSessionComposerController({
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
     const helperSessionCount = workProjection?.sessions.length ?? 0;
     const canHandOver = sessionAccountLifetime !== null && session.owner === undefined && readHandOverHelpers(workProjection).length > 0;
+    // Its page tells who works and what stands still itself, and needs the room above the message field.
+    const handingOver = useHandOverOpen({ sessionId, serverId: sessionAccountLifetime?.scope.serverId ?? '' });
     const openHandOver = useEventCallback(() => {
-        if (sessionAccountLifetime) showHandOver({ sessionId, title: getSessionName(session, sessionRouteServerId), agentId: readSessionPresentationAgentId(session),
-            helpers: readHandOverHelpers(workProjection), lifetime: sessionAccountLifetime });
+        if (sessionAccountLifetime) openHandOverPage({ sessionId, serverId: sessionAccountLifetime.scope.serverId });
     });
     const agentPickerFooter = React.useMemo(
         () => !embedded && agentSwitchingDecision?.state === 'enabled' && helperSessionCount > 0
@@ -8015,7 +8017,7 @@ export function useSessionComposerController({
                 onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && [visibleUsageLimitRecoveryPresentation.banner.mode,
                     ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
                     ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
-            >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation ? (
+            >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation && !handingOver ? (
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
                         viewerOwnsSession={ownsSession}
@@ -8193,7 +8195,7 @@ export function useSessionComposerController({
                 <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
                     leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />
             ) : null}
-            {workAgentsLine && !isVoiceComposer ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} /> : null}
+            {workAgentsLine && !isVoiceComposer && !handingOver ? <SessionWorkAgentsLine line={workAgentsLine} onOpen={openSessionWork} /> : null}
             </SessionComposerCardStack>
             <SessionComposerAgentInput
                 composerRef={activeComposerRef}

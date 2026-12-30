@@ -1,20 +1,19 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import type { UsageAnalyticsContribution, UsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { useSessionJobUsage, type SessionJobUsageMember } from '@/components/sessions/usage/useSessionJobUsage';
 import { useConnectedAccountTargetLabels } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
-import { Modal, type CustomModalInjectedProps } from '@/modal';
-import { useModalCardChrome } from '@/modal/components/card/useModalCardChrome';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
     readSessionPresentationInputDisplay, readSessionPresentationRecord,
@@ -24,13 +23,15 @@ import { readSessionPresentationAgentId } from '@/sync/domains/session/presentat
 import { getStorage, useStorage } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { t } from '@/text';
-import { formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatMoment } from '@/utils/datetime/formatMoment';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
 import { readSessionRelationRecord } from '../work/reportSubtree';
 import type { useSessionArchivedReports } from '../work/useSessionArchivedReports';
 
-import { readWorkUsed, type WorkPayer } from './workUsed';
+import { readWorkUsed, readWorkUsedScale, type WorkPayer } from './workUsed';
 import { WorkUsedPicture } from './WorkUsedPicture';
 
 /** Someone who worked on the job in a Session of its own; `accountId` says whose usage it counts in. */
@@ -43,37 +44,46 @@ function describePayer(payer: WorkPayer, accountLabel: string | null): string {
 }
 
 /** What one job used: the amount, and one picture from who pays to who used it. */
-export function WorkUsed({ rows, workers, tokens, money, elsewhere, scope }: Readonly<{
+export function WorkUsed({ rows, workers, tokens, money, elsewhere, readAtMs, scope }: Readonly<{
     rows: readonly UsageAnalyticsContribution[];
     workers: readonly WorkUsedWorker[];
     tokens: Total;
     money: Total;
     /** Chats of other people in this job. Their usage is theirs and isn't in the total. */
     elsewhere: number;
+    readAtMs: number | null;
     scope?: ServerAccountScope;
 }>) {
     const { payers, flows } = React.useMemo(() => readWorkUsed(rows, workers), [rows, workers]);
     const accounts = useStorage(state => areServerAccountScopesEqual(state.profileScope, scope)
         ? state.profile.connectedAccountsV4 ?? NO_ACCOUNTS : NO_ACCOUNTS, PAYER_PROFILE_DEMAND);
-    const labels = useConnectedAccountTargetLabels(React.useMemo(() => payers.map(({ account }) =>
-        account ? accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account)) ?? null : null), [accounts, payers]));
-    const recorded = tokens.amount !== null || money.amount !== null;
+    const own = React.useMemo(() => payers.map(({ account }) =>
+        account ? accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account)) ?? null : null), [accounts, payers]);
+    const labels = useConnectedAccountTargetLabels(own);
+    const { theme } = useUnistyles();
+    const scale = readWorkUsedScale(tokens.amount ?? 0);
+    const inPlans = !money.amount && rows.length > 0 && rows.every(({ cost }) => cost.billingContext === 'subscription_included');
+    const recorded = tokens.amount !== null || Boolean(money.amount);
     return <View testID="session-work-used" style={styles.body}>
         {recorded ? <View style={styles.sum}>
-            <Text style={styles.amount}>{formatTokenCount(tokens.amount)}</Text>
+            <Text style={styles.amount}>{tokens.amount === null ? '–' : scale.format(tokens.amount)}</Text>
             <View style={styles.sumWords}>
-                <Text style={styles.line}>{joinHappierFacts(t('stayInCharge.usedUnit'), describeCoverage(tokens.bound))}</Text>
-                <Text style={styles.line}>{money.amount === null ? t('usage.board.page.noCostFactsTitle') : joinHappierFacts(
-                    t('stayInCharge.usedBilled', { amount: formatUsageCost(money.amount, 'USD') }), describeCoverage(money.bound),
-                )}</Text>
+                <Text style={styles.unit}>{t(SCALE_UNITS[scale.unit])}</Text>
+                {inPlans ? <Text style={styles.unit}>{t('stayInCharge.usedInPlans')}</Text> : null}
             </View>
         </View> : <SurfaceStateCard testID="session-work-used-empty" size="line" kind="empty"
-            title={describeCoverage(tokens.bound) ?? describeCoverage(money.bound) ?? t('stayInCharge.usedNothing')} />}
-        {flows.length === 0 ? null : <WorkUsedPicture testID="session-work-used-picture" flows={flows} workers={workers}
-            payers={payers.map((payer, index) => ({ key: payer.key, agentId: payer.agentId, title: describePayer(payer, labels[index] ?? null) }))} />}
+            title={t('stayInCharge.usedNothing')} />}
+        {flows.length === 0 ? null : <WorkUsedPicture testID="session-work-used-picture" flows={flows} workers={workers} formatAmount={scale.format}
+            payers={payers.map((payer, index) => ({ key: payer.key, agentId: payer.agentId, title: describePayer(payer, labels[index] ?? null),
+                line: own[index] ? t('stayInCharge.usedYouPay') : undefined }))} />}
+        {money.amount ? <View style={styles.money}>
+            <Icon name="credit-card" size={17} color={theme.colors.text.secondary} />
+            <Text style={styles.moneyTitle}>{t('stayInCharge.usedBilled', { amount: formatUsageCost(money.amount, 'USD') })}</Text>
+        </View> : null}
         <View>
             {elsewhere > 0 ? <Text style={styles.line}>{t('stayInCharge.usedWithoutOthers', { count: elsewhere })}</Text> : null}
-            <Text style={styles.line}>{t('stayInCharge.usedLate')}</Text>
+            {tokens.bound !== 'exact' || (money.amount && money.bound !== 'exact') ? <Text style={styles.line}>{t('stayInCharge.usedMissing')}</Text> : null}
+            {readAtMs === null ? null : <Text style={styles.line}>{t('stayInCharge.usedReadAt', { time: formatMoment(readAtMs, Date.now()) })}</Text>}
         </View>
     </View>;
 }
@@ -85,31 +95,39 @@ type SessionWorkUsedReadingProps = Readonly<{
     omitsJobMembers: boolean;
 }>;
 
-function SessionWorkUsedSheet(props: CustomModalInjectedProps & SessionWorkUsedReadingProps) {
-    useModalCardChrome(props.setChrome, React.useMemo(() => ({
-        kind: 'card' as const, title: t('stayInCharge.usedTitle'), phonePresentation: 'sheet' as const,
-    }), []));
+/** Stands in the Work pane's place while it is open. */
+function SessionWorkUsedPage(props: SessionWorkUsedReadingProps) {
     const isSessionVisible = useSessionRecordingVisibility();
     // The Work source includes each visible ancestor. If recording now hides one, the captured reading is stale.
     const readingWithheld = props.workers.some(({ sessionId }) => !isSessionVisible({ sessionId, serverId: props.scope.serverId }));
-    return <View style={styles.sheet}>
-        {readingWithheld ? <SurfaceStateCard size="line" kind="empty" title={t('usage.board.charts.coveragePartialShort')} />
-            : <SessionWorkUsedReading scope={props.scope} sessionId={props.sessionId} workers={props.workers} omitsJobMembers={props.omitsJobMembers} />}
-    </View>;
+    return readingWithheld ? <SurfaceStateCard size="line" kind="empty" title={t('screenCapture.privacy.hiddenSessionsWhileRecording')} />
+        : <SessionWorkUsedReading {...props} />;
 }
 
 function SessionWorkUsedReading({ scope, sessionId, workers, omitsJobMembers }: SessionWorkUsedReadingProps) {
     const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
     const usage = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers });
     if (usage.settled) return <WorkUsed rows={usage.contributions ?? NO_ROWS} workers={workers} tokens={usage.tokens}
-        money={usage.money} elsewhere={usage.excluded.length} scope={scope} />;
+        money={usage.money} elsewhere={usage.excluded.length} readAtMs={usage.readAtMs} scope={scope} />;
     if (usage.error) return <SurfaceStateCard testID="session-work-used-error" size="line" kind="error" title={t('usage.board.page.readFailedTitle')}
         action={{ label: t('common.retry'), onPress: () => { void usage.refresh(); } }} />;
     return <SurfaceStateCard testID="session-work-used-loading" size="line" kind="loading" title={t('common.loading')} />;
 }
 
-/** "What it used" of the Work pane's menu, for a job of the person's own with helpers in chats of their own. */
-export function useSessionWorkUsedAction({
+/** The amount alone, for a head that names the job; a press opens the page. Draws nothing until it is known. */
+function WorkUsedAmount({ read, onPress }: Readonly<{ read: () => SessionWorkUsedReadingProps; onPress: () => void }>) {
+    const { theme } = useUnistyles();
+    const { scope, sessionId, workers, omitsJobMembers } = React.useMemo(read, [read]);
+    const members = React.useMemo(() => workers.map(({ sessionId, accountId }): SessionJobUsageMember => ({ sessionId, accountId, machineId: null })), [workers]);
+    const { tokens: { amount } } = useSessionJobUsage({ ...scope, jobId: sessionId, members, omitsJobMembers });
+    if (!amount) return null;
+    const words = formatWithCachedNumberFormatter(amount, undefined, { notation: 'compact', compactDisplay: 'long', maximumFractionDigits: 1 });
+    return <RoundButton testID="session-work-used-amount" size="small" display="secondary" title={words} accessibilityLabel={`${t('stayInCharge.usedTitle')}, ${words}`}
+        leading={<Icon name="stack" size={14} color={theme.colors.text.secondary} />} onPress={onPress} />;
+}
+
+/** "What it used" of the Work pane, for a job of the person's own with helpers in chats of their own: its menu row, and the page it opens in the pane's place. */
+export function useSessionWorkUsed({
     sessionId, agentId, reportIds, scope, recordingPrivacyWithheld, archivedReports,
 }: Readonly<{
     sessionId: string;
@@ -118,57 +136,57 @@ export function useSessionWorkUsedAction({
     scope: ServerAccountScope | null;
     recordingPrivacyWithheld: boolean;
     archivedReports: Pick<ReturnType<typeof useSessionArchivedReports>, 'readingMembership' | 'coverageComplete'>;
-}>): ItemAction | null {
+}>): Readonly<{ action: ItemAction | null; amount: React.ReactElement | null; page: React.ReactElement | null; close: () => void }> {
     const { readingMembership, coverageComplete } = archivedReports;
-    return React.useMemo(() => {
+    const [opened, setOpened] = React.useState<SessionWorkUsedReadingProps | null>(null);
+    const close = React.useCallback(() => setOpened(null), []);
+    const read = React.useMemo(() => {
         if (!scope || !reportIds?.length || readingMembership) return null;
-        return {
-            id: 'work.used', icon: 'stack', title: t('stayInCharge.usedTitle'), inlineTestID: 'session-work-more.used',
-            onPress: () => {
-                const { sessions, sessionListRowsByServerId } = getStorage().getState();
-                const workers = [sessionId, ...reportIds].map((id, index): WorkUsedWorker => {
-                    const relation = readSessionRelationRecord(sessions, id, scope.serverId, sessionListRowsByServerId);
-                    const record = relation ? readSessionPresentationRecord(relation) : undefined;
-                    // Only admitted owner access qualifies a member for the viewer's Usage.
-                    const accountId = record && isSessionAccessOwner(record.access ?? null, record.accessLevel)
-                        ? record.owner ?? scope.accountId : '';
-                    if (index === 0) return { key: 'lead', title: t('stayInCharge.usedLeading'), agentId, sessionId: id, accountId };
+        return (): SessionWorkUsedReadingProps => {
+            const { sessions, sessionListRowsByServerId } = getStorage().getState();
+            const workers = [sessionId, ...reportIds].map((id, index): WorkUsedWorker => {
+                const relation = readSessionRelationRecord(sessions, id, scope.serverId, sessionListRowsByServerId);
+                const record = relation ? readSessionPresentationRecord(relation) : undefined;
+                // Only admitted owner access qualifies a member for the viewer's Usage.
+                const accountId = record && isSessionAccessOwner(record.access ?? null, record.accessLevel)
+                    ? record.owner ?? scope.accountId : '';
+                if (index === 0) return { key: 'lead', title: t('stayInCharge.usedLeading'), agentId, sessionId: id, accountId };
 
-                    const display = relation && accountId === scope.accountId ? readSessionPresentationInputDisplay(relation) : null;
-                    return {
-                        key: `session:${id}`,
-                        title: sessionDisplayTitle(display) ?? t('session.untitled'),
-                        agentId: display ? readSessionPresentationAgentId(display) : null,
-                        sessionId: id,
-                        accountId,
-                    };
-                });
-                const omitsJobMembers = recordingPrivacyWithheld || !coverageComplete
-                    || readOrdinarySessionListCoverageForHome(scope.serverId) !== 'complete';
-                Modal.show({ component: SessionWorkUsedSheet, props: { scope, sessionId, workers, omitsJobMembers } });
-            },
+                const display = relation && accountId === scope.accountId ? readSessionPresentationInputDisplay(relation) : null;
+                return {
+                    key: `session:${id}`,
+                    title: sessionDisplayTitle(display) ?? t('session.untitled'),
+                    agentId: display ? readSessionPresentationAgentId(display) : null,
+                    sessionId: id,
+                    accountId,
+                };
+            });
+            const omitsJobMembers = recordingPrivacyWithheld || !coverageComplete
+                || readOrdinarySessionListCoverageForHome(scope.serverId) !== 'complete';
+            return { scope, sessionId, workers, omitsJobMembers };
         };
     }, [agentId, coverageComplete, recordingPrivacyWithheld, readingMembership, reportIds, scope, sessionId]);
+    const open = React.useCallback(() => setOpened(read?.() ?? null), [read]);
+    const action = React.useMemo(() => read ? {
+        id: 'work.used', icon: 'stack', title: t('stayInCharge.usedTitle'), inlineTestID: 'session-work-more.used', onPress: open,
+    } as const : null, [open, read]);
+    const shown = opened?.sessionId === sessionId && areServerAccountScopesEqual(opened.scope, scope) ? opened : null;
+    return { action, amount: read && !recordingPrivacyWithheld ? <WorkUsedAmount read={read} onPress={open} /> : null, page: shown ? <SessionWorkUsedPage {...shown} /> : null, close };
 }
 
-function describeCoverage(bound: UsageCoverageTotalBound): string | null {
-    switch (bound) {
-        case 'at_least': return t('usage.board.page.atLeast');
-        case 'partial': return t('usage.board.charts.coveragePartialShort');
-        case 'unknown': return t('usage.board.sources.coverageUnknown');
-        case 'exact': return null;
-    }
-}
+const SCALE_UNITS = { million: 'stayInCharge.usedMillion', thousand: 'stayInCharge.usedThousand', one: 'stayInCharge.usedUnit' } as const;
 
 const PAYER_PROFILE_DEMAND = { profileScope: true, profile: ['connectedAccountsV4'] } as const;
 const NO_ROWS: readonly UsageAnalyticsContribution[] = Object.freeze([]);
 const NO_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze([]);
 
 const styles = StyleSheet.create(theme => ({
-    sheet: { padding: theme.space.s16 },
-    body: { gap: theme.space.s20 },
+    body: { gap: 18 },
     sum: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
-    amount: { ...Typography.variant('title', 'semiBold'), fontSize: 34, lineHeight: 40, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
+    amount: { ...Typography.variant('title', 'semiBold'), fontSize: 40, lineHeight: 44, letterSpacing: -1.6, color: theme.colors.text.primary, fontVariant: ['tabular-nums'] },
     sumWords: { flex: 1, minWidth: 0 },
+    unit: { ...Typography.variant('label'), lineHeight: 18, color: theme.colors.text.secondary },
+    money: { flexDirection: 'row', alignItems: 'center', gap: 11, paddingVertical: 13, paddingHorizontal: 14, borderRadius: 12, backgroundColor: theme.colors.surface.inset },
+    moneyTitle: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary, flex: 1 },
     line: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
 }));

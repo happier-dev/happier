@@ -5,7 +5,7 @@ import { renderHook, standardCleanup } from '@/dev/testkit';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionOwnerViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createSessionListQuerySourceHarness, waitForSessionListQueryState } from '@/dev/testkit/harness/sessionListQuerySourceHarness';
-import { useSessionWorkUsedAction } from '@/components/sessions/stayInCharge/SessionWorkUsed';
+import { useSessionWorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { refreshAuthenticatedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
@@ -78,7 +78,7 @@ it('waits for the continuation and reports incomplete membership when that page 
             const archivedReports = useSessionArchivedReports({ ...address, enabled: true });
             const agentActivity = useSessionAgentActivity(address);
             const sources = useSessionWorkSourcesOwner({ ...address, accountScope: scope, agentActivity, ownerMetadata: null });
-            const action = useSessionWorkUsedAction({
+            const { action } = useSessionWorkUsed({
                 sessionId: address.sessionId, agentId: 'claude', reportIds: sources.reportIds,
                 recordingPrivacyWithheld: sources.recordingPrivacyWithheld === true, archivedReports, scope,
             });

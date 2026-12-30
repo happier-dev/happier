@@ -102,8 +102,11 @@ import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
 import { WorkItemRow, WorkViewportContext, useWorkScrollViewport } from './WorkItemRow';
-import { useSessionWorkUsedAction } from '@/components/sessions/stayInCharge/SessionWorkUsed';
+import { useSessionWorkUsed } from '@/components/sessions/stayInCharge/SessionWorkUsed';
 import { SaveWorkAsTasksContext, WriteToLeadContext } from './WorkRowEnd';
+import { readHandOverHelpers } from '@/components/sessions/stayInCharge/handOverFacts';
+import { openHandOver } from '@/components/sessions/stayInCharge/handOverPageState';
+import { useSessionCockpitSurfaceNavigation } from '@/components/workspaceCockpit/session/SessionCockpitSurfaceNavigation';
 import { WorkGoOnLine } from './WorkGoOnLine';
 import { WorkSelectionBar } from './WorkSelectionBar';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -506,8 +509,20 @@ export const SessionWorkView = React.memo((props: Readonly<{
         own: ownerMetadata !== null && stepRunId === null, sources: presented ? sources : null,
     });
     const canConfigureReviewer = ownerMetadata !== null && !stepRunId;
+    // Its page stands in the chat, which on a phone is another screen of the same Session.
+    const cockpit = useSessionCockpitSurfaceNavigation();
+    const canHandOver = session?.owner === undefined && readHandOverHelpers(projection).length > 0;
     const menuActions = React.useMemo(() => canConfigureReviewer && sessionServerId
-        ? [...roleMenuActions, {
+        ? [...roleMenuActions, ...(canHandOver ? [{
+            id: 'handOver',
+            icon: 'users' as const,
+            title: t('stayInCharge.handOver'),
+            inlineTestID: 'session-work-more.handOver',
+            onPress: () => {
+                openHandOver({ sessionId: props.sessionId, serverId: sessionServerId });
+                if (deviceType === 'phone') cockpit?.switchSurface('chat');
+            },
+        }] : []), {
             id: 'roles.approvalReviewer',
             icon: 'shield-check' as const,
             title: t('roles.delegation.approvalReviewer'),
@@ -516,8 +531,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 sessionId: props.sessionId, serverId: sessionServerId, accountScope: lifetime?.scope ?? null,
             } }); },
         }]
-        : roleMenuActions, [canConfigureReviewer, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
-    const usedAction = useSessionWorkUsedAction({
+        : roleMenuActions, [canConfigureReviewer, canHandOver, cockpit, deviceType, lifetime, props.sessionId, roleMenuActions, sessionServerId]);
+    const { action: usedAction, amount: usedAmount, page: usedPage, close: closeUsed } = useSessionWorkUsed({
         sessionId: props.sessionId, agentId: sessionAgentId, reportIds: sources?.reportIds,
         recordingPrivacyWithheld: sources?.recordingPrivacyWithheld === true,
         archivedReports, scope: canConfigureReviewer ? lifetime?.scope ?? null : null,
@@ -695,10 +710,11 @@ export const SessionWorkView = React.memo((props: Readonly<{
     ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openTriggers, openWide, stepRunId, styles.headerActions]);
     usePaneHeaderSlotContent(React.useMemo(
         () => {
+            if (usedPage) return { subpage: { title: t('stayInCharge.usedTitle'), onBack: closeUsed, closes: true } };
             const actions = usedAction ? [usedAction, ...menuActions] : menuActions;
             return { line: headerLine, action: headerAction, menuActions: saveWorkAction ? [saveWorkAction, ...actions] : actions };
         },
-        [headerAction, headerLine, menuActions, saveWorkAction, usedAction],
+        [closeUsed, headerAction, headerLine, menuActions, saveWorkAction, usedAction, usedPage],
     ));
     const listed = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
     // A piece's row names who is on it, so they have no second row beside it. A Crew keeps its own list whole.
@@ -814,6 +830,12 @@ export const SessionWorkView = React.memo((props: Readonly<{
         <WorkRowUnarchive sessionId={item.open.sessionId} serverId={sessionServerId} title={item.title} />
     ) : null, [sessionServerId]);
 
+    if (usedPage) return (
+        <View style={styles.container}>
+            <ScrollView testID="session-work-used-scroll" style={styles.scroll} contentContainerStyle={[styles.content, { maxWidth: columnMaxWidth }]}>{usedPage}</ScrollView>
+        </View>
+    );
+
     return (
         <View style={styles.container}>
             {machineNotices.offline ? (
@@ -920,7 +942,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                         <SessionWorkPlanRow sessionId={props.sessionId} serverId={sessionServerId} />
                         <SessionWorkStepsRow sessionId={props.sessionId} serverId={sessionServerId} />
                     </WorkFlatSheet>
-                    {showsList && projection ? <SessionWorkProgress projection={projection} crew={crewTree !== null} rowKeys={helperRowKeys} /> : null}
+                    {showsList && projection ? <SessionWorkProgress projection={projection} crew={crewTree !== null} rowKeys={helperRowKeys} used={usedAmount} /> : null}
                     {fullStateGroups ? <WorkGoOnLine groups={crewTree?.groups ?? fullStateGroups} besideCrew={crewTree !== null} /> : null}
                     {crewTree && fullStateGroups && roles && session && sessionServerId ? (
                         <SessionCrewTree

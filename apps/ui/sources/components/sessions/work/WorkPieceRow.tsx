@@ -29,14 +29,14 @@ export function WorkPieceAgentMark(props: Readonly<{ piece: WorkPiece; worker: W
 }
 
 /** The pieces one agent is on, beside each other in the order of the job: on its card and at its place on the Map. */
-export function WorkPieceMarks(props: Readonly<{ workerKey: string; pieces: readonly WorkPiece[] }>) {
+export function WorkPieceMarks(props: Readonly<{ workerKey: string; pieces: readonly WorkPiece[]; size?: number }>) {
     const { pieces, workerKey } = props;
     const theme = useWorkTheme();
     const done = String(pieces.filter(({ group }) => group === 'done').length);
     return (
         <View testID={`session-work-piece-marks:${workerKey}`} style={styles.marks} accessible accessibilityRole="image"
             accessibilityLabel={t('workStatus.items.done', { done, total: String(pieces.length) })}>
-            {pieces.slice(0, SHOWN_MARKS).map(piece => <PieceMark key={piece.key} state={piece.group} size={10} theme={theme} />)}
+            {pieces.slice(0, SHOWN_MARKS).map(piece => <PieceMark key={piece.key} state={piece.group} size={props.size ?? 10} theme={theme} />)}
             {pieces.length > SHOWN_MARKS ? <Text variant="meta" style={styles.moreMarks}>{`+${pieces.length - SHOWN_MARKS}`}</Text> : null}
         </View>
     );

@@ -125,6 +125,8 @@ import { useAutomationsSupport } from "@/hooks/server/useAutomationsSupport";
 import { buildExactTurnAutomationRouteParams, EXACT_TURN_AUTOMATION_HEADER_ACTION_ID, readExactActiveParentTurn } from "@/components/automations/sessionLifecycle/exactTurnAutomationPrefill";
 import { SESSION_WORK_STATE_STATUS_BADGE_KEY } from "@/components/sessions/workState/sessionWorkStatePresentation";
 import { projectUiSessionAwareness } from "@/sync/domains/session/awareness/sessionAwareness";
+import { HandOverHeader, HandOverPage } from "@/components/sessions/stayInCharge/HandOverPage";
+import { useHandOverPageOpen } from "@/components/sessions/stayInCharge/handOverPageState";
 import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, useStableWorkSummary } from "@/components/sessions/work/sessionWorkSources";
 import type { SessionRunnerRuntimeStatusSnapshot } from "@/sync/domains/sessionRunnerRuntime/sessionRunnerRuntimeStatusRetention";
 import { useSessionRunnerRuntimeStatusRetention } from "@/components/sessions/sessionRunner/useSessionRunnerRuntimeStatusRetention";
@@ -2963,12 +2965,16 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
         </>
     );
 
+    // Handing over is a page of this chat: it stands in the transcript's place, so the message field and a question stay.
+    const handOverAsked = useHandOverPageOpen({ sessionId, serverId: sessionAccountLifetime?.scope.serverId ?? '' });
+    const handOver = handOverAsked && !embedded ? sessionAccountLifetime : null;
+    const handOverPage = handOver ? <HandOverPage sessionId={sessionId} lifetime={handOver} scopeId={paneScopeId} /> : null;
     const main = (
         <View style={{ flex: 1, minHeight: 0, minWidth: 0 }}>
             {/* The header and the desktop page tabs under it stay put: a page in this column starts below them. */}
             {/* The header opens the transcript column, so a docked Companion rail's width is left beside it on the
                 rail's side: its title and controls then stand on the transcript's column, as they do without the rail. */}
-            {embedded ? null : <PaneMainTopAnchor>
+            {embedded ? null : handOver ? <HandOverHeader sessionId={sessionId} serverId={handOver.scope.serverId} title={headerTitle} /> : <PaneMainTopAnchor>
                 <SessionHeaderBesideCompanionRail sessionId={sessionId} serverId={companionAddress?.serverId ?? null} paneScopeId={paneScopeId}>
                     <SessionHeaderSlot />
                 </SessionHeaderBesideCompanionRail>
@@ -3004,7 +3010,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
                     isForkedSessionV1={isForkedSessionV1}
                     isLocallyAttached={isLocallyAttached}
                     pendingMessagesCount={pendingMessages.length}
-                    content={content}
+                    content={handOver && deviceType !== 'phone' ? <>{content}{handOverPage}</> : content}
                     input={inputWithTranscriptSelection}
                     placeholder={placeholder}
                     isLandscape={isLandscape}
@@ -3019,6 +3025,7 @@ const SessionViewLoadedFrame = React.memo(function SessionViewLoadedFrame({
             </SessionTranscriptSelectionBoundary>
             {/* The Session's floating viewer floats over this same positioning context (63s1/70s3). */}
             {embedded ? null : <SessionViewerHost sessionId={sessionId} serverId={sessionRouteServerId} pluginProjection={sessionPluginRuntime} />}
+            {deviceType === 'phone' ? handOverPage : null}
             </View>
             {embedded?.repliesBanner ?? null}
         </View>
