@@ -8139,6 +8139,10 @@ const it: typeof en = {
         resumeFirst: 'Questo agente accetta un obiettivo solo mentre la sessione è aperta. Riprendi la sessione, poi imposta l’obiettivo.',
         waitsForStart: 'Salvato. L’agente riceve l’obiettivo quando inizi.',
         notTaken: 'L’agente non ha accettato l’obiettivo',
+        notChecked: 'Non è stato possibile controllare l’obiettivo',
+        notCheckedNext: 'Continua per riprovare oppure segna tu l’obiettivo come completato.',
+        finishedNotTold: 'L’obiettivo è completato, ma l’agente non lo sa',
+        finishedNotToldNext: 'L’agente potrebbe continuare a lavorarci. In tal caso, fermalo.',
     },
     conditions: {
         addFirst: 'Aggiungi come sapremo che ha funzionato',

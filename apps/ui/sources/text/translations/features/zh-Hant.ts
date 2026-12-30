@@ -8049,6 +8049,10 @@ const zhHant: typeof en = {
         resumeFirst: '此代理只在工作階段開啟時接受目標。請先繼續工作階段，再設定目標。',
         waitsForStart: '已儲存。開始後，代理會接收目標。',
         notTaken: '代理未接受目標',
+        notChecked: '無法檢查目標',
+        notCheckedNext: '繼續以重試，或自行將目標標記為已完成。',
+        finishedNotTold: '目標已完成，但未能通知代理',
+        finishedNotToldNext: '代理可能仍在繼續處理。若是如此，請停止它。',
     },
     conditions: {
         addFirst: '新增如何判斷是否成功',

@@ -44,6 +44,10 @@ export const en = {
         resumeFirst: 'This agent takes a goal only while the session is open. Resume the session, then set the goal.',
         waitsForStart: 'Saved. The agent takes the goal when you start.',
         notTaken: 'The agent didn’t take the goal',
+        notChecked: 'The goal couldn’t be checked',
+        notCheckedNext: 'Continue to try again, or mark the goal as complete yourself.',
+        finishedNotTold: 'The goal is finished, but the agent wasn’t told',
+        finishedNotToldNext: 'The agent may keep working on it. Stop the agent if it does.',
     },
     conditions: {
         addFirst: 'Add how we’ll know it worked',

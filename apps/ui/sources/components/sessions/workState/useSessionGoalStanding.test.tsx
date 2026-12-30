@@ -189,6 +189,30 @@ describe('the open saved Goal standing', () => {
         expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'agentFinished' } });
     });
 
+    it('says the Goal could not be checked when the check was refused before it started', async () => {
+        activateGoalHome();
+        const automationId = 'keep-going-trigger';
+        const windowId = workflowRunListWindowStoreKey(sessionWorkflowRunListFilterId(sessionId, 'origin'), scope);
+        getStorage().getState().applyWorkflowRunListPage({ scope, windowId, runs: [], nextCursor: null, mode: 'replace' });
+        // The Home never attaches a refused Run to the Session, so only its trigger leads to it.
+        const refused = createWorkflowRunSummaryFixture({ id: 'refused-check', ownerAccountId: scope.accountId, state: 'failed',
+            errorCode: 'role_policy_unenforceable', automationScopeSessionId: sessionId,
+            origin: { kind: 'automation', automationId, cause: { kind: 'trigger', triggerId: 'trigger-1', triggerRevision: 0,
+                triggerKind: 'sessionLifecycle', occurrenceKey: 'dWfJSk3BkxqFyxK1a3UzySsmnmAHS58Rcvz60Bsgtl0', occurredAt: 60,
+                evidence: { event: 'parentTurnCompleted', sourceSessionId: sessionId, sourceTurnId: 'goal-turn', policy: { kind: 'everyMatch' } } } },
+            availability: { pause: false, cancel: false, inspectExecution: false,
+                disabledReasons: [{ operation: 'inspect_execution', code: 'execution_not_admitted' }] },
+        });
+        getStorage().getState().applyWorkflowRunListPage({ scope, windowId: workflowRunListWindowStoreKey(`automation:${automationId}`, scope),
+            runs: [refused], nextCursor: null, mode: 'replace' });
+        const { workflowInvocation: _none, ...turn } = finishedTurn.sessionTurns.turns[0];
+        getStorage().setState({ sessions: { [sessionId]: createSessionFixture({ id: sessionId, ...finishedTurn,
+            sessionTurns: { ...finishedTurn.sessionTurns, turns: [turn] } }) } });
+        const hook = await renderHook(() => useSessionGoalStanding({ sessionId, goal, enabled: true, keepGoingAutomationId: automationId }));
+        expect(hook.getCurrent().standing).toEqual({ kind: 'stopped',
+            reason: { code: 'notChecked', cause: 'role_policy_unenforceable', runId: refused.id } });
+    });
+
     it('retains a failed turn as the cause of the stop', async () => {
         const hook = await readStanding({ latestTurnStatus: 'failed', latestTurnStatusObservedAt: 60 });
         expect(hook.getCurrent().standing).toEqual({ kind: 'stopped', reason: { code: 'failed', cause: 'failed' } });

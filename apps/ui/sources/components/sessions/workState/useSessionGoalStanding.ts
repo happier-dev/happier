@@ -11,6 +11,7 @@ import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/act
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 import { readWorkflowFinalLoopOutcome } from '@/components/workflows/presentation/workflowTriggerRunFoldPresentation';
+import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { projectWorkflowInvocationStructure } from '@/components/workflows/run/workflowInvocationStructure';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -40,6 +41,8 @@ export type SessionGoalStopReason = (
     | { code: 'rounds'; rounds: number } | { code: 'noProgress'; checks: number }
     | { code: 'budget' } | { code: 'secondOpinion' } | { code: 'goalChanged' }
     | { code: 'notTaken'; cause: string; failure?: SessionGoalControlFailureV1 } | { code: 'agentFinished' } | { code: 'interrupted' } | { code: 'failed'; cause: unknown }
+    /** The Run that checks the Goal was refused before it started. */
+    | { code: 'notChecked'; cause: string }
 ) & { runId?: string };
 
 export type SessionGoalStanding =
@@ -56,6 +59,11 @@ function readFiringTurnId(run: WorkflowRunSummaryV1, sessionId: string): string 
     if (cause?.kind !== 'trigger' || cause.triggerKind !== 'sessionLifecycle') return null;
     const evidence = cause.evidence;
     return evidence.event === 'parentTurnCompleted' && evidence.sourceSessionId === sessionId ? evidence.sourceTurnId : null;
+}
+
+/** A refused Run stored nothing that could be opened: its row is all there is. */
+function neverStarted(run: WorkflowRunSummaryV1): boolean {
+    return run.state === 'failed' && run.availability.disabledReasons.some(reason => reason.code === 'execution_not_admitted');
 }
 
 function stopped(reason: SessionGoalStopReason): SessionGoalStanding {
@@ -83,6 +91,8 @@ function readRunStanding(run: WorkflowRunSummaryV1, detail: WorkflowRunGetResult
 
 export function useSessionGoalStanding(params: Readonly<{
     sessionId: string; serverId?: string | null; goal: SessionWorkStateItem | null; enabled: boolean;
+    /** The trigger behind Keep going: a Run it started belongs to the Session only once it was admitted. */
+    keepGoingAutomationId?: string | null;
 }>): Readonly<{
     standing: SessionGoalStanding;
     /** Somebody else can open this Session too, whoever owns it. Read before a Goal is set as well. */
@@ -119,16 +129,24 @@ export function useSessionGoalStanding(params: Readonly<{
     const windowKey = scope ? workflowRunListWindowStoreKey(sessionWorkflowRunListFilterId(sessionId, 'origin'), scope) : null;
     const window = useStorage(state => windowKey === null ? undefined : state.workflowRunListWindows[windowKey],
         windowKey === null ? EMPTY_STORAGE_SCOPE : { workflowRunListWindows: [windowKey] });
+    const keepGoingWindowId = `automation:${params.keepGoingAutomationId ?? ''}` as const;
+    const readsKeepGoing = reading && Boolean(params.keepGoingAutomationId);
+    useWorkflowRunWindow(keepGoingWindowId, { accountLifetime: lifetime, enabled: readsKeepGoing });
+    const keepGoingWindowKey = readsKeepGoing && scope ? workflowRunListWindowStoreKey(keepGoingWindowId, scope) : null;
+    const keepGoingRunId = useStorage(state => keepGoingWindowKey === null ? undefined : state.workflowRunListWindows[keepGoingWindowKey]?.runIds[0],
+        keepGoingWindowKey === null ? EMPTY_STORAGE_SCOPE : { workflowRunListWindows: [keepGoingWindowKey] });
     const turnRunId = facts?.turn?.workflowInvocation?.runId;
     const hasSession = facts !== null;
     const runKeys = React.useMemo(() => {
         if (scope === null || !hasSession) return EMPTY_RUN_KEYS;
-        return [...new Set([...(turnRunId === undefined ? [] : [turnRunId]), ...(window?.runIds ?? [])])]
+        return [...new Set([...(turnRunId === undefined ? [] : [turnRunId]), ...(window?.runIds ?? []),
+            ...(keepGoingRunId === undefined ? [] : [keepGoingRunId])])]
             .map(runId => workflowRunStoreKey(runId, scope));
-    }, [hasSession, scope, turnRunId, window?.runIds]);
-    const [run, detail, unreadRunId] = useStorage((state): readonly [
-        WorkflowRunSummaryV1 | null, WorkflowRunGetResultV1 | null, string | undefined,
+    }, [hasSession, keepGoingRunId, scope, turnRunId, window?.runIds]);
+    const [run, detail, unreadRunId, refusedRun] = useStorage((state): readonly [
+        WorkflowRunSummaryV1 | null, WorkflowRunGetResultV1 | null, string | undefined, WorkflowRunSummaryV1 | null,
     ] => {
+        let refused: WorkflowRunSummaryV1 | null = null;
         let unread: string | undefined;
         for (const key of runKeys) {
             const row = state.workflowRunsById[key]?.summary;
@@ -139,15 +157,19 @@ export function useSessionGoalStanding(params: Readonly<{
             const belongsToTurn = row.id === turnRunId || (facts?.turnId !== null && facts?.turnId !== undefined
                 && readFiringTurnId(row, sessionId) === facts.turnId);
             if (!belongsToTurn) continue;
+            if (neverStarted(row)) {
+                if (row.id === keepGoingRunId) refused = row;
+                continue;
+            }
             const opened = state.workflowRunDetailsById[key];
             if (opened === undefined) {
                 unread ??= row.id;
                 continue;
             }
             const source = opened.acceptedContext.source;
-            if (source.kind === 'catalog' && source.ref === KEEP_GOING_WORKFLOW_REF) return [row, opened, unread];
+            if (source.kind === 'catalog' && source.ref === KEEP_GOING_WORKFLOW_REF) return [row, opened, unread, refused];
         }
-        return [null, null, unread];
+        return [null, null, unread, refused];
     }, runKeys.length ? { workflowRunsById: runKeys, workflowRunDetailsById: runKeys } : EMPTY_STORAGE_SCOPE, shallow);
     const detailToRead = run && detail && isTerminalAutomationRunStateV3(run.state) && !isTerminalAutomationRunStateV3(detail.run.state)
         ? run.id : run === null ? unreadRunId : undefined;
@@ -259,6 +281,9 @@ export function useSessionGoalStanding(params: Readonly<{
         else if (goal.statusReason === 'interrupted' || goal.status === 'paused' || goal.status === 'cancelled') {
             standing = stopped({ code: 'interrupted', ...(runId ? { runId } : {}) });
         } else if (hasProjectedActiveTurnV1(facts.status)) standing = { kind: 'working' };
+        else if (refusedRun && turnEndedSinceGoal) {
+            standing = stopped({ code: 'notChecked', cause: refusedRun.errorCode ?? refusedRun.state, runId: refusedRun.id });
+        }
         // The agent's own goal says it is done while a condition is still open: the Goal stays open.
         else if (goal.providerStatus === 'complete') standing = stopped({ code: 'agentFinished', ...(runId ? { runId } : {}) });
         else if (run && detail && turnEndedSinceGoal) standing = readRunStanding(run, detail, outcome, disagreed === true);

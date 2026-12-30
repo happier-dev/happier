@@ -8164,6 +8164,10 @@ const fr: typeof en = {
         resumeFirst: 'Cet agent n’accepte un objectif que lorsque la session est ouverte. Reprenez la session, puis définissez l’objectif.',
         waitsForStart: 'Enregistré. L’agent reçoit l’objectif quand vous commencez.',
         notTaken: 'L’agent n’a pas accepté l’objectif',
+        notChecked: 'L’objectif n’a pas pu être vérifié',
+        notCheckedNext: 'Continuez pour réessayer, ou marquez vous-même l’objectif comme terminé.',
+        finishedNotTold: 'L’objectif est terminé, mais l’agent n’a pas été prévenu',
+        finishedNotToldNext: 'L’agent continue peut-être à y travailler. Si c’est le cas, arrêtez-le.',
     },
     conditions: {
         addFirst: 'Ajouter comment nous saurons que ça a marché',

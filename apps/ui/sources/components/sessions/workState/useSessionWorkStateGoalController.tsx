@@ -119,6 +119,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
         sessionId: continuation?.sessionId ?? '',
         serverId: continuationServerId,
         goal,
+        keepGoingAutomationId: keepGoing.attachment?.automationId ?? null,
         enabled: open && continuation !== null && renderGoalControls,
     });
     const viewerAccountId = continuation?.accountLifetime?.scope.accountId;
@@ -247,6 +248,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
             const result = await onSetGoal(request, lifetime.cancellation.signal);
             if (!lifetime.active) return;
             if (result.ok) {
+                if (result.agentGoalFailure !== undefined) {
+                    Modal.alert(t('goalControl.standing.finishedNotTold'), t('goalControl.standing.finishedNotToldNext'));
+                }
                 if (noOp) {
                     // No native work-state change will arrive (the source dedupes), so do not
                     // strand the popover in "setting goal…" — the request is already satisfied (D-3).

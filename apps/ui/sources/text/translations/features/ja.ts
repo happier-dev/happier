@@ -8088,6 +8088,10 @@ const ja: typeof en = {
         resumeFirst: 'このエージェントは、セッションが開いている間だけ目標を受け付けます。セッションを再開してから目標を設定してください。',
         waitsForStart: '保存しました。開始すると、エージェントが目標を受け取ります。',
         notTaken: 'エージェントが目標を受け付けませんでした',
+        notChecked: '目標を確認できませんでした',
+        notCheckedNext: '続けてもう一度試すか、自分で目標を完了にしてください。',
+        finishedNotTold: '目標は完了しましたが、エージェントに伝わっていません',
+        finishedNotToldNext: 'エージェントが作業を続けることがあります。その場合は停止してください。',
     },
     conditions: {
         addFirst: '成功の見分け方を追加',

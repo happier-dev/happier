@@ -150,6 +150,12 @@ describe('session goal controls', () => {
         await expect(sessionGoalSet('session-1', { objective: 'Finish the task', conditions: [] })).resolves.toEqual({ ok: true });
     });
 
+    it('keeps a saved Finish and tells that the Agent was not told', async () => {
+        installSession(true);
+        boundary.session.mockResolvedValueOnce({ workState: null, agentGoalFailure: 'codex_goal_thread_unavailable' });
+        await expect(sessionGoalSet('session-1', { status: 'complete' })).resolves.toEqual({ ok: true, agentGoalFailure: 'codex_goal_thread_unavailable' });
+    });
+
     it('preserves the retiring runner refusal on a conditions edit', async () => {
         installSession(true);
         const refusal = buildSessionRunnerUnavailableRefusal();

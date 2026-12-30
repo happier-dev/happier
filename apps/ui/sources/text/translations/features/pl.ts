@@ -8155,6 +8155,10 @@ const pl: typeof en = {
         resumeFirst: 'Ten agent przyjmuje cel tylko wtedy, gdy sesja jest otwarta. Wznów sesję, a potem ustaw cel.',
         waitsForStart: 'Zapisano. Agent otrzyma cel, gdy zaczniesz.',
         notTaken: 'Agent nie przyjął celu',
+        notChecked: 'Nie udało się sprawdzić celu',
+        notCheckedNext: 'Kontynuuj, aby spróbować ponownie, albo samodzielnie oznacz cel jako ukończony.',
+        finishedNotTold: 'Cel jest ukończony, ale agent o tym nie wie',
+        finishedNotToldNext: 'Agent może nadal nad nim pracować. W takim razie go zatrzymaj.',
     },
     conditions: {
         addFirst: 'Dodaj, po czym poznamy, że się udało',

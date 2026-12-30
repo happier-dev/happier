@@ -8125,6 +8125,10 @@ const pt: typeof en = {
         resumeFirst: 'Este agente só aceita um objetivo enquanto a sessão está aberta. Retome a sessão e depois defina o objetivo.',
         waitsForStart: 'Salvo. O agente recebe o objetivo quando você começar.',
         notTaken: 'O agente não aceitou o objetivo',
+        notChecked: 'Não foi possível verificar a meta',
+        notCheckedNext: 'Continue para tentar de novo ou marque você mesmo a meta como concluída.',
+        finishedNotTold: 'A meta está concluída, mas o agente não foi avisado',
+        finishedNotToldNext: 'O agente pode continuar trabalhando nela. Nesse caso, pare-o.',
     },
     conditions: {
         addFirst: 'Adicionar como saberemos que funcionou',

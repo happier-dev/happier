@@ -8131,6 +8131,10 @@ const ca: typeof en = {
         resumeFirst: 'Aquest agent només accepta un objectiu mentre la sessió és oberta. Reprèn la sessió i després defineix l’objectiu.',
         waitsForStart: 'Desat. L’agent rep l’objectiu quan comencis.',
         notTaken: 'L’agent no ha acceptat l’objectiu',
+        notChecked: 'No s’ha pogut comprovar l’objectiu',
+        notCheckedNext: 'Continua per tornar-ho a provar o marca tu l’objectiu com a completat.',
+        finishedNotTold: 'L’objectiu està completat, però l’agent no ho sap',
+        finishedNotToldNext: 'Potser l’agent hi continua treballant. Si és així, atura’l.',
     },
     conditions: {
         addFirst: 'Afegeix com sabrem que ha funcionat',

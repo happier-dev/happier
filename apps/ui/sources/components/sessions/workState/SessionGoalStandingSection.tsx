@@ -2,7 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
-import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { formatWorkflowProblemMessage, resolveWorkflowRunProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Typography } from '@/constants/Typography';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
@@ -24,7 +24,14 @@ export function describeSessionGoalStopReason(reason: SessionGoalStopReason): st
         case 'agentFinished': return t('goalControl.standing.agentFinished');
         case 'interrupted': return t('goalControl.standing.interrupted');
         case 'failed': return t('goalControl.standing.failed');
+        case 'notChecked': return t('goalControl.standing.notChecked');
     }
+}
+
+/** A Run names its failure by a code alone, which only the Run's own presentation words. */
+function describeStopCause(cause: unknown): string {
+    const run = typeof cause === 'string' ? resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode: cause }) : null;
+    return run?.message ?? formatWorkflowProblemMessage(cause);
 }
 
 /**
@@ -109,8 +116,11 @@ export const SessionGoalStandingSection = React.memo(function SessionGoalStandin
                     {t('goalControl.conditions.missing', { names: props.missing.join(', ') })}
                 </Text>
             ) : null}
-            {reason?.code === 'failed' ? (
-                <Text style={styles.detail}>{formatWorkflowProblemMessage(reason.cause)}</Text>
+            {reason?.code === 'failed' || reason?.code === 'notChecked' ? (
+                <Text testID="session-goal-standing-cause" style={styles.detail}>{describeStopCause(reason.cause)}</Text>
+            ) : null}
+            {reason?.code === 'notChecked' ? (
+                <Text testID="session-goal-standing-next" style={styles.detail}>{t('goalControl.standing.notCheckedNext')}</Text>
             ) : null}
             {refusal ? <Text testID="session-goal-standing-refusal" style={styles.detail}>{refusal}</Text> : null}
             {runId && onOpenRun ? (

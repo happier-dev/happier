@@ -8140,6 +8140,10 @@ const de: typeof en = {
         resumeFirst: 'Dieser Agent nimmt ein Ziel nur an, solange die Session offen ist. Setze die Session fort und lege dann das Ziel fest.',
         waitsForStart: 'Gespeichert. Der Agent übernimmt das Ziel, wenn du startest.',
         notTaken: 'Der Agent hat das Ziel nicht angenommen',
+        notChecked: 'Das Ziel konnte nicht geprüft werden',
+        notCheckedNext: 'Mach weiter, um es noch einmal zu versuchen, oder setze das Ziel selbst auf „Erreicht“.',
+        finishedNotTold: 'Das Ziel ist erreicht, aber der Agent weiß es nicht',
+        finishedNotToldNext: 'Der Agent arbeitet vielleicht weiter daran. Stoppe ihn in diesem Fall.',
     },
     conditions: {
         addFirst: 'Festlegen, woran wir den Erfolg erkennen',

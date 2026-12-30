@@ -1002,7 +1002,7 @@ describe('SessionWorkStatePopover', () => {
         openGoalActionsMenu(tree);
         const resumeButton = tree?.root.findByProps({ testID: 'session-goal-pause-resume-button' });
         expect(collectText(tree?.toJSON())).toContain('session.workState.goal.resume:');
-        expect(() => tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toThrow();
+        expect(tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-clear-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-edit-button' })).toBeTruthy();
 
@@ -1210,6 +1210,29 @@ describe('SessionWorkStatePopover', () => {
 
         expect(onSetGoal).toHaveBeenCalledWith({ status: 'complete' }, expect.any(AbortSignal));
 
+        act(() => tree?.unmount());
+    });
+
+    it('keeps a finished goal and says so when its agent could not be told', async () => {
+        let tree: renderer.ReactTestRenderer | undefined;
+        await act(async () => {
+            tree = renderer.create(<SessionWorkStatePopover
+                open
+                anchorRef={{ current: null } as React.RefObject<any>}
+                snapshot={{ v: 1, backendId: 'codex', updatedAt: 10, primaryItemId: 'goal:codex', items: [
+                    { id: 'goal:codex', kind: 'goal', origin: 'vendor', status: 'active', title: 'Ship goals', updatedAt: 10 },
+                ] }}
+                editableGoal
+                onRequestClose={vi.fn()}
+                onSetGoal={vi.fn().mockResolvedValue({ ok: true, agentGoalFailure: 'codex_goal_thread_unavailable' })}
+                onClearGoal={vi.fn()}
+            />);
+        });
+        openGoalActionsMenu(tree);
+        await act(async () => {
+            await tree?.root.findByProps({ testID: 'session-goal-complete-button' }).props.onPress();
+        });
+        expect(alert).toHaveBeenCalledWith('goalControl.standing.finishedNotTold:', 'goalControl.standing.finishedNotToldNext:');
         act(() => tree?.unmount());
     });
 
@@ -1531,7 +1554,7 @@ describe('SessionWorkStatePopover', () => {
         act(() => tree?.unmount());
     });
 
-    it('exposes only edit and clear for a Claude goal carrying { canEdit, canClear } capabilities', async () => {
+    it('exposes edit, finish and clear for a Claude goal carrying { canEdit, canClear } capabilities', async () => {
         const anchorRef = { current: null } as React.RefObject<any>;
 
         let tree: renderer.ReactTestRenderer | undefined;
@@ -1563,10 +1586,10 @@ describe('SessionWorkStatePopover', () => {
             />);
         });
 
-        // Claude does not publish canStop → no pause/resume/complete and no token-budget editor.
+        // Claude does not publish canStop → no pause/resume and no token-budget editor. A person can finish any Goal.
         openGoalActionsMenu(tree);
         expect(() => tree?.root.findByProps({ testID: 'session-goal-pause-resume-button' })).toThrow();
-        expect(() => tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toThrow();
+        expect(tree?.root.findByProps({ testID: 'session-goal-complete-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-clear-button' })).toBeTruthy();
         expect(tree?.root.findByProps({ testID: 'session-goal-edit-button' })).toBeTruthy();
 

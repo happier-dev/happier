@@ -97,12 +97,12 @@ export function SessionGoalControlContent(props: Readonly<{
     // the provider fallback profile applies (Claude `{ canEdit, canClear }`); absent both = full
     // Codex-style control.
     const capabilities = resolveGoalActionCapabilities(props.goal, props.goalActionCapabilityProfile);
-    const canComplete = Boolean(props.goal && props.goal.status !== 'complete' && props.goal.statusReason !== 'budgetLimited');
+    // A person can finish any Goal: Happier keeps where it stands, whatever its Agent can do.
+    const showComplete = props.goal !== null && props.goal.status !== 'complete';
     const pauseResumeAction = resolveGoalPauseResumeAction(props.goal);
     const showPauseResume = capabilities.canStop
         && pauseResumeAction !== null
         && (props.goal?.statusReason !== 'budgetLimited' || capabilities.canConfigureBudget);
-    const showComplete = capabilities.canStop && canComplete;
     const [editing, setEditing] = React.useState(!props.goal);
     const [focusId, setFocusId] = React.useState<string | null>(null);
     const edit = React.useCallback((conditionId?: string) => {

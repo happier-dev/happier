@@ -61,6 +61,15 @@ describe('where a saved goal stands', () => {
         expect(onOpenRun).toHaveBeenCalledWith('run-1');
     });
 
+    it('says that the goal could not be checked, why, and what the person can do', async () => {
+        const { screen, onStart } = await renderGoal({ standing: { kind: 'stopped', reason: { code: 'notChecked', cause: 'role_policy_unenforceable', runId: 'run-1' } } });
+        expect(screen.findByTestId('session-goal-standing-reason')?.props.children).toBe('goalControl.standing.notChecked');
+        expect(screen.findByTestId('session-goal-standing-cause')?.props.children).toBe('errors.rolePolicyUnenforceable');
+        expect(screen.findByTestId('session-goal-standing-next')?.props.children).toBe('goalControl.standing.notCheckedNext');
+        await pressTestInstanceAsync(screen.findByTestId('session-goal-standing-start'));
+        expect(onStart).toHaveBeenCalledTimes(1);
+    });
+
     it('offers the budget instead of another start once the budget is spent', async () => {
         const { screen } = await renderGoal({ goal: { tokenBudget: 10, tokensUsed: 10 }, standing: { kind: 'stopped', reason: { code: 'budget' } } });
         expect(screen.findByTestId('session-goal-standing-start')).toBeNull();

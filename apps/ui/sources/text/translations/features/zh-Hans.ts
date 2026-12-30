@@ -8028,6 +8028,10 @@ const zhHans: typeof en = {
         resumeFirst: '该智能体只在会话打开时接受目标。请先恢复会话，再设置目标。',
         waitsForStart: '已保存。开始后，智能体会接收目标。',
         notTaken: '智能体未接受目标',
+        notChecked: '无法检查目标',
+        notCheckedNext: '继续以重试，或自行将目标标记为已完成。',
+        finishedNotTold: '目标已完成，但未能通知智能体',
+        finishedNotToldNext: '智能体可能仍在继续处理。如果是这样，请停止它。',
     },
     conditions: {
         addFirst: '添加如何判断是否成功',

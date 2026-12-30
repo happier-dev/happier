@@ -5,7 +5,8 @@ import { SessionGoalControlFailureV1Schema, SessionWorkStateGetResponseV1Schema,
 import { t } from '@/text';
 
 export type SessionGoalOperationResult =
-    | Readonly<{ ok: true }>
+    /** `agentGoalFailure`: a person's Finish is saved, but the Agent couldn't be told. */
+    | Readonly<{ ok: true; agentGoalFailure?: string }>
     | Readonly<{
         ok: false;
         error: string;
@@ -26,7 +27,8 @@ export function readGoalOperationResult(response: unknown): SessionGoalOperation
                 ...(goalControlFailure.success ? { goalControlFailure: goalControlFailure.data } : {}),
                 ...(failureCause.success ? { failureCause: failureCause.data } : {}) };
         }
-        if (SessionWorkStateGetResponseV1Schema.safeParse(raw).success) return { ok: true };
+        if (SessionWorkStateGetResponseV1Schema.safeParse(raw).success) return { ok: true,
+            ...(typeof raw.agentGoalFailure === 'string' ? { agentGoalFailure: raw.agentGoalFailure } : {}) };
     }
     return { ok: false, error: t('session.workState.goal.errorUnsupportedResponse') };
 }
