@@ -1,11 +1,12 @@
 import { lazyActionSpecArray } from './lazyActionSpecValue.js';
-import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
+import { VOICE_BRIEF_REQUEST_ACTION_ID_V1, VOICE_CONVERSATION_LIST_ACTION_ID_V1, VOICE_CONVERSATION_ACTION_IDS, VOICE_CONVERSATION_COMMAND_PALETTE_ACTION_IDS, VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_GET_ACTION_ID_V1, VOICE_WATCH_START_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1, isVoiceWatchActionId } from './voiceConversationActionIdsV1.js';
 export { VOICE_CONVERSATION_ACTION_IDS } from './voiceConversationActionIdsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import type { PreNormalizedActionSpec } from './actionSpecs.js';
 import { SessionVoicePreferenceV1Schema } from '../sessions/instructions/sessionVoicePreferenceV1Schema.js';
 import { VoiceAttemptPresentationSchema } from '../voice/attemptPresentation.js';
+import { SessionUserActionAnswerItemSchema } from './specs/session/interaction.js';
 import { voiceBrowserLocatorSchema } from '../browser/automation/v1.js';
 export type VoiceConversationActionId = typeof VOICE_CONVERSATION_ACTION_IDS[number];
 export function isVoiceConversationActionId(value: string): value is VoiceConversationActionId {
@@ -75,7 +76,25 @@ function createWatchInputSchema<T extends z.core.$ZodShape>(callControl: T) {
 }
 const WatchInputSchema = lazyZodSchema(() => createWatchInputSchema({ hangUp: z.optional(z.boolean()) }));
 const WatchVoiceToolInputSchema = lazyZodSchema(() => createWatchInputSchema({}));
+export const VoiceQuestionReviewInputSchema = lazyZodSchema(() => z.discriminatedUnion('operation', [
+  z.strictObject({ operation: z.literal('start') }),
+  z.strictObject({ operation: z.literal('propose'), answers: z.array(SessionUserActionAnswerItemSchema).check(z.minLength(1)) }),
+  z.strictObject({ operation: z.literal('confirm') }),
+  z.strictObject({ operation: z.literal('skip') }),
+  z.strictObject({ operation: z.literal('later'), remindAt: z.optional(z.number().check(z.int(), z.minimum(1))) }),
+  z.strictObject({ operation: z.literal('check') }),
+]));
+export type VoiceQuestionReviewInput = z.infer<typeof VoiceQuestionReviewInputSchema>;
+const QuestionReviewOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('question'), question: z.string(), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
+  z.strictObject({ status: z.literal('confirmation') }),
+  z.strictObject({ status: z.literal('ask_when') }),
+  z.strictObject({ status: z.literal('finished'), sent: z.number(), waiting: z.number(), open: z.number(), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
+  z.strictObject({ status: z.literal('check'), open: z.number(), otherHomes: z.number() }),
+]));
+
 export const VoiceConversationActionInputSchemas = {
+  [VOICE_QUESTION_REVIEW_ACTION_ID_V1]: VoiceQuestionReviewInputSchema,
   'ui.voice_global.say.start': z.strictObject({ text: z.string().check(z.trim(), z.minLength(1)) }),
   'ui.voice_global.say.stop': z.strictObject({}),
   'ui.voice_global.get': z.strictObject({ target: z.optional(VoiceConversationTargetSchema) }),
@@ -182,6 +201,7 @@ export const VoiceSayActionResultSchema = lazyZodSchema(() => z.discriminatedUni
 ]));
 export type VoiceSayActionResult = z.infer<typeof VoiceSayActionResultSchema>;
 export const VoiceConversationActionOutputSchemas = {
+  [VOICE_QUESTION_REVIEW_ACTION_ID_V1]: QuestionReviewOutputSchema,
   'ui.voice_global.say.start': VoiceSayActionResultSchema,
   'ui.voice_global.say.stop': VoiceSayActionResultSchema,
   'ui.voice_global.get': VoiceConversationActionResultSchema,
@@ -232,6 +252,7 @@ const VOICE_WATCH_DESCRIPTION = 'Tell the person aloud when something ends or ch
 
 /** What a person reads in Settings, approvals and the form. Agents read `description`. */
 const VOICE_CONVERSATION_ACTION_SUMMARIES = {
+  [VOICE_QUESTION_REVIEW_ACTION_ID_V1]: 'Review questions in Inbox order.',
   'ui.voice_global.say.start': 'Say chosen text now on the answering client through its configured speech output. Waits for playback or cancellation; does not start microphone capture or submit an Agent turn. Use ui.voice_global.say.stop to stop it.',
   'ui.voice_global.say.stop': 'Stop the chosen text currently being spoken on the answering client without ending its Voice conversation.',
   'ui.voice_global.get': 'See whether a voice conversation is going on, and what it is attached to.',
@@ -277,7 +298,24 @@ const VOICE_CONVERSATION_ACTION_SUMMARIES = {
 } as const satisfies Record<(typeof VOICE_CONVERSATION_ACTION_IDS)[number], string>;
 
 function createVoiceConversationActionSpecs() {
-  return VOICE_CONVERSATION_ACTION_IDS.map((id): PreNormalizedActionSpec => ({
+  return VOICE_CONVERSATION_ACTION_IDS.map((id): PreNormalizedActionSpec => id === VOICE_QUESTION_REVIEW_ACTION_ID_V1 ? {
+    id,
+    title: 'Go through my questions',
+    description: 'Review questions in Inbox order. Use this tool for the entire review. Start on request. Read a question result and wait. Propose the answer the person gives using the exact question and offered labels, then read the proposed answer back and ask for confirmation. Confirm only on their next yes. Skip on request. For later, use the requested time in Unix milliseconds or ask when after ask_when. Check opens the remaining drafts at the first Home on screen. If otherHomes is positive, say how many questions remain at other Homes. When replaced is true, tell them the previous question is gone and read the new one. Never read private questions. At finished, report sent, waiting for a computer and left open in one sentence.',
+    safety: 'safe',
+    returnsContent: 'none',
+    sideEffectClass: 'write',
+    executionPlacement: 'client',
+    requiredAuthority: 'present_user',
+    approval: { result: 'required' },
+    approvalPolicy: { uiConfirmation: 'direct' },
+    placements: [],
+    surfaces: { voice: true, ui: false, agent: false, mcp: false, cli: false, rpc: false },
+    bindings: { voiceClientToolName: 'reviewMyQuestions' },
+    prompting: { voiceToolSchema: 'inline' },
+    inputSchema: VoiceQuestionReviewInputSchema,
+    outputSchema: QuestionReviewOutputSchema,
+  } : ({
   id, approval: { result: 'required' },
   // The person's own words in the call start a watch; anyone else asks them first.
   approvalPolicy: id === 'ui.voice_global.watch.start'

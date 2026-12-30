@@ -1228,6 +1228,7 @@ const en = {
         ui_voice_global_conversations_open: 'Open voice conversation as a Session',
         ui_voice_global_watch_start: 'Tell me when it finishes or changes',
         ui_voice_global_watch_get: 'Show what Voice is watching',
+        ui_voice_global_questions_review: 'Go through my questions',
         ui_voice_global_watch_stop: 'Stop watching this',
         ui_voice_global_history_export: 'Export Voice History',
         ui_voice_global_history_clear: 'Clear Voice History',

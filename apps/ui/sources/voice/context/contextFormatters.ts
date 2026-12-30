@@ -334,6 +334,17 @@ export function formatPermissionRequest(
     `);
 }
 
+/** The question alone, for going through the Inbox by Voice; nothing when the person keeps such requests out of Voice. */
+export function formatVoiceQuestionForReview(
+    toolName: string,
+    toolArgs: unknown,
+    prefs: VoiceContextFormatterPrefs,
+): string | null {
+    if (!prefs.voiceSharePermissionRequests) return null;
+    const { questions } = buildAgentRequestSemanticSummary({ kind: 'user_action', toolName, toolInput: toolArgs });
+    return collectUserActionSummary(questions, resolvePrefs(prefs));
+}
+
 /**
  * Format a structured user-action request (for example AskUserQuestion) for natural language voice context.
  */

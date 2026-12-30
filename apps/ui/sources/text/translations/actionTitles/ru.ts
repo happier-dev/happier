@@ -1212,6 +1212,7 @@ export const ru = {
     ui_voice_global_conversations_open: 'Открыть голосовой разговор как сессию',
     ui_voice_global_watch_start: 'Сказать, когда завершится или изменится',
     ui_voice_global_watch_get: 'Показать, за чем следит Voice',
+    ui_voice_global_questions_review: 'Пройтись по моим вопросам',
     ui_voice_global_watch_stop: 'Перестать за этим следить',
     ui_voice_global_history_export: 'Экспортировать историю голосовых разговоров',
     ui_voice_global_history_clear: 'Очистить историю голосовых разговоров',

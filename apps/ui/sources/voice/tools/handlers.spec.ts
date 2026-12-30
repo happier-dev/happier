@@ -3890,6 +3890,157 @@ describe('voice tool handlers', () => {
     }
   });
 
+  it('reviews the Inbox questions in order and opens Check after one confirmed answer', async () => {
+    account.replaceVoice({ ...storage.getState().settings.voice, canApproveRequests: true,
+      privacy: { ...storage.getState().settings.voice.privacy, sharePermissionRequests: true, shareToolNames: true, shareToolArgs: true } });
+    account.replaceSettings(settingsParse({ ...storage.getState().settings, actionsSettingsV1: { v: 1 } }));
+    const { buildInboxSessionPresentation } = await import('@/activity/presentation/buildInboxSessionPresentation');
+    const { buildSessionActivityAttention } = await import('@/activity/attention/buildSessionActivityAttention');
+    const { buildActivityOverviewFromCandidates } = await import('@/activity/attention/buildActivityOverviewSnapshot');
+    const { buildInboxWorkGroups } = await import('@/activity/presentation/buildInboxWorkGroups');
+    const { buildInboxItems } = await import('@/components/inbox/inboxItems');
+    const { createInboxAttentionFixture } = await import('@/dev/testkit/fixtures/inboxFixtures');
+    const { captureServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } =
+      await import('@/sync/domains/scope/serverCredentialAccountScope');
+    const { registerMountedInboxReadOwner } = await import('@/sync/ops/actions/mountedWorkReadAction');
+    const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
+    const { setVoiceSessionSnapshot, resetVoiceSessionStoreForTests } = await import('@/voice/session/voiceSessionStore');
+    const { createActionExecuteFailureError } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+    const { Modal } = await import('@/modal');
+    const { questionSet } = await import('@/components/tools/renderers/workflow/questionSet');
+    onTestFinished(questionSet.close);
+    const show = vi.fn((_config: unknown) => 'check-window');
+    onTestFinished(Modal.registerProvider({ showModal: show, hideModal: () => {},
+      hideAllModals: () => {}, updateCustomModalProps: () => {} }));
+    setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'questions-call',
+      status: 'connected', mode: 'listening', canStop: true });
+    onTestFinished(resetVoiceSessionStoreForTests);
+    const boundHome = await resolveServerCredentialAccountScope(homeA);
+    const boundOther = await resolveServerCredentialAccountScope(homeB);
+    if (boundHome.kind !== 'bound' || boundOther.kind !== 'bound') throw new Error('Review Homes must be signed in');
+    const { scope } = captureServerCredentialAccountScopeLifetime(boundHome);
+    const { scope: otherScope } = captureServerCredentialAccountScopeLifetime(boundOther);
+    const now = Date.now();
+    const ask = (question: string, createdAt: number) => ({
+      tool: 'AskUserQuestion', arguments: { questions: [{ question, options: [{ label: 'Blue' }, { label: 'Red' }] }] },
+      kind: 'user_action' as const, createdAt, questionV1: { mode: 'wait' as const, lasting: false },
+    });
+    const sessions = [
+      createSessionFixture({ ...storage.getState().sessions.s1, id: 's1', serverId: homeA, activeAt: now,
+        agentState: { requests: { first: ask('First question?', now - 4), second: ask('Second question?', now - 3) } },
+        pendingUserActionRequestCount: 2 }),
+      createSessionFixture({ ...storage.getState().sessions.s2, id: 's2', serverId: homeA, presence: 'online', activeAt: now,
+        agentState: { requests: { third: ask('Third question?', now - 2) } }, pendingUserActionRequestCount: 1 }),
+      createSessionFixture({ id: 's-private', serverId: homeB, active: true, activeAt: now,
+        agentState: { requests: { private: ask('Other Home private text?', now - 1) } }, pendingUserActionRequestCount: 1 }),
+    ];
+    for (const session of sessions) {
+      storage.getState().sessions[session.id] = session;
+      sessionDetailReplies.set(session.id, session);
+    }
+    const setReminder = vi.fn<import('@/hooks/inbox/useInboxModel').InboxModel['setReminder']>().mockResolvedValue(undefined);
+    const order = 'oldest' as const;
+    onTestFinished(registerMountedInboxReadOwner({ scope, isCurrent: () => true, read: () => {
+      const overview = buildActivityOverviewFromCandidates(sessions.map(session => buildSessionActivityAttention({ session, nowMs: Date.now() })));
+      const sessionPresentation = buildInboxSessionPresentation({ overview, order });
+      const workGroups = buildInboxWorkGroups({ order, sessionEntries: sessionPresentation.sessionsNeedingAttention,
+        workflowRuns: [], automationRuns: [], automationServerId: null, openApprovals: [], stalledSessions: [],
+        landings: [], snoozed: [], resolveSession: () => null, resolveOriginRunId: () => null });
+      const items = buildInboxItems({ order, workGroups, sessionPresentation, accountServerId: homeA,
+        workflowServerId: null, notices: [] });
+      return {
+      liveItemsIncomplete: false,
+      model: { ...createInboxAttentionFixture(homeA), order, items, sessionPresentation, workGroups,
+        sessionCandidates: overview.candidates,
+        source: { isDataReady: true, activeServerId: homeA, sessionsById: Object.fromEntries(sessions.map(session => [session.id, session])),
+          audienceScopes: new Map([[homeA, scope], [homeB, otherScope]]), sessionListRowsByServerId: {},
+          personalSessionListMembershipByServerId: { [homeA]: ['s1', 's2'] },
+          ordinarySessionListMembershipByServerId: {}, sessionListIndexByServerId: {}, concurrentSessionListCacheByServerId: {} },
+        hasContent: true, hasPrimaryAttention: true, showCaughtUp: false, spansHomes: false, isLoading: false,
+        openApprovals: [], openUsageNotices: [], friendRequests: [], actionOperationEntries: [], pendingReadKeys: new Set(),
+        targetBySessionAddress: new Map(), readUnavailableReasonBySessionAddress: new Map(), markAllReadUnavailableReason: null,
+        markAllPending: false, markRead: async () => new Map(), resolveActionOperation: () => {}, dismissFailedReceipt: () => {},
+        invokePluginSessionControl: async () => ({ kind: 'unavailable' }), dismissUsageNotice: async () => {},
+        confirmMachineSignIn: async () => { throw new Error('Unexpected sign-in'); }, settle: async () => {}, setReminder,
+        sharedCauses: [],
+      },
+      };
+    } }));
+    daemonRpc.mockImplementation(async request => {
+      if (request.method === RPC_METHODS.SESSION_USER_ACTION_ANSWER) return { ok: true };
+      throw new Error(`Unexpected Voice RPC: ${request.method}`);
+    });
+    const ledger = createVoiceSpokenDecisionLedger();
+    const connect = () => createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: homeA, decisionLedger: ledger });
+    let tools = connect();
+    let call = 0;
+    const review = async (input: unknown, personTurnSeq = ledger.beginPersonTurn()) => JSON.parse(await tools.action_execute!({
+      actionId: 'ui.voice_global.questions.review', input,
+    }, { serverId: homeA, callId: `review-${++call}`, turnOrigin: 'person', personTurnSeq }));
+    const first = await review({ operation: 'start' });
+    expect(first).toMatchObject({ ok: true, result: { status: 'question', privateCount: 1 } });
+    expect(JSON.stringify(first)).not.toContain('Other Home private text?');
+    expect(JSON.stringify(first)).toContain('First question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    expect(daemonRpc).not.toHaveBeenCalled();
+    ledger.markReadoutFinished();
+    const confirmationTurn = ledger.beginPersonTurn();
+    const second = await review({ operation: 'confirm' }, confirmationTurn);
+    expect(JSON.stringify(second)).toContain('Second question?');
+    ledger.markReadoutBegun();
+    tools = connect();
+    const repeated = await review({ operation: 'confirm' }, confirmationTurn);
+    expect(JSON.stringify(repeated)).not.toContain('Second question?');
+    const third = await review({ operation: 'skip' });
+    expect(JSON.stringify(third)).toContain('Third question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'skip' }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'finished', sent: 1, waiting: 0, open: 3, privateCount: 1 } });
+    await expect(review({ operation: 'check' })).resolves.toMatchObject({ ok: true, result: { status: 'check' } });
+    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: { view: 'check' } }));
+    const replaceSecond = (text: string, createdAt: number) => {
+      const session = sessions[0];
+      sessions[0] = createSessionFixture({ ...session, agentState: { requests: { second: ask(text, createdAt) } } });
+      storage.getState().sessions.s1 = sessions[0];
+      sessionDetailReplies.set('s1', sessions[0]);
+    };
+    replaceSecond('Reopened question?', now + 1);
+    expect(JSON.stringify(await review({ operation: 'start' }))).toContain('Reopened question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'propose', answers: [{ question: 'Reopened question?', values: ['Blue'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    ledger.markReadoutFinished();
+    replaceSecond('Replacement question?', now + 2);
+    const replaced = await review({ operation: 'confirm' });
+    expect(replaced).toMatchObject({ ok: true, result: { status: 'question', replaced: true } });
+    expect(JSON.stringify(replaced)).toContain('Replacement question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'propose', answers: [{ question: 'Replacement question?', values: ['Red'] }] }))
+      .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
+    await expect(review({ operation: 'check' })).resolves.toMatchObject({ ok: true, result: { status: 'check' } });
+    expect(questionSet.readState().entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ member: expect.objectContaining({ request: expect.objectContaining({ id: 'second', createdAt: now + 2 }) }), words: ['Red'] }),
+    ]));
+    replaceSecond('Reminder question?', now + 3);
+    expect(JSON.stringify(await review({ operation: 'start' }))).toContain('Reminder question?');
+    ledger.markReadoutFinished();
+    await expect(review({ operation: 'later' })).resolves.toMatchObject({ ok: true, result: { status: 'ask_when' } });
+    expect(setReminder).not.toHaveBeenCalled();
+    const remindAt = now + 60_000;
+    setReminder.mockRejectedValueOnce(createActionExecuteFailureError({
+      ok: false, errorCode: 'session_unavailable', error: 'session_unavailable',
+    }));
+    await expect(review({ operation: 'later', remindAt })).resolves.toMatchObject({ ok: false, errorCode: 'session_unavailable' });
+    await expect(review({ operation: 'later', remindAt })).resolves.toMatchObject({ ok: true, result: { status: 'finished' } });
+    expect(setReminder).toHaveBeenLastCalledWith(expect.objectContaining({ id: 's1', serverId: homeA }), remindAt, undefined);
+    expect(daemonRpc.mock.calls.map(([request]) => request)).toEqual([
+      expect.objectContaining({ serverUrl: homeUrlA, sessionId: 's1', method: RPC_METHODS.SESSION_USER_ACTION_ANSWER,
+        payload: expect.objectContaining({ id: 'first', answers: expect.objectContaining({ 'First question?': ['Blue'] }) }) }),
+    ]);
+  });
+
   it.each([
     { tool: 'named', staleId: undefined, reuse: false },
     { tool: 'generic', staleId: undefined, reuse: false },

@@ -3,6 +3,8 @@
 export const VOICE_BRIEF_REQUEST_ACTION_ID_V1 = 'ui.voice_global.brief.request' as const;
 export const VOICE_CONVERSATION_LIST_ACTION_ID_V1 = 'ui.voice_global.conversations.list' as const;
 
+export const VOICE_QUESTION_REVIEW_ACTION_ID_V1 = 'ui.voice_global.questions.review' as const;
+
 export const VOICE_END_ACTION_ID_V1 = 'ui.voice_global.end' as const;
 
 export const VOICE_WATCH_GET_ACTION_ID_V1 = 'ui.voice_global.watch.get' as const;
@@ -15,6 +17,7 @@ export function isVoiceWatchActionId(id: string): id is typeof VOICE_WATCH_GET_A
 }
 
 export const VOICE_CONVERSATION_ACTION_IDS = [
+  VOICE_QUESTION_REVIEW_ACTION_ID_V1,
   'ui.voice_global.say.start', 'ui.voice_global.say.stop',
   'ui.voice_global.get', 'ui.voice_global.start', VOICE_END_ACTION_ID_V1, 'ui.voice_global.set_muted',
   'ui.voice_global.new_conversation', 'ui.voice_global.continue_conversation',

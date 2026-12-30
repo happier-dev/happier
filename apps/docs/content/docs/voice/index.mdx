@@ -118,6 +118,11 @@ In **Settings → Background tasks**, you can opt into **Dictation cleanup** and
 
 In 0.3 development builds, Voice Action tools use the same session-messaging schemas and approval rules as the CLI and app. Send shares information; Ask can wait inline on that send operation, while asking to get back later requests approval before sending and returns the answer to the session bound to that Voice conversation (switching the visible session does not change that destination). **Voice agent can approve requests** is on by default in Local Voice and realtime modes that expose host approval tools; turning it off during a call requires a tap for any pending request not yet decided. While a coding session waits for a permission decision, Voice can still answer unrelated questions and read Inbox for a briefing.
 
+Say "Go through my questions" to answer what your agents ask, in the order the Inbox shows it. Voice reads one question,
+repeats your answer, and sends it when you confirm. Say "skip" to leave a question open, or "later" with a time to be
+reminded. "Check them all together" opens the remaining answers on screen, where you send them in one go. Approvals and
+permissions are not part of this.
+
 From a Home call with no bound Session to receive the answer, ask Voice to wait for the answer in the call. When Session titles are shared with Voice, it names the recipient as it passes along a message it will wait for.
 
 When a tap is required, Voice points you to the request card. Starting Voice audio through an Action requires a connected app to answer the request.

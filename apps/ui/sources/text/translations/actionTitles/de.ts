@@ -1212,6 +1212,7 @@ export const de = {
     ui_voice_global_conversations_open: 'Sprachunterhaltung als Session öffnen',
     ui_voice_global_watch_start: 'Mir sagen, wenn es fertig ist oder sich ändert',
     ui_voice_global_watch_get: 'Zeigen, worauf Voice gerade achtet',
+    ui_voice_global_questions_review: 'Meine Fragen durchgehen',
     ui_voice_global_watch_stop: 'Nicht mehr darauf achten',
     ui_voice_global_history_export: 'Sprachverlauf exportieren',
     ui_voice_global_history_clear: 'Sprachverlauf löschen',

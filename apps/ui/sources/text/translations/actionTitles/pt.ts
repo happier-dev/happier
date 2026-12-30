@@ -1212,6 +1212,7 @@ export const pt = {
     ui_voice_global_conversations_open: 'Abrir conversa por voz como sessão',
     ui_voice_global_watch_start: 'Avisar quando terminar ou mudar',
     ui_voice_global_watch_get: 'Mostrar o que o Voice está acompanhando',
+    ui_voice_global_questions_review: 'Passar pelas minhas perguntas',
     ui_voice_global_watch_stop: 'Parar de acompanhar isso',
     ui_voice_global_history_export: 'Exportar histórico de voz',
     ui_voice_global_history_clear: 'Limpar histórico de voz',

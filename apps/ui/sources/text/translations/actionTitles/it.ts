@@ -1212,6 +1212,7 @@ export const it = {
     ui_voice_global_conversations_open: 'Apri la conversazione vocale come sessione',
     ui_voice_global_watch_start: 'Avvisami quando finisce o cambia',
     ui_voice_global_watch_get: 'Mostra cosa sta seguendo Voice',
+    ui_voice_global_questions_review: 'Passa in rassegna le mie domande',
     ui_voice_global_watch_stop: 'Smetti di seguirlo',
     ui_voice_global_history_export: 'Esporta la cronologia vocale',
     ui_voice_global_history_clear: 'Cancella la cronologia vocale',

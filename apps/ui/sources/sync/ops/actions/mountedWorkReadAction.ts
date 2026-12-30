@@ -96,6 +96,24 @@ function canonicalInboxItem(item: InboxItem, scope: ServerAccountScope) {
     return projectInboxReadItemV1(item);
 }
 
+export async function readMountedInboxSnapshot(scope: ServerAccountScope, signal?: AbortSignal) {
+    const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
+    const owner = owners.find(owner => 'read' in owner) ?? owners[0];
+    if (!owner) return null;
+    const snapshot = 'read' in owner ? owner.read() : await owner.readOnDemand(signal);
+    signal?.throwIfAborted();
+    if (!snapshot || !owner.isCurrent()) return null;
+    const { model } = snapshot;
+    // The captured Home/Account addresses this mounted owner, not every row's source.
+    // Preserve the owner's admitted multi-Home rows and their exact navigation addresses.
+    const audienceScope = model.source.audienceScopes?.get(scope.serverId);
+    if (audienceScope && !areServerAccountScopesEqual(audienceScope, scope)) return null;
+    if (model.discussionAttention.source && !areServerAccountScopesEqual(model.discussionAttention.source.scope, scope)) {
+        return null;
+    }
+    return { snapshot, isCurrent: owner.isCurrent };
+}
+
 export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellAction']> = async ({ actionId, input, context }) => {
     context.signal?.throwIfAborted();
     if (actionId !== 'session.work.get' && actionId !== 'inbox.get') throw new Error('unsupported_mounted_read');
@@ -127,23 +145,11 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
         return owner.isCurrent() ? result : { status: 'unavailable' };
     }
     AppShellActionInputSchemas[actionId].parse(input);
-    const owners = [...inboxOwners].filter(owner => areServerAccountScopesEqual(owner.scope, scope) && owner.isCurrent());
-    const owner = owners.find(owner => 'read' in owner) ?? owners[0];
-    if (!owner) return { status: 'unavailable' };
-    const snapshot = 'read' in owner ? owner.read() : await owner.readOnDemand(context.signal);
-    context.signal?.throwIfAborted();
-    if (!snapshot || !owner.isCurrent()) return { status: 'unavailable' };
-    const { model, liveItemsIncomplete } = snapshot;
-    // Each source admits its own rows. Incomplete Artifact coverage must not hide
-    // current work from the other owners, or certify an empty Inbox as caught up.
+    const admitted = await readMountedInboxSnapshot(scope, context.signal);
+    if (!admitted) return { status: 'unavailable' };
+    const { model, liveItemsIncomplete } = admitted.snapshot;
+    // Incomplete Artifact coverage must not certify an empty Inbox as caught up.
     if (!model.hasContent && (!model.showCaughtUp || liveItemsIncomplete)) return { status: model.isLoading ? 'loading' : 'unavailable' };
-    // The captured Home/Account addresses this mounted owner, not every row's source.
-    // Preserve the owner's admitted multi-Home rows and their exact navigation addresses.
-    const audienceScope = model.source.audienceScopes?.get(scope.serverId);
-    if (audienceScope && !areServerAccountScopesEqual(audienceScope, scope)) return { status: 'unavailable' };
-    if (model.discussionAttention.source && !areServerAccountScopesEqual(model.discussionAttention.source.scope, scope)) {
-        return { status: 'unavailable' };
-    }
     const items = model.items.map(item => canonicalInboxItem(item, scope));
     if (items.some(item => item === null)) return { status: 'unavailable' };
     if (model.workGroups.some(group => group.items.some(item => item.kind === 'workflow_run'))
@@ -192,5 +198,5 @@ export const invokeMountedWorkRead: NonNullable<ActionExecutorDeps['appShellActi
         refreshFailed: artifactFailed || liveSourceFailed,
     });
     context.signal?.throwIfAborted();
-    return owner.isCurrent() ? result : { status: 'unavailable' };
+    return admitted.isCurrent() ? result : { status: 'unavailable' };
 };

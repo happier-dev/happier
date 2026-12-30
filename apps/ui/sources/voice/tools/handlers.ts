@@ -2,7 +2,7 @@ import { buildAgentRequestSemanticSummary, hasSecretAgentRequestQuestion } from 
 import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSchema, getActionSpec, isVoiceSdkSafeActionSpec, listVoiceToolActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
-import { VOICE_END_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
+import { VOICE_END_ACTION_ID_V1, VOICE_QUESTION_REVIEW_ACTION_ID_V1, VOICE_WATCH_STOP_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_ACTIVITY_GET_ACTION_ID_V1, SESSION_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, isScmActionIdV1, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -519,6 +519,15 @@ export function createVoiceToolHandlers(
     canonicalResult = false,
     invocationExecute = actionExecute,
   ): Promise<string> => {
+    if (actionId === VOICE_QUESTION_REVIEW_ACTION_ID_V1) {
+      if (!canonicalResult && !isVoiceActionAvailableInState(storage.getState(), actionId)) return jsonError('action_unavailable');
+      const { reviewVoiceQuestions } = await import('./reviewVoiceQuestions');
+      const result = await reviewVoiceQuestions({
+        parameters, context: ctx, ledger: resolveDecisionLedger(), scope: readToolAccountScope(ctx),
+        execute: invocationExecute, actionRequestId: resolveVoiceActionRequestId(ctx) ?? undefined,
+      });
+      return serializeVoiceActionExecuteResult(actionId, result, { canonicalResult });
+    }
     let voiceCallAttemptId: string | null = null;
     if (actionId === VOICE_END_ACTION_ID_V1 || actionId === VOICE_WATCH_STOP_ACTION_ID_V1) {
       if (ctx?.signal?.aborted) return jsonError('tool_cancelled');
@@ -1164,6 +1173,14 @@ export function createVoiceToolHandlers(
         details: { nextStep: ANSWER_USER_ACTION_IN_APP } });
     }
     const requestKey = requestRecord ? questionKey(sessionId, requestRecord) : null;
+    if (requestKey && ledger.hasObservedRequest(requestKey)) {
+      const { isVoiceQuestionInReview } = await import('./reviewVoiceQuestions');
+      if (isVoiceQuestionInReview(ledger, requestKey)) {
+        return jsonError('spoken_decision_required', 'spoken_decision_required', {
+          details: { nextStep: 'Continue the Inbox review with reviewMyQuestions.' },
+        });
+      }
+    }
     const answers = Array.isArray(data.answers)
       ? data.answers
           .map((entry) => asPlainObject(entry))
