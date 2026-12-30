@@ -11717,6 +11717,14 @@ const ja: typeof en = {
         updates: ({ count }) => `更新 ${count} 件`,
     },
     types: { approval: "承認", decision: "判断", blocked: "ブロック中", alert: "アラート" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name}はオフラインです`,
+        backOnline: ({ name }: { name: string }) => `${name}がオンラインに戻りました`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1件のセッションが待っています' : `${count}件のセッションが待っています`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${count}件中${resumed}件が再開`,
+        notAffected: ({ count }: { count: number }) => `影響なし ${count} 件`,
+        openComputer: 'コンピューターを開く', waiting: '待機中', resumed: '再開済み', stopped: '停止', needsYou: '対応が必要', noUpdate: 'まだ更新なし',
+    },
     showFirst: { title: '先に表示', holdingUpWork: '作業を止めているもの', oldest: '古いもの', oldestSection: '古い順' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `${assumption}で続行中`,

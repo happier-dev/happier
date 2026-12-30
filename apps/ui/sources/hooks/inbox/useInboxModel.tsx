@@ -66,6 +66,8 @@ import type { SessionActivityAttention } from '@/activity/attention/activityAtte
 import { useInboxFriendRequests } from './useInboxFriendRequests';
 import { useManagedComputerNoticeNames } from './useManagedComputerNoticeNames';
 import { InboxWorkProjectionBoundary, useInboxWorkProjection } from './useInboxWorkProjection';
+import { useInboxSharedCauses } from './useInboxSharedCauses';
+import { withoutCausedStalls, type InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
 import { useInboxPluginDeclarationCoverage } from './InboxPluginDeclarationDemand';
 import { useInboxSessionReadMarking, type InboxSessionReadMarking } from './useInboxSessionReadMarking';
 import { useInboxMachineReachability, type InboxMachineReachabilityEntry } from './useInboxMachineReachability';
@@ -127,6 +129,7 @@ export type InboxModel = Readonly<{
     dismissAccountNotice: (entry: AccountNoticeArtifact) => Promise<void>;
     setAccountNoticeReminder: (entry: AccountNoticeArtifact, remindAt: number | null, signal?: AbortSignal) => Promise<void>;
     items: readonly InboxItem[];
+    sharedCauses: readonly InboxSharedCause[];
     /** Current canonical Activity facts, including Sessions that no longer need an answer. */
     sessionCandidates: readonly SessionActivityAttention[];
     discussionAttention: ReturnType<typeof useInboxDiscussionSource>;
@@ -443,7 +446,7 @@ function useCreateInboxModel(
     const automationPresentation = React.useMemo(() => new Map(automationAttentionItems.map(item => [item.key, item])),
         [automationAttentionItems]);
     const previousItems = React.useRef<readonly InboxItem[]>([]);
-    const items = React.useMemo(() => {
+    const projectedItems = React.useMemo(() => {
         const next = buildInboxItems({ order, workGroups, sessionPresentation, isRecordingVisible, workflowServerId: workflowAttention.serverId,
             workflowRunOnceDeliveries, automationPresentation,
             accountServerId: profileScope?.serverId ?? null, notices: openAccountNotices, managedComputerNoticeNames, signInDescriptions: signInPresentation.descriptions,
@@ -458,6 +461,8 @@ function useCreateInboxModel(
         return next;
     }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
+    const sharedCauses = useInboxSharedCauses(overview.candidates, source.audienceScopes, projectedItems);
+    const items = React.useMemo(() => withoutCausedStalls(projectedItems, workGroups, sharedCauses), [projectedItems, workGroups, sharedCauses]);
     const spansHomes = React.useMemo(
         () => new Set([
             ...overview.candidates.map(candidate => candidate.address?.serverId ?? candidate.serverId),
@@ -485,6 +490,7 @@ function useCreateInboxModel(
         || pluginSessionInbox.loading
     );
     const hasPrimaryAttention = openApprovals.length > 0
+        || sharedCauses.length > 0
         || items.length > 0
         || openUsageNotices.length > 0
         || openAccountNotices.length > 0
@@ -659,6 +665,7 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        sharedCauses,
         order,
         sessionCandidates: overview.candidates,
         discussionAttention,
@@ -724,6 +731,7 @@ function useCreateInboxModel(
         dismissAccountNotice,
         setAccountNoticeReminder,
         items,
+        sharedCauses,
         overview.candidates,
         discussionAttention,
         markItemOpened,

@@ -11770,6 +11770,14 @@ const it: typeof en = {
         updates: ({ count }) => (count === 1 ? '1 novità' : `${count} novità`),
     },
     types: { approval: "Approvazioni", decision: "Decisioni", blocked: "Bloccate", alert: "Avvisi" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} è offline`,
+        backOnline: ({ name }: { name: string }) => `${name} è di nuovo online`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1 sessione lo aspetta' : `${count} sessioni lo aspettano`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} di ${count} riprese`,
+        notAffected: ({ count }: { count: number }) => count === 1 ? '1 non coinvolta' : `${count} non coinvolte`,
+        openComputer: 'Apri computer', waiting: 'In attesa', resumed: 'Ripresa', stopped: 'Fermata', needsYou: 'Ha bisogno di te', noUpdate: 'Ancora nessuna novità',
+    },
     showFirst: { title: 'Mostra prima', holdingUpWork: 'Ciò che blocca il lavoro', oldest: 'I più vecchi', oldestSection: 'Prima i più vecchi' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `Continua con ${assumption}`,

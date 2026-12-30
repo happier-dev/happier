@@ -48,6 +48,7 @@ import { createAutomationRunFixture, createWorkflowRunSummaryFixture } from '@/d
 import { storage } from '@/sync/domains/state/storageStore';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { buildUpdatedSessionListRenderablePatchFromSocketUpdate } from '@/sync/engine/sessions/syncSessions';
 import type { WorkflowRunListPage } from '@/sync/domains/workflows/workflowRunListActions';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -774,6 +775,92 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(hook.getCurrent().sessionMessagesById?.[session.id]).toBe(updated);
             expect(addressReads).toBeGreaterThan(0);
         } finally { await hook.unmount(); }
+    });
+
+    it('keeps an observed Machine outage separate from each interrupted worker’s own progress and requests', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'outage-machine';
+        const worker = (id: string, overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a',
+            encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+            metadata: { path: '/project', host: 'outage-host', machineId },
+            manager: { sessionId: 'outage-lead' },
+            active: false, activeAt: at - 5, presence: 0, latestTurnId: id + '-turn',
+            latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: at - 10,
+            ...overrides,
+        });
+        const first = worker('outage-first');
+        const loaded = worker('outage-loaded');
+        const withPermission = worker('outage-permission', {
+            pendingPermissionRequestCount: 1, pendingRequestObservedAt: at - 5,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['permission_required'], primary: 'permission_required', presentation: 'full' } }),
+            agentState: { controlledByUser: false,
+                requests: { 'outage-independent-permission': { tool: 'Bash', arguments: { command: 'pwd' }, createdAt: at - 5 } } },
+        });
+        pendingCensusSessions.set(withPermission.id, withPermission);
+        const idle = worker('outage-idle', { latestTurnId: null, latestTurnStatus: null });
+        const unplaced = worker('outage-unplaced', { metadata: { host: 'outage-host', path: '/project' } });
+        const homeHosted = worker('outage-home-hosted', { runtimePlacement: { kind: 'home' } });
+        const otherAccount = worker('outage-other-account', { ownerAccountId: 'other-account' });
+        const otherHome = worker(first.id, { serverId: 'unrelated-home' });
+        const sessions = Object.fromEntries([first, loaded, withPermission, idle, unplaced, homeHosted, otherAccount].map(session => [session.id, session]));
+        storage.setState({
+            sessions: Object.fromEntries(Object.values(sessions).filter(session => session.id !== first.id).map(session => [session.id, session])),
+            sessionListRowsByServerId: {
+                [serverId]: Object.fromEntries(Object.values(sessions).map(session => [session.id, buildSessionListRenderableFromSession(session)])),
+                'unrelated-home': { [otherHome.id]: buildSessionListRenderableFromSession(otherHome) },
+            },
+            ordinarySessionListMembershipByServerId: { [serverId]: Object.keys(sessions), 'unrelated-home': [otherHome.id] },
+        });
+        const publishMachine = (active: boolean) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: active ? at + 10 : at, presenceProtocolVersion: 1,
+        })], true, { sourceServerId: serverId });
+        const publishWorker = async (updateBody: Partial<Session>, offset: number) => {
+            const state = storage.getState();
+            const renderable = state.sessionListRowsByServerId[serverId][first.id];
+            const patch = await buildUpdatedSessionListRenderablePatchFromSocketUpdate({ renderable,
+                sessionEncryption: null, updateBody, updateSeq: renderable.seq + 1, updateCreatedAt: at + offset });
+            state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: first.id, patch }]);
+        };
+        const standings = () => Object.fromEntries((model?.sharedCauses?.[0]?.affected ?? []).map(row => [row.address.id, row.standing]));
+        publishMachine(false);
+        const screen = await renderModel();
+        try {
+            expect(model?.sharedCauses).toMatchObject([{ kind: 'machine', serverId, machineId, standing: 'blocked', idleCount: 1 }]);
+            await vi.waitFor(() => expect(model?.items.find(item => item.focus.id === withPermission.id)?.view).toBe('needs_you'));
+            expect(standings()).toEqual({ [first.id]: 'waiting', [loaded.id]: 'waiting', [withPermission.id]: 'needs_you' });
+            // The computer's row speaks for the workers it holds up; none of them says it is stalled besides.
+            expect(model?.workGroups.flatMap(group => group.items).flatMap(item => item.kind === 'stalled' ? [item.session.id] : [])).toContain(loaded.id);
+            const stalled = () => model?.items.filter(item => item.key.startsWith('stalled:')).map(item => item.focus.id) ?? [];
+            expect(stalled()).toContain(unplaced.id);
+            expect(stalled()).not.toContain(loaded.id);
+            expect(stalled()).not.toContain(withPermission.id);
+            await act(async () => publishMachine(true));
+            expect(model?.sharedCauses).toMatchObject([{ standing: 'repaired', repairedAtMs: at + 10 }]);
+            expect(standings()).toEqual({ [first.id]: 'unknown', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+
+            await act(async () => publishWorker({ latestTurnAuthorityInput: {
+                turnId: first.latestTurnId!, localId: 'previous-input', observedAt: at + 8,
+            } }, 11));
+            expect(standings()[first.id]).toBe('unknown');
+            await act(async () => publishWorker({ latestTurnAuthorityInput: {
+                turnId: first.latestTurnId!, localId: 'accepted-input', observedAt: at + 12,
+            } }, 12));
+            expect(standings()).toEqual({ [first.id]: 'resumed', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+            await act(async () => publishWorker({ latestTurnId: first.latestTurnId, latestTurnStatus: 'failed', latestTurnStatusObservedAt: at + 13,
+                lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost', occurredAt: at + 13, source: 'stream_error' },
+            }, 13));
+            expect(standings()).toEqual({ [first.id]: 'stopped', [loaded.id]: 'unknown', [withPermission.id]: 'needs_you' });
+        } finally { await screen.unmount(); }
+
+        const reopened = await renderModel();
+        try {
+            expect(model?.sharedCauses).toEqual([]);
+            expect(model?.items.some(item => item.focus.id === withPermission.id)).toBe(true);
+        } finally { await reopened.unmount(); }
     });
 
     it('keeps a list-only lead title current and private without reading transcript bodies on unrelated arrivals', async () => {

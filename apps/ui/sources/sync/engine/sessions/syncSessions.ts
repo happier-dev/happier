@@ -1159,6 +1159,7 @@ export async function buildUpdatedSessionListRenderablePatchFromSocketUpdate(par
         latestTurnId: nextLatestTurnId,
         latestTurnStatus: nextLatestTurnStatus,
         latestTurnStatusObservedAt: nextLatestTurnStatusObservedAt,
+        ...(updateBody.latestTurnAuthorityInput ? { latestTurnAuthorityInput: updateBody.latestTurnAuthorityInput } : {}),
         lifecycleStateReason: nextActive ? undefined : updateBody.lifecycleStateReason ?? renderable.lifecycleStateReason,
         latestReadyEventSeq: nextLatestReadyEventSeq,
         latestReadyEventAt: nextLatestReadyEventAt,

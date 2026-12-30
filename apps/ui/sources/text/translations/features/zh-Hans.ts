@@ -11657,6 +11657,14 @@ const zhHans: typeof en = {
         updates: ({ count }) => `${count} 条动态`,
     },
     types: { approval: "审批", decision: "决定", blocked: "受阻", alert: "告警" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} 已离线`,
+        backOnline: ({ name }: { name: string }) => `${name} 已恢复在线`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1 个会话在等它' : `${count} 个会话在等它`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${count} 个中已恢复 ${resumed} 个`,
+        notAffected: ({ count }: { count: number }) => `${count} 个不受影响`,
+        openComputer: '打开电脑', waiting: '等待中', resumed: '已恢复', stopped: '已停止', needsYou: '需要你', noUpdate: '暂无更新',
+    },
     showFirst: { title: '优先显示', holdingUpWork: '卡住工作的事项', oldest: '最早的', oldestSection: '最早的在前' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `先按“${assumption}”继续`,

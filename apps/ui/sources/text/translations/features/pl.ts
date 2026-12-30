@@ -11797,6 +11797,14 @@ const pl: typeof en = {
         updates: ({ count }) => `Nowości: ${count}`,
     },
     types: { approval: "Zatwierdzenia", decision: "Decyzje", blocked: "Zablokowane", alert: "Alerty" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} jest offline`,
+        backOnline: ({ name }: { name: string }) => `${name} znów jest online`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? 'Czeka na niego sesji: 1' : `Czeka na niego sesji: ${count}`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `Wznowiono ${resumed} z ${count}`,
+        notAffected: ({ count }: { count: number }) => `${count} bez wpływu`,
+        openComputer: 'Otwórz komputer', waiting: 'Czeka', resumed: 'Wznowiona', stopped: 'Zatrzymana', needsYou: 'Potrzebuje ciebie', noUpdate: 'Jeszcze bez zmian',
+    },
     showFirst: { title: 'Pokaż najpierw', holdingUpWork: 'To, co wstrzymuje pracę', oldest: 'Najstarsze', oldestSection: 'Najpierw najstarsze' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `Kontynuuje z: ${assumption}`,

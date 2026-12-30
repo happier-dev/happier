@@ -11806,6 +11806,14 @@ const ru: typeof en = {
         updates: ({ count }) => `Нового: ${count}`,
     },
     types: { approval: "Подтверждения", decision: "Решения", blocked: "Заблокировано", alert: "Оповещения" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} не в сети`,
+        backOnline: ({ name }: { name: string }) => `${name} снова в сети`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? 'Ждут его сессий: 1' : `Ждут его сессий: ${count}`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `Возобновлено ${resumed} из ${count}`,
+        notAffected: ({ count }: { count: number }) => `${count} не затронуто`,
+        openComputer: 'Открыть компьютер', waiting: 'Ждёт', resumed: 'Возобновлена', stopped: 'Остановлена', needsYou: 'Ждёт вас', noUpdate: 'Пока без новостей',
+    },
     showFirst: { title: 'Показывать сначала', holdingUpWork: 'То, что держит работу', oldest: 'Самые старые', oldestSection: 'Сначала старые' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `Продолжает так: ${assumption}`,

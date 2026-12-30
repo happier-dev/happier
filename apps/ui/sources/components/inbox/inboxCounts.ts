@@ -154,7 +154,8 @@ export function countInbox(model: InboxCountSource): number {
 }
 
 /** Whether the "Needs you" view draws any row, counted or parked: its empty state waits for none. */
-export function hasInboxNeedsYouRows(model: Pick<InboxModel, 'workGroups'> & InboxCountSource): boolean {
+export function hasInboxNeedsYouRows(model: Pick<InboxModel, 'workGroups' | 'sharedCauses'> & InboxCountSource): boolean {
+    if (model.sharedCauses.length > 0) return true;
     if (model.items) return model.items.some(isInboxNeedsYouItem) || countInboxNeedsYou(model) > 0;
     return model.workGroups.length > 0 || countInboxNeedsYou(model) > 0;
 }

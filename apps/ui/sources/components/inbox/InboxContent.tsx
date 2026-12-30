@@ -64,10 +64,11 @@ import { actionOperationPresentationCoordinator, openActionOperation } from './a
 import { InboxSection } from './InboxSection';
 import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { countInboxUpdates, hasInboxNeedsYouRows } from './inboxCounts';
+import { InboxMachineCauseRow } from './sharedCause/InboxMachineCauseRow';
 import { InboxSessionRowMenu } from './workGroups/InboxSessionRowMenu';
 import { InboxWorkItemRow, presentInboxSessionStatus } from './workGroups/InboxWorkItemRow';
 import { buildInboxSessionContextLine } from './workGroups/inboxSessionContextLine';
-import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
+import { createInboxItemRoute, isFocusedInboxWorkItem, resolveInboxItemPageRoute, resolveInboxNoticeOwnPageRoute } from './inboxItemFocus';
 import { inboxNeedsYouSections } from './inboxItemSelection';
 import { inboxNeedsYouGroupOf, selectInboxItemsForView, type InboxItem, type InboxItemType, type InboxItemView, type InboxNeedsYouGroup } from './inboxItems';
 import { InboxWorkRow } from './InboxWorkRow';
@@ -300,6 +301,10 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         props.onBeforeNavigate?.();
         router.push(route as never);
     }, [props.onBeforeNavigate, router]);
+    const openCaused = React.useCallback((focus: InboxItemFocus) => {
+        if (props.onSelectItem) props.onSelectItem(focus);
+        else navigate(resolveInboxItemPageRoute(focus));
+    }, [props.onSelectItem, navigate]);
     const operationsByProjection = React.useMemo(() => {
         type OperationEntry = InboxModel['actionOperationEntries'][number];
         const entryByProjection = new Map<OperationEntry['operation'], OperationEntry>();
@@ -510,7 +515,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
     // view's rows: an empty Mentions tab beside a full Needs you is still a tab with nothing retained.
     const hasMachineRows = notices.machines.length > 0 || model.machineReachabilityEntries.length > 0;
     const viewHasRows = view === 'needs_you'
-        ? needsYouSections.length > 0 || model.actionOperationEntries.length > 0
+        ? needsYouSections.length > 0 || model.sharedCauses.length > 0 || model.actionOperationEntries.length > 0
         : daySections.length > 0
             || (view === 'updates' && (hasMachineRows || model.friendRequests.length > 0 || notices.usage.length > 0));
     const needsYouEmpty = !hasInboxNeedsYouRows(model);
@@ -626,7 +631,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
                     testID={segment.first ? `inbox.type.${section.type}` : `inbox.type.${section.type}:${segment.start}`}
                     title={!segment.first ? undefined : section.type === 'oldest' ? t('inbox.work.showFirst.oldestSection') : t(`inbox.work.types.${section.type}`)}
                     surface={sectionSurface}
-                    spacingBefore={segment.first && sectionIndex > 0 ? 'separated' : undefined}
+                    spacingBefore={segment.first && (sectionIndex > 0 || model.sharedCauses.length > 0) ? 'separated' : undefined}
                     leading={page && segment.first && section.icon ? (
                         <Icon name={section.icon} size={16}
                             color={section.attention ? theme.colors.state.attention.foreground : theme.colors.text.secondary} />
@@ -659,6 +664,7 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
         daySections,
         markAllReadAction,
         markAllReadTargetCount,
+        model.sharedCauses.length,
         needsYouSections,
         page,
         pluginGroupHeads,
@@ -715,6 +721,16 @@ function useInboxContentParts(props: InboxContentProps, segmentSize: number) {
             )}
             {view === 'needs_you' ? (
                 <>
+                    {/* One repair for several workers comes before what each of them asks. */}
+                    {model.sharedCauses.length > 0 ? (
+                        <InboxSection testID="inbox.causes" surface={sectionSurface}>
+                            {model.sharedCauses.map((cause, index) => (
+                                <InboxMachineCauseRow key={cause.key} cause={cause} wide={page && wide} navigate={navigate}
+                                    onOpenItem={openCaused}
+                                    showDivider={index < model.sharedCauses.length - 1} />
+                            ))}
+                        </InboxSection>
+                    ) : null}
                     {workflowStale ? (
                         <FreshnessSlot page={page}>
                             <SurfaceFreshnessLine

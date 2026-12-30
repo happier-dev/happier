@@ -1,0 +1,36 @@
+import * as React from 'react';
+
+import type { InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { storage } from '@/sync/domains/state/storageStore';
+
+import { QUESTION_FIXTURE_HOME as HOME } from './questionAttentionFixtures';
+
+const MINUTE = 60_000;
+const MACHINE = 'specimen-workshop';
+const WORKERS = { 'tax-service': 'Tax service', 'receipt-templates': 'Receipt templates', 'builder-two': 'Builder 2' } as const;
+
+/** One computer that went away under three workers, and the same one back: each worker says only what it did itself. */
+export function createMachineCauseFixture(now: number, repaired: boolean): readonly InboxSharedCause[] {
+    const standings = repaired ? ['resumed', 'unknown', 'needs_you'] as const : ['waiting', 'waiting', 'needs_you'] as const;
+    return [{
+        kind: 'machine', key: 'specimen-cause', serverId: HOME, machineId: MACHINE, standing: repaired ? 'repaired' : 'blocked',
+        sinceMs: now - 9 * MINUTE, repairedAtMs: repaired ? now - 2 * MINUTE : null, idleCount: 2,
+        affected: Object.keys(WORKERS).map((id, index) => ({ itemKey: `session:${id}`, standing: standings[index]!,
+            address: { kind: 'session', serverId: HOME, id }, titleSource: { serverId: HOME, sessionId: id } })),
+    }];
+}
+
+/** The row reads its computer's and its workers' names from the store, as in the App. */
+export function useMachineCauseNames(shown: boolean): void {
+    React.useLayoutEffect(() => {
+        if (!shown) return;
+        const rows = Object.fromEntries(Object.entries(WORKERS).map(([id, name]) => [id, buildSessionListRenderableFromSession(
+            createSessionFixture({ id, serverId: HOME, encryptionMode: 'plain', metadata: { path: '/shop', host: 'workshop', name } }))]));
+        storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [HOME]: rows } }));
+        storage.getState().applyMachines([createMachineFixture({ id: MACHINE, metadata: { host: 'workshop', displayName: 'Workshop' } })],
+            true, { sourceServerId: HOME });
+    }, [shown]);
+}

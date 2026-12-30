@@ -1,0 +1,179 @@
+import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { InboxItem } from '@/components/inbox/inboxItems';
+import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
+import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import { sessionWorkStalledFromStatus } from '@/components/work/status/sessionWorkStatusFacts';
+import { serverAccountScopedResourceKey, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSessionListPresentationOwnerMetadataField } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
+import { sessionAddressKey, type SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
+
+type AffectedStanding = 'waiting' | 'resumed' | 'stopped' | 'needs_you' | 'unknown';
+type AffectedSession = Readonly<{
+    itemKey: string;
+    address: Extract<InboxItemFocus, { kind: 'session' }>;
+    titleSource: SessionAddress;
+    standing: AffectedStanding;
+}>;
+export type InboxSharedCause = Readonly<{
+    kind: 'machine';
+    machineId: string;
+    key: string;
+    serverId: string;
+    sinceMs: number | null;
+    standing: 'blocked' | 'repaired';
+    repairedAtMs: number | null;
+    idleCount: number | null;
+    affected: readonly AffectedSession[];
+}>;
+
+type Worker = Readonly<{
+    address: SessionAddress;
+    candidate: SessionActivityAttention;
+    turnId: string | null;
+    stalled: boolean;
+}>;
+type MachineWorkers = {
+    key: string;
+    serverId: string;
+    machineId: string;
+    workers: Worker[];
+};
+export type InboxMachinePresence = Readonly<{
+    standing: 'online' | 'offline';
+    sinceMs: number | null;
+    onlineAtMs: number | null;
+}>;
+type ShownOutage = Readonly<{
+    row: InboxSharedCause;
+    interrupted: ReadonlyMap<string, string>;
+}>;
+export type InboxSharedCauseProjection = Readonly<{
+    rows: readonly InboxSharedCause[];
+    outages: ReadonlyMap<string, ShownOutage>;
+}>;
+export const EMPTY_INBOX_SHARED_CAUSES: InboxSharedCauseProjection = { rows: Object.freeze([]), outages: new Map() };
+
+export function collectInboxMachineWorkers(
+    candidates: readonly SessionActivityAttention[],
+    audience: ReadonlyMap<string, ServerAccountScope>,
+): readonly MachineWorkers[] {
+    const groups = new Map<string, MachineWorkers>();
+    for (const candidate of candidates) {
+        const { address, presentationSource, session } = candidate;
+        if (!address || session.archivedAt != null || !isSessionAccessOwner(session.access, session.accessLevel)
+            || !readSessionManagerSessionIdV1(presentationSource?.relations ?? session)) continue;
+        const scope = audience.get(address.serverId);
+        if (!scope || (session.ownerAccountId && session.ownerAccountId !== scope.accountId)) continue;
+        if ((presentationSource?.baseSession?.runtimePlacement ?? session.runtimePlacement)?.kind === 'home') continue;
+        const machineId = (presentationSource
+            ? readSessionListPresentationOwnerMetadataField(presentationSource, 'machineId')
+            : 'agentState' in session ? readSessionOwnerMetadataView(session)?.machineId : null)?.trim();
+        if (!machineId) continue;
+        const key = serverAccountScopedResourceKey(scope, 'machine', machineId);
+        let group = groups.get(key);
+        if (!group) {
+            group = { key, serverId: address.serverId, machineId, workers: [] };
+            groups.set(key, group);
+        }
+        const turn = presentationSource?.lifecycle ?? session;
+        group.workers.push({ address, candidate, turnId: turn.latestTurnId ?? null,
+            stalled: turn.latestTurnStatus === 'in_progress' && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness }) });
+    }
+    return [...groups.values()];
+}
+
+function hasIndependentRequest(worker: Worker): boolean {
+    return worker.candidate.personalAttention.reasons.some(reason => reason === 'permission_required' || reason === 'user_action_required');
+}
+
+function workerStanding(worker: Worker, interruptedTurn: string, blocked: boolean,
+    repairedAtMs: number | null, previous: AffectedStanding | undefined): AffectedStanding {
+    const { session, presentationSource } = worker.candidate;
+    if (previous === 'stopped') return 'stopped';
+    const turn = presentationSource?.lifecycle ?? session;
+    const sameTurn = turn.latestTurnId === interruptedTurn;
+    if (sameTurn && (turn.latestTurnStatus === 'cancelled' || turn.latestTurnStatus === 'failed')) return 'stopped';
+    if (hasIndependentRequest(worker)) return 'needs_you';
+    if (blocked) return sameTurn && worker.stalled ? 'waiting' : 'unknown';
+    if (previous === 'resumed' && sameTurn) return 'resumed';
+    if (repairedAtMs === null || !sameTurn) return 'unknown';
+    const input = session.latestTurnAuthorityInput;
+    const hydratedInput = presentationSource?.baseSession?.latestTurnAuthorityInput;
+    if ((input?.turnId === interruptedTurn && input.observedAt > repairedAtMs)
+        || (hydratedInput?.turnId === interruptedTurn && hydratedInput.observedAt > repairedAtMs)) return 'resumed';
+    if (turn.latestTurnStatus === 'completed' && (turn.latestTurnStatusObservedAt ?? 0) > repairedAtMs) return 'resumed';
+    return 'unknown';
+}
+
+export function projectInboxSharedCauses(
+    groups: readonly MachineWorkers[],
+    presence: readonly (InboxMachinePresence | null)[],
+    items: readonly InboxItem[],
+    previous: InboxSharedCauseProjection,
+): InboxSharedCauseProjection {
+    const itemKeyBySession = new Map<string, string>();
+    for (const item of items) {
+        if (item.focus.kind === 'session' && item.view === 'needs_you') {
+            itemKeyBySession.set(sessionAddressKey({ serverId: item.focus.serverId, sessionId: item.focus.id }), item.key);
+        }
+    }
+    const outages = new Map<string, ShownOutage>();
+    const rows: InboxSharedCause[] = [];
+    groups.forEach(({ key, serverId, machineId, workers }, index) => {
+        const machine = presence[index];
+        if (!machine) return;
+        const before = previous.outages.get(key);
+        if (machine.standing === 'online' && !before) return;
+        const blocked = machine.standing === 'offline';
+        const sameOutage = before && (!blocked || before.row.standing === 'blocked');
+        let interrupted = before?.interrupted ?? new Map<string, string>();
+        if (blocked) {
+            const stalled = new Map(sameOutage ? before.interrupted : undefined);
+            for (const worker of workers) {
+                const addressKey = sessionAddressKey(worker.address);
+                if (worker.turnId && worker.stalled && !stalled.has(addressKey)) stalled.set(addressKey, worker.turnId);
+            }
+            if (stalled.size < 2) return;
+            interrupted = stalled;
+        }
+        const repairedAtMs = blocked ? null : before?.row.repairedAtMs ?? machine.onlineAtMs;
+        const priorStanding = new Map(sameOutage ? before.row.affected.map(entry =>
+            [sessionAddressKey({ serverId, sessionId: entry.address.id }), entry.standing] as const) : []);
+        let idleCount = 0;
+        const affected = workers.flatMap(worker => {
+            const addressKey = sessionAddressKey(worker.address);
+            const turnId = interrupted.get(addressKey);
+            if (!turnId) {
+                if (worker.candidate.awareness.operational.primary === 'idle' || !worker.turnId
+                    && !hasIndependentRequest(worker)) idleCount++;
+                return [];
+            }
+            return [{
+                itemKey: itemKeyBySession.get(addressKey) ?? addressKey,
+                address: { kind: 'session' as const, serverId, id: worker.address.sessionId },
+                titleSource: worker.address,
+                standing: workerStanding(worker, turnId, blocked, repairedAtMs, priorStanding.get(addressKey)),
+            }];
+        });
+        if (!affected.length) return;
+        const row = { key, kind: 'machine' as const, serverId, machineId, sinceMs: sameOutage ? before.row.sinceMs : machine.sinceMs,
+            standing: blocked ? 'blocked' as const : 'repaired' as const, repairedAtMs, idleCount, affected };
+        outages.set(key, { row, interrupted });
+        rows.push(row);
+    });
+    return { rows: retainKeyedRows(previous.rows, rows, row => row.key), outages };
+}
+
+/** A cause's row already says what each worker it holds up does, so none of them reads as stalled a second time. */
+export function withoutCausedStalls(items: readonly InboxItem[], workGroups: readonly InboxWorkGroup[], causes: readonly InboxSharedCause[]): readonly InboxItem[] {
+    if (causes.length === 0) return items;
+    const affected = new Set(causes.flatMap(cause => cause.affected.map(({ address }) =>
+        sessionAddressKey({ serverId: address.serverId, sessionId: address.id }))));
+    const caused = new Set(workGroups.flatMap(group => group.items.flatMap(item => item.kind === 'stalled' && item.session.serverId
+        && affected.has(sessionAddressKey({ serverId: item.session.serverId, sessionId: item.session.id })) ? [item.key] : [])));
+    return caused.size === 0 ? items : items.filter(item => !caused.has(item.key));
+}

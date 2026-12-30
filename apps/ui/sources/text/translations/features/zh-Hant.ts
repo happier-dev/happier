@@ -11678,6 +11678,14 @@ const zhHant: typeof en = {
         updates: ({ count }) => `${count} 則動態`,
     },
     types: { approval: "審批", decision: "決定", blocked: "受阻", alert: "警示" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} 已離線`,
+        backOnline: ({ name }: { name: string }) => `${name} 已恢復上線`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1 個工作階段在等它' : `${count} 個工作階段在等它`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${count} 個中已恢復 ${resumed} 個`,
+        notAffected: ({ count }: { count: number }) => `${count} 個不受影響`,
+        openComputer: '開啟電腦', waiting: '等待中', resumed: '已恢復', stopped: '已停止', needsYou: '需要你', noUpdate: '尚無更新',
+    },
     showFirst: { title: '優先顯示', holdingUpWork: '卡住工作的事項', oldest: '最早的', oldestSection: '最早的在前' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `先按「${assumption}」繼續`,

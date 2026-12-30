@@ -47,6 +47,14 @@ export const en = {
         updates: ({ count }: { count: number }) => (count === 1 ? '1 update' : `${count} updates`),
     },
     types: { approval: "Approvals", decision: "Decisions", blocked: "Blocked", alert: "Alerts" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} is offline`,
+        backOnline: ({ name }: { name: string }) => `${name} is back online`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1 session waits for it' : `${count} sessions wait for it`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} of ${count} resumed`,
+        notAffected: ({ count }: { count: number }) => `${count} not affected`,
+        openComputer: 'Open computer', waiting: 'Waiting', resumed: 'Resumed', stopped: 'Stopped', needsYou: 'Needs you', noUpdate: 'No update yet',
+    },
     showFirst: { title: 'Show first', holdingUpWork: 'What holds up work', oldest: 'Oldest', oldestSection: 'Oldest first' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `Continuing with ${assumption}`,

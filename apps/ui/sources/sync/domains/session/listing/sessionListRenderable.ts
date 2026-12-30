@@ -232,7 +232,9 @@ export interface SessionListRenderableSession {
     lastViewedSessionSeq?: number | null;
     unreadSince?: number | null;
     viewer?: SessionViewerProjectionV1;
+    runtimePlacement?: Session['runtimePlacement'];
     latestTurnId?: string | null;
+    latestTurnAuthorityInput?: Session['latestTurnAuthorityInput'];
     latestTurnStatus?: PrimaryTurnStatusV1 | null;
     latestTurnStatusObservedAt?: number | null;
     lifecycleStateReason?: HomeSessionLifecycleReason;
@@ -933,7 +935,9 @@ export function buildSessionListRenderableFromSession(
         pendingActivationFailureDetails: session.pendingActivationFailureDetails ?? null,
         lastViewedSessionSeq: normalizeLastViewedSessionSeq(session.lastViewedSessionSeq),
         viewer: session.viewer,
+        runtimePlacement: session.runtimePlacement,
         latestTurnId: readSessionLatestTurnId(session),
+        latestTurnAuthorityInput: session.latestTurnAuthorityInput,
         latestTurnStatus,
         latestTurnStatusObservedAt,
         lifecycleStateReason: session.lifecycleStateReason,

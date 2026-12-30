@@ -11762,6 +11762,14 @@ const ca: typeof en = {
         updates: ({ count }) => (count === 1 ? '1 novetat' : `${count} novetats`),
     },
     types: { approval: "Aprovacions", decision: "Decisions", blocked: "Bloquejades", alert: "Alertes" },
+    sharedCause: {
+        offline: ({ name }: { name: string }) => `${name} està fora de línia`,
+        backOnline: ({ name }: { name: string }) => `${name} torna a estar en línia`,
+        holdsUp: ({ count }: { count: number }) => count === 1 ? '1 sessió l’espera' : `${count} sessions l’esperen`,
+        resumedOf: ({ resumed, count }: { resumed: number; count: number }) => `${resumed} de ${count} represes`,
+        notAffected: ({ count }: { count: number }) => `${count} sense afectar`,
+        openComputer: 'Obre l’ordinador', waiting: 'En espera', resumed: 'Represa', stopped: 'Aturada', needsYou: 'Et necessita', noUpdate: 'Encara sense novetats',
+    },
     showFirst: { title: 'Mostra primer', holdingUpWork: 'El que atura la feina', oldest: 'El més antic', oldestSection: 'Primer el més antic' },
     question: {
         continuing: ({ assumption }: { assumption: string }) => `Continua amb ${assumption}`,
