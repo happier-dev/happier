@@ -31,7 +31,7 @@ describe('Another round', () => {
         }));
         const openSurface = vi.fn(async () => ({ ok: true as const }));
         const prepared = prepareDeploymentAnotherRound({ lifetime, address, version: drawing, versionId: 'b' },
-            { execute, openSurface });
+            { execute, openSurface, openPageEditor: vi.fn() });
         expect(prepared.kind).toBe('design');
         if (prepared.kind !== 'design') throw new Error('Expected Design opener');
         await expect(prepared.open()).resolves.toEqual({ ok: true });
@@ -50,26 +50,27 @@ describe('Another round', () => {
             details: { artifactId: ref.artifactId }, requestId: 'design-read',
         };
         const openSurface = vi.fn(async () => ({ ok: true as const }));
-        const openRedesign = vi.fn(async () => ({ ok: true as const }));
-        const prepared = prepareDeploymentAnotherRound({ lifetime, address, version: drawing, versionId: 'b', openRedesign },
-            { execute: async () => refusal, openSurface });
+        const openPageEditor = vi.fn();
+        const prepared = prepareDeploymentAnotherRound({ lifetime, address, version: drawing, versionId: 'b' },
+            { execute: async () => refusal, openSurface, openPageEditor });
         if (prepared.kind !== 'design') throw new Error('Expected Design opener');
         await expect(prepared.open()).resolves.toBe(refusal);
         expect(openSurface).not.toHaveBeenCalled();
-        expect(openRedesign).not.toHaveBeenCalled();
+        expect(openPageEditor).not.toHaveBeenCalled();
     });
 
-    it('passes the chosen page and its immutable edits to Redesign with B as comparison', async () => {
-        const openRedesign = vi.fn(async () => ({ ok: true as const }));
+    it('opens the chosen version with B as comparison and returns the ordinary opener’s answer', async () => {
+        const answer = { kind: 'approvalNeeded', approvalId: 'open-page' } as const;
+        const openPageEditor = vi.fn(async () => answer);
         const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
         const prepared = prepareDeploymentAnotherRound({ lifetime, address, version: {
             ...version, choices: [{ ...choice, id: 'today', value: { kind: 'page', address: 'https://home.example/today.json' } },
                 ...version.choices],
-        }, versionId: 'b', openRedesign }, { execute });
+        }, versionId: 'b' }, { execute, openPageEditor });
         expect(prepared.kind).toBe('livePage');
         if (prepared.kind !== 'livePage') throw new Error('Expected page opener');
-        await expect(prepared.open()).resolves.toEqual({ ok: true });
-        expect(openRedesign).toHaveBeenCalledWith({ pageAddress: site, editAddress, visitorTest }, lifetime);
+        await expect(prepared.open()).resolves.toBe(answer);
+        expect(openPageEditor).toHaveBeenCalledWith({ ...address, address: site, from: { key: version.key, versionId: 'b' }, visitorTest });
         expect(execute).not.toHaveBeenCalled();
     });
 });

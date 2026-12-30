@@ -1,3 +1,4 @@
+import type { ComposerAttachmentDraftV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -8,6 +9,7 @@ import {
 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
+import { decodeBase64 } from '@/encryption/base64';
 import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
 import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
@@ -95,11 +97,15 @@ type StagedFiles = Readonly<{
     taken(drafts: readonly AttachmentDraft[]): void;
 }>;
 
+export type PageEditorRoundMessage = Readonly<{ pageAddress: string; attachment: ComposerAttachmentDraftV1 }>;
+
 type SayOptions = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     readBrowser: () => PageEditorSayBrowserContext | null;
     readNewSession: () => Pick<PageEditorNewSession, 'agent' | 'submit'> | null;
     files?: StagedFiles;
+    readRound?: () => PageEditorRoundMessage | null;
+    takeRound?: (round: PageEditorRoundMessage) => void;
     executeAction?: SessionActionExecute;
 }>;
 
@@ -167,7 +173,7 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
 }
 
 /** Use the same input attachment and admission owners as ordinary Session Send. */
-export function createPageEditorSay({ lifetime, readBrowser, readNewSession, files, executeAction }: SayOptions) {
+export function createPageEditorSay({ lifetime, readBrowser, readNewSession, files, readRound, takeRound, executeAction }: SayOptions) {
     const runAction: SessionActionExecute = executeAction ?? (async (id, input, context, withFiles) => {
         if (withFiles) {
             const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
@@ -187,23 +193,38 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     });
     /** One message keeps its id until it is taken, so a try whose answer was lost doesn't arrive twice. */
     let attempt: Readonly<{ message: string; localId: string }> | null = null;
-    const session = createPageEditorSessionBinding({ lifetime, readPageAddress: () => readBrowser()?.view.currentUrl ?? null,
+    const session = createPageEditorSessionBinding({ lifetime, readPageAddress: () => readBrowser()?.view.currentUrl ?? readRound?.()?.pageAddress ?? null,
         readNavigationKey: () => {
             const view = readBrowser()?.view;
             return view ? JSON.stringify([view.viewId, view.navigationGeneration]) : null;
         },
         async submit({ sessionId, pageAddress, text, part, signal }) {
+            const round = readRound?.();
             const browser = readBrowser();
-            if (!browser || browser.view.currentUrl !== pageAddress) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
-            const captured = await buildPageContext(browser, part, signal);
-            if (!captured.ok) return { kind: 'blocked', errorCode: captured.code };
+            let structuredInput: RawIngressStructuredInputV1;
+            if (round) {
+                structuredInput = { v: 1, composerAttachments: [round.attachment] };
+            } else {
+                if (!browser || browser.view.currentUrl !== pageAddress) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
+                const captured = await buildPageContext(browser, part, signal);
+                if (!captured.ok) return { kind: 'blocked', errorCode: captured.code };
+                structuredInput = captured.input;
+            }
             const staged = await files?.prepare();
+            if (round && readRound?.() !== round) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
             const withFiles = staged && staged.drafts.length > 0 ? staged : undefined;
             let target = sessionId;
             if (!target) {
-                const made = await readNewSession()?.submit({ text, structuredInput: captured.input, signal, ...(withFiles ? { withoutMessage: true } : {}) })
+                const made = await readNewSession()?.submit({ text, structuredInput, signal, ...(withFiles ? { withoutMessage: true } : {}) })
                     ?? { kind: 'blocked', errorCode: 'session_authoring_unavailable' } as const;
-                if (made.kind === 'blocked' || !withFiles) return made;
+                if (made.kind === 'blocked') return made;
+                if (!withFiles) {
+                    if (round) takeRound?.(round);
+                    return made;
+                }
+                if (signal.aborted || (round && readRound?.() !== round)) {
+                    return { kind: 'blocked', errorCode: 'browser_context_navigation_stale', sessionId: made.sessionId };
+                }
                 target = made.sessionId;
             }
             if (withFiles) {
@@ -213,10 +234,11 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
             // From here on the Session exists: a refusal keeps it, so the next try goes to the same one.
             const sent = await runAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: target, message: text,
                 ...(withFiles && attempt ? { localId: attempt.localId } : {}),
-                structuredInput: withFiles ? { ...captured.input, sessionAttachments: [] } : captured.input }, context(target, signal), withFiles);
+                structuredInput: withFiles ? { ...structuredInput, sessionAttachments: [] } : structuredInput }, context(target, signal), withFiles);
             if (!sent.ok) return { kind: 'blocked', errorCode: sent.errorCode, sessionId: target, ...(withFiles ? { failure: sent } : {}) };
             const admission = readSessionComposerMessageAdmission(sent.result);
             if (admission.kind === 'unaccepted') return { kind: 'blocked', errorCode: admission.code, sessionId: target };
+            if (round) takeRound?.(round);
             if (withFiles) { files?.taken(withFiles.drafts); attempt = null; }
             return { kind: 'sent', sessionId: target };
         },
@@ -236,7 +258,7 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     } };
 }
 
-export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readonly<{
+export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRound' | 'takeRound'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     draftIdentity: PageEditorSayDraftIdentity | null;
     newSession: PageEditorNewSession | null;
@@ -244,6 +266,8 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
     const { lifetime, draftIdentity, newSession } = input;
     const owner = newSession?.lifetime === lifetime && newSession.draftIdentity === draftIdentity ? newSession : null;
     const readBrowser = useEventCallback(input.readBrowser);
+    const readRound = useEventCallback(() => input.readRound?.() ?? null);
+    const takeRound = useEventCallback((round: PageEditorRoundMessage) => input.takeRound?.(round));
     const readNewSession = useEventCallback(() => owner);
     const config = useAttachmentsUploadConfig(lifetime?.scope);
     // The page's Home takes the files, which isn't always the one in front.
@@ -255,6 +279,16 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
     useEffect(() => clearDrafts, [draftIdentity, clearDrafts]);
     const files = useMemo(() => enabled ? { attachments: agentInputAttachments, filePickerRef, addPicked: addPickedAttachments, addWebFiles, pasteImage: pasteClipboardImage } : null,
         [enabled, agentInputAttachments, filePickerRef, addPickedAttachments, addWebFiles, pasteClipboardImage]);
+    const stageRoundPicture = useEventCallback((picture: string | null) => {
+        const prefix = 'data:image/png;base64,';
+        if (!enabled || !picture?.startsWith(prefix)) return [];
+        try {
+            const bytes = decodeBase64(picture.slice(prefix.length));
+            return addWebFiles([], { sources: [{ kind: 'memory', bytes, mimeType: 'image/png', name: 'Page.png', previewUri: picture }] });
+        } catch {
+            return [];
+        }
+    });
     const binding = useMemo(() => {
         if (!lifetime || draftIdentity === null) return null;
         let retirement = new AbortController();
@@ -269,7 +303,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
             },
         };
         return {
-            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession, files: { prepare, taken } }),
+            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession, readRound, takeRound, files: { prepare, taken } }),
             attach() {
                 if (retirement.signal.aborted) retirement = new AbortController();
                 const current = retirement;
@@ -281,9 +315,9 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
                 };
             },
         };
-    }, [lifetime, draftIdentity, readBrowser, readNewSession, prepare, taken]);
+    }, [lifetime, draftIdentity, readBrowser, readNewSession, readRound, takeRound, prepare, taken]);
     useLayoutEffect(() => binding?.attach(), [binding]);
-    return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null, files: binding ? files : null };
+    return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null, files: binding ? files : null, stageRoundPicture, removeRoundPicture: taken };
 }
 
 export type PageEditorSayFiles = NonNullable<ReturnType<typeof usePageEditorSay>['files']>;

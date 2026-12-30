@@ -66,14 +66,14 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
 }>) {
     const { onPagePress, active, pending, start } = usePageEditorHost(input);
     const { lifetime } = input;
-    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress);
+    const screen = usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, onPagePress, active?.preparedWish ?? '');
     const press = usePageEditorPress((point) => { if (onPagePress) void screen?.press(point); }, active?.editor.writing ?? false, (inside) => onPagePress?.pointer?.(inside));
     React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
-    const { editor, request, mode, agent, files, sessionAuthoring, opened, findPart } = active ?? {};
+    const { editor, request, mode, agent, files, sessionAuthoring, opened, findPart, preparedWish } = active ?? {};
     React.useLayoutEffect(() => { slot.set(active && screen && lifetime ? { editing: { active, screen, lifetime, title, compact }, pending: null } : pending ? { editing: null, pending } : null); },
-        [editor, request, mode, agent, files, sessionAuthoring, opened, findPart, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
+        [editor, request, mode, agent, files, sessionAuthoring, opened, findPart, preparedWish, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
     React.useLayoutEffect(() => { report(mode ?? null); }, [mode, report]);
     React.useLayoutEffect(() => () => { slot.set(null); report(null); }, [report, slot]);
     return null;
@@ -151,7 +151,8 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
         {availability.kind !== 'ready' ? <PageEditorNotReady kind={availability.kind} openManaged={editor.openManaged} onClose={close} />
             : active.mode === 'look' ? null : compact || active.mode === 'count' ? <PageEditorStage screen={screen} say={null} counted={active.mode === 'count' ? active.counted : undefined} /> : <StageWithWords active={active} screen={screen} lifetime={lifetime} />}
         {blocked && blocked !== answered ? (
-            active.mode === 'look' ? <PageEditorPolicy block={blocked} onClose={() => setAnswered(blocked)} /> : <PageEditorPolicy block={blocked} onClose={close} onTakeOut={() => { editor.takeOutBlocked(); setAnswered(blocked); }}
+            // Another round keeps this version as it is, so nothing is taken out of it.
+            active.mode === 'look' || active.preparedWish !== null ? <PageEditorPolicy block={blocked} onClose={() => setAnswered(blocked)} /> : <PageEditorPolicy block={blocked} onClose={close} onTakeOut={() => { editor.takeOutBlocked(); setAnswered(blocked); }}
                 onAsk={(wish) => { screen.setWish(wish); setAnswered(blocked); }} />
         ) : null}
         <OpeningFailed result={opened} serverId={lifetime.scope.serverId} />

@@ -25,7 +25,7 @@ import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js
 import { conflict, defineDesignAccountAction, designActionJsonSchema, designArtifactRef, designArtifactRevision,
     designRepoWorkRef, designRepoSaveBasis, designWorkMutation, openDesignWorkRevision, save, saveDesignPackageContent } from './designActions.js';
 import { proposeCanvasEdit } from './designProposalActions.js';
-import { designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
+import { designLivePageRoundAttachment, designLivePageRoundInstruction, designVisitorTestAttachment, designVisitorTestSelection, visitorTestImplementMessage } from './designVisitorTest.js';
 import { DESIGN_AUTOMATIC_BUILD_INTENT, DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 import { DESIGN_BUILD_FOLLOWUP_INSTRUCTION, DESIGN_BUILD_INSTRUCTION, DESIGN_BUILD_MESSAGE } from './designBuildInstruction.js';
 import { MAX_COMPOSER_ATTACHMENT_DESCRIPTION_CODE_POINTS_V1 } from '@happier-dev/plugin-sdk/ui';
@@ -92,6 +92,7 @@ const selectedLayers = {
 const attachmentValue = z.union([
     mixAttachmentValue,
     designVisitorTestAttachment,
+    designLivePageRoundAttachment,
     savedDesignBuildAttachmentSchema,
     DesignExploreAttachmentValueSchema,
     z.strictObject({ ...selectedLayers, ref: designArtifactRef, expectedRevision: designArtifactRevision }),
@@ -151,6 +152,7 @@ export const DESIGN_MIX_ATTACHMENT = defineComposerAttachment({
 
 function designAttachmentForDispatch(value: z.infer<typeof attachmentValue>) {
     if ('intent' in value && value.intent === 'explore') return { context: designExploreDispatchContext(value) };
+    if ('intent' in value && value.intent === 'draw_another_page_round') return { context: value, instruction: designLivePageRoundInstruction };
     if ('savedBuild' in value) return {
         context: value,
         instruction: `${DESIGN_BUILD_FOLLOWUP_INSTRUCTION}\n\n${DESIGN_BUILD_INSTRUCTION}`,

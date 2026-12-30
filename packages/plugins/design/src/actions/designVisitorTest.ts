@@ -8,7 +8,7 @@ import { DesignPinnedFrameSchema } from '../artifacts/designExplore.js';
 import { designId } from '../artifacts/designMarkup.js';
 import { frameIdsUnder } from '../ui/editor/designWorkProjection.js';
 import { DesignPanelVisitorTestSchema, type DesignPanelVisitorTest } from '../workflows/designPanelVisitorTest.js';
-import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
+import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID, designActionName } from './designActionIds.js';
 import { DESIGN_MIX_ATTACHMENT_ID } from './designAttachmentIds.js';
 
 /** Another round leaves the version it is compared with where it is. */
@@ -59,6 +59,32 @@ export function prepareSavedDesignVisitorTest(
         } }],
     });
 }
+
+const livePageVisitorTest = DesignPanelVisitorTestSchema.pick({
+    key: true, environment: true, comparisonVersionId: true, pageAddress: true,
+}).required().extend({ reach: z.literal('page') });
+export type DesignLivePageVisitorTest = Readonly<z.infer<typeof livePageVisitorTest>>;
+
+export const designLivePageRoundAttachment = z.strictObject({
+    intent: z.literal('draw_another_page_round'),
+    visitorTest: livePageVisitorTest,
+});
+
+export function prepareDesignLivePageRoundAttachment(visitorTest: DesignLivePageVisitorTest, instanceId: string) {
+    const value = { intent: 'draw_another_page_round', visitorTest } as const;
+    return {
+        v: 1, instanceId, value,
+        attachment: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_MIX_ATTACHMENT_ID },
+        key: computeCanonicalDomainSeparatedDigest('design.visitor-test.attachment.v1', [JSON.stringify(value)]),
+        presentation: { label: 'Design selection', typeLabel: 'Design selection', icon: 'preview' },
+    } as const;
+}
+
+export const designLivePageRoundInstruction = [
+    'Use the attached visitorTest. Find its exact Environment and key through deployment.version.list and read its private draft artifact. Read the ordered entries of comparisonVersionId in draft.pageEditor.versions for the attached pageAddress. The public page shows the original. Use the picture, if attached, as a visual reference for the saved version.',
+    `Draw new alternatives for that page in Design. Call ${designActionName(ids.panelStart)} in this Session, using those entries to describe the comparison and passing the attached visitorTest unchanged as visitorTest. Work on the other version IDs only.`,
+    'Keep the comparison version, its earlier round, and its reading intact. Leave the new visitor test unstarted. Do not publish, deploy, or change serving.',
+].join('\n\n');
 
 export function visitorTestImplementMessage(visitorTest: DesignVisitorTestSelection) {
     const value = { intent: 'visitor_test' as const, ...visitorTest };

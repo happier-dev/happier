@@ -219,6 +219,7 @@ export const pageEditor = createPageEditorTranslations({
     ideaWarmerWish: "把標題寫得更親切，說清楚能得到什麼，並保持簡短。",
     ideaPhone: "手機上更好用",
     ideaPhoneWish: "讓這個頁面在手機上更好讀、更好用：字更大，留白更多，放不下的內容不要並排。",
+    anotherRoundWish: "為下一輪替這個頁面畫幾個新版本。這個版本保持不變。",
     compareOff: "他們會看到，但不做比較",
     factFallback: "如果某人的頁面上缺少某個部分，他會得到現在的頁面。",
     factScript: "你的指令碼會在他們的裝置上執行。它在那裡傳送或儲存的內容無法撤回。",

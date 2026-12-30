@@ -1,3 +1,13 @@
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { deleteServerFeaturesSnapshot, primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { buildBrowserAdapterCapabilities } from '@/sync/domains/browser/adapters/capabilities';
+import { storage } from '@/sync/domains/state/storage';
+import type { SessionMessageComposerSubmission } from '@/sync/ops/actions/sessionMessageDelivery';
+import { prepareDeploymentAnotherRound } from '@/components/projects/deployments/versions/useDeploymentAnotherRound';
+import { usePageEditorScreenOf } from './pageEditorScreen';
+import { submitPageEditorFirstMessage } from './usePageEditorSay';
 import { BrowserDiagnosticsEvalResultV1Schema, type BrowserDiagnosticsEvalRequestV1 } from '@happier-dev/protocol/browser/diagnostics/v1';
 import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { upsertServerProfile } from '@/sync/domains/server/serverProfiles';
@@ -28,7 +38,9 @@ const transport = vi.hoisted(() => ({
 vi.mock('@/components/projects/deployments/deploymentReadTransport', () => ({ createDeploymentReadTransport: () => transport }));
 vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>(),
-    createFrontDoorActionExecute: () => transport.execute,
+    createFrontDoorActionExecute: (_executor: unknown, options?: { sessionMessageComposerSubmission?: SessionMessageComposerSubmission }) =>
+        options?.sessionMessageComposerSubmission
+            ? (...args: unknown[]) => transport.execute(...args, options.sessionMessageComposerSubmission) : transport.execute,
 }));
 
 const request = {
@@ -54,7 +66,7 @@ const part: PageEditorPart = {
 };
 
 async function show(request: OpenPageEditorRequest) {
-    await openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
+    return openPageEditor(request, { lifetime, open: async (_target, { onOpened }) => {
         onOpened(view);
         return { ok: true, result: { v: 1, commandId: 'open', status: 'dispatched', adapterKind: 'chromiumSidecar',
             events: [], outcome: 'workspaceTab' } };
@@ -496,4 +508,164 @@ it('offers only covering running variants and keeps both places on one published
         vi.unstubAllGlobals();
         transport.execute.mockReset();
     }
+});
+
+
+const roundAddress = { projectSourceId: 'round-shop', environmentId: request.environmentId };
+const roundVersion = { key: 'checkout-test', environmentId: roundAddress.environmentId, pageAddress: request.address,
+    mayChange: true, choices: [{ id: 'b', original: false, name: null, sentence: null, picture: null,
+        value: { kind: 'page' as const, address: 'https://home.test/edits-b.json' } }] };
+const roundFacts = { key: roundVersion.key, environment: { ...roundAddress, serverId: lifetime.scope.serverId },
+    comparisonVersionId: 'b', reach: 'page', pageAddress: request.address };
+const roundEntry = { id: 'new-heading', hidden: false, by: { kind: 'person' }, device: 'both',
+    partKind: 'button', partName: 'Buy', payload: { kind: 'text', target, text: 'Checkout in B' } } as const;
+
+async function liveRound(style: boolean) {
+    const before = storage.getState();
+    primeServerFeaturesSnapshot({ serverId: lifetime.scope.serverId, snapshot: { status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { attachments: { uploads: { enabled: true } } } }) } });
+    storage.setState({ profileScope: lifetime.scope });
+    applyProjectAccountRowsFixture(storage, { workspaceRefs: [{ id: 'checkout-ref', serverId: lifetime.scope.serverId,
+        machineId: 'checkout-computer', rootPath: '/store', source: { sourceId: roundAddress.projectSourceId, revision: 1 }, createdAtMs: 1 }] });
+    const firstInputs: unknown[] = [];
+    const messages: Array<{ input: unknown; picture: Uint8Array | undefined }> = [];
+    transport.execute.mockImplementation(async (id, input, _context, submission: SessionMessageComposerSubmission | undefined) => {
+        if (id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+            const source = submission?.legacyAttachments?.drafts[0]?.source;
+            messages.push({ input, picture: source?.kind === 'memory' ? source.bytes : undefined });
+            return { ok: true, result: { status: 'accepted', localId: 'round-message' } };
+        }
+        return { ok: true, result: { versions: [] } };
+    });
+    let textOnPage = 'Original checkout';
+    const captures: string[] = [];
+    const record: PageEditorHostInput['record'] = (_lifetime, entry) => ({
+        key: entry.key, pageAddress: entry.address, owner: createPageEditorRecord(entry, {
+            reopen: async ({ key }) => ({ ok: true, result: key === roundVersion.key ? { revision: 3, publication: null, draft: {
+                name: 'Checkout', where: 'thisPage', pageAddress: request.address, versions: [{ id: 'a', entries: [] }, { id: 'b',
+                    entries: [style ? { ...roundEntry, payload: { kind: 'css', text: 'button { color: red }' } } : roundEntry] }],
+            } } : null }),
+        }),
+    });
+    const diagnostics: PageEditorHostInput['diagnostics'] = { preview: {
+        loaderSource: '/* preview */',
+        capture: async () => { captures.push(textOnPage); return 'data:image/png;base64,' + btoa(textOnPage); },
+        execute: async (_id, raw) => {
+            const input = raw as BrowserDiagnosticsEvalRequestV1;
+            const command = JSON.parse(/document, (\{[^\n]*\})/u.exec(input.expression)?.[1] ?? '{}');
+            if (command.kind === 'apply') textOnPage = command.edits[0]?.text ?? 'Original checkout';
+            return { ok: true, result: BrowserDiagnosticsEvalResultV1Schema.parse({
+                v: 1, evalRequestId: input.evalRequestId, viewId: input.viewId, navigationGeneration: input.navigationGeneration,
+                status: 'completed', tier: 'cdp', audited: true, result: { type: 'string', value: JSON.stringify({ kind: 'applied' }) },
+            }) };
+        },
+    }, readBrowserContext: () => ({
+        privacyState: null, browserContextEnabled: true,
+        view: { ...view, title: 'Checkout', faviconUrl: null,
+            adapterCapabilities: buildBrowserAdapterCapabilities({ adapterKind: 'chromiumSidecar',
+                supportedTargetKinds: ['externalUrl'], supportedRenderEngines: ['streamedSurface'] }) },
+        contextCapabilities: { enabled: true, available: true, supportedAdapterKinds: ['chromiumSidecar'],
+            supportedContextKinds: ['browserPageReference'], screenshot: { supported: false, requiresAttachmentUploads: true },
+            text: { maxSelectionChars: 2_048, maxSummaryChars: 8_192 }, disabledReasons: [], policyDeniedReasons: [] },
+    }) };
+    const hook = await renderHook(() => {
+        const { active } = usePageEditorHost({ lifetime, view, diagnostics, record });
+        return { active, screen: usePageEditorScreenOf(active?.editor ?? null, active?.request ?? null, undefined, undefined, active?.preparedWish ?? '') };
+    });
+    const active = () => hook.getCurrent().active!;
+    try {
+        const round = prepareDeploymentAnotherRound({ lifetime, address: roundAddress, version: roundVersion, versionId: 'b' },
+            { execute: transport.execute, openPageEditor: (pending: OpenPageEditorRequest) => show(pending) });
+        expect(round.kind).toBe('livePage');
+        if (round.kind !== 'livePage') throw new Error('Expected the live page editor');
+        await act(async () => { await expect(round.open()).resolves.toEqual({ kind: 'ok' }); });
+        await vi.waitFor(() => expect(active()?.editor.activeVersionId).toBe('b'));
+        const authoring = active().sessionAuthoring!;
+        expect(authoring).toBeTruthy();
+        await act(async () => authoring.onChange({ lifetime, draftIdentity: authoring.draftIdentity, agent: null,
+            submit: input => submitPageEditorFirstMessage(async options => {
+                firstInputs.push(options);
+                options.onAfterCreatedSettled?.({ status: 'accepted', sessionId: 'checkout-session' });
+            }, input),
+        }));
+        return { hook, active, firstInputs, messages, captures,
+            send: async (words: string) => { await act(async () => { await active().editor.say(words); }); },
+            async dispose() { await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset(); } };
+    } catch (error) {
+        await hook.unmount(); storage.setState(before, true); deleteServerFeaturesSnapshot(lifetime.scope.serverId); transport.execute.mockReset();
+        throw error;
+    }
+}
+
+it('prepares B and sends its staged picture with the comparison facts in the first edited message', async () => {
+    const round = await liveRound(false);
+    try {
+        expect(round.active().preparedWish).toBeTruthy();
+        expect(round.messages).toEqual([]);
+        expect(round.firstInputs).toEqual([]);
+        await round.send('Draw a quieter checkout');
+        expect(round.captures).toEqual(['Checkout in B']);
+        expect(round.firstInputs).toEqual([expect.objectContaining({ initialMessage: 'skip' })]);
+        expect(round.messages).toMatchObject([{ input: { sessionId: 'checkout-session', message: 'Draw a quieter checkout',
+            structuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } } }]);
+        expect(new TextDecoder().decode(round.messages[0]?.picture)).toBe('Checkout in B');
+    } finally { await round.dispose(); }
+});
+
+it('sends the same comparison facts in the ordinary first message when a style cannot be pictured', async () => {
+    const round = await liveRound(true);
+    try {
+        await round.send('Explore the new style');
+        expect(round.captures).toEqual([]);
+        expect(round.messages).toEqual([]);
+        expect(round.firstInputs).toMatchObject([{ inputTextOverride: 'Explore the new style',
+            initialInputStructuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } }]);
+    } finally { await round.dispose(); }
+});
+
+it('only attaches the comparison facts to the first accepted message', async () => {
+    const round = await liveRound(true);
+    try {
+        await round.send('First message');
+        await round.send('Second message');
+        expect(round.firstInputs).toMatchObject([{ initialInputStructuredInput: { composerAttachments: [{ value: { visitorTest: roundFacts } }] } }]);
+        expect(round.messages).toMatchObject([{ input: { message: 'Second message' } }]);
+        expect(round.messages[0]?.input).not.toHaveProperty('structuredInput.composerAttachments');
+    } finally { await round.dispose(); }
+});
+
+it('closes the prepared round without delivering anything', async () => {
+    const round = await liveRound(false);
+    try {
+        const { close, editor } = round.active();
+        expect(round.active().preparedWish).toBeTruthy();
+        await act(async () => close());
+        await expect(editor.say('Stale message')).rejects.toThrow();
+        expect(round.hook.getCurrent().active).toBeNull();
+        expect(round.firstInputs).toEqual([]);
+        expect(round.messages).toEqual([]);
+    } finally { await round.dispose(); }
+});
+
+it('drops the prepared comparison when a person switches versions before sending', async () => {
+    const round = await liveRound(false);
+    try {
+        expect(round.hook.getCurrent().screen?.wish).toBeTruthy();
+        await act(async () => round.active().editor.selectVersion('a'));
+        // The prepared words were about B.
+        expect(round.hook.getCurrent().screen?.wish).toBe('');
+        await round.send('Work on this other checkout');
+        expect(round.messages).toEqual([]);
+        expect(round.firstInputs).toMatchObject([{ inputTextOverride: 'Work on this other checkout' }]);
+        expect(round.firstInputs[0]).not.toHaveProperty('initialInputStructuredInput.composerAttachments');
+    } finally { await round.dispose(); }
+});
+
+it('keeps the words the person wrote when the version changes', async () => {
+    const round = await liveRound(false);
+    try {
+        await act(async () => round.hook.getCurrent().screen?.setWish('Only a quieter button'));
+        await act(async () => round.active().editor.selectVersion('a'));
+        expect(round.hook.getCurrent().screen?.wish).toBe('Only a quieter button');
+    } finally { await round.dispose(); }
 });

@@ -1,4 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useState, type ComponentProps } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+
+import { prepareDesignLivePageRoundAttachment } from '@happier-dev/plugins-design';
 
 import { openDeploymentOnlyUsPage } from '@/components/projects/deployments/versions/openDeploymentOnlyUsPage';
 import { readDeploymentEventWeek } from '@/components/projects/deployments/versions/projectDeploymentEvents';
@@ -27,7 +29,7 @@ import { findPagePart, type FoundPagePart } from './findPagePart';
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
 import { readPageEditorDraftState, type PageEditorRecordBinding } from './usePageEditorRecord';
 import { usePageEditorRecordSource } from './usePageEditorRecordSource';
-import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext, type PageEditorSayFiles } from './usePageEditorSay';
+import { usePageEditorSay, type PageEditorNewSession, type PageEditorRoundMessage, type PageEditorSayAgent, type PageEditorSayBrowserContext, type PageEditorSayFiles } from './usePageEditorSay';
 
 type PageEditorHostView = PageEditorView['browser'] & Pick<BrowserControlViewState, 'browserSessionId' | 'viewId' | 'navigationGeneration'>;
 /** `look`: nothing is changed, the page only stands as different people get it. */
@@ -74,6 +76,8 @@ export type PageEditorHost = Readonly<{
         stop: (() => Promise<void>) | null;
         files: PageEditorSayFiles | null;
         opened: PageEditorOperationResult | null;
+        /** Another round: words ready in the field until the person writes own ones. */
+        preparedWish: string | null;
     }> | null;
 }>;
 
@@ -118,7 +122,7 @@ function webOrigin(address: string | null): string | null {
 }
 
 function openDraft(active: ActiveView, { deliveryControl, ...request }: OpenedPageEditorRequest): OpenDraft {
-    const savedKey = request.event?.key ?? request.key;
+    const savedKey = request.event?.key ?? request.key ?? (request.visitorTest ? request.from?.key : undefined);
     const source = createPageEditorVersions();
     source.addVersion();
     return { ...active, request: { ...request, key: savedKey ?? randomUUID() }, reopen: savedKey !== undefined, asked: request, source, deliveryControl };
@@ -130,7 +134,9 @@ const waitingDrafts = new Map<OpenDraft['source'], OpenDraft>();
 function keepWaiting(draft: OpenDraft): void {
     const { source, lifetime } = draft;
     if (!waitingDrafts.has(source)) readServerAccountScopeOwnerLifetime(lifetime).onRetire(() => waitingDrafts.delete(source));
-    waitingDrafts.set(source, draft);
+    const { request, asked } = draft;
+    waitingDrafts.set(source, request.visitorTest ? { ...draft,
+        request: { ...request, visitorTest: undefined }, asked: { ...asked, visitorTest: undefined } } : draft);
 }
 
 /** What the person changed on this page and the Home doesn't have. A change it doesn't have at all has no key to ask for. */
@@ -211,7 +217,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             if (!request || !origin) return;
             setOpening(null);
             const owner = { ...identity, lifetime, origin, mode: request.event ? 'count' : request.look ? 'look' : 'change' } as const;
-            const waiting = owner.mode === 'change' ? readWaitingDraft(lifetime, request) : undefined;
+            const waiting = owner.mode === 'change' && !request.visitorTest ? readWaitingDraft(lifetime, request) : undefined;
             const next = waiting ? { ...waiting, ...owner, request: { ...waiting.request, from: undefined }, reopen: false,
                 deliveryControl: request.deliveryControl } : openDraft(owner, request);
             // The same page still open here only comes forward, with what it shows.
@@ -307,7 +313,11 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         return browser && browser.view.viewId === viewId && browser.view.navigationGeneration === generation ? browser : null;
     });
     const [newSession, setNewSession] = useState<PageEditorNewSession | null>(null);
-    const say = usePageEditorSay({ lifetime, draftIdentity: active?.source ?? null, readBrowser, newSession });
+    const pendingRound = useRef<{ draft: OpenDraft; message: PageEditorRoundMessage } | null>(null);
+    const say = usePageEditorSay({ lifetime, draftIdentity: active?.source ?? null, readBrowser, newSession,
+        readRound: () => pendingRound.current?.draft === active ? pendingRound.current.message : null,
+        takeRound: message => { if (pendingRound.current?.message === message) pendingRound.current = null; },
+    });
     const projectSourceId = request?.projectSourceId;
     const recordSource = usePageEditorRecordSource(lifetime, projectSourceId, request?.environmentId);
     const prepareRecord = suppliedRecord ?? recordSource?.record;
@@ -337,7 +347,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     } : null, [active, checkout, looking]);
     const record = useMemo(() => active && prepareRecord ? prepareRecord(active.lifetime, active.request) : undefined, [active, prepareRecord]);
     const openTarget: PageEditorView['openTarget'] = useEventCallback(async target => request && target.kind === 'externalUrl'
-        ? openInWorkspace({ ...request, address: target.url }) : unavailable);
+        ? openInWorkspace({ ...request, visitorTest: undefined, address: target.url }) : unavailable);
     const editor = usePageEditor(active && view ? {
         browser: view, environmentId: active.request.environmentId,
         navigationKey: document, accountId: active.lifetime.scope.accountId,
@@ -359,7 +369,13 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         const result = async (): Promise<PageEditorOperationResult> => {
             if (active.reopen) {
                 const reopened = await reopen();
-                if (current && reopened.kind === 'ok' && active.mode === 'look') active.source.selectVersion('today');
+                if (current && reopened.kind === 'ok') {
+                    if (active.request.visitorTest) {
+                        const version = active.source.getSnapshot().versions.find(({ id }) => id === from?.versionId);
+                        if (!version) return unavailable;
+                        active.source.selectVersion(version.id);
+                    } else if (active.mode === 'look') active.source.selectVersion('today');
+                }
                 return reopened;
             }
             if (!seed || !from) return unavailable;
@@ -396,7 +412,46 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         : Promise.resolve(false));
 
     const initialResult = opened && opened.draft === active ? opened.result : null;
-    const finishingOpen = initialResult === null && (active?.reopen ? record : seed) && canReopen;
+    /** `wish`: B still stands in the page with its facts, so the prepared words fit. */
+    const [preparedRound, setPreparedRound] = useState<Readonly<{ draft: OpenDraft; wish: boolean }> | null>(null);
+    const visitorTest = request?.visitorTest;
+    const { picture } = editor;
+    const { stageRoundPicture, removeRoundPicture } = say;
+    const awaitingPreview = Boolean(previewInput && currentUrl && origin === active?.origin && generation !== undefined && !preview);
+    const prepareRound = initialResult?.kind === 'ok' && (!awaitingPreview || preparedRound?.draft === active);
+    useEffect(() => {
+        if (!active || !visitorTest || !prepareRound) return;
+        const { source } = active;
+        const version = source.getSnapshot().activeVersionId;
+        if (version !== visitorTest.comparisonVersionId) return;
+        let current = true;
+        let staged: ReturnType<typeof stageRoundPicture> = [];
+        const unsubscribe = source.subscribe(() => {
+            if (source.getSnapshot().activeVersionId === version) return;
+            current = false;
+            if (pendingRound.current?.draft === active) {
+                pendingRound.current = null;
+                removeRoundPicture(staged);
+            }
+            setPreparedRound({ draft: active, wish: false });
+            unsubscribe();
+        });
+        void picture(version).catch(() => null).then(image => {
+            if (!current || !active.lifetime.isCurrent()) return;
+            staged = stageRoundPicture(image);
+            pendingRound.current = { draft: active, message: { pageAddress: visitorTest.pageAddress,
+                attachment: prepareDesignLivePageRoundAttachment(visitorTest, randomUUID()) } };
+            setPreparedRound({ draft: active, wish: true });
+        });
+        return () => {
+            current = false;
+            unsubscribe();
+            if (pendingRound.current?.draft === active) pendingRound.current = null;
+        };
+    }, [active, picture, prepareRound, removeRoundPicture, stageRoundPicture, visitorTest]);
+
+    const finishingOpen = (initialResult === null && (active?.reopen ? record : seed) && canReopen)
+        || Boolean(visitorTest && initialResult?.kind === 'ok' && preparedRound?.draft !== active);
     const presented = active !== null && !finishingOpen;
     const press = usePageEditorPress(async (point): Promise<PageEditorPick | PageEditorResult> => {
         if (active?.mode === 'change' && editor.selectedPart?.words) {
@@ -411,6 +466,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
         onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
         active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, findPart: listParts && checkout ? findPart : null, openPublishedOnlyUs,
-            sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult } : null,
+            sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult,
+            preparedWish: preparedRound?.draft === active && preparedRound.wish ? t('pageEditor.anotherRoundWish') : null } : null,
     };
 }

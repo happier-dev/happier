@@ -4,6 +4,8 @@ import type { ActionExecuteFailure, ActionExecuteResult } from '@happier-dev/pro
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 
+import { useOpenPageEditor, type OpenPageEditor } from '@/components/browser/pageEditor/openPageEditor';
+import type { PageEditorOperationResult } from '@/sync/domains/browser/pageEdits/types';
 import type { PluginSurfaceOpenHandler, PluginSurfaceOpenOutcome } from '@/components/plugins/surfaces/openPluginSurface';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -14,22 +16,15 @@ import type { DeploymentTestAddress } from './useDeploymentTestLinks';
 import type { DeploymentVersionView } from './deploymentVersionViews';
 
 type VisitorTest = Readonly<{ key: string; environment: DeploymentEnvironmentRefV1; comparisonVersionId: string; reach?: 'page'; pageAddress?: string }>;
-export type DeploymentPageRedesign = Readonly<{
-    pageAddress: string;
-    editAddress: string;
-    visitorTest: VisitorTest;
-}>;
 type UnavailableReason = 'action_account_scope_changed' | 'deployment_access_denied' | 'version_unavailable'
     | 'design_not_kept' | 'design_on_another_home' | 'design_session_unavailable' | 'design_frame_unavailable'
-    | 'design_surface_unavailable' | 'page_unavailable' | 'redesign_unavailable';
+    | 'design_surface_unavailable' | 'page_unavailable';
 
 type Unavailable = Readonly<{ kind: null; reason: UnavailableReason }>;
 type OpenOutcome = PluginSurfaceOpenOutcome | ActionExecuteFailure | Unavailable;
-type OpenRedesign = (input: DeploymentPageRedesign, lifetime: ServerAccountScopeLifetime) => Promise<OpenOutcome>;
-export type DeploymentAnotherRound = Unavailable | Readonly<{
-    kind: 'design' | 'livePage';
-    open(): Promise<OpenOutcome>;
-}>;
+export type DeploymentAnotherRound = Unavailable
+    | Readonly<{ kind: 'design'; open(): Promise<OpenOutcome> }>
+    | Readonly<{ kind: 'livePage'; open(): Promise<PageEditorOperationResult> }>;
 
 type Version = Pick<DeploymentVersionView, 'key' | 'environmentId' | 'mayChange' | 'choices' | 'links' | 'pageAddress'>;
 type Input = Readonly<{
@@ -37,7 +32,6 @@ type Input = Readonly<{
     address: DeploymentTestAddress;
     version: Version;
     versionId: string;
-    openRedesign?: OpenRedesign;
 }>;
 
 function unavailable(reason: UnavailableReason): Unavailable {
@@ -53,8 +47,8 @@ function readFrameIds(result: unknown): readonly string[] {
 }
 
 export function prepareDeploymentAnotherRound(
-    { lifetime, address, version, versionId, openRedesign }: Input,
-    { openSurface, execute }: Readonly<{ openSurface?: PluginSurfaceOpenHandler; execute: (...args: Parameters<FrontDoorActionExecute>) => Promise<ActionExecuteResult> }>,
+    { lifetime, address, version, versionId }: Input,
+    { openSurface, openPageEditor, execute }: Readonly<{ openSurface?: PluginSurfaceOpenHandler; openPageEditor: OpenPageEditor; execute: (...args: Parameters<FrontDoorActionExecute>) => Promise<ActionExecuteResult> }>,
 ): DeploymentAnotherRound {
     if (!lifetime?.isCurrent()) return unavailable('action_account_scope_changed');
     if (!version.mayChange || version.environmentId !== address.environmentId) return unavailable('deployment_access_denied');
@@ -98,12 +92,10 @@ export function prepareDeploymentAnotherRound(
     if (choice.value.kind !== 'page') return unavailable('design_not_kept');
     const pageAddress = version.pageAddress;
     if (!pageAddress) return unavailable('page_unavailable');
-    if (!openRedesign) return unavailable('redesign_unavailable');
-    const editAddress = choice.value.address;
-    return { kind: 'livePage', async open() {
-        if (!lifetime.isCurrent()) return unavailable('action_account_scope_changed');
-        return openRedesign({ pageAddress, editAddress, visitorTest }, lifetime);
-    } };
+    return { kind: 'livePage', open: () => openPageEditor({
+        ...address, address: pageAddress, from: { key: version.key, versionId },
+        visitorTest: { ...visitorTest, reach: 'page', pageAddress },
+    }) };
 }
 
 const executeAnotherRoundAction = createFrontDoorActionExecute();
@@ -111,5 +103,6 @@ const executeAnotherRoundAction = createFrontDoorActionExecute();
 /** What going on from each version of this test opens. */
 export function useDeploymentAnotherRound(input: Omit<Input, 'versionId'>): (versionId: string) => DeploymentAnotherRound {
     const openSurface = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
-    return (versionId) => prepareDeploymentAnotherRound({ ...input, versionId }, { openSurface, execute: executeAnotherRoundAction });
+    const openPageEditor = useOpenPageEditor(input.lifetime);
+    return (versionId) => prepareDeploymentAnotherRound({ ...input, versionId }, { openSurface, openPageEditor, execute: executeAnotherRoundAction });
 }

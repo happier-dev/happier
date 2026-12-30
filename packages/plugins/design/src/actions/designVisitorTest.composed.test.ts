@@ -3,8 +3,9 @@ import { SessionInputHandoffInputV1Schema } from '@happier-dev/plugin-sdk/sessio
 import { expect, it, vi } from 'vitest';
 
 import { createDesignMixFixture, pinned, revision, session, work } from '../../testkit/designMixFixture.js';
-import { DESIGN_ACTION_IDS as ids } from './designActionIds.js';
-import { prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest } from './designVisitorTest.js';
+import { DESIGN_ACTION_IDS as ids, designActionName } from './designActionIds.js';
+import { DESIGN_MIX_ATTACHMENT } from './designMixActions.js';
+import { prepareDesignLivePageRoundAttachment, prepareDesignVisitorTestHandoff, prepareSavedDesignVisitorTest } from './designVisitorTest.js';
 import { designImproveSetup } from '../ui/designImproveResults.js';
 import { readDesignStudioVisitorImprovement } from '../ui/designStudioRoutes.js';
 
@@ -65,6 +66,25 @@ it('hands the Agent ordered page versions for the private draft in the selected 
         const context = (await fixture.resolveAttachment(send!.input.attachments![0]!)).attachments[0];
         if (context?.status !== 'ready') throw new Error('Missing visitor Design context');
         expect(JSON.parse(context.context!)).toEqual({ intent: 'visitor_test', ...pageTest });
+    } finally { await fixture.dispose(); }
+});
+
+it('dispatches the live page comparison and panel instruction and refuses other reach or extra facts', async () => {
+    const facts = { key: visitorTest.key, environment: visitorTest.environment, comparisonVersionId: 'b',
+        reach: 'page', pageAddress: 'https://store.example/checkout' } as const;
+    const { attachment, key, value, presentation } = prepareDesignLivePageRoundAttachment(facts, 'live-page-round');
+    const schema = DESIGN_MIX_ATTACHMENT.value;
+    expect(schema.safeParse({ ...value, visitorTest: { ...facts, reach: 'release' } }).success).toBe(false);
+    expect(schema.safeParse({ ...value, visitorTest: { ...facts, extra: true } }).success).toBe(false);
+
+    const fixture = await createDesignMixFixture();
+    try {
+        const result = await fixture.resolveAttachment({ attachmentLocalId: attachment.localId,
+            value: { key, value: schema.parse(value), presentation } });
+        const dispatched = result.attachments[0];
+        if (dispatched?.status !== 'ready') throw new Error('Missing live page round context');
+        expect(JSON.parse(dispatched.context!)).toEqual({ intent: 'draw_another_page_round', visitorTest: facts });
+        expect(dispatched.instruction).toEqual(expect.stringContaining(designActionName(ids.panelStart)));
     } finally { await fixture.dispose(); }
 });
 

@@ -219,6 +219,7 @@ export const pageEditor = createPageEditorTranslations({
     ideaWarmerWish: "見出しをもっと親しみやすくしてください。何が得られるかを短く伝えてください。",
     ideaPhone: "スマホで使いやすく",
     ideaPhoneWish: "このページをスマホで読みやすく使いやすくしてください。文字を大きく、余白を広く、入りきらないものは横に並べないでください。",
+    anotherRoundWish: "次のテストに向けて、このページの新しい案を作ってください。この案はそのまま残してください。",
     compareOff: "表示されますが、比較はしません",
     factFallback: "その部分がページにない人には、今のページが表示されます。",
     factScript: "スクリプトは訪問者の端末で動きます。送信や保存した内容は取り消せません。",

@@ -19,6 +19,7 @@ import { useDeploymentAnotherRound } from './useDeploymentAnotherRound';
 import { useDeploymentTestGoalCheck } from './useDeploymentTestGoalCheck';
 import { useDeploymentTestLinks } from './useDeploymentTestLinks';
 import { useDeploymentTestNumbers } from './useDeploymentTestNumbers';
+import { presentPageEditorOpening } from './presentPageEditorOpening';
 import { useShownPageChange } from './useShownPageChange';
 
 /** One test, with where it was made and the link that shows it to somebody else. What comes next before it starts stands on the draft's and the flag's page. */
@@ -67,6 +68,7 @@ export function DeploymentTestPage({ lifetime, projectSourceId, demand, round, .
     const anotherRound = (versionId: string) => {
         const from = roundFrom(versionId);
         if (from.kind === null) return null;
+        if (from.kind === 'livePage') return async () => presentPageEditorOpening(await from.open(), view.onOpenApproval);
         return async () => {
             const opened = await from.open();
             if ('ok' in opened && opened.ok) return;

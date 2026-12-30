@@ -219,6 +219,7 @@ export const pageEditor = createPageEditorTranslations({
     ideaWarmerWish: "Rends le titre plus chaleureux. Dis ce que l’on y gagne, et reste bref.",
     ideaPhone: "Plus facile sur téléphone",
     ideaPhoneWish: "Rends cette page plus facile à lire et à utiliser sur un téléphone : des mots plus grands, plus d’espace, rien côte à côte qui ne tienne pas.",
+    anotherRoundWish: "Dessine de nouvelles versions de cette page pour le prochain tour. Garde celle-ci telle quelle.",
     compareOff: "Ils la reçoivent, et rien n’est comparé",
     factFallback: "S’il manque un élément sur la page de quelqu’un, cette personne reçoit la page d’aujourd’hui.",
     factScript: "Votre script s’exécute sur leurs appareils. Ce qu’il y envoie ou enregistre ne peut pas être annulé.",

@@ -25,17 +25,19 @@ export type PageEditorScreen = Readonly<{
     setOpen: (open: boolean) => void;
 }>;
 
-type Look = Readonly<{ tab: PageEditorTab; placing: PageEditorNewPart | null; wish: string; open: boolean }>;
-const FIRST_LOOK: Look = Object.freeze({ tab: 'change', placing: null, wish: '', open: false });
+/** `wish` is null until the person writes, chooses or sends one. */
+type Look = Readonly<{ tab: PageEditorTab; placing: PageEditorNewPart | null; wish: string | null; open: boolean }>;
+const FIRST_LOOK: Look = Object.freeze({ tab: 'change', placing: null, wish: null, open: false });
 
 export function usePageEditorScreen(editor: PageEditor, initial?: Partial<Look>): PageEditorScreen {
     return usePageEditorScreenOf(editor, null, initial)!;
 }
 
 /** The screen of whichever draft is open; another draft (another `subject`) starts with a fresh look. */
-export function usePageEditorScreenOf(editor: PageEditor | null, subject: object | null, initial?: Partial<Look>, pagePress?: PageEditorScreen['press']): PageEditorScreen | null {
+export function usePageEditorScreenOf(editor: PageEditor | null, subject: object | null, initial?: Partial<Look>, pagePress?: PageEditorScreen['press'], preparedWish = ''): PageEditorScreen | null {
     const [held, setHeld] = React.useState<Readonly<{ subject: object | null; look: Look }>>(() => ({ subject, look: { ...FIRST_LOOK, ...initial } }));
-    const { tab, placing, wish, open } = held.subject === subject ? held.look : FIRST_LOOK;
+    const { tab, placing, open, wish: ownWish } = held.subject === subject ? held.look : FIRST_LOOK;
+    const wish = ownWish ?? preparedWish;
     const look = useEventCallback((next: Partial<Look>) => setHeld((was) => ({ subject, look: { ...(was.subject === subject ? was.look : FIRST_LOOK), ...next } })));
     const showTab = useEventCallback((next: PageEditorTab) => look({ tab: next, open: true }));
     const place = useEventCallback((next: PageEditorNewPart | null) => look({ placing: next }));

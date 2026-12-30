@@ -15,8 +15,9 @@ import { PageEventPanel } from '@/components/browser/pageEditor/PageEventPanel';
 import { Text } from '@/components/ui/text/Text';
 import type { PageEditor, PageEditorAuthor, PageEditorEntry, PageEditorPart, PageEditorPreviewResult, PageEditorRect, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
+import { t } from '@/text';
 
-export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'styles', 'scripts-styles', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
+export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'styles', 'scripts-styles', 'round', 'round-styles', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
@@ -64,12 +65,15 @@ function store<T extends PageEditorRect | PageEditorPart>() {
 export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecimenState }>) {
     const phone = useWindowDimensions().width < 600;
     const counting = state.startsWith('count');
+    // Another round goes on from B: the wish and B's picture wait in the field.
+    const round = state.startsWith('round');
     const looking = state === 'look' ? { versionId: 'a', us: true, names: [], share: 0 } : state === 'look-some' ? { versionId: 'a', us: true, names: [], share: 10 } : null;
-    const [source] = React.useState(() => createPageEditorVersions([{ id: 'a', entries: counting || ['empty', 'part', 'part-text'].includes(state) ? [] : ENTRIES }]));
+    const [source] = React.useState(() => createPageEditorVersions([{ id: 'a', entries: counting || ['empty', 'part', 'part-text'].includes(state) ? [] : ENTRIES }, ...(round ? [{ id: 'b' as const, entries: ENTRIES }] : [])]));
     const snapshot = React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
     const [stores] = React.useState(() => ({ selected: store<PageEditorRect>(), hover: store<PageEditorPart>() }));
     const [selected, setSelected] = React.useState<PageEditorPart | null>(null);
     const [tries, setTries] = React.useState(0);
+    const [told, setTold] = React.useState(false);
     // What is counted belongs to the page as it is pressed, today's or the tested one, not to a version of this draft.
     const [shown, setShown] = React.useState<PageEditorSelection>('today');
     const parts = counting && shown === 'b' ? { ...PARTS, ...PARTS_IN_B } : PARTS;
@@ -94,10 +98,12 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
             : state === 'needs-code' ? { ...AGENT, turnId: 'turn-2', state: 'needsCode', currentStep: null, answer: null } : null,
         picture: async () => null,
     };
-    const screen = usePageEditorScreen(editor, { tab: state === 'changes' ? 'changes' : state.startsWith('code') ? 'code' : 'change', open: state === 'changes' || state.startsWith('code') || state.startsWith('part') });
+    const screen = usePageEditorScreen(editor, { tab: state === 'changes' ? 'changes' : state.startsWith('code') ? 'code' : 'change', open: state === 'changes' || state.startsWith('code') || state.startsWith('part'), ...(round ? { wish: t('pageEditor.anotherRoundWish') } : {}) });
     const first: PartName | null = state === 'part' || state === 'count-already' || state === 'answer' ? 'button' : state === 'part-text' ? 'link' : state === 'count-new' || state === 'count-tried' ? 'link' : state === 'count-form' ? 'form' : null;
     React.useEffect(() => { const timer = setTimeout(() => {
         if (looking) source.selectVersion('today');
+        if (round) source.selectVersion('b');
+        if (state === 'round') staged.addWebFiles([], { sources: [{ kind: 'memory', bytes: new Uint8Array(1), mimeType: 'image/png', name: 'Page.png', previewUri: drawn('A teapot for slow mornings', '#b5462e', 24) }] });
         if (first) select(first);
         if (state === 'count-tried') setTries(1);
         if (state.startsWith('publish')) publish();
@@ -140,6 +146,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
                     </View>
                     {looking ? null : <PageEditorStage screen={screen} say={phone ? null : say} counted={counting ? counted : undefined} />}
                     {state === 'chrome' || state === 'strange' || state === 'opening' || state === 'unclear' ? <PageEditorNotReady kind={state === 'chrome' ? 'connectedChrome' : state === 'strange' ? 'noEnvironment' : state === 'opening' ? 'opening' : 'unavailable'} openManaged={editor.openManaged} onClose={() => {}} /> : null}
+                    {state === 'round-styles' && !told ? <PageEditorPolicy block={{ kind: 'exactDeliveryUnavailable', what: 'versionStyle' }} onClose={() => setTold(true)} /> : null}
                     {state === 'styles' || state === 'scripts-styles' ? <PageEditorPolicy block={{ kind: 'exactDeliveryUnavailable', what: state === 'styles' ? 'versionStyle' : 'versionCode' }} onAsk={screen.setWish} onTakeOut={() => {}} onClose={() => {}} />
                         : state === 'policy' || state === 'scripts' ? <PageEditorPolicy block={{ kind: 'sitePolicy', what: state === 'policy' ? 'loader' : 'versionScript', url: 'https://home.example.com/v1/page.js', directive: 'script-src', rule: "script-src 'self'" }} onAsk={screen.setWish} onTakeOut={() => {}} onClose={() => {}} /> : null}
                 </View>

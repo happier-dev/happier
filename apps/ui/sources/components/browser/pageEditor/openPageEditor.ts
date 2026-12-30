@@ -1,3 +1,4 @@
+import type { DesignLivePageVisitorTest } from '@happier-dev/plugins-design';
 import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
 import type { BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
@@ -30,6 +31,7 @@ export type OpenPageEditorRequest = Readonly<{
     address: string;
     key?: string;
     from?: Readonly<{ key: string; versionId: string }>;
+    visitorTest?: DesignLivePageVisitorTest;
     event?: Readonly<{ name?: string; key?: string }>;
     /** Only shows the saved change as different people get it: who gets this version, and how many of a hundred. */
     look?: Readonly<{ versionId: string; us: boolean; names: readonly string[]; share: number }>;

@@ -237,6 +237,7 @@ export type PageEditorCopy = Readonly<{
     ideaWarmerWish: string;
     ideaPhone: string;
     ideaPhoneWish: string;
+    anotherRoundWish: string;
     compareOff: string;
     factFallback: string;
     factScript: string;
