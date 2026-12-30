@@ -361,6 +361,13 @@ function namesRefusedStart(error: unknown): boolean {
   return code !== null && !code.startsWith('agent_startup_');
 }
 
+/** The Home refused the shared connection this model uses. Any model on it would be refused for the same reason. */
+function namesRefusedShare(error: unknown): boolean {
+  if (!error) return false;
+  const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error, startupPhase: 'turn_start' });
+  return issue.source === 'team_credential' || issue.code === 'team_credential_provider_selection_not_current';
+}
+
 function readPreTurnFailure(error: unknown): PreTurnFailure {
   if (error instanceof PreTurnPromptFailure) {
     return error.settlement;
@@ -1557,9 +1564,11 @@ export async function runPermissionModePromptLoop(opts: {
           } },
         );
         if (!transition.ok) {
-          // The Agent reopened for this message's permission or settings and refused them by name. That
-          // refusal is the answer, as it is for a stopped Session; no model was refused.
-          if (transition.status === 'apply_failed' && runtimeRestartRequired && namesRefusedStart(refusedReopen)) throw refusedReopen;
+          // The Agent reopened for this message's permission or settings and refused them by name, or the
+          // shared connection is off, withdrawn or gone. That refusal is the answer, as it is for a stopped
+          // Session; no model was refused.
+          if (transition.status === 'apply_failed' && ((runtimeRestartRequired && namesRefusedStart(refusedReopen))
+            || namesRefusedShare(refusedReopen))) throw refusedReopen;
           throw createModelTransitionPreTurnFailure(transition);
         }
         if (dispatchStatus === null) {
