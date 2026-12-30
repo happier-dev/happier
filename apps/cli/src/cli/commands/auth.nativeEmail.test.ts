@@ -107,7 +107,7 @@ function installNativeAuthTransport(app: FastifyInstance, mode: 'plain' | 'e2ee'
     const request = new Request(input, init);
     const url = new URL(request.url);
     // Ink's real Yoga initializer reads its packaged data-URL WASM.
-    if (url.protocol === 'data:') return await nativeFetch(input, init);
+    if (url.protocol === 'data:') return await nativeFetch(request.url);
     const route = `${request.method} ${url.pathname}`;
     if (url.origin !== origin
       || !['GET /v1/features', 'GET /v1/features/authenticated', 'POST /v1/auth/entry'].includes(route)) {
@@ -580,10 +580,12 @@ describe('native email and recovery CLI commands', () => {
     const restore = installNativeAuthTransport(app, 'e2ee');
     const featureFetch = globalThis.fetch;
     const bootstrapBearers: (string | null)[] = [];
-    vi.stubGlobal('fetch', async (...args: ConstructorParameters<typeof Request>) => {
-      const request = new Request(...args);
-      if (new URL(request.url).pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(request);
-      bootstrapBearers.push(request.headers.get('authorization'));
+    vi.stubGlobal('fetch', async (...args: Parameters<typeof fetch>) => {
+      const [input, init] = args;
+      const request = typeof input === 'string' || input instanceof URL ? undefined : input;
+      const url = new URL(request?.url ?? input.toString());
+      if (url.pathname !== '/v1/auth/refresh/bootstrap') return await featureFetch(...args);
+      bootstrapBearers.push(new Headers(init?.headers ?? request?.headers).get('authorization'));
       return renewal === 'issued' ? Response.json({ token: renewedToken, refreshCredential }) : new Response(null, { status: 503 });
     });
     const output = captureConsoleJsonOutput<unknown>();
