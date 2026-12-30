@@ -67,7 +67,8 @@ it('offers to stop one of the working agents when the Home refused the turn, and
         data: { type: 'message', message: 'Agent turn failed: usage limit' } }, meta: { source: 'runtime', runtimeIssueV1: issue } }, { seq: 2 })!]).messages[0]!;
     // The refused words never reach the history: the Home keeps them as the message its refusal blocked.
     const waiting: PendingMessage = { id: 'original', localId: 'original', createdAt: 1, updatedAt: 1, source: 'server_pending', text: 'Add a dark theme', rawRecord: null,
-        pendingDeliveryStatus: 'blocked', pendingDeliveryBlockedReason: 'delivery_outcome_uncertain', pendingDeliveryRuntimeIssue: issue, pendingRecovery: { canSendAsNew: true } };
+        pendingOutboxScope: { serverId, accountId: 'owner' }, pendingDeliveryStatus: 'blocked',
+        pendingDeliveryBlockedReason: 'delivery_outcome_uncertain', pendingDeliveryRuntimeIssue: issue, pendingRecovery: { canSendAsNew: true } };
     act(() => storage.getState().applyPendingMessages('s1', [waiting]));
     const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId, messages: [failure],
         interaction: { canSendMessages: true, canApprovePermissions: true } }),
