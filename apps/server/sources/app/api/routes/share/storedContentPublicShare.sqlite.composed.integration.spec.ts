@@ -3,7 +3,7 @@ import { resolveTranscriptBodySessionMessageRole } from '@happier-dev/protocol/s
 import { SessionWorkEventV1Schema, SESSION_WORK_EVENT_SIDECAR_KEY } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
 import { SESSION_AGENT_TRANSITION_DIVIDER_SIDECAR_KEY } from '@happier-dev/protocol/sessions/agentTransitionDivider';
 import { buildSessionStopTranscriptEventV1 } from '@happier-dev/protocol/machines/guard/sessionGuardStateV1';
-import type { TranscriptRawAgentRecordV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { getPublicLinkOmittedAgentEventKinds, type TranscriptRawAgentRecordV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { registerSessionMessageRoutes } from '../session/registerSessionMessageRoutes';
 import { isPublicLinkSessionMessageVisible } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { get as httpGet } from 'node:http';
@@ -1858,7 +1858,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             { role: "agent", content: { type: "event", id: `notice-${index}`, data: event } },
             acpRow("event", { data: event }),
         ].flatMap((value, carrier) => [
-            { value, role: "event" as const, withheld, localId: withheld ? null : `coordination-${index}-${carrier}` },
+            { value, role: "event" as const, withheld, localId: withheld ? null : `${event.type}:${index}-${carrier}` },
             { value, role: null, withheld, localId: null },
         ]));
         const visible = [
@@ -1885,12 +1885,26 @@ describe("stored-content public share owner (real SQLite)", () => {
             value: mode === "plain" ? notice : value,
             role: "event" as const, withheld: true, localId,
         }));
+        const historicalNotices = [...getPublicLinkOmittedAgentEventKinds()].map(kind => ({
+            value: acpRow("message", { message: "An earlier notice" }),
+            role: "event" as const, withheld: true, localId: `${kind}:previously-stored`,
+        }));
+        const retainedIds = [
+            ...["message:ordinary", "invocation-v1:retained", "workflow-run:retained", "limit-reached-future:retained", "limit-reached"].map(localId => ({
+                value: mode === "e2ee" ? directEvent : acpRow("message", { message: "An ordinary message" }),
+                role: "event" as const, withheld: false, localId,
+            })),
+            { value: prompt, role: "user" as const, withheld: false, localId: "limit-reached:user" },
+            { value: acpRow("message", { message: "An answer" }), role: "agent" as const, withheld: false, localId: "limit-reached:agent" },
+        ];
         const fixtures = [
             { value: notice, role: "agent" as const, withheld: false, localId: "legacy-notice" },
             { value: directEvent, role: "event" as const, withheld: true, localId: "legacy-event" },
             ...visible.slice(0, -3),
             ...eventFixtures,
             ...markedFixtures,
+            ...historicalNotices,
+            ...retainedIds,
             { value: prompt, role: "user" as const, withheld: false, localId: "session-notice:user" },
             { value: acpRow("message", { message: "An answer" }), role: "agent" as const, withheld: false, localId: "session-work-event:agent" },
             { value: prompt, role: "user" as const, withheld: false, localId: "session-work-event:user" },
@@ -1913,7 +1927,8 @@ describe("stored-content public share owner (real SQLite)", () => {
                 : { t: "encrypted" as const, c: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(fixture.value, key)) },
         })));
         await db.sessionMessage.createMany({ data: rows });
-        const expected = rows.filter((row, index) => !markedFixtures.some(notice => notice.localId === row.localId)
+        const omittedIds = new Set([...markedFixtures, ...historicalNotices].map(notice => notice.localId));
+        const expected = rows.filter((row, index) => (row.localId === null || !omittedIds.has(row.localId))
             && (mode === "e2ee" || !fixtures[index]!.withheld)).reverse();
         const storedRows = await db.sessionMessage.findMany({
             where: { sessionId: session.id }, select: { seq: true, content: true, localId: true, messageRole: true }, orderBy: { seq: "desc" },

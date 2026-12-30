@@ -20,9 +20,14 @@ import {
   readSessionTransitionDivider,
 } from '../agentTransitionDivider.js';
 import { createSessionMessageMetaSchema } from './sessionMessageMeta.js';
-import { SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
+import { SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX, SESSION_CAPABILITY_NOTICE_SIDECAR_KEY } from './sessionCapabilityNoticeV1.js';
 import { SESSION_EVENT_ACTION_SIDECAR_KEY } from './sessionEventActionV1.js';
-import { readSessionWorkEventV1, SESSION_WORK_EVENT_LOCAL_ID_PREFIX, SESSION_WORK_EVENT_SIDECAR_KEY } from './sessionWorkEventV1.js';
+import {
+  readSessionWorkEventV1,
+  SESSION_NOTICE_LOCAL_ID_PREFIX,
+  SESSION_WORK_EVENT_LOCAL_ID_PREFIX,
+  SESSION_WORK_EVENT_SIDECAR_KEY,
+} from './sessionWorkEventV1.js';
 import type { SessionMessageMeta } from './sessionMessageMeta.js';
 import { AgentIdV1Schema } from '../../agents/agentIdV1.js';
 import { WorkerUpdateV1Schema, SessionWorkerReportV1Schema, refineWorkerDeliverableResultV1 } from '../relations/workerUpdateV1.js';
@@ -1031,6 +1036,28 @@ export type TranscriptRawUsageDataV1 = z.infer<typeof TranscriptRawUsageDataV1Sc
 
 export const TranscriptRawAgentEventV1Schema = AgentEventSchema;
 export type TranscriptRawAgentEventV1 = z.infer<typeof TranscriptRawAgentEventV1Schema>;
+
+export const PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS: ReadonlySet<string> = new Set([
+  'message', 'worker-report', 'worker-update',
+] satisfies readonly TranscriptRawAgentEventV1['type'][]);
+
+let publicLinkOmittedAgentEventKinds: ReadonlySet<string> | undefined;
+
+export function getPublicLinkOmittedAgentEventKinds(): ReadonlySet<string> {
+  return publicLinkOmittedAgentEventKinds ??= new Set(AgentEventSchema.def.in.def.options
+    .flatMap(option => option.shape.type.def.values)
+    .filter(kind => !PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS.has(kind)));
+}
+
+export function isPublicLinkOmittedSessionEventLocalId(localId: string | null): boolean {
+  if (localId === null) return false;
+  if (localId.startsWith(SESSION_NOTICE_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_WORK_EVENT_LOCAL_ID_PREFIX)
+    || localId.startsWith(SESSION_CAPABILITY_NOTICE_LOCAL_ID_PREFIX)) return true;
+
+  const separator = localId.indexOf(':');
+  return separator !== -1 && getPublicLinkOmittedAgentEventKinds().has(localId.slice(0, separator));
+}
 
 export const SessionMessageAttentionImpactSchema = lazyZodSchema(() => z.strictObject({
   affectsUnread: z.boolean(),

@@ -19,8 +19,11 @@ import {
 import { db } from "@/storage/db";
 import { decodeStoredSessionMessage, type StoredSessionMessageContent } from "@/storage/sessionMessageContent";
 import { isRawTranscriptEventRecord, readRawTranscriptEventPayload } from '@happier-dev/session-core/raw';
-import { isPublicLinkOmittedSessionEventLocalId } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
-import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import {
+    isPublicLinkOmittedSessionEventLocalId,
+    PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS,
+    TranscriptRawAgentEventV1Schema,
+} from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 
 const MAX_SERVER_TIMESTAMP = BigInt(Number.MAX_SAFE_INTEGER);
@@ -1046,16 +1049,9 @@ export function isPublicLinkSessionMessageVisible(row: Readonly<{
     if (row.messageRole === 'event' && isPublicLinkOmittedSessionEventLocalId(row.localId)) return false;
     if (row.content?.t !== "plain" || !isRawTranscriptEventRecord(row.content.v)) return true;
     const payload = readRawTranscriptEventPayload(row.content.v);
-    if (!isRecord(payload)) return false;
-    switch (payload.type) {
-        case 'message':
-            return readSessionMessageInvocationV1(payload) !== null && TranscriptRawAgentEventV1Schema.safeParse(payload).success;
-        case 'worker-report':
-        case 'worker-update':
-            return TranscriptRawAgentEventV1Schema.safeParse(payload).success;
-        default:
-            return false;
-    }
+    if (!isRecord(payload) || typeof payload.type !== 'string' || !PUBLIC_LINK_KEPT_AGENT_EVENT_KINDS.has(payload.type)) return false;
+    if (payload.type === 'message' && readSessionMessageInvocationV1(payload) === null) return false;
+    return TranscriptRawAgentEventV1Schema.safeParse(payload).success;
 }
 
 export async function readPublicLinkSessionMessagePage<Row extends StoredSessionMessageContent & {
