@@ -8,7 +8,7 @@ import { Popover } from '@/components/ui/popover';
 import { useHoverPreviewPopover } from '@/components/ui/popover/useHoverPreviewPopover';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { useCurrentUiContextLocalCommands, useCurrentUiContextLocalCommandsAdmitted } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import {
   readPressFocusReturnTarget,
   type FocusReturnTarget,
@@ -28,7 +28,8 @@ const PEEK_MAX_HEIGHT_PX = 520;
  * anchored to the slot, so it can be answered without leaving the list. The pointer resting on the slot
  * previews it after the popover rest delay (without taking focus); a click, a key or a long-press opens it
  * with focus inside. On a phone the same body opens in the sheet. The body is the request's own presenter
- * (`CollectionRequestPeekBody`), mounted only while open; this owns the overlay, never the answer.
+ * (`CollectionRequestPeekBody`), mounted only while open; this owns the overlay, never the answer. Where its
+ * command cannot run (a rail preview), the slot is only the status.
  */
 export function CollectionRequestPeek(
   props: Readonly<{
@@ -44,6 +45,7 @@ export function CollectionRequestPeek(
 ): React.ReactElement {
   const { theme } = useUnistyles();
   const presented = useLayoutPresentationActive() && props.presented !== false;
+  const reviewable = useCurrentUiContextLocalCommandsAdmitted();
   const sourceKey = collectionRequestRefKey(props.request);
   const [replacement, setReplacement] =
     React.useState<CollectionRequestRef | null>(null);
@@ -65,7 +67,7 @@ export function CollectionRequestPeek(
     hoverProps,
     panelHoverProps,
     popoverLayer,
-  } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' && presented });
+  } = useHoverPreviewPopover({ enabled: Platform.OS === 'web' && presented && reviewable });
   const anchorRef = React.useRef<View>(null);
   const focusReturnRef = React.useRef<FocusReturnTarget>(null);
   const open = peek.open;
@@ -123,10 +125,14 @@ export function CollectionRequestPeek(
     >
       <HappierPressable
         testID={props.testID}
-        accessibilityRole="button"
-        accessibilityLabel={t('sessionsList.reviewRequest')}
-        expanded={open}
-        hasPopup="dialog"
+        {...(reviewable ? {
+          accessibilityRole: 'button' as const,
+          accessibilityLabel: t('sessionsList.reviewRequest'),
+          expanded: open,
+          hasPopup: 'dialog' as const,
+        } : null)}
+        // The same element either way: the press that focuses an unfocused pane still opens the request there.
+        readOnly={!reviewable}
         onPress={onPress}
         onLongPress={onPress}
         // The glyph keeps its drawn size; the shared pressable owns the hit area around it.

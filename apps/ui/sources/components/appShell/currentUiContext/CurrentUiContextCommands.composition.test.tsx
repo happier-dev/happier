@@ -1563,6 +1563,39 @@ describe('mounted current-context descendant commands', () => {
         expect(screen.findByTestId(`${slot}:peek`)).toBeNull();
         expect(await executor.execute('ui.current_context.command.invoke', { commandId: second.id }, { surface: 'agent' })).toMatchObject({ ok: false });
     });
+    it('shows a rail preview its status without a Review it cannot open, and offers Review on the full surface', async () => {
+        home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-preview.test', accountId: 'account-a' }],
+            route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
+        const server = home.homes.a!;
+        publishAppliedActiveServerSnapshot({ serverId: server.id, serverUrl: server.serverUrl, generation: 0 });
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const credentials = (await TokenStorage.getCredentialsForServerUrl(server.serverUrl))!;
+        // A preview is on screen and may take the keyboard, but it is never the page's current surface (AppShellPeekLayer).
+        const tree = (current: boolean) => <InjectedAuthProvider credentials={credentials}>
+            <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
+                <PluginSurfaceFocusEligibilityProvider active currentUiContextActive>
+                    <Publication />
+                    <PluginSurfaceFocusEligibilityProvider active presentationActive currentUiContextActive={current}>
+                        <CollectionRequestPeek request={{ kind: 'permission', serverId: server.id,
+                            sessionId: 'session', requestId: 'request', turnId: 'turn' }} testID="preview-slot">
+                            <View testID="preview-status" />
+                        </CollectionRequestPeek>
+                    </PluginSurfaceFocusEligibilityProvider>
+                </PluginSurfaceFocusEligibilityProvider>
+            </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
+        </InjectedAuthProvider>;
+        const screen = await renderScreen(tree(false));
+        const review = () => screen.tree.findAll(node => node.props.accessibilityLabel === t('sessionsList.reviewRequest'));
+        expect(screen.findByTestId('preview-status')).not.toBeNull();
+        expect(review()).toHaveLength(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).toBeNull();
+
+        await screen.update(tree(true));
+        expect(review().length).toBeGreaterThan(0);
+        await screen.pressByTestIdAsync('preview-slot');
+        expect(screen.findByTestId('preview-slot:peek')).not.toBeNull();
+    });
     it.each(['press', 'hover'] as const)('retires a %s request peek on replacement, hiding and scope loss, then permits a fresh open', async (entry) => {
         home = await serveActionHomes({ homes: [{ key: 'a', serverUrl: 'https://peek-lifetime.test', accountId: 'account-a' }],
             route: request => request.path === '/v1/kv/bulk' ? Response.json({ values: [] }) : undefined });
