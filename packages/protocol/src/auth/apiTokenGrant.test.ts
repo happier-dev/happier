@@ -2,12 +2,13 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { evaluateApiTokenActionDiscoveryV1, getActionSpec, listActionSpecs, projectSessionSpawnNewApiRequest, resolveActionExecutionPlacementForInput } from '../actions/actionSpecs.js';
 import { DECISION_ACTION_IDS } from '../actions/actionIds.js';
 import { MACHINE_SERVICE_CONTROL_ACTION_ID } from '../local/services/actionIdsV1.js';
 import { MACHINE_REPAIR_ACTION_IDS_V1 } from '../machines/managed/repairActionIdsV1.js';
 import { MACHINE_REBOOT_ACTION_IDS } from '../machines/rebootActionIdsV1.js';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
 import { projectSessionSpawnNewActionInputV2, SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
 import {
@@ -502,7 +503,8 @@ describe('API token grant admission', () => {
       'registries.items.list', 'registries.sources.list', 'remote_hosts.list', 'reviews.comments.list', 'roles.list', 'secrets.list',
       'skills.list', 'storage.inventory.read', 'tasks.internal.list', 'testInbox.address.create',
       'usage.export', 'usage.query', 'usage.recap.compose',
-      'usage.recap.private.compose', 'workflow.activity.list', 'workflow.definition.list', 'workflow.run.list', 'workflow.subjects.list',
+      'usage.recap.private.compose', 'workflow.activity.list', 'workflow.definition.list', WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1,
+      'workflow.run.list', 'workflow.subjects.list',
       'workflow.trigger.list', 'workspace.sync.relationships.list',
     ]);
     for (const spec of reads) expect(evaluate({ grant: grant(), actionId: spec.id, target: machine }), spec.id).toEqual({ ok: true });
@@ -555,6 +557,10 @@ describe('API token grant admission', () => {
       'session.public_link.remove', 'session.read_state.set', 'session.responsibility.set', 'session.retention.copy.delete',
       'session.retention.leaving.keep', 'session.tags.set', 'workflow.trigger.run_now',
     ]);
+    const sessionOnly = grant({ actions: { families: [], ids: [SESSION_WORK_CAPACITY_SET_ACTION_ID_V1] }, targets: { sessions: ['s1'], machines: [] } });
+    expect(evaluate({ grant: sessionOnly, actionId: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, target: session })).toEqual({ ok: true });
+    expect(evaluate({ grant: sessionOnly, actionId: SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, target: { kind: 'session', sessionId: 's2' } }))
+      .toEqual({ ok: false, reason: 'target_not_granted' });
     // Without chosen Sessions or computers, every Action its person picked by name stays.
     // Answering requests is a switch of its own, a plugin Action is picked by its own name, and the Inbox can't be picked.
     const byName = listActionSpecs().filter(({ id, surfaces }) => (surfaces.mcp || surfaces.api) && !isApprovalRequestObservationActionIdV1(id)
@@ -730,7 +736,7 @@ describe('API token grant admission', () => {
       session: ['session.approval_profile.set', 'session.bot.face.set', 'session.bot.set', 'session.context.update',
         'session.instructions.set', 'session.memory.set', 'session.status.clear', 'session.status.set_progress',
         'session.status.set_reason', 'session.title.set', 'session.view.toolCalls.set', 'session.voice.preference.set',
-        'widgets.definition.saveFromSession', 'widgets.snapshot.post'],
+        SESSION_WORK_CAPACITY_SET_ACTION_ID_V1, 'widgets.definition.saveFromSession', 'widgets.snapshot.post'],
       machine: ['connectedServices.configuration.replace', 'providers.connections.create_contribution',
         'providers.connections.enabled.set', 'providers.connections.endpoint.set', 'providers.connections.secrets.bind',
         'template.instantiate', 'template.updates.apply', 'workflow.definition.update'],
