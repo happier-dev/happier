@@ -17,6 +17,7 @@ import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/s
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { registerSessionRealtimeTranscriptConsumer } from '@/sync/runtime/sessionRealtimeTranscriptConsumers';
+import { isSessionRetiredForServer } from '@/sync/store/domains/sessions';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 
@@ -122,6 +123,10 @@ export function useInboxInvestigations(_items: readonly Pick<InboxItem, 'key' | 
             };
             const refresh = (store = readRegisteredStorageState(), forceTranscript = false) => {
                 if (!isCurrent()) return;
+                if (store && isSessionRetiredForServer(store.deletedSessionIds, sessionId, serverId)) {
+                    forgetInboxInvestigation(binding.scope, sessionId);
+                    return;
+                }
                 const session = store?.sessions[sessionId];
                 const current = session && areServerProfileIdentifiersEquivalent(session.serverId ?? serverId, serverId) ? session : undefined;
                 if (current !== lastSession) {

@@ -4365,6 +4365,7 @@ describe('default Action executor mode and catalog contracts', () => {
       { id: 'exact-replaced', words: 'Teal', questions: [color] },
       // Shared by somebody else: its Home doesn't say what that Session asks.
       { id: 'exact-unread', words: 'Teal', questions: [color] },
+      { id: 'exact-deleted', words: 'Teal', questions: [color] },
     ];
     for (const { id, questions } of asked) {
       const request = { tool: 'AskUserQuestion', kind: 'user_action' as const, turnId: 'turn', createdAt: 123, arguments: { questions } };
@@ -4380,11 +4381,12 @@ describe('default Action executor mode and catalog contracts', () => {
         ...storage.getState().sessions[id], agentState: id === 'exact-unread' ? null : { requests, completedRequests: {} },
       }) } });
     }
-    const review = openInvestigation({ lifetime, sessionId: 'exact-investigation', availability: 'unavailable',
+    const opening = { lifetime, availability: 'unavailable' as const,
       firstUserMessage: { kind: 'user-text', id: 'prompt', localId: 'prompt', seq: 1, createdAt: 1,
-        accountActor: { v: 1, accountId: lifetime.scope.accountId, serverId, profile: null },
-        text: investigationPrompt('What do these have in common?', asked.map(({ id }) => ({ kind: 'question', id, name: id, evidence: id,
-          route: '/inbox', sessionId: id, requestId: id, facts: { turnId: 'turn', requestCreatedAt: 123 } }))) } });
+        accountActor: { v: 1 as const, accountId: lifetime.scope.accountId, serverId, profile: null },
+        text: investigationPrompt('What do these have in common?', asked.map(({ id }) => ({ kind: 'question', id, name: `Picked ${id}`, evidence: id,
+          route: '/inbox', sessionId: id, requestId: id, facts: { turnId: 'turn', requestCreatedAt: 123 } }))) } };
+    const review = openInvestigation({ ...opening, sessionId: 'exact-investigation' });
     if (!review) throw new Error('Expected an investigation in its ordinary Session');
     const finding = (id: string, seq: number, words: readonly string[]) => ({ kind: 'agent-text' as const, id, localId: null, seq, createdAt: seq,
       text: ['investigation-finding', JSON.stringify({ cause: id, proposals: words.map((text, index) => ({ position: index + 1, text })) }),
@@ -4395,7 +4397,11 @@ describe('default Action executor mode and catalog contracts', () => {
     expect(review.read().rows.map(row => row.draft)).toEqual(asked.map(({ words }) => words));
     await vi.waitFor(() => expect(review.read().rows.map(row => [row.status, row.cause])).toEqual([
       ['ready', undefined], ['ready', undefined], ['ready', undefined], ['gone', 'withdrawn'], ['gone', 'replaced'], ['unconfirmed', undefined],
+      ['ready', undefined],
     ]));
+    for (const path of ['/v2/sessions/exact-deleted', '/v2/sessions/exact-deleted?accessProjectionVersion=1']) {
+      homes.answer(serverId, path, { status: 404, body: { error: 'Session not found' } });
+    }
     await review.send();
     expect(outgoing).toHaveLength(2);
     expect(outgoing).toEqual(expect.arrayContaining([
@@ -4403,8 +4409,12 @@ describe('default Action executor mode and catalog contracts', () => {
       { method: `exact-note:${RPC_METHODS.SESSION_USER_ACTION_ANSWER}`,
         params: expect.objectContaining({ answers: { color: ['teal'] }, answerDetails: { color: { note: condition } } }) },
     ]));
-    expect(review.read().rows.map(row => row.status)).toEqual(['sent', 'sent', 'refused', 'gone', 'gone', 'unconfirmed']);
+    expect(review.read().rows.map(row => row.status)).toEqual(['sent', 'sent', 'refused', 'gone', 'gone', 'unconfirmed', 'gone']);
     expect(review.compare(3)).toMatchObject({ cause: 'incomplete_question_answer', draft: condition });
+    // Opened again, a Session that is no longer there keeps the name it was picked by.
+    const reopened = openInvestigation({ ...opening, sessionId: 'exact-reopened' });
+    await vi.waitFor(() => expect(reopened?.compare(7)).toMatchObject({ status: 'gone', cause: 'replaced', source: { name: 'Picked exact-deleted' } }));
+    expect(reopened?.compare(1)?.source.name).toBe('exact-text');
   });
 
   it('observes only registered Inbox investigation Sessions and follows their finding', async () => {
@@ -4506,6 +4516,13 @@ describe('default Action executor mode and catalog contracts', () => {
       }
       await act(async () => registerInboxInvestigation(lifetime.scope, deleted, [recipient]));
       await vi.waitFor(() => expect(hook.getCurrent()).toEqual([]));
+      // The same while the Inbox stands open.
+      const deletedNow = 'inbox-group-deleted-now';
+      installSession(deletedNow, { machineId: 'machine-a', flavor: 'claude' });
+      await act(async () => registerInboxInvestigation(lifetime.scope, deletedNow, [recipient]));
+      expect(hook.getCurrent()).toMatchObject([{ sessionId: deletedNow }]);
+      await act(async () => storage.getState().deleteSession(deletedNow, serverId));
+      expect(hook.getCurrent()).toEqual([]);
     } finally { await hook.unmount(); }
   });
 

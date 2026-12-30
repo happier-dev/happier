@@ -31,7 +31,7 @@ import {
     type SessionSpawnNewActionObservation,
 } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readSessionSnapshotForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 import { t } from '@/text';
 import { listPendingUserActionRequests, readSessionNameOnceRead } from '@/utils/sessions/sessionUtils';
 import { registerInboxInvestigation } from './inboxInvestigationMembership';
@@ -95,10 +95,11 @@ function refused(cause: unknown): InvestigationDelivery {
 
 const goneMessage = { status: 'gone', cause: 'released' } as const;
 const withdrawnQuestion = { status: 'gone', cause: 'withdrawn' } as const;
-/** No longer asked: its Session took it back, or no longer names it. Null while the Session's own list couldn't be read. */
-function goneQuestion({ session, completion }: Readonly<{ session: Pick<Session, 'agentState'>; completion: unknown }>) {
+const closedQuestion = { status: 'gone', cause: 'replaced' } as const;
+/** No longer asked: its Session took it back, no longer names it, or was deleted. Null while the Session's own list couldn't be read. */
+function goneQuestion({ session, completion }: Readonly<{ session: Pick<Session, 'agentState'> | null; completion: unknown }>) {
     if (completion) return withdrawnQuestion;
-    return session.agentState ? { status: 'gone', cause: 'replaced' } as const : null;
+    return !session || session.agentState ? closedQuestion : null;
 }
 
 function createReturns(lifetime: ServerAccountScopeLifetime, availability: SessionCollaborationAvailability) {
@@ -117,7 +118,11 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
             return session;
         });
     const readQuestion = async (source: Extract<InvestigationReturn, { kind: 'question' }>) => {
-        const session = await readSession(source.sessionId);
+        const session = await readSession(source.sessionId).catch((error: unknown) => {
+            if (error instanceof SessionSnapshotReadError && error.errorCode === 'not_found') return null;
+            throw error;
+        });
+        if (!session) return { session, request: undefined, completion: undefined };
         const occurrence = { sessionId: source.sessionId, requestId: source.requestId, ...source.facts };
         const request = listPendingUserActionRequests({ ...session, presence: session.presence ?? 0 })
             .find(candidate => matchesPendingRequestOccurrence(occurrence, { sessionId: source.sessionId, requestId: candidate.id,
@@ -174,7 +179,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
         async readOpening(source: InvestigationReturn): Promise<{ source: InvestigationReturn; outcome: InvestigationCheck }> {
             if (source.kind === 'question') {
                 const current = await readQuestion(source);
-                const name = readSessionNameOnceRead(current.session, scope.serverId);
+                const name = current.session ? readSessionNameOnceRead(current.session, scope.serverId) : source.name;
                 const { completion, request } = current;
                 const outcome = completion?.status === 'approved' || completion?.status === 'denied'
                     ? questionAnswer(completion)
@@ -297,6 +302,7 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
         async check(source: InvestigationReturn, priorStatus: 'waiting' | 'unconfirmed'): Promise<InvestigationCheck> {
             if (source.kind === 'question') {
                 const current = await readQuestion(source);
+                if (!current.session) return closedQuestion;
                 if (priorStatus === 'waiting') {
                     const pending = readRegisteredStorageState()?.sessionPending[source.sessionId];
                     const settled = readRetainedSessionAnswerOutcome(pending?.discarded, retainedAnswers.get(source.id), scope, current.completion?.status ?? null);
@@ -332,7 +338,6 @@ function createReturns(lifetime: ServerAccountScopeLifetime, availability: Sessi
 function bindInvestigation(sources: readonly InvestigationSource[], lifetime: ServerAccountScopeLifetime, availability: SessionCollaborationAvailability) {
     const returns = createReturns(lifetime, availability);
     const namedSources = sources.map(source => {
-        if (source.kind === 'question') return { ...source, name: source.sessionId };
         if (source.kind === 'addressed') return { ...source, name: source.sessionId, recipient: source.sessionId };
         if (source.kind === 'discussion') return { ...source, name: source.discussionId };
         return source;
