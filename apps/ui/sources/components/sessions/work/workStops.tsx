@@ -1,8 +1,9 @@
 import * as React from 'react';
 
 import { resolveAgentIdFromSessionMetadata } from '@happier-dev/agents';
-import { SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { parseActionExecuteFailure, projectUnexpectedActionFailureV1, type SelectedTargetOutcome } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 import { useResumeCapabilityOptions } from '@/agents/hooks/useResumeCapabilityOptions';
@@ -13,12 +14,15 @@ import { executeSessionAction } from '@/components/sessions/actions/sessionActio
 import { SESSION_ACTION_RESUME_ID } from '@/components/sessions/actions/sessionActionIds';
 import { selectedTargetActionFailure } from '@/components/sessions/actions/selectedTargetOutcome';
 import { useSessionReachableMachineTarget } from '@/components/sessions/model/useSessionMachineReachability';
+import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { hasProjectedActiveTurn } from '@/sync/domains/session/attention/runtimePresentation';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { readSessionPresentationControl } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { getStorage } from '@/sync/domains/state/storage';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { resolveSessionSpawnErrorDetailFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
@@ -36,7 +40,12 @@ import {
 } from './selectedWorkStop';
 import type { WorkItem } from './workProjection';
 
-export type WorkStopRecord = SelectedWorkStopOutcome & Readonly<{ atMs: number; stopTurnId?: string; leadSessionId: string }>;
+export type WorkStopRecord = SelectedWorkStopOutcome & Readonly<{
+    atMs: number;
+    stopTurnId?: string;
+    continuation?: Readonly<{ localId: string; message: string }>;
+    leadSessionId: string;
+}>;
 
 /** What a row says about a Stop the person asked for, until its own state shows the end. */
 export type WorkStopView =
@@ -64,6 +73,27 @@ export function readWorkStopView(item: WorkItem, record: WorkStopRecord | undefi
 
 type WorkGoOnTarget = SelectedWorkStopTarget & Readonly<{ kind: 'session' }>;
 export type WorkGoOnOutcome = SelectedTargetOutcome<WorkGoOnTarget>;
+function readGoOnSendOutcome(target: WorkGoOnTarget, result: unknown): WorkGoOnOutcome {
+    const receipt = SessionMessageSendResultV1Schema.safeParse(result);
+    if (!receipt.success) return { target, status: 'unconfirmed', code: 'invalid_action_output' };
+    const sent = receipt.data;
+    if (sent.status === 'accepted' || sent.status === 'alreadyAccepted') {
+        if (!('startFailure' in sent)) return { target, status: 'done' };
+        return {
+            target, status: 'refused', code: 'resume_failed',
+            reason: resolveSessionSpawnErrorDetailFailureMessage(sent.startFailure) ?? t('common.requestFailed'),
+        };
+    }
+    if (sent.status === 'replied') return { target, status: 'done' };
+    if (sent.status === 'outcomeUnknown') return { target, status: 'unconfirmed', code: sent.code };
+    const reason = sent.status === 'failed' && 'errorDetail' in sent
+        ? resolveSessionSpawnErrorDetailFailureMessage(sent.errorDetail) : null;
+    return {
+        target, status: 'refused', code: sent.code, reason: reason ?? sent.code,
+        ...('failureCause' in sent ? { failureCause: sent.failureCause } : {}),
+    };
+}
+
 export type StoppedWorkHelper = Readonly<{ key: string; stoppedAtMs: number }>;
 
 export type WorkStops = Readonly<{
@@ -160,8 +190,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             ? [] : resolveCurrentWorkStopTarget(target, readCurrent(target.key)) ?? []);
         if (asked.length === 0) return;
         const turns = new Map(asked.flatMap(target => {
-            const turnId = target.kind === 'session' && readWorkSession(lead, currentRows.current.get(target.key))?.latestTurnId;
-            return turnId ? [[target.key, turnId] as const] : [];
+            if (target.kind !== 'session') return [];
+            const session = readWorkSession(lead, currentRows.current.get(target.key));
+            const stopTurnId = session?.latestTurnId ?? undefined;
+            // Keep the text and identity of this Stop's one message across an uncertain reply.
+            const continuation = hasProjectedActiveTurn(session?.latestTurnStatus)
+                ? { localId: randomUUID(), message: t('stepIn.goOnMessage') } : undefined;
+            return [[target.key, { stopTurnId, continuation }]];
         }));
         const previousGoOn = new Map(latestGoOn.current);
         for (const target of asked) previousGoOn.delete(target.key);
@@ -173,8 +208,9 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             targets: asked,
             onOutcome: outcome => {
                 if (!binding?.isCurrent()) return;
-                const stopTurnId = turns.get(outcome.target.key);
-                latest.current = new Map(latest.current).set(outcome.target.key, { ...outcome, atMs: Date.now(), stopTurnId, leadSessionId: lead.sessionId });
+                latest.current = new Map(latest.current).set(outcome.target.key, {
+                    ...outcome, ...turns.get(outcome.target.key), atMs: Date.now(), leadSessionId: lead.sessionId,
+                });
                 setRecords(latest.current);
             },
         }), { tag: 'WorkStopsProvider.stop' });
@@ -209,16 +245,29 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                     await executeSessionAction({ actionId: SESSION_ACTION_RESUME_ID, target: session, context: { operations: {
                         resumeSession: async sessionId => {
                             const { serverId, expectedAccountId } = target;
-                            const response = await executeAction(SESSION_OPEN_ACTION_ID_V1, { sessionId, serverId, intent: 'resume' }, {
+                            const actionContext = {
                                 surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId,
-                            });
+                            } satisfies NonNullable<Parameters<typeof executeAction>[2]>;
+                            const continuation = record.continuation;
+                            const response = continuation
+                                ? await createFrontDoorActionExecute(undefined, {
+                                    sessionMessageAuthoringInput: () => ({ sessionId, ...continuation }),
+                                })(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, ...continuation }, {
+                                    ...actionContext, actionRequestId: continuation.localId,
+                                })
+                                : await executeAction(SESSION_OPEN_ACTION_ID_V1, { sessionId, serverId, intent: 'resume' }, actionContext);
                             if (!response.ok) {
                                 outcome = selectedTargetActionFailure(target, response);
                                 return false;
                             }
                             const receipt = classifyHomeActionOutcome(response);
                             if (receipt.kind === 'approval_pending') outcome = { target, status: 'pending', code: 'approval_request_created' };
-                            if (receipt.kind === 'completed' && receipt.result && typeof receipt.result === 'object'
+                            if (receipt.kind !== 'completed') return false;
+                            if (continuation) {
+                                outcome = readGoOnSendOutcome(target, receipt.result);
+                                return outcome.status === 'done';
+                            }
+                            if (receipt.result && typeof receipt.result === 'object'
                                 && 'status' in receipt.result && receipt.result.status === 'opened') {
                                 outcome = { target, status: 'done' };
                                 return true;

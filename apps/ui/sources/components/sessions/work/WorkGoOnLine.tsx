@@ -5,6 +5,7 @@ import { HAPPIER_WORK_PANE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Text } from '@/components/ui/text/Text';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -22,7 +23,10 @@ export function WorkGoOnLine(props: Readonly<{ groups: WorkStateGroups }>) {
     const keys = stoppedHelpers.map(helper => helper.key);
     const reasons = new Set(keys.flatMap(key => {
         const outcome = goOnOutcomes.get(key);
-        return outcome && 'reason' in outcome && outcome.reason ? [outcome.reason] : [];
+        if (outcome?.status === 'unconfirmed') return [t('stepIn.noAnswer')];
+        return outcome?.status === 'refused' ? [resolveActionExecutionErrorMessage(
+            { code: outcome.code, message: outcome.reason, failureCause: outcome.failureCause }, t('common.requestFailed'),
+        )] : [];
     }));
     const only = keys.length === 1
         ? [...props.groups.recent, ...props.groups.working, ...props.groups.needsYou].find(item => item.key === keys[0]) : undefined;
