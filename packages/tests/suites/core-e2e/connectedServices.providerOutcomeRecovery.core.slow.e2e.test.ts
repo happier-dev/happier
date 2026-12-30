@@ -1397,12 +1397,12 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     });
     const first = await reportRefusedSignIn(refusedRevision);
     expect(first.status).toBe(200);
-    expect(first.data.ok).toBe(true);
+    expect(first.data).toMatchObject({ ok: true, result: { status: 'credential_refreshed' } });
     expect(claudeTokenServer.requests().filter((request) => request.path === '/oauth/token')).toHaveLength(1);
 
     const repeated = await reportRefusedSignIn(refusedRevision);
     expect(repeated.status).toBe(200);
-    expect(repeated.data).toMatchObject({ ok: true, result: { status: 'credential_refreshed', restartRequested: false } });
+    expect(repeated.data).toMatchObject({ ok: true, result: { status: 'recovery_superseded', reason: 'source_tuple_mismatch' } });
     expect(claudeTokenServer.requests().filter((request) => request.path === '/oauth/token')).toHaveLength(1);
   }, 360_000);
 
