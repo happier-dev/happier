@@ -3895,6 +3895,19 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(RPC_METHODS.DAEMON_EXECUTION_RUNS_LIST)).toEqual([]);
         expect(mutationMethods.flatMap(method => calls(method))).toEqual([]);
     });
+    it('names the offline computer instead of asking for a message beside a stopped parent Session', async () => {
+        const { clearMachineRequestReachabilityForTest, recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
+        onTestFinished(clearMachineRequestReachabilityForTest);
+        runState = liveRun();
+        publishMarker();
+        getStorage().getState().applySessions([{ ...getStorage().getState().sessions.s1!, active: false }]);
+        getReply = async () => ({ ok: false, error: 'RPC target unavailable', errorCode: 'target_unavailable' });
+        await mount(); await loaded();
+        await act(async () => { recordMachineRequestFailed({ serverId, accountId: 'account-1', machineId: 'm1' }); });
+        const machine = (await import('@/utils/sessions/machineDisplayNames')).readMachineName(getStorage().getState().machines.m1!) ?? 'tester.local';
+        expect(screen.getTextContent()).toContain(t('session.transcriptNavigation.machineOffline', { machine }));
+        expect(screen.getTextContent()).not.toContain(t('sessionPages.newRun.sessionStoppedReadOnly'));
+    });
     it('loads main transcript history before failing closed on an absent Run, then offers a way out', async () => {
         getStorage().setState({ sessionMessages: { s1: createSessionMessagesFixture({ isLoaded: false }) } });
         getReply = async () => ({ ok: false, error: 'Run not found', errorCode: 'execution_run_not_found' });

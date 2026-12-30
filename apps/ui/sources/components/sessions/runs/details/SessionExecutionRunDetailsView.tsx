@@ -1026,7 +1026,10 @@ const SessionExecutionRunDetailsContent = React.forwardRef<SessionExecutionRunDe
                 ? 'run:unavailable'
                 : `run:${props.runId}:${runStatus}`;
     const fallbackReason = state.status === 'loaded' && state.source !== 'session_rpc'
-        ? session?.active === false && (session.archivedAt ?? null) === null
+        // Only the computer is missing: sending a message would bring nothing back.
+        ? machineReachable === false
+            ? `${t('session.transcriptNavigation.machineOffline', { machine: machine.name })} · ${t('runPage.savedConversation')}`
+            : session?.active === false && (session.archivedAt ?? null) === null
             ? t('sessionPages.newRun.sessionStoppedReadOnly')
             : state.source === 'transcript_fallback'
             ? t('sessionPages.newRun.transcriptReadOnly')
