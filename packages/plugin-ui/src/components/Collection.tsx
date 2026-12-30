@@ -3268,7 +3268,12 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // What is left from the sheet edge to the page text edge, where a list with no sheet of its own stands: the optical
   // inset, or nothing where the column already draws the text edge (a detail's body).
   const flatTextInsetPx = Math.max(0, HAPPIER_PAGE_METRICS.pageTextInsetPx - columnEdgePx - pageSheetInsetPx);
-  const pageGutterInsetPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
+  // Where the column already drew more than the row gutter (a page section's sheet edge), the table reaches back into it:
+  // its fills keep the gutter and its text the page text edge, wherever on the page it is mounted. A resting list
+  // insets its own text from the column instead (`restingTextInsetPx`), and a card's body keeps its edge.
+  const pageGutterRemainderPx = useHappierColumnEdgeRemainder(HAPPIER_COLLECTION_LIST_METRICS.rowInset);
+  const pageGutterInsetPx = wrapTitles || onBodyEdge ? pageGutterRemainderPx
+    : HAPPIER_COLLECTION_LIST_METRICS.rowInset - columnEdgePx;
   const narrowRowWidth = isHappierPageRowNarrow(size?.width ?? null);
   const narrowRows = wrapTitles && narrowRowWidth;
   // Standalone tables lie on the page. A section's sheet, if present, supplies the one outer frame.
@@ -3276,7 +3281,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // the person chose card sections, as every page section does. Then a wide page-section list sits on its sheet, and
   // totals sum every row, so a page collection that closes on them is one table on one sheet, wide or listed, grouped
   // or not, rather than gaining and losing its sheet with its data (lab `rp` Hp, machine-surfaces b2).
-  const totalsTable = pageScroll && (props.summaryRows?.length ?? 0) > 0;
+  const hasTotals = (props.summaryRows?.length ?? 0) > 0;
+  const totalsTable = pageScroll && hasTotals;
   const standalonePageTable = palette !== null && enclosingPageSheet === null && !onBodyEdge && !catalogDirectory
     && (rowGeometry === 'table' ? totalsTable : pageSections && (!narrowRows || totalsTable));
   const sheetTable = standalonePageTable && sectionStyleCards;
@@ -3432,7 +3438,8 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       const nextGroup = drawnSections[index + 1]?.group;
       const followedByBand = grouped && nextGroup != null && nextGroup.title !== '';
       // The table's last row ends its sheet, whose edge closes it: like a row a band follows, it draws no foot.
-      const endsSheet = sheetTable && index === drawnSections.length - 1;
+      // Totals after it draw the rule over themselves, so its own foot would double it.
+      const endsSheet = (sheetTable || (hasTotals && (afterRows == null || afterRows === false))) && index === drawnSections.length - 1;
       const last = section.items[section.items.length - 1];
       for (const item of section.items) {
         const key = model.keyOf(item);
@@ -3482,7 +3489,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
       nextSections[nextSections.length - 1] = { ...last, data: [...last.data, { kind: 'after', key: AFTER_ROWS_CELL_KEY, content: afterRows }] };
     }
     return nextSections;
-  }, [afterRows, catalogDirectory, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, groupAction, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, titleMetaCaption, tree]);
+  }, [afterRows, catalogDirectory, catalogList, closingPeeks, collapsedGroups, drawnSections, expandable, expanded, ghostPeeks, groupAction, grouped, listPeeks, loadingGroupRows, loadingGroups, loneGroup, model.keyOf, model.sections, pageSections, pageTracker, pageWindows, sheetTable, hasTotals, titleMetaCaption, tree]);
   // A page section's last row ends its sheet; on a table's sheet only the very last row does (a band follows the rest).
   const previousDividedKeys = useRef<ReadonlySet<string> | null>(null);
   // A browse list on a phone lies flat on the page (owner 2026-11-15): its sheet divides its rows in the one list-row

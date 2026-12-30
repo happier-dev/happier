@@ -5754,6 +5754,23 @@ describe('the table sheet', () => {
       view.unmount();
     }
   });
+
+  // The totals draw their own rule over themselves: the last row's foot under it read as a doubled line.
+  it.each(['flat', 'sheet'] as const)("parts the last row from the totals with the totals' rule alone (%s)", (sectionSurface) => {
+    const view = mount({ presentation: 'table', scroll: 'page', detail: 'none', grouped: false, sectionSurface,
+      summaryRows: [{ key: 'total', title: 'Total', cells: {}, testID: 'total' }] });
+    try {
+      view.measure(1440);
+      const footOf = (key: string) => [...view.query(`row:${key}`)!.closest('[role="row"]')!.querySelectorAll<HTMLElement>('*')]
+        .some((node) => node.style.position === 'absolute' && node.style.bottom === '0px' && node.children.length === 0
+          && Number.parseFloat(node.style.height || '9') <= 1);
+      expect(footOf('a')).toBe(true);
+      expect(footOf('c')).toBe(false);
+      expect(view.query('total')!.style.borderTopWidth).toBe('1px');
+    } finally {
+      view.unmount();
+    }
+  });
 });
 
 describe('the title suffix', () => {
