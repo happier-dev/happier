@@ -5,7 +5,10 @@ import { snapshotSessionRolesAtSpawnV1, type SessionCrewRowV1 } from '@happier-d
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { storage } from '@/sync/domains/state/storage';
+import { sync } from '@/sync/sync';
+import '@/sync/syncEngine';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { t } from '@/text';
@@ -239,6 +242,53 @@ it('goes on with everyone a person stopped, also after the App was opened again'
     await crew.screen.pressByTestIdAsync('session-crew-go-on');
     // The lead itself stopped the writer, so whether it goes on stays the lead's decision.
     expect(boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort()).toEqual(['builder', 'lead']);
+});
+
+/** After a reload with only the chat open: the App holds the lead and one helper whole, the others by their list names. */
+async function reopenChat(readable: (id: string) => boolean) {
+    const helpers = ['builder', 'writer', 'tester', 'mailer', 'painter', 'checker'];
+    const crew = await renderCrew(helpers.map(id => ({ id, bucket: 'working', session: heldBy() })), heldBy());
+    const whole = storage.getState().sessions;
+    const listed = (id: string) => ({ ...buildSessionListRenderableFromSession({ ...whole[id]!, active: false, latestTurnStatus: 'cancelled' }), metadata: { path: '/work', host: 'runner', name: id } });
+    storage.setState({ sessions: { lead: whole.lead!, builder: whole.builder! },
+        sessionListRowsByServerId: { home: Object.fromEntries(helpers.slice(1).map(id => [id, listed(id)])) } });
+    await crew.end(['lead', ...helpers]);
+    // The read that leaves for the Home.
+    const read = vi.spyOn(sync, 'ensureSessionVisibleForMessageRoute').mockImplementation(async id => {
+        if (!readable(id)) throw new Error('connection lost');
+        storage.setState(state => ({ sessions: { ...state.sessions, [id]: { ...whole[id]!, active: false, latestTurnStatus: 'cancelled' } } }));
+        return { kind: 'available' } as Awaited<ReturnType<typeof sync.ensureSessionVisibleForMessageRoute>>;
+    });
+    return { ...crew, helpers, read };
+}
+const asked = () => boundary.goOn.mock.calls.map(([call]) => call.target.sessionId).sort();
+
+it('goes on with everyone after a reload with only the chat open', async () => {
+    const { screen, helpers, read } = await reopenChat(() => true);
+    try {
+        expect(screen.getTextContent()).toContain(t('stepIn.standsStill'));
+        await screen.pressByTestIdAsync('session-work-standstill-go-on');
+        expect(asked()).toEqual(['lead', ...helpers].sort());
+        expect(lines()).toEqual([['lead', 'went_on_all']]);
+    } finally { read.mockRestore(); }
+});
+
+it('names the one it could not read, and goes on with only that one from there', async () => {
+    let offline = 'mailer';
+    const { screen, end, helpers, read } = await reopenChat(id => id !== offline);
+    try {
+        await screen.pressByTestIdAsync('session-work-standstill-go-on');
+        expect(asked()).toEqual(['lead', ...helpers].filter(id => id !== 'mailer').sort());
+        expect(lines()).toEqual([['lead', 'went_on_all', 'mailer']]);
+        await end(['mailer']);
+        const note = screen.getTextContent();
+        expect(note).toContain(t('stepIn.noAnswer'));
+        expect(note).toMatch(/Go on with [^.]*mailer/i);
+        boundary.goOn.mockClear();
+        offline = '';
+        await screen.pressByTestIdAsync('session-work-standstill-go-on');
+        expect(asked()).toEqual(['mailer']);
+    } finally { read.mockRestore(); }
 });
 
 it('offers one helper a person stopped earlier to go on while the others work', async () => {

@@ -287,6 +287,42 @@ describe('the Session Work operation source', () => {
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });
 
+    it('reads who stopped each helper of a stopped lead before any panel opens, so Go on with all reaches everyone', async () => {
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const read: string[] = [];
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-stopped.test', serverIdentityId: 'srv_crew_stopped', accountId: 'account',
+            request: async (url, init) => {
+                const path = new URL(String(url)).pathname;
+                if (path === '/v2/sessions/read-batch') read.push(...JSON.parse(String(init?.body)).sessionIds);
+                else if (path.startsWith('/v2/sessions/')) read.push(path.split('/')[3]!);
+                return path === '/v1/account/encryption/currentness'
+                    ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 });
+            },
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const session = (id: string, facts: Partial<Parameters<typeof createSessionFixture>[0]>) => createSessionFixture({ id, serverId, encryptionMode: 'plain',
+            active: false, lastViewedSessionSeq: 1, viewer: createSessionViewerFixture({ attention: { needsAttention: false, reasons: [], primary: null, presentation: 'full' } }), metadata: { path: '/work', host: 'runner', lifecycleState: 'stopped' }, ...(id === 'lead' ? {} : { manager: { sessionId: 'lead' } }), ...facts });
+        const lead = session('lead', { latestTurnId: 'turn-lead', latestTurnStatus: 'cancelled' });
+        const rows = [lead, session('page', { latestTurnId: 'turn-page', latestTurnStatus: 'cancelled' }), session('codes', { latestTurnId: 'turn-codes', latestTurnStatus: 'completed' })]
+            .map(entry => buildSessionListRenderableFromSession(entry));
+        const working = { ...lead, active: true, activeAt: Date.now(), latestTurnStatus: 'in_progress' as const };
+        storage.setState({ sessions: { lead: working }, sessionListRowsByServerId: { [serverId]: Object.fromEntries(rows.map(row => [row.id, row])) } });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                await act(async () => { await Promise.resolve(); });
+                expect(read).toEqual([]);
+                await act(async () => { storage.setState({ sessions: { lead } }); });
+                expect(hook.getCurrent().leadStatus?.state).toBe('stopped');
+                await vi.waitFor(() => expect([...new Set(read)]).toEqual(['page']));
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
     it('says what a report waiting for permission wants, from the request when it is held and from its kind otherwise', async () => {
         const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
         const { resolveSessionListHomeKey } = await import('@/sync/domains/session/listing/sessionListRowStateLookup');

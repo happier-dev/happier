@@ -82,6 +82,7 @@ import { readSessionWorkflowStepRunId } from './readSessionWorkflowStepRunId';
 import { readOwnTriggerRunIds } from './workflowRunTriggerScope';
 import { SessionWorkPresentationContext, type SessionWorkPresentationBinding } from './sessionWorkPresentation';
 import { WorkSelectionProvider } from './workSelection';
+import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 import { WorkStopsProvider } from './workStops';
 import {
     EMPTY_WORK_SUMMARY,
@@ -588,6 +589,11 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
             transcriptLoaded: readStoredSessionTranscriptForAddress(state, normalizeSessionAddress(serverId, params.sessionId))?.isLoaded ?? false,
         };
     });
+    // Who stopped a helper stands only in its whole record. While the lead stands still, the chat alone offers to go on
+    // with everybody, so it needs what an open Work panel reads.
+    const stoppedWithLead = React.useMemo(() => leadStatus?.state === 'stopped'
+        ? projection.sessions.filter(item => item.status.state === 'stopped') : undefined, [leadStatus?.state, projection.sessions]);
+    useWorkReportContentDemand(stoppedWithLead, effectiveServerId, namedSessionsDemandActive, true);
     const listeners = React.useMemo(() => new Set<() => void>(), [lifetime, operationBinding, params.sessionId]);
     React.useLayoutEffect(() => {
         // Row access can change without altering the retained native projection.
