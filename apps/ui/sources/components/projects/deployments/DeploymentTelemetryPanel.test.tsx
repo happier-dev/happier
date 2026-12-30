@@ -3179,7 +3179,7 @@ describe('Environment Telemetry capability views', () => {
     };
     const fixture = createCaptureSqliteFixture();
     onTestFinished(() => fixture.close());
-    await analyticsDatabaseDefinition.migrations[0].up(fixture.db);
+    for (const migration of analyticsDatabaseDefinition.migrations) await migration.up(fixture.db);
     const partition = hostedDetail.environment.id;
     let publishCommitted = false;
     const analytics = createSqliteAnalyticsStore(fixture.db, (changedPartition) => {

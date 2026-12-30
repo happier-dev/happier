@@ -1308,8 +1308,13 @@ describe('SessionView header action menu visibility', () => {
     expect(openAutomationsButton).toBeUndefined();
     expect(openSubagentsButton).toBeUndefined();
 
-    expect(headerActionMenuSpy).toHaveBeenCalled();
-    const props = headerActionMenuSpy.mock.calls.at(0)?.[0] as any;
+    const props = await waitForHomeGovernance(() => {
+      const current = headerActionMenuSpy.mock.calls.at(-1)?.[0] as any;
+      expect(current?.extraItems).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: 'header.useAgain' }),
+      ]));
+      return current;
+    });
     const extraItems = props?.extraItems ?? [];
     const extraIds = extraItems.map((it: any) => it?.id).filter(Boolean);
     // Runs are listed by the Agents roster; there is no second "Runs" entry.

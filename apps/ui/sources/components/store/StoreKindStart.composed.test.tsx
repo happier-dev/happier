@@ -49,7 +49,7 @@ it('shows a new person the workflows that ship with the App and opens one', asyn
     // One that only continues a Session already open ("Keep going until done") is not offered on its own.
     expect(shelf().map(row => row.key)).toEqual(['builtin:review-and-converge', 'builtin:open-a-pull-request',
         'builtin:review-pull-request', 'builtin:plan-with-a-panel', 'builtin:parallel-implementations', 'builtin:repository-review',
-        'builtin:fresh-opinions', 'builtin:answer-and-review', 'builtin:debate']);
+        'builtin:fresh-opinions', 'builtin:answer-and-review', 'builtin:debate', 'builtin:improve-through-experiments']);
     expect(shelf().every(row => row.description)).toBe(true);
     await act(async () => shelf()[0]!.open());
     expect(promptRegistriesRouterPushSpy).toHaveBeenLastCalledWith('/workflows/builtin%3Areview-and-converge');
