@@ -28,6 +28,7 @@ import { Modal } from '@/modal';
 import { randomUUID } from '@/platform/randomUUID';
 import { readSessionPresentationAgentId, readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { readSavedTaskHandoverSelections } from '@/components/sessions/work/sessionWorkTaskItems';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useSession } from '@/sync/domains/state/storage';
 import { setSessionManager } from '@/sync/ops/relations/setSessionManager';
@@ -35,6 +36,7 @@ import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 
+import { moveSavedJobs } from './handOverSavedJobs';
 import { describeHandOverSummary, readHandOverFacts, type HandOverFacts } from './handOverFacts';
 import { describeHelperPiles, type HelperHandOver, readHelperHandOver } from './handOverHelpers';
 import { HandOverBoard, HandOverWay, type HandOverGood } from './HandOverBoard';
@@ -42,6 +44,8 @@ import { closeHandOver } from './handOverPageState';
 
 type Destination = Readonly<{ sessionId: string; title: string; agentId: string | null }>;
 type Told = Readonly<{ state: 'moving' | 'over' } | { state: 'failed'; reason: string }>;
+/** The saved job goes first: what it refuses keeps everything else here. */
+type Job = Told;
 
 /** The page's own band, in the place of the chat's header. */
 export function HandOverHeader({ sessionId, serverId, title }: Readonly<{ sessionId: string; serverId: string; title: string }>) {
@@ -69,12 +73,19 @@ export function HandOverPage({ sessionId, lifetime, scopeId }: Readonly<{ sessio
     const facts = React.useMemo(() => readHandOverFacts({ projection, metadata: session ? readSessionOwnerMetadataView(session) : null, question }), [projection, question, session]);
     const title = sessionDisplayTitle(session, serverId) ?? t('session.untitled');
     const agentId = session ? readSessionPresentationAgentId(session) : null;
+    const taskItems = sources?.taskItems;
+    const savedJobs = readSavedTaskHandoverSelections(taskItems);
+    const moveJob = async (to: string) => {
+        const refusal = await moveSavedJobs({ jobs: savedJobs, from: sessionId, to, scope: { serverId, accountId } });
+        if (refusal !== null) taskItems?.items.refresh?.();
+        return refusal;
+    };
     const [begun, setBegun] = React.useState<HandOverFacts | null>(null);
     return <HandOverForm key={sessionId} sessionId={sessionId} title={title} agentId={agentId} lifetime={lifetime} accountId={accountId}
         // A phone gives the page the whole screen, so a question that waits stands under it.
         below={phone && sources ? <SessionWorkerQuestion scopeId={scopeId} sources={sources} needsYou={needsYou} /> : null} phone={phone}
         // From the press on the page tells what was handed over, not what is left here afterwards.
-        facts={begun ?? facts} onBegin={() => setBegun(current => current ?? facts)} />;
+        facts={begun ?? facts} leadsSavedJob={savedJobs.length > 0} moveJob={moveJob} onBegin={() => setBegun(current => current ?? facts)} />;
 }
 
 function useAskedQuestion(projection: WorkProjection | null, serverId: string, sessionId: string): string | null {
@@ -88,9 +99,9 @@ function useAskedQuestion(projection: WorkProjection | null, serverId: string, s
     return null;
 }
 
-function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, onBegin, below, phone }: Readonly<{
+function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, leadsSavedJob, moveJob, onBegin, below, phone }: Readonly<{
     sessionId: string; title: string; agentId: string | null; lifetime: ServerAccountScopeLifetime; accountId: string;
-    facts: HandOverFacts; onBegin: () => void; below: React.ReactNode; phone: boolean;
+    facts: HandOverFacts; leadsSavedJob: boolean; moveJob: (to: string) => Promise<string | null>; onBegin: () => void; below: React.ReactNode; phone: boolean;
 }>) {
     const { serverId } = lifetime.scope;
     const { helpers } = facts;
@@ -98,6 +109,7 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
     const [destination, setDestination] = React.useState<Destination | null>(null);
     const [stays, setStays] = React.useState<ReadonlySet<string>>(NOBODY);
     const [moves, setMoves] = React.useState<ReadonlyMap<string, HelperHandOver>>(NOT_BEGUN);
+    const [job, setJob] = React.useState<Job | null>(null);
     const [told, setTold] = React.useState<Told | null>(null);
     const [noteId] = React.useState(randomUUID);
     const [wording, setWording] = React.useState<string | null>(null);
@@ -106,7 +118,9 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
     const going = helpers.filter(helper => !stays.has(helper.key));
     const agent = agentId ? formatAgentLikeIdForDisplay(agentId) : title;
     const message = wording ?? describeHandOverSummary({ facts, title, names: formatAgentNameListFolded(going.map(helper => helper.title), 6) });
-    const begun = moves.size > 0;
+    // A job that was refused leaves everything as it was, so the person can press again.
+    const begun = moves.size > 0 || job?.state === 'moving' || job?.state === 'over';
+    const hasJob = leadsSavedJob || job !== null;
     const close = useEventCallback(() => closeHandOver({ sessionId, serverId }));
 
     const tell = async (to: Destination) => {
@@ -117,8 +131,14 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
     };
     const move = async (to: Destination, keys: readonly string[]) => {
         if (!lifetime.isCurrent()) return;
-        onBegin();
         setReading(false);
+        if (leadsSavedJob && job?.state !== 'over') {
+            setJob({ state: 'moving' });
+            const refusal = await moveJob(to.sessionId);
+            if (refusal !== null) { setJob({ state: 'failed', reason: refusal }); return; }
+            setJob({ state: 'over' });
+        }
+        onBegin();
         setMoves(current => new Map([...current, ...keys.map(key => [key, { state: 'moving' }] as const)]));
         const settled = await Promise.all(keys.map(async (key): Promise<HelperHandOver> => {
             const result = await setSessionManager({ sessionId: key, managerSessionId: to.sessionId, expectedManagerSessionId: sessionId,
@@ -127,7 +147,7 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
             setMoves(current => new Map([...current, [key, outcome]]));
             return outcome;
         }));
-        if (!settled.some(outcome => outcome.state === 'over')) return;
+        if (!leadsSavedJob && job === null && !settled.some(outcome => outcome.state === 'over')) return;
         setEndedAtMs(current => current ?? Date.now());
         if (told?.state !== 'over') await tell(to);
     };
@@ -155,16 +175,20 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
     const mark = (id: string | null) => id ? <AgentIcon agentId={id} size={24} /> : null;
     // What goes along in words is over there once the new lead has the note.
     const words: Pick<HandOverGood, 'state'> = { state: told?.state === 'over' ? 'over' : told?.state === 'moving' ? 'moving' : 'here' };
+    // Saved pieces go over with their job; others are only told about.
+    const pieces: Pick<HandOverGood, 'state'> = !hasJob ? words : { state: job?.state === 'over' ? 'over' : job?.state === 'moving' ? 'moving' : 'here' };
     const goods: readonly HandOverGood[] = [
         ...(facts.goal ? [{ key: 'goal', icon: 'target', title: t('stayInCharge.goalGood'), line: facts.goal, ...words } satisfies HandOverGood] : []),
         ...(facts.back.length ? [{ key: 'back', icon: 'tray', title: t('stayInCharge.cameBack', { count: facts.back.length }),
-            picture: <WorkPieceMarks workerKey="hand-over-back" pieces={facts.back} size={12} />, ...words } satisfies HandOverGood] : []),
+            picture: <WorkPieceMarks workerKey="hand-over-back" pieces={facts.back} size={12} />, ...pieces } satisfies HandOverGood] : []),
         ...(facts.todo.length ? [{ key: 'todo', icon: 'circle', title: t('stayInCharge.stillToDo', { count: facts.todo.length }),
             picture: <WorkPieceMarks workerKey="hand-over-todo" pieces={facts.todo} size={12} />,
-            line: facts.paused.length ? t('stayInCharge.pausedStays', { names: formatAgentNameListFolded(facts.paused, 3) }) : undefined, ...words } satisfies HandOverGood] : []),
+            line: facts.paused.length ? t('stayInCharge.pausedStays', { names: formatAgentNameListFolded(facts.paused, 3) }) : undefined, ...pieces } satisfies HandOverGood] : []),
         ...(facts.asking.length ? [{ key: 'question', icon: 'circle', attention: true, title: t('stayInCharge.openQuestions', { count: facts.asking.length }),
             line: facts.question ?? formatAgentNameListFolded(facts.asking, 3), ...words } satisfies HandOverGood] : []),
         ...describeHelperPiles({ helpers, stays, moves, onTryAgain: keys => { if (destination) void move(destination, keys); } }),
+        ...(job?.state === 'failed' ? [{ key: 'job', icon: 'list-checks', title, line: job.reason, state: 'failed',
+            ...(destination ? { onTryAgain: () => { void move(destination, going.map(helper => helper.key)); } } : {}) } satisfies HandOverGood] : []),
         ...(told?.state === 'failed' ? [{ key: 'message', icon: 'chat', title: t('stayInCharge.handTell'), line: told.reason, state: 'failed',
             ...(destination ? { onTryAgain: () => { void tell(destination); } } : {}) } satisfies HandOverGood] : []),
     ];
@@ -175,7 +199,7 @@ function HandOverForm({ sessionId, title, agentId, lifetime, accountId, facts, o
     const actions = <View style={[styles.actions, phone ? styles.actionsPhone : null]}>
         {!begun ? <>
             <RoundButton testID="hand-over-close" size="normal" display="inverted" title={t('common.cancel')} onPress={close} />
-            <RoundButton testID="hand-over-go" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.handOverTo')} disabled={destination === null || going.length === 0}
+            <RoundButton testID="hand-over-go" size="normal" style={phone ? styles.wide : undefined} title={t('stayInCharge.handOverTo')} disabled={destination === null || (going.length === 0 && !leadsSavedJob)}
                 onPress={() => { if (destination) void move(destination, going.map(helper => helper.key)); }} />
         </> : <>
             <RoundButton testID="hand-over-old" size="normal" display="inverted" title={t('stayInCharge.openOldChat', { agent })} onPress={() => open(sessionId)} />

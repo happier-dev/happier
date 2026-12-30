@@ -46,7 +46,7 @@ export function describeHandOverSummary({ facts, title, names }: Readonly<{ fact
     const { asking, back, goal, paused, question, todo } = facts;
     const total = back.length + todo.length;
     return [
-        t('stayInCharge.handMessage', { title, names }),
+        names ? t('stayInCharge.handMessage', { title, names }) : t('stayInCharge.handMessageJob', { title }),
         goal ? t('stayInCharge.sumGoal', { goal }) : null,
         total > 0 ? t('stayInCharge.sumDone', { done: back.length, total }) : null,
         todo.length ? t('stayInCharge.sumToDo', { names: formatAgentNameListFolded(todo.map(piece => piece.title), 12) }) : null,

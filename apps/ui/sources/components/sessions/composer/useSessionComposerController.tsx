@@ -476,6 +476,7 @@ import { selectSessionViewShellSessionForRouteState } from "@/components/session
 import { useSessionRuntimeStatusSource } from "@/components/sessions/shell/useSessionRuntimeStatusSource";
 import { SESSION_USAGE_LIMIT_RECOVERY_BADGE_KEY, buildSessionUsageLimitRecoveryPresentation, resolveSessionUsageLimitRecoveryOperationStatus, isSessionUsageLimitRecoveryCheckNowAction, isSessionUsageLimitRecoveryCheckingOperationAction, readSessionUsageLimitRecoveryFromMetadata, type SessionUsageLimitRecoveryActionKind, type UsageLimitRecoveryOperationStatus, type UsageLimitRecoverySettings } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation";
 import { readHandOverHelpers } from "@/components/sessions/stayInCharge/handOverFacts";
+import { readSavedTaskHandoverSelections } from "@/components/sessions/work/sessionWorkTaskItems";
 import { openHandOver as openHandOverPage, useHandOverOpen } from "@/components/sessions/stayInCharge/handOverPageState";
 import { AgentPickerHelpersNote } from "@/components/sessions/agentPicker/AgentPickerHelpersNote";
 import { UsageLimitAccountFlow } from "@/components/sessions/usageLimitRecovery/UsageLimitAccountFlow";
@@ -2142,7 +2143,7 @@ export function useSessionComposerController({
     const workSummary = workProjection?.summary;
     // Helpers are Sessions of their own, so another Agent taking this chat leaves them where they are.
     const helperSessionCount = workProjection?.sessions.length ?? 0;
-    const canHandOver = sessionAccountLifetime !== null && session.owner === undefined && readHandOverHelpers(workProjection).length > 0;
+    const canHandOver = sessionAccountLifetime !== null && session.owner === undefined && (readHandOverHelpers(workProjection).length > 0 || readSavedTaskHandoverSelections(sessionWorkSources?.taskItems).length > 0);
     // Its page tells who works and what stands still itself, and needs the room above the message field.
     const handingOver = useHandOverOpen({ sessionId, serverId: sessionAccountLifetime?.scope.serverId ?? '' });
     const openHandOver = useEventCallback(() => {

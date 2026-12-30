@@ -16,6 +16,7 @@ import { createCompactSessionListRowFixture, createSessionReadBatchFetchBoundary
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import type { WorkPiece } from '@/components/sessions/work/workPieces';
 import { stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
+import { buildWorkBoardItemKeyV1 } from '@happier-dev/protocol/boards/workBoardV1';
 import { Modal } from '@/modal';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { captureActiveServerAccountScopeLifetime, retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
@@ -26,6 +27,16 @@ installDisconnectedServerSocketBoundary();
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+
+// The saved job's own call, which leaves for the Home; everything else keeps its real way.
+const editJob = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOriginal => {
+    const actual = await importOriginal<typeof import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')>();
+    return { ...actual, createFrontDoorActionExecute: (): ReturnType<typeof actual.createFrontDoorActionExecute> => {
+        const execute = actual.createFrontDoorActionExecute();
+        return Object.assign(((action, ...rest) => action === 'tasks.internal.edit' ? editJob(...rest) : execute(action, ...rest)) as typeof execute, { confirmed: execute.confirmed });
+    } };
+});
 
 import { HandOverPage } from './HandOverPage';
 
@@ -40,6 +51,10 @@ const base = stayInChargeWorkSources({ limited: false });
 let work: SessionWorkSources = base;
 const workOf = (facts: Partial<SessionWorkSources['projection']>): SessionWorkSources => ({ ...base, projection: { ...base.projection,
     sessions: base.projection.sessions.filter(({ open }) => open.kind === 'session' && ['page', 'tests'].includes(open.sessionId)), ...facts } });
+const jobRef = { kind: 'task', pluginId: 'happier.triage', qualifiedId: { serverId: 'home', id: 'job' } } as const;
+const withSavedJob = (sources: SessionWorkSources): SessionWorkSources => ({ ...sources, taskItems: { sessionId: 'lead', scope: { serverId: 'home', accountId: 'account_a' },
+    items: { linkedRefs: [jobRef], items: new Map([[buildWorkBoardItemKeyV1(jobRef), { title: 'Gift cards', task: { address: { ownerAccountId: 'account_a', taskId: 'job' },
+        savedTaskHandover: { leadSessionId: 'lead', expectedVersion: 4 } } }]]) } } as unknown as SessionWorkSources['taskItems'] });
 const piece = (key: string, title: string, group: WorkPiece['group']): WorkPiece => ({ kind: 'piece', key, title, group,
     ref: { taskId: key } as unknown as WorkPiece['ref'], workerKeys: [], phase: null, picture: null });
 
@@ -51,6 +66,7 @@ beforeEach(async () => {
     told.length = 0;
     lostAnswers = 0;
     work = workOf({});
+    editJob.mockReset().mockResolvedValue({ ok: true, result: { status: 'applied' } });
     vi.mocked(Modal.show).mockClear();
     const request = createSessionReadBatchFetchBoundary(async (url, init) => {
         const { pathname: path, searchParams } = new URL(String(url));
@@ -93,7 +109,7 @@ beforeEach(async () => {
 });
 afterEach(async () => { standardCleanup(); await account?.dispose(); retireActiveServerAccountScopeLifetime(); getStorage().setState(previous, true); });
 
-async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>) {
+async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>, offered = ['next-lead']) {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) throw new Error('Expected the Account of this chat');
     const screen = await renderScreen(<HandOverPage sessionId="lead" lifetime={lifetime} scopeId={null} />, {
@@ -110,7 +126,7 @@ async function handOver(before?: (screen: Awaited<ReturnType<typeof renderScreen
     const signal = new AbortController().signal;
     const first = await chooser.readPage.read(null, signal);
     const second = await chooser.readPage.read(first.nextCursor, signal);
-    expect([...first.rows, ...second.rows].map(row => row.address.sessionId)).toEqual(['next-lead']);
+    expect([...first.rows, ...second.rows].map(row => row.address.sessionId)).toEqual(offered);
     await act(async () => { chooser.onSelectSession({ sessionId: 'next-lead' }); });
     vi.mocked(Modal.show).mockClear();
     await before?.(screen);
@@ -159,4 +175,33 @@ it('tells the new lead the summary as the person left it, and draws only what th
     // What was handed over stays on the page, and the new lead can be opened from it.
     await vi.waitFor(() => expect(screen.findByTestId('hand-over-open')).not.toBeNull(), SLOW);
     expect(screen.findByTestId('hand-over:back')).not.toBeNull();
+});
+
+it('gives the saved job to the new lead first, and lets the rest follow', async () => {
+    work = withSavedJob(work);
+    await handOver();
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(editJob.mock.calls.map(([input]) => input)).toEqual([{ ownerAccountId: 'account_a', taskId: 'job', expectedVersion: 4, expectedLeadSessionId: 'lead',
+        fields: { assignee: { kind: 'session', sessionId: 'next-lead' } } }]);
+    expect([...moved.keys()].sort()).toEqual(['page', 'tests']);
+});
+
+it('keeps everybody here and sends no note when the saved job is refused, and can be pressed again', async () => {
+    work = withSavedJob(work);
+    editJob.mockResolvedValueOnce({ ok: true, result: { status: 'refused', reason: 'task_lead_changed' } });
+    const screen = await handOver();
+    await vi.waitFor(() => expect(screen.findByTestId('hand-over:job')).not.toBeNull(), SLOW);
+    expect(moved.size).toBe(0);
+    expect(told).toHaveLength(0);
+    await screen.pressByTestIdAsync('hand-over:job:again');
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(moved.size).toBe(2);
+});
+
+it('hands a saved job over where no helper is left', async () => {
+    work = withSavedJob(workOf({ sessions: [] }));
+    await handOver(undefined, ['page', 'tests', 'next-lead']);
+    await vi.waitFor(() => expect(told).toHaveLength(1), SLOW);
+    expect(editJob).toHaveBeenCalledTimes(1);
+    expect(moved.size).toBe(0);
 });
