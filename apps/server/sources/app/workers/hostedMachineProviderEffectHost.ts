@@ -97,10 +97,12 @@ export function createManagedMachineProviderEffectContext(input: Policy & Readon
     } as PluginInvocationContext;
 }
 
+type ProviderMachineProvisioner = NonNullable<DefinedPluginContributes['machineProvisioners']>[number];
+
 type Provider = Readonly<{ manifest: Readonly<{ id: string; contributes: Readonly<{
     actions?: readonly Pick<NonNullable<DefinedPluginContributes['actions']>[number], 'id' | 'inputSchema'>[];
     machineProvisioners?: readonly Readonly<{ id: string; title?: MachineProvisionerContributionV1['title']; schemaVersion?: number; launchSchema?: MachineProvisionerContributionV1['launchSchema'];
-        preparation?: MachineProvisionerContributionV1['preparation']; homeComputeOwnership?: true; billing?: MachineProvisionerContributionV1['billing'];
+        preparation?: MachineProvisionerContributionV1['preparation']; homeComputeOwnership?: true; billing?: ProviderMachineProvisioner['billing'];
         actions: Readonly<{ acquire: string; inspect: string; destroy: string; check?: string; options?: string; bootstrap?: string; power?: string; renew?: string }>;
         reconciliation?: Readonly<{ action: string; continueAcquire?: true }>; retention?: Readonly<{
             supportedIntents: readonly NonNullable<MachineProvisionerContributionV1['retention']>['supportedIntents'][number][];

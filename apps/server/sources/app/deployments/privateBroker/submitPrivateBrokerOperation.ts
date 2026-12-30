@@ -84,8 +84,14 @@ function failedToConnect(error: unknown): boolean {
 
 class BrokerRequestBodyReadError extends Error {}
 
-function brokerRequestBody(source: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
-    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+type BrokerRequestBodyReader = Pick<ReadableStreamDefaultReader<Uint8Array>, 'read' | 'cancel' | 'releaseLock'>;
+type BrokerRequestBodySource = {
+    getReader(): BrokerRequestBodyReader;
+    cancel: ReadableStream<Uint8Array>['cancel'];
+};
+
+function brokerRequestBody(source: BrokerRequestBodySource): ReadableStream<Uint8Array> {
+    let reader: BrokerRequestBodyReader | undefined;
     return new ReadableStream({
         async pull(controller) {
             const current = reader ??= source.getReader();
@@ -195,14 +201,14 @@ export async function submitPrivateBrokerRequestWithStatus<T extends z.ZodMiniTy
 }
 
 export async function submitPrivateBrokerStreamBody<T extends z.ZodMiniType>(
-    path: PrivateBrokerBodyPath, body: ReadableStream<Uint8Array>, resultSchema: T, signal: AbortSignal,
+    path: PrivateBrokerBodyPath, body: BrokerRequestBodySource, resultSchema: T, signal: AbortSignal,
     env: NodeJS.ProcessEnv,
 ): Promise<z.output<T> | z.output<typeof ActionExecuteFailureSchema>> {
     return (await submitPrivateBrokerStreamBodyWithStatus(path, body, resultSchema, signal, env)).body;
 }
 
 export async function submitPrivateBrokerStreamBodyWithStatus<T extends z.ZodMiniType>(
-    path: PrivateBrokerBodyPath, body: ReadableStream<Uint8Array>, resultSchema: T, signal: AbortSignal,
+    path: PrivateBrokerBodyPath, body: BrokerRequestBodySource, resultSchema: T, signal: AbortSignal,
     env: NodeJS.ProcessEnv,
 ): Promise<PrivateBrokerAnswer<z.output<T>>> {
     const submitted = await openPinnedBrokerResponse(path, undefined, signal, env, undefined, streamingFetchOptions(), body);
@@ -235,7 +241,7 @@ export function openPrivateBrokerResponse(
     path: PrivateBrokerPath, input: unknown, signal: AbortSignal,
     env: NodeJS.ProcessEnv = process.env,
     query?: URLSearchParams,
-    stream?: ReadableStream<Uint8Array>,
+    stream?: BrokerRequestBodySource,
 ) {
     return openPinnedBrokerResponse(path, input, signal, env, query, streamingFetchOptions(), stream);
 }
@@ -243,7 +249,7 @@ export function openPrivateBrokerResponse(
 async function openPinnedBrokerResponse(
     path: PrivateBrokerPath | PrivateBrokerBodyPath, input: unknown, signal: AbortSignal,
     env: NodeJS.ProcessEnv, query?: URLSearchParams, options?: ReturnType<typeof streamingFetchOptions>,
-    stream?: ReadableStream<Uint8Array>,
+    stream?: BrokerRequestBodySource,
 ): Promise<{ ok: true; response: Response } | { ok: false; status: number; body: typeof unavailable | typeof uncertain }> {
     const configuration = readPrivateDeploymentBrokerSubmission(env);
     if (!configuration || signal.aborted) return { ok: false, status: 503, body: unavailable };

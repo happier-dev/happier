@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import { z } from 'zod/mini';
 
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -51,7 +52,7 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
 
     function pictureBody(request: SessionRequest, pictures: readonly string[], signal: AbortSignal) {
         const readPictureBytes = params.readPictureBytes?.();
-        return ReadableStream.from((async function* () {
+        return NodeReadableStream.from((async function* () {
             yield* encodeBrokerBinaryHeader(request);
             for (const id of pictures) {
                 const bytes = await readPictureBytes?.(id, signal);

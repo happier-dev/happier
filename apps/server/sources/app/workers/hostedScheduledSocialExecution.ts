@@ -8,7 +8,7 @@ import { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/ht
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social/action-ids';
 import { hostedBrokerPluginImports } from '@/app/plugins/hostedBrokerPluginImports';
-import type { HostedSocialMedia, HostedSocialPart, ScheduledPublishExecution } from '@happier-dev/plugins-social/scheduled-posts';
+import type { BrokerScheduledPublicationInput, HostedSocialMedia, HostedSocialPart, ScheduledPublishExecution } from '@happier-dev/plugins-social/scheduled-posts';
 
 import type { CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import { openScheduledArtifactKey, readAdmittedScheduledArtifactBlob } from '@/app/artifacts/scheduledArtifactBlobCustody';
@@ -24,7 +24,7 @@ import type { AdmittedJobMedia } from '@/app/growth/hostedGrowthMediaDelivery';
 
 type AcquireGrant = (row: CloudScheduledSocialPost, purpose: string, signal: AbortSignal) => Promise<string>;
 type ScheduledSocialJob = Readonly<{
-    claim: CloudAutomationClaim;
+    claim: Extract<CloudAutomationClaim, { jobKind: 'social_publish' }>;
     env: NodeJS.ProcessEnv;
     signal: AbortSignal;
     occurrenceSignal: AbortSignal;
@@ -218,7 +218,7 @@ export async function executeBrokerScheduledSocialIfPinned(input: ScheduledSocia
     if (!homeId) throw refusal('broker_operation_unavailable');
     const prepareMedia = prepareScheduledSocialMedia(input, detectSocialMediaType);
     const delivery: ({ deliveryUrl: string } | { bytes: AsyncIterable<Uint8Array> })[] = [];
-    const prepared = [];
+    const prepared: BrokerScheduledPublicationInput['targets'][number][] = [];
     for (const { id, saved, draft } of targets) {
         const binding = draft?.brokerPublication;
         if (!saved || !draft || !binding || binding.brokerId !== pin.brokerId
