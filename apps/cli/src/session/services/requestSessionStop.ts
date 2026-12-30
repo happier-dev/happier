@@ -479,6 +479,7 @@ export async function requestSessionStop(params: Readonly<{
         ok: true,
         sessionId: resolved.sessionId,
         stopped: false,
+        effectAttempted: false,
         stopOutcome: {
           status: 'physical_stop_unconfirmed',
           reason: 'target_daemon_unavailable',

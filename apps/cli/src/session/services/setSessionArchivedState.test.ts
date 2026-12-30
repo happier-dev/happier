@@ -8,6 +8,8 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpc/errorIdentity';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { setSessionArchivedState } from './setSessionArchivedState';
@@ -140,6 +142,36 @@ describe('setSessionArchivedState', () => {
       await settleLazyImports();
       expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false,
         failureCause: { phase: 'stop.owner_rpc', httpStatus: 404 } });
+    } finally {
+      controller.abort();
+      await pending.catch(() => {});
+    }
+  });
+
+  it('settles without waiting for activity when Stop could not establish the owning Machine', async () => {
+    vi.useFakeTimers();
+    active = true;
+    vi.spyOn(axios, 'get').mockImplementation(async url => String(url).endsWith('/encryption/currentness')
+      ? { status: 200, data: { mode: 'e2ee', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+      : { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, active, encryptionMode: 'e2ee', metadataLayoutVersion: 1,
+        share: null,
+        ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+          writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+          material: { type: 'legacy', secret: new Uint8Array(32).fill(19) },
+          ownerMetadata: { v: 1, workspace: { machineId: 'owner-record-machine' } },
+          randomBytes: length => new Uint8Array(length).fill(11),
+        }),
+      }) } });
+    vi.spyOn(axios, 'post').mockResolvedValue({ status: 409, data: { error: 'session_active' } });
+    const controller = new AbortController();
+    let settled: unknown;
+    const pending = setSessionArchivedState({ credentials, sessionId, archived: true,
+      signal: controller.signal }).then(value => { settled = value; return value; });
+    try {
+      await settleLazyImports();
+      expect(settled).toMatchObject({ ok: false, errorCode: 'session_stop_unconfirmed', effectAttempted: false });
+      expect(boundary.callMachineRpc).not.toHaveBeenCalled();
     } finally {
       controller.abort();
       await pending.catch(() => {});
