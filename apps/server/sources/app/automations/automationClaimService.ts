@@ -88,7 +88,7 @@ import {
 import { freezeKeptWorkflowRunAssignment, isPressedWorkflowRunAssignment, keptWorkflowRunAssignmentWhere,
     pressedWorkflowRunAssignmentWhere, readFrozenKeptWorkflowRunAssignment, readKeptWorkflowRunAssignment,
     readPressedWorkflowClaimDelivery, type PressedWorkflowSignInsRefusal } from '@/app/workflows/pressedWorkflowRunAdmission';
-import { freezeAutomationKeptStartInTx, openAutomationKeptStartClaim } from './automationKeptStart';
+import { freezeAutomationKeptStartInTx, openAutomationKeptStartClaim, projectAutomationKeptStartForClaimantInTx } from './automationKeptStart';
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
 
@@ -970,6 +970,7 @@ async function resolveClaimReceiptTx(params: Readonly<{
     accountCurrentness?: AutomationAccountCurrentnessWitnessV1 | null;
     restrictedRunId?: string;
     pressedCustodianAccountId?: string;
+    includeKeptWorkSettings?: boolean;
 }>): Promise<AutomationClaimResult | undefined> {
     const receipt = await params.tx.automationWorkerClaimReceipt.findUnique({
         where: { id: params.claimRequestNonceDigest },
@@ -1086,7 +1087,8 @@ async function resolveClaimReceiptTx(params: Readonly<{
         run: null,
         accountCurrentness: replayWitness,
         ...pressedDelivery,
-        ...(keptStart ? { keptStart } : {}),
+        ...(keptStart ? { keptStart: await projectAutomationKeptStartForClaimantInTx(params.tx, keptStart,
+            params.includeKeptWorkSettings === true && currentAttempt.workflowAcceptedSnapshotEnvelope === null) } : {}),
         receiptReplay: {
             run: AutomationV3WorkerClaimedRunSchema.parse(run.automationId === null
                 ? {
@@ -1247,6 +1249,7 @@ export async function claimAutomationRun(params: {
     scope?: "session_scoped" | "workflow" | "execution";
     /** Project the initial attempt-1 Workflow snapshot inside the same claim transaction. */
     includeInitialWorkflowSnapshot?: boolean;
+    includeKeptWorkSettings?: boolean;
 }): Promise<AutomationClaimResult> {
     const restrictedGrant = params.restrictedRunGrant;
     const hostedClaim = params.hostedRestrictedClaim;
@@ -1426,6 +1429,7 @@ export async function claimAutomationRun(params: {
                 accountCurrentness: fencedCurrentness,
                 restrictedRunId: exactRunId,
                 pressedCustodianAccountId: pressedClaim?.custodianAccountId,
+                includeKeptWorkSettings: params.includeKeptWorkSettings,
             });
             // A receipt miss can reflect expiry cleanup during the lookup.
             // Admit a new claim only while the signed request is still valid.
@@ -1795,7 +1799,8 @@ export async function claimAutomationRun(params: {
             }
 
             const frozenKept = keptIdentity && keptAssignment ? candidate.attempt === 0
-                ? await freezeAutomationKeptStartInTx(tx, { ...keptIdentity, assignment: keptAssignment })
+                ? await freezeAutomationKeptStartInTx(tx, { ...keptIdentity, assignment: keptAssignment,
+                    scheduled: candidate.causeKind === 'trigger' && candidate.causeTriggerKind === 'schedule' })
                 : readFrozenKeptWorkflowRunAssignment(candidateAssignment?.restrictedRunGrant, keptIdentity) : null;
             const keptStart = frozenKept && frozenKept.encryptionMode === preclaimCurrentness.mode
                 ? openAutomationKeptStartClaim(frozenKept) : null;
@@ -1959,7 +1964,8 @@ export async function claimAutomationRun(params: {
                 accountCurrentness,
                 ...(workflowSnapshot ? { workflowSnapshot } : {}),
                 ...pressedDelivery,
-                ...(keptStart ? { keptStart } : {}),
+                ...(keptStart ? { keptStart: await projectAutomationKeptStartForClaimantInTx(tx, keptStart,
+                    params.includeKeptWorkSettings === true && candidate.workflowAcceptedSnapshotEnvelope === null) } : {}),
                 ...(hostedGrant && !("status" in hostedGrant) ? { restrictedRunGrant: hostedGrant } : {}),
             });
             return settled;
@@ -2056,6 +2062,7 @@ export async function claimAutomationRun(params: {
                 expectedTriggerKind: params.expectedTriggerKind,
                 restrictedRunId: exactRunId,
                 pressedCustodianAccountId: pressedClaim?.custodianAccountId,
+                includeKeptWorkSettings: params.includeKeptWorkSettings,
             });
             if (!isSignedClaimCurrentAt(Date.now())) return { run: null, accountCurrentness: null };
             const replayed = result && { ...result,

@@ -332,6 +332,8 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       nearerChoices?: ManagedSessionNearerChoicesV1<Placement>;
       accountTargetKey?: string;
       member?: Pick<ManagedSessionDefaultsContext, 'memberDefaults' | 'memberApprovalProfileSource'>;
+      /** A kept claim supplies only the work settings; placement and routing keep their own context. */
+      quietReportDefaults?: ManagedSessionDefaultsContext;
       /** A Workflow has already settled this choice at Run admission. */
       admittedQuietReport?: LeveledSettingDecisionV1<LeveledSettingValueV1<'coordinationHelperQuietReport'>>;
     }>) => {
@@ -351,7 +353,10 @@ export function prepareTargetKeyedManagedSessionDefaults<Placement extends Manag
       return { ...decideManagedSessionDefaults(context, {
         layers, targetKey, agentTarget: projection.agentTarget, purposeKeys: collectManagedPurposeKeys(layers, targetKey),
       }, placement),
-        quietReport: completion.admittedQuietReport ?? decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport') };
+        quietReport: completion.admittedQuietReport ?? (completion.quietReportDefaults
+          ? resolveLeveledSettingV1({ ...completion.quietReportDefaults, id: 'coordinationHelperQuietReport',
+            nearer: nearer.map(({ source, defaults }) => ({ source, settings: defaults.settings })) })
+          : decideLeveledSettingV1(context, layers, 'coordinationHelperQuietReport')) };
     },
   };
 }

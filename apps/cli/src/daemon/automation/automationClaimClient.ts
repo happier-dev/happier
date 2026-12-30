@@ -10,7 +10,7 @@ import type {
   AutomationRunLifecycleOccurrenceEvidenceV1,
   AutomationV3WorkerExecutionDispatchOutcome,
 } from '@happier-dev/protocol';
-import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER, AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER, AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER, AutomationV3WorkerClaimResponseSchema, AutomationV3WorkerAssignmentsResponseSchema, AutomationV3WorkerExactAssignmentsResponseSchema, AutomationV3WorkerStartResponseSchema, AutomationV3WorkerHeartbeatResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { PRESSED_WORKFLOW_RUN_HEADER_V1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AutomationExecutionRunLifecycleSourcesResponseSchema, AutomationExecutionRunLifecycleReportResponseSchema } from '@happier-dev/protocol/automations/automationRunLifecycle';
@@ -263,7 +263,8 @@ export function createAutomationClaimClient(params: {
       };
       const headers = await workerHeaders({ method: 'POST', path: '/v3/automations/runs/claim', body });
       const request = { headers: { ...headers, ...requestOriginHeaders({ owner: 'automation-worker', purpose: 'claim-run',
-        callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1', [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: '1' }, timeout: 15_000 };
+        callSite: 'daemon/automation/automationClaimClient.ts#claimRun' }), [AUTOMATION_V3_WORKFLOW_CLAIM_SNAPSHOT_HEADER]: '1', [AUTOMATION_V3_CLAIM_SCHEDULE_ZONE_HEADER]: '1',
+        [AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER]: '1' }, timeout: 15_000 };
       const postClaim = () => axios.post<AutomationV3WorkerClaimResponse>(
         `${baseUrl}/v3/automations/runs/claim`, body, request,
       );

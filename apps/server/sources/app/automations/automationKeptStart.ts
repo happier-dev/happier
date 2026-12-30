@@ -2,6 +2,8 @@ import {
     AutomationKeptStartClaimV1Schema,
     AutomationKeptStartGrantV1Schema,
     AutomationKeptStartStoredClaimV1Schema,
+    type AutomationKeptSharedDefaultsV1,
+    type AutomationKeptStartClaimV1,
     type AutomationKeptStartGrantRequestV1,
     type AutomationKeptStartGrantV1,
     type AutomationKeptStartStoredClaimV1,
@@ -9,6 +11,11 @@ import {
 import { parseAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
+import { loadManagedSessionDefaultsContextV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import type { ManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { readTeamSummaryForActorInTx } from '@/app/teams/lifecycle';
+import { readHomeGovernancePolicyInTx } from '@/app/home/governance/governancePolicy';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 
 import { readMachineIdsMadeForOneRunInTx, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
@@ -56,10 +63,49 @@ export function matchesAutomationKeptStartPlacement(grant: KeptStartPlacement, p
     return grant.machineId === placement.machineId && grant.installationId === placement.installationId;
 }
 
+/** Use the ordinary Source and Team readers, with the schedule's requester as actor. */
+// Agreed for settings about reports only: read this path again before one of them decides a permission, an Agent, a model or money.
+async function readKeptSharedWorkSettingsInTx(tx: Tx, start: AutomationKeptStartClaimV1): Promise<AutomationKeptSharedDefaultsV1> {
+    const { actorAccountId: accountId, homeId, sharedProjectId } = start;
+    const authentication = { authenticationAuthority: 'account_automation' as const };
+    const { context } = await loadManagedSessionDefaultsContextV1({
+        ...(sharedProjectId ? { sourceRef: { serverId: homeId, sourceId: sharedProjectId } } : {}),
+    }, {
+        readSource: async source => {
+            const result = await readProjectSourceInTx(tx, accountId, source, authentication);
+            if (!result.ok || result.source.owner.kind === 'team') return result;
+            return { ok: false, error: 'source_unavailable' };
+        },
+        readTeam: async teamId => {
+            const result = await readTeamSummaryForActorInTx(tx, { teamId, actorAccountId: accountId, authentication,
+                includeManagedDefaultsRevision: true });
+            return result.ok ? result.team : { ok: false, errorCode: result.error, error: result.error, effectAttempted: false };
+        },
+        readHome: async () => ({ homeDefaults: (await readHomeGovernancePolicyInTx(tx)).sessionDefaults ?? null }),
+    });
+    const onlySettings = (defaults?: ManagedSessionDefaultsV1 | null) => defaults?.settings ? { settings: defaults.settings } : null;
+    const { readFailures, teamDefaults, teamDefaultsStatus, groupIds, teamName } = context;
+    return {
+        ...(readFailures ? { readFailures } : {}),
+        ...(teamDefaultsStatus ? { teamDefaultsStatus } : {}),
+        ...(teamName ? { teamName } : {}),
+        projectDefaults: onlySettings(context.projectDefaults),
+        homeDefaults: onlySettings(context.homeDefaults),
+        ...(teamDefaults ? { teamDefaults: {
+            team: { ...onlySettings(teamDefaults.team), ...(teamDefaults.team.fixedSettings ? { fixedSettings: teamDefaults.team.fixedSettings } : {}) },
+            groups: Object.fromEntries((groupIds ?? []).flatMap(id => {
+                const defaults = onlySettings(teamDefaults.groups[id]);
+                return defaults ? [[id, defaults]] : [];
+            })),
+        }, groupIds } : {}),
+    };
+}
+
 /** Runs entering their first installed claim use the arm currently held by their Automation. */
 export async function freezeAutomationKeptStartInTx(tx: Tx, input: Readonly<{
     accountId: string; automationId: string; runId: string;
     assignment: Readonly<Record<string, unknown>>;
+    scheduled: boolean;
 }>): Promise<AutomationKeptStartStoredClaimV1 | null> {
     const [row, account] = await Promise.all([
         tx.automation.findFirst({ where: { id: input.automationId, accountId: input.accountId, enabled: true, deletedAt: null },
@@ -71,19 +117,36 @@ export async function freezeAutomationKeptStartInTx(tx: Tx, input: Readonly<{
         || grant.machineId !== input.assignment.machineId || grant.installationId !== input.assignment.installationId
         || grant.homeId !== input.assignment.homeId || grant.keptMaterial.mode !== input.assignment.encryptionMode
         || account?.status !== 'active' || grant.tokenEpoch !== account.tokenEpoch) return null;
+    const { workSettings: _workSettings, ...legacyMaterial } = grant.keptMaterial;
     return AutomationKeptStartStoredClaimV1Schema.safeParse({
         ...input.assignment, runId: input.runId, tokenEpoch: grant.tokenEpoch, templateVersion: grant.templateVersion,
-        armingGrantId: grant.armingGrantId, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial,
+        armingGrantId: grant.armingGrantId, stepActionIds: grant.stepActionIds, keptMaterial: input.scheduled ? grant.keptMaterial : legacyMaterial,
+        ...(input.scheduled && grant.sharedProjectId ? { sharedProjectId: grant.sharedProjectId } : {}),
     }).data ?? null;
 }
 
-function storagePath(identity: KeptStartStorageIdentity, part: 'a' | 'b'): string[] {
-    const path = ['storage', `automation-kept-start-${part}`, identity.homeId, identity.accountId,
-        identity.automationId, identity.machineId, identity.installationId];
-    return part === 'a' ? [...path, identity.armingGrantId] : path;
+/**
+ * Only the admitted claim's reply carries current shared values. A later
+ * delivery before acceptance can still start a Run and needs current values.
+ */
+export async function projectAutomationKeptStartForClaimantInTx(
+    tx: Tx, start: AutomationKeptStartClaimV1, includeWorkSettings: boolean,
+): Promise<AutomationKeptStartClaimV1> {
+    if (includeWorkSettings && start.keptMaterial.workSettings !== undefined) {
+        return { ...start, sharedWorkSettings: await readKeptSharedWorkSettingsInTx(tx, start) };
+    }
+    const { sharedProjectId: _sharedProjectId, keptMaterial, ...legacy } = start;
+    const { workSettings: _workSettings, ...material } = keptMaterial;
+    return { ...legacy, keptMaterial: material };
 }
 
-function sealPart(identity: KeptStartStorageIdentity, part: 'a' | 'b', value: unknown, previous?: string | null): string {
+function storagePath(identity: KeptStartStorageIdentity, part: 'a' | 'b' | 'settings'): string[] {
+    const path = ['storage', `automation-kept-start-${part}`, identity.homeId, identity.accountId,
+        identity.automationId, identity.machineId, identity.installationId];
+    return part === 'b' ? path : [...path, identity.armingGrantId];
+}
+
+function sealPart(identity: KeptStartStorageIdentity, part: 'a' | 'b' | 'settings', value: unknown, previous?: string | null): string {
     const path = storagePath(identity, part);
     const plaintext = createCanonicalJsonSigningInput(value);
     if (previous) {
@@ -124,6 +187,11 @@ export async function prepareAutomationKeptStartGrantInTx(tx: Tx, input: Readonl
         || !matchesAutomationKeptStartPlacement(grant, machine) || runOnly.has(grant.machineId)) throw invalid();
 
     const previous = readAutomationKeptStartGrant(input.retainedGrant);
+    if (previous?.armingGrantId === grant.armingGrantId && previous.sharedProjectId !== grant.sharedProjectId) throw invalid();
+    if (grant.sharedProjectId && previous?.sharedProjectId !== grant.sharedProjectId) {
+        const source = await readProjectSourceInTx(tx, accountId, { sourceId: grant.sharedProjectId, serverId: home });
+        if (!source.ok || source.source.owner.kind !== 'team') throw invalid();
+    }
     const identity = { ...grant, accountId };
     const retained = previous && previous.accountId === accountId && previous.homeId === grant.homeId
         && previous.automationId === grant.automationId && previous.keptMaterial.mode === grant.keptMaterial.mode
@@ -133,10 +201,12 @@ export async function prepareAutomationKeptStartGrantInTx(tx: Tx, input: Readonl
     const priorB = retained?.keptMaterial.partB ?? null;
     const storedMaterial = keptMaterial.mode === 'e2ee' ? {
         mode: 'e2ee' as const, partA: keptMaterial.partA,
+        ...(keptMaterial.workSettings ? { workSettings: keptMaterial.workSettings } : {}),
         partB: keptMaterial.partB === 'keep_saved' ? priorB : keptMaterial.partB,
     } : {
         mode: 'plain' as const,
         partA: sealPart(identity, 'a', keptMaterial.partA, retained?.keptMaterial.partA),
+        ...(keptMaterial.workSettings ? { workSettings: sealPart(identity, 'settings', keptMaterial.workSettings) } : {}),
         partB: keptMaterial.partB === 'keep_saved' ? priorB : keptMaterial.partB === null ? null
             : sealPart(identity, 'b', keptMaterial.partB, priorB),
     };
@@ -148,9 +218,10 @@ export function openAutomationKeptStartClaim(stored: AutomationKeptStartStoredCl
     if (stored.keptMaterial.mode === 'e2ee') return AutomationKeptStartClaimV1Schema.safeParse(stored).data ?? null;
     const identity = { ...stored, accountId: stored.actorAccountId };
     try {
-        const { partA, partB } = stored.keptMaterial;
+        const { partA, partB, workSettings } = stored.keptMaterial;
         return AutomationKeptStartClaimV1Schema.safeParse({ ...stored, keptMaterial: {
             mode: 'plain',
+            ...(workSettings ? { workSettings: JSON.parse(decryptString(storagePath(identity, 'settings'), decodeBase64(workSettings))) } : {}),
             partA: JSON.parse(decryptString(storagePath(identity, 'a'), decodeBase64(partA))),
             partB: partB === null ? null : JSON.parse(decryptString(storagePath(identity, 'b'), decodeBase64(partB))),
         } }).data ?? null;

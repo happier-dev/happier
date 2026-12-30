@@ -154,8 +154,10 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   roleOverrides?: WorkflowRoleOverridesV1;
   /** Authored settings from the saved Automation that admitted this Run. */
   automationSettings?: LeveledSettingChoicesV1;
-  /** A sealed schedule lacks requester-authorized reads of the applicable Team settings. */
+  /** Legacy sealed starts lack requester-authorized work settings. */
   deferQuietReport?: true;
+  /** Work settings already carried by an installed schedule claim. */
+  keptQuietReportDefaults?: ManagedSessionDefaultsContext;
   testStepPath?: WorkflowRunExecutionSeedV1['fromOccurrencePath'];
   /** Host-opened immutable source, never an authored/client-supplied snapshot. */
   replay?: Readonly<{ snapshot: WorkflowAcceptedSnapshotV1; agentOverride?: WorkflowReplayAgentOverrideV1;
@@ -1241,7 +1243,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     if (choices !== undefined && (!start.agentTarget || !input.effects.readSetupConnectedServiceFacts)) return unavailable(blockId);
     const facts = choices === undefined || !start.agentTarget ? undefined
       : await input.effects.readSetupConnectedServiceFacts!(choices, start.agentTarget, selection);
-    const decision = start.complete({ setupConnectedServiceFacts: facts });
+    const decision = start.complete({ setupConnectedServiceFacts: facts,
+      quietReportDefaults: options?.nearerSettings ? input.keptQuietReportDefaults : undefined });
     if (!decision.ok) return { ok: false, error: { ...decision.refusal, blockId } };
     const quiet = options?.nearerSettings && projectHelperQuietReport(blockId, decision.quietReport);
     if (quiet && !quiet.ok) return quiet;
@@ -1399,7 +1402,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         // skip Session setup. It uses the same workspace and setting chooser.
         const preset = presetId ? await readPreset(presetId) : undefined;
         const quiet = projectHelperQuietReport(leaf.id, resolveLeveledSettingV1({
-          ...await readManagedDefaults(), id: HELPER_QUIET_REPORT_SETTING_ID,
+          ...(input.keptQuietReportDefaults ?? await readManagedDefaults()), id: HELPER_QUIET_REPORT_SETTING_ID,
           nearer: [...await readNearerSettings(), { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings }],
         }));
         return quiet.ok ? { ok: true as const, selection: { ...choice, helperQuietReport: quiet.report } } : quiet;

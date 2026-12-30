@@ -1,3 +1,5 @@
+import { openAccountScopedJsonFrameV2, sealAccountScopedJsonFrameV2 } from '../crypto/accountScopedCipher.js';
+import { KeptWorkflowWorkSettingsV1Schema, type KeptWorkflowWorkSettingsV1 } from '../workflows/armedWorkflowCopyV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { AutomationTriggerIdSchema } from './automationTriggerIdentity.js';
@@ -198,6 +200,8 @@ export async function sealRetainedArmedWorkflowV1(input: Readonly<{
 export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
   content: z.infer<typeof RetainedArmedWorkflowV1Schema>['definition'];
+  sharedProjectId?: string;
+  savedWorkSettings?: KeptWorkflowWorkSettingsV1;
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
   roles?: RequesterRolesV1;
   /** The accounts its steps sign in with and the own Agents they use, as they are now. */
@@ -291,6 +295,14 @@ function automationKeptStartPartContext(holder: AutomationKeptStartHolderV1, par
   ])}`);
 }
 
+const KEPT_WORK_SETTINGS_KIND = 'automation_template_payload';
+
+function deriveKeptWorkSettingsKey(seed: Uint8Array, scope: AutomationKeptStartPlainMaterialV1['scope'], sharedProjectId?: string) {
+  return deriveKey(seed, 'Happier Automation Kept Work Settings v1', [
+    scope.armingGrantId, String(scope.templateVersion), sharedProjectId ?? '',
+  ]);
+}
+
 async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKeptStartV1Input): Promise<AutomationKeptStartGrantRequestV1['keptMaterial']> {
   const { start, computer, settings, armingGrantId } = input;
   const { automationId, templateVersion, content: definition, workflowCopy, roles, launchProfiles, approvalProfiles, namedSessions } = start;
@@ -311,12 +323,23 @@ async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKept
     (startContent || startContentOmissions ? AutomationKeptStartPartBV1Schema.parse({
       ...(startContent ? { startContent } : {}), ...(startContentOmissions ? { startContentOmissions } : {}),
     }) : null);
-  if (input.mode === 'plain') return { mode: 'plain', partA, partB };
+  const workSettings = start.savedWorkSettings ?? (start.sharedProjectId ? {} : undefined);
+  if (input.mode === 'plain') return { mode: 'plain', partA, partB,
+    ...(workSettings ? { workSettings: { choices: workSettings,
+      ...(start.sharedProjectId ? { sharedProjectId: start.sharedProjectId } : {}) } } : {}) };
 
   const holder = { ...computer, automationId };
   const seed = deriveArmedWorkflowRunKeySeedV1(input.contentRoot, holder);
   const runKeySeed = encodeBase64(seed);
+  const settingsKey = workSettings ? deriveKeptWorkSettingsKey(seed, partA.scope, start.sharedProjectId) : undefined;
   seed.fill(0);
+  let workSettingsBox: string | undefined;
+  if (workSettings && settingsKey) {
+    try {
+      workSettingsBox = sealAccountScopedJsonFrameV2({ kind: KEPT_WORK_SETTINGS_KIND, key: settingsKey,
+        serialized: JSON.stringify(KeptWorkflowWorkSettingsV1Schema.parse(workSettings)), randomBytes: input.randomBytes });
+    } finally { settingsKey.fill(0); }
+  }
   const { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } = input.runKeyCensus;
   const encryptedPartA = AutomationKeptStartEncryptedPartAV1Schema.parse({
     ...partA, runKeySeed, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient },
@@ -324,6 +347,7 @@ async function prepareAutomationKeptStartMaterialV1(input: PrepareAutomationKept
   const key = decodeBase64(input.computer.installationXWingPublicKey, 'base64url');
   return {
     mode: 'e2ee',
+    ...(workSettingsBox ? { workSettings: workSettingsBox } : {}),
     partA: await sealRetainedWorkflowPart(encryptedPartA, automationKeptStartPartContext(holder, 'a'), key, input.randomBytes),
     partB: partB === 'keep_saved' || partB === null ? partB :
       await sealRetainedWorkflowPart(partB, automationKeptStartPartContext(holder, 'b'), key, input.randomBytes),
@@ -345,6 +369,7 @@ export async function prepareAutomationKeptStartGrantV1(input: PrepareAutomation
     v: 1, issuerMode: 'kept_start', homeId: computer.homeId, automationId: start.automationId, templateVersion: start.templateVersion,
     armingGrantId, resources: [], machineId: computer.machineId, installationId: computer.installationId, stepActionIds,
     keptMaterial: await prepareAutomationKeptStartMaterialV1(input),
+    ...(start.sharedProjectId ? { sharedProjectId: start.sharedProjectId } : {}),
     ...(input.mode === 'e2ee' ? {
       conversationRecipient: sealAutomationKeptConversationRecipientV1({
         placement: {
@@ -373,22 +398,40 @@ export async function openAutomationKeptStartMaterialV1(input: Readonly<{
   keptMaterial: AutomationKeptStartMaterialV1;
   holder: AutomationKeptStartHolderV1;
   installationXWingSeed?: Uint8Array;
-}>): Promise<{ mode: 'plain'; material: AutomationKeptStartPlainMaterialV1 } | { mode: 'e2ee'; material: RetainedArmedWorkflowV1 } | null> {
+  sharedProjectId?: string;
+}>): Promise<(({ mode: 'plain'; material: AutomationKeptStartPlainMaterialV1 } | { mode: 'e2ee'; material: RetainedArmedWorkflowV1 })
+  & Readonly<{ savedWorkSettings?: KeptWorkflowWorkSettingsV1 }>) | null> {
   const { keptMaterial, holder, installationXWingSeed } = input;
   if (keptMaterial.mode === 'plain') {
-    return belongsToRetainedHolder(keptMaterial.partA, holder) ?
-      { mode: 'plain', material: joinKeptWorkflowParts(keptMaterial.partA, keptMaterial.partB) } : null;
+    if (!belongsToRetainedHolder(keptMaterial.partA, holder)
+      || keptMaterial.workSettings?.sharedProjectId !== input.sharedProjectId) return null;
+    return { mode: 'plain', material: joinKeptWorkflowParts(keptMaterial.partA, keptMaterial.partB),
+      savedWorkSettings: keptMaterial.workSettings?.choices };
   }
   if (!installationXWingSeed) return null;
 
   const partA = AutomationKeptStartEncryptedPartAV1Schema.safeParse(
     await openRetainedWorkflowPart(keptMaterial.partA, automationKeptStartPartContext(holder, 'a'), installationXWingSeed));
   if (!partA.success || !belongsToRetainedHolder(partA.data, holder)) return null;
-  if (keptMaterial.partB === null) return { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, null) };
+  const { workSettings } = keptMaterial;
+  if (input.sharedProjectId && !workSettings) return null;
+  let savedWorkSettings: KeptWorkflowWorkSettingsV1 | undefined;
+  if (workSettings) {
+    const seed = decodeBase64(partA.data.runKeySeed);
+    const key = deriveKeptWorkSettingsKey(seed, partA.data.scope, input.sharedProjectId);
+    seed.fill(0);
+    try {
+      const opened = openAccountScopedJsonFrameV2(KEPT_WORK_SETTINGS_KIND, workSettings, () => key);
+      const parsed = KeptWorkflowWorkSettingsV1Schema.safeParse(opened?.value);
+      if (!parsed.success) return null;
+      savedWorkSettings = parsed.data;
+    } finally { key.fill(0); }
+  }
+  if (keptMaterial.partB === null) return { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, null), savedWorkSettings };
 
   const partB = AutomationKeptStartPartBV1Schema.safeParse(
     await openRetainedWorkflowPart(keptMaterial.partB, automationKeptStartPartContext(holder, 'b'), installationXWingSeed));
-  return partB.success ? { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, partB.data) } : null;
+  return partB.success ? { mode: 'e2ee', material: joinKeptWorkflowParts(partA.data, partB.data), savedWorkSettings } : null;
 }
 
 export type ProjectArmedWorkflowRunMaterialV1Input = Readonly<{

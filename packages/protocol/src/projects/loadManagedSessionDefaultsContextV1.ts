@@ -11,6 +11,8 @@ import { ActionExecuteFailureSchema, createActionExecuteFailureError, parseActio
 import type { WorkspaceRefV1 } from '../workspaces/workspaceRefV1.js';
 import { resolveSessionProjectKeyV1 } from '../workspaces/workspaceRefResolutionV1.js';
 import { resolveSessionProjectContextSourceV1 } from './projectListProjectionV1.js';
+import { projectStoredAccountLeveledSettingsV1 } from '../teams/leveledSettingsV1.js';
+import type { KeptWorkflowSavedSettingsV1 } from '../workflows/armedWorkflowCopyV1.js';
 
 export { ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsGetInputV1 } from './projectSessionDefaultsSelectionV1.js';
 
@@ -82,17 +84,46 @@ export async function loadWorkspaceManagedSessionDefaultsContextV1(input: Readon
   primaryTeamId?: string | null;
   policyDefaults?: ManagedSessionDefaultsContext['policyDefaults'];
 }>, deps: ManagedSessionDefaultsContextLoaderV1): Promise<ManagedSessionDefaultsContext> {
-  const workspaceRefs = await deps.readWorkspaceRefs?.(input.serverId);
-  const resolution = resolveSessionProjectKeyV1({ machineId: input.machineId, path: input.checkoutRootPath,
-    workspaceId: input.workspaceRefId }, input.serverId, workspaceRefs, { projectKey: input.projectKey });
-  const source = resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] });
+  const selection = await resolveWorkspaceManagedSessionDefaultsSelection(input, deps);
   const { context } = await loadManagedSessionDefaultsContextV1({
-    projectRef: resolution.kind === 'resolved' ? resolution.projectKey : undefined,
-    sourceRef: source.kind === 'source' ? { serverId: input.serverId, sourceId: source.sourceId } : undefined,
+    ...selection,
     primaryTeamId: input.primaryTeamId,
     policyDefaults: input.policyDefaults,
   }, deps);
   return context;
+}
+
+type WorkspaceDefaultsSelectionInput = Readonly<{
+  serverId: string; machineId: string; checkoutRootPath: string; workspaceRefId?: string; projectKey?: string | null;
+}>;
+
+async function resolveWorkspaceManagedSessionDefaultsSelection(input: WorkspaceDefaultsSelectionInput,
+  deps: ManagedSessionDefaultsContextLoaderV1): Promise<ProjectSessionDefaultsContextSelectionV1> {
+  const workspaceRefs = await deps.readWorkspaceRefs?.(input.serverId);
+  const resolution = resolveSessionProjectKeyV1({ machineId: input.machineId, path: input.checkoutRootPath,
+    workspaceId: input.workspaceRefId }, input.serverId, workspaceRefs, { projectKey: input.projectKey });
+  const source = resolveSessionProjectContextSourceV1({ resolution, workspaceRefs: workspaceRefs ?? [] });
+  return {
+    projectRef: resolution.kind === 'resolved' ? resolution.projectKey : undefined,
+    sourceRef: source.kind === 'source' ? { serverId: input.serverId, sourceId: source.sourceId } : undefined,
+  };
+}
+
+/** A Save captures private choices and identifies the current Team Source, when there is one. */
+export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaultsSelectionInput | undefined,
+  deps: ManagedSessionDefaultsContextLoaderV1, rawSettings: Parameters<typeof projectStoredAccountLeveledSettingsV1>[0],
+): Promise<KeptWorkflowSavedSettingsV1> {
+  const selection = workspace ? await resolveWorkspaceManagedSessionDefaultsSelection(workspace, deps) : {};
+  const { source, personalDefaultsRow, unavailableDefaults } = await loadManagedSessionDefaultsContextV1(selection, {
+    readSource: deps.readSource, readPersonalDefaults: deps.readPersonalDefaults,
+  });
+  const failure = unavailableDefaults?.[0];
+  if (failure) throw createActionExecuteFailureError(failure);
+  const sharedProjectId = source?.owner.kind === 'team' ? source.id : undefined;
+  const member = projectStoredAccountLeveledSettingsV1(rawSettings);
+  const project = personalDefaultsRow?.defaults?.settings;
+  return { savedAt: Date.now(), ...(sharedProjectId ? { sharedProjectId } : {}),
+    privateSettings: { ...(member ? { member } : {}), ...(project ? { project } : {}) } };
 }
 
 /** One demanded read per selected record. Adapters own transport/admission;

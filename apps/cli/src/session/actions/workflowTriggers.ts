@@ -128,12 +128,22 @@ function createCliTriggerRequesterCustody(params: Readonly<{
               authoredBy, metadataLayoutVersion: session.rawSession.metadataLayoutVersion,
             }) ? Uint8Array.from(session.ctx.encryptionKey) : null;
         };
+        const settingsRead = readAccountSettings(credentials, signal);
         const [start, census, { settings }, encryption] = await Promise.all([
           readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, (start, renewal, keepStartContent) => readKeptWorkflowSignIns({
             credentials, serverHttpBaseUrl: serverUrl, accountMode, custodianAccountId: custodian.accountId, signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start, machineId,
-            renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent), readSessionKey),
+            renewal, { serverId: options.serverId, serverIdentityId: serverId }, keepStartContent), readSessionKey,
+            restricted ? async workspace => {
+              const [{ readKeptWorkflowSavedSettingsV1 }, { createCliManagedSessionDefaultsContextLoader }, { rawSettings }] = await Promise.all([
+                import('@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1'),
+                import('@/session/creation/cliManagedSessionDefaultsContext'), settingsRead,
+              ]);
+              return readKeptWorkflowSavedSettingsV1(workspace && { ...workspace, serverId },
+                createCliManagedSessionDefaultsContextLoader({ credentials, serverId: options.serverId, serverIdentityId: serverId,
+                  serverHttpBaseUrl: serverUrl, signal }), rawSettings);
+            } : undefined),
           accountMode === 'e2ee' ? options.readRunKeyCensus?.(signal) : undefined,
-          readAccountSettings(credentials, signal),
+          settingsRead,
           accountMode === 'e2ee' ? createCliAutomationEncryptionResolver({ credentials, serverHttpBaseUrl: serverUrl, signal })() : undefined,
         ]);
         const computer = { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey };

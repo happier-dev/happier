@@ -1,3 +1,5 @@
+import { KeptWorkflowWorkSettingsV1Schema } from '../workflows/armedWorkflowCopyV1.js';
+import { ManagedSessionDefaultsContextV1Schema } from '../teams/managedDefaults.js';
 import { MANAGED_RENTAL_OWNER_WAKE_REQUIRED } from '../machines/managed/managedRefusalCodeV1.js';
 import { SignedBrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { BrokerPermissionRefV1Schema, BrokerPermissionPublicKeyV1Schema, BrokerScheduledJobV1Schema } from '../broker/brokerPermissionV1.js';
@@ -430,15 +432,21 @@ const keptStartPartBReference = z.literal('keep_saved');
 
 const keptStartEncryptedMaterialFields = () => ({
   mode: z.literal('e2ee'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema),
+  workSettings: z.optional(keptStartCiphertextSchema),
 });
 
 const keptStartPlainMaterialFields = () => ({
   mode: z.literal('plain'), partA: AutomationKeptStartPlainPartAV1Schema, partB: z.nullable(AutomationKeptStartPartBV1Schema),
+  workSettings: z.optional(z.strictObject({
+    sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
+    choices: KeptWorkflowWorkSettingsV1Schema,
+  })),
 });
 
 const keptStartGrantFields = () => ({
   ...automationArmingGrantFields(),
   issuerMode: z.literal('kept_start'),
+  sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
   conversationRecipient: z.optional(ENCRYPTED_STORED_CONTENT_SCHEMA.shape.c),
   machineId: SocketRpcMachineAdmissionContextV1Schema.shape.machineId,
   installationId: SocketRpcMachineAdmissionContextV1Schema.shape.installationId,
@@ -471,13 +479,16 @@ export interface AutomationKeptStartGrantRequestSchemaType extends z.ZodMiniObje
 export const AutomationKeptStartGrantRequestV1Schema: AutomationKeptStartGrantRequestSchemaType = lazyZodSchema(() => z.strictObject({
   ...keptStartGrantFields(),
   keptMaterial: keptStartRequestMaterial(),
-}).check(z.refine(grant => grant.keptMaterial.mode !== 'plain' || matchesKeptStartMaterialScope(grant.keptMaterial.partA.scope, grant))));
+}).check(z.refine(grant => (!grant.sharedProjectId || grant.keptMaterial.workSettings !== undefined)
+  && (grant.keptMaterial.mode !== 'plain' || (matchesKeptStartMaterialScope(grant.keptMaterial.partA.scope, grant)
+    && grant.keptMaterial.workSettings?.sharedProjectId === grant.sharedProjectId)))));
 export type AutomationKeptStartGrantRequestV1 = z.infer<typeof AutomationKeptStartGrantRequestV1Schema>;
 
 /** The Home stores opaque installation boxes or its own at-rest ciphertext. */
 export const AutomationKeptStartStoredMaterialV1Schema = lazyZodSchema(() => z.discriminatedUnion('mode', [
   z.strictObject(keptStartEncryptedMaterialFields()),
-  z.strictObject({ mode: z.literal('plain'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema) }),
+  z.strictObject({ mode: z.literal('plain'), partA: keptStartCiphertextSchema, partB: z.nullable(keptStartCiphertextSchema),
+    workSettings: z.optional(keptStartCiphertextSchema) }),
 ]));
 
 const keptStartStoredGrantFields = () => ({
@@ -1698,7 +1709,15 @@ export const AutomationKeptStartMaterialV1Schema = lazyZodSchema(() => z.discrim
 ]));
 export type AutomationKeptStartMaterialV1 = z.infer<typeof AutomationKeptStartMaterialV1Schema>;
 
+export const AUTOMATION_V3_KEPT_WORK_SETTINGS_HEADER = 'x-happier-kept-work-settings';
+
+const AutomationKeptSharedDefaultsV1Schema = lazyZodSchema(() => z.pick(ManagedSessionDefaultsContextV1Schema, {
+  readFailures: true, projectDefaults: true, teamDefaults: true, teamDefaultsStatus: true, groupIds: true, homeDefaults: true, teamName: true,
+}));
+export type AutomationKeptSharedDefaultsV1 = z.infer<typeof AutomationKeptSharedDefaultsV1Schema>;
+
 const automationKeptStartClaimFields = () => ({
+  sharedProjectId: z.optional(IDENTIFIER_SCHEMA),
   v: z.literal(1),
   runId: IDENTIFIER_SCHEMA,
   homeId: IDENTIFIER_SCHEMA,
@@ -1715,9 +1734,14 @@ const automationKeptStartClaimFields = () => ({
 /** The admitted start and its authority are frozen on the first claim. */
 export const AutomationKeptStartClaimV1Schema = lazyZodSchema(() => z.strictObject({
   ...automationKeptStartClaimFields(),
+  sharedWorkSettings: z.optional(AutomationKeptSharedDefaultsV1Schema),
   keptMaterial: AutomationKeptStartMaterialV1Schema,
-}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode && (claim.keptMaterial.mode !== 'plain' || (
-  claim.keptMaterial.partA.scope.accountId === claim.actorAccountId && matchesKeptStartMaterialScope(claim.keptMaterial.partA.scope, claim)
+}).check(z.refine(claim => claim.encryptionMode === claim.keptMaterial.mode
+  && (!claim.sharedProjectId || claim.keptMaterial.workSettings !== undefined)
+  && (!claim.sharedWorkSettings || claim.keptMaterial.workSettings !== undefined)
+  && (claim.keptMaterial.mode !== 'plain' || (
+  claim.keptMaterial.workSettings?.sharedProjectId === claim.sharedProjectId
+  && claim.keptMaterial.partA.scope.accountId === claim.actorAccountId && matchesKeptStartMaterialScope(claim.keptMaterial.partA.scope, claim)
 )))));
 export type AutomationKeptStartClaimV1 = z.infer<typeof AutomationKeptStartClaimV1Schema>;
 

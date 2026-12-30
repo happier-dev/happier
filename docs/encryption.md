@@ -1159,7 +1159,8 @@ the last Save. Renewal replaces the first part and can retain the second.
 Plain Accounts use the same structure protected by the Home's at-rest key.
 The first installed claim freezes both parts in the Run assignment, which
 limits later requests to that active Run. The Machine gets no requester Happier
-sign-in. For encrypted Accounts, the installed worker derives the Run key from
+sign-in. When a schedule belongs to a Team's shared Project, its permission carries that Project's id, so the Home learns
+which Project it is; the work settings the person saved (numbers, fixed choices and the ID of the coordinator's Role) stay encrypted, and the installed worker opens them. For encrypted Accounts, the installed worker derives the Run key from
 the saved seed and Run ID and uses the existing accepted-snapshot recovery path.
 An ordinary Channel message can use that kept start on a fixed
 Restricted Machine, including when that Workflow has a schedule. For an

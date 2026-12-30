@@ -3489,13 +3489,18 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           readDefinition: ref => effects?.readWorkflowDefinition?.(ref, claim.signal) ?? Promise.resolve(null),
           matchesChangedPaths: matchesWorkflowChangedPaths,
         }) : undefined;
+        const keptQuietReportDefaults = claim.keptWorkSettings && {
+          ...claim.keptWorkSettings,
+          policyDefaults: (await import('@happier-dev/protocol/organizationPolicy/organizationPolicyV1'))
+            .getOrganizationPolicySessionDefaults((await import('@/configuration')).configuration.organizationPolicy),
+        };
         created = await materializeWorkflowAcceptedSnapshotV1({
           definition,
           ...host,
           effects,
           ...(restricted ? {
             sessionContentPlacement: restricted.launchProfiles ? 'unavailable' as const : 'restricted' as const,
-            deferQuietReport: true,
+            ...(keptQuietReportDefaults ? { keptQuietReportDefaults } : { deferQuietReport: true as const }),
           } : {}),
           roleOverrides: storedDefinition.data.roleOverrides,
           automationSettings: storedDefinition.data.settings,

@@ -399,15 +399,16 @@ export async function updateWorkflowTrigger(
  * saved: its start holds the old one until this same save.
  */
 export async function saveUnheldTriggerSet(set: WorkflowTriggerSetV1, accountLifetime: ServerAccountScopeLifetime,
-    only?: 'hosted'): Promise<WorkflowTriggerWriteResult | null> {
+    only?: 'hosted' | 'work-settings'): Promise<WorkflowTriggerWriteResult | null> {
     // With every trigger off nothing may keep the access, also while the set itself still reads as on.
     if (!set.enabled || !set.triggers.some(trigger => trigger.enabled)) return null;
+    const refreshWorkSettings = only === 'work-settings';
     const holdsOlder = (set.armedRolesOutdated || set.armedWorkflowOutdated) && !only;
-    if (!holdsOlder && (set.arming || set.project?.sessionPlacement?.kind !== 'preset')) return null;
+    if (!refreshWorkSettings && !holdsOlder && (set.arming || set.project?.sessionPlacement?.kind !== 'preset')) return null;
     const preset = await readWorkflowTriggerArmingPreset(set.project, accountLifetime.scope);
-    if (!holdsOlder && (!preset || only && preset.custody !== only)) return null;
+    if (!refreshWorkSettings && !holdsOlder && (!preset || only === 'hosted' && preset.custody !== only)) return null;
     return writeTrigger('workflow.trigger.update', WorkflowTriggerUpdateRequestV1Schema.parse({ automationId: set.automationId,
-        expectedRevision: set.revision, patch: { enabled: true } }),
+        expectedRevision: set.revision, patch: { enabled: true }, ...(refreshWorkSettings ? { armingCustody: 'device' } : {}) }),
     { project: set.project, enabled: true, preset }, { accountLifetime, confirmed: true });
 }
 

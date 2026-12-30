@@ -323,14 +323,21 @@ export async function coordinateInstalledKeptWorkflowClaim(
   workflow.signal?.throwIfAborted();
   const seed = keptMaterial.mode === 'e2ee' ? await input.loadInstallationXWingSeed() : undefined;
   try {
-    const opened = await openAutomationKeptStartMaterialV1({ keptMaterial,
+    const opened = await openAutomationKeptStartMaterialV1({ keptMaterial, sharedProjectId: keptStart.sharedProjectId,
       holder: { homeId, accountId, automationId, machineId, installationId }, installationXWingSeed: seed });
     workflow.signal?.throwIfAborted();
     if (!opened || opened.mode !== accountCurrentness.mode || opened.material.scope.templateVersion !== templateVersion
       || opened.material.scope.armingGrantId !== armingGrantId) return unavailable;
+    const { savedWorkSettings } = opened;
+    const keptWorkSettings = workflow.acceptedEnvelope === undefined && keptStart.sharedWorkSettings && savedWorkSettings ? {
+      ...keptStart.sharedWorkSettings,
+      memberDefaults: savedWorkSettings.member ? { settings: savedWorkSettings.member } : null,
+      personalProjectDefaults: savedWorkSettings.project ? { settings: savedWorkSettings.project } : null,
+    } : undefined;
+    const startClaim = keptWorkSettings ? { ...workflow, keptWorkSettings } : workflow;
     if (opened.mode === 'plain') {
       const { definition, workflowCopy, launchFacts, roles, approvalProfiles, launchProfiles, signIns } = opened.material;
-      return await coordinate(workflow.acceptedEnvelope === undefined ? { ...workflow,
+      return await coordinate(workflow.acceptedEnvelope === undefined ? { ...startClaim,
         restrictedFirstStart: { mode: 'plain', runId: run.id, automationRunId: run.id, automationId, accountId,
           accountCurrentness, definition, workflowCopy, launchFacts, launchProfiles },
       } : workflow, { machineAdmission, birth: null, kept: { mode: 'plain', launchFacts, roles, approvalProfiles, launchProfiles,
@@ -350,10 +357,10 @@ export async function coordinateInstalledKeptWorkflowClaim(
     }
     const cause = workflow.automationCause;
     const keptClaim = cause?.kind === 'trigger'
-      ? { ...workflow, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material.runKeySeed, {
+      ? { ...startClaim, deriveObservationReservationKey: () => deriveKeptWorkflowObservationKeyV1(material.runKeySeed, {
         ...material.scope, triggerId: cause.triggerId,
       }) }
-      : workflow;
+      : startClaim;
     const makeRandomBytes = (length: number) => new Uint8Array(randomBytes(length));
     return await useArmedWorkflowRunClaimV1({
       material, runId: run.id, accountCurrentness, randomBytes: makeRandomBytes, trigger,

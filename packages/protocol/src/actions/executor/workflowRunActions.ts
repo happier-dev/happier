@@ -37,6 +37,7 @@ import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/s
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
 import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
 import { isTerminalAutomationRunStateV3 } from '../../automations/automationRunStateV3.js';
+import type { KeptWorkflowSavedSettingsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
 import type { AutomationKeptStartGrantRequestV1 } from '../../automations/automationApiV3.js';
 import { WorkflowApprovedOperationStepV1Schema } from '../approvedOperationV1.js';
@@ -884,7 +885,9 @@ export type WorkflowAccountRunActionDeps = Readonly<{
         readKeptWorkflow?: (computer: Readonly<{ accountId: string; installationId: string; installationXWingPublicKey: string }>,
           readSignIns: ReadKeptWorkflowSignInsV1,
           /** The key of a Session that is the person's own and runs on that computer, or `null` for every other. It is cleared here. */
-          readSessionKey: (sessionId: string) => Promise<Uint8Array | null>) => Promise<KeptWorkflowStartV1>;
+          readSessionKey: (sessionId: string) => Promise<Uint8Array | null>,
+          readSavedWorkSettings?: (workspace: Readonly<{ machineId: string; checkoutRootPath: string; workspaceRefId?: string }> | undefined)
+            => Promise<KeptWorkflowSavedSettingsV1>) => Promise<KeptWorkflowStartV1>;
       }>) => Promise<void | (() => Promise<void>) | AutomationKeptStartGrantRequestV1>;
     /** Session birth supplies the already minted trigger identities before their rows are committed. */
     retainInitialTriggers?: (admissions: readonly SessionInitialTriggerAdmissionV1[]) => Promise<Readonly<{

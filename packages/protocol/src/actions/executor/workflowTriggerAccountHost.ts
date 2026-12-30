@@ -1219,7 +1219,8 @@ if (trigger.kind === 'sessionLifecycle') {
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
       || (scope !== kept.conversationScope && kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule')) return undefined;
     return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1,
-      readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2]): Promise<KeptWorkflowStartV1> => {
+      readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2],
+      readSavedWorkSettings: Parameters<NonNullable<ReadKeptWorkflow>>[3]): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
       if (isRepositoryWorkflowBindingV1(kept.workflowDefinitionId)
         && readTriggerTargetV1(kept, context).kind !== 'available') unavailable('source_unavailable');
@@ -1269,10 +1270,15 @@ if (trigger.kind === 'sessionLifecycle') {
         : lent?.startContent?.kind === 'workflow' && lent.startContent.steps.some(({ content: selected, skillFileIndices }) =>
           skillFileIndices?.length || selected.startSkills?.length || selected.prompts?.inheritedBlocks.length
           || selected.prompts?.sessionBlocks.length || selected.mcp?.servers.some(server => server.entry) || selected.project);
-      left({ ...versions, holder, ...(hasSelectedStartContent ? { hasSelectedStartContent: true } : {}),
+      const savedWorkSettings = scope === kept.conversationScope ? undefined : renewal
+        ? held?.savedWorkSettings : await readSavedWorkSettings?.(workspace && {
+          machineId: scope.machineId, checkoutRootPath: workspace.directory, workspaceRefId: workspace.workspaceRefId,
+        });
+      left({ ...versions, holder, ...(savedWorkSettings ? { savedWorkSettings } : {}), ...(hasSelectedStartContent ? { hasSelectedStartContent: true } : {}),
         ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}),
         ...(launchPresets?.length ? { launchPresets } : {}), ...(approvalProfileVersions?.length ? { approvalProfiles: approvalProfileVersions } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
+        ...(savedWorkSettings ? { sharedProjectId: savedWorkSettings.sharedProjectId, savedWorkSettings: savedWorkSettings.privateSettings } : {}),
         ...(roles ? { roles } : {}), ...(signIns ? { signIns } : {}), ...(launchProfiles ? { launchProfiles } : {}),
         ...(approvalProfiles ? { approvalProfiles } : {}), ...(session ? { session } : {}),
         ...(namedSessions.length > 0 ? { namedSessions } : {}) };

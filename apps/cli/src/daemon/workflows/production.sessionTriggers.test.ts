@@ -417,7 +417,9 @@ describe('scoped workflow claim admission', () => {
         ownerWriteRecipient: { kind: 'other' as const, publicKey: encodeBase64(owner.publicKey),
           bindingFingerprint: computeContentPublicKeyFingerprint(owner.publicKey) } },
     };
+    const privateChoices = { member: { coordinationHelperQuietReport: { afterMinutes: null } } };
     const grant = placement === 'an installed Restricted computer' ? await prepareAutomationKeptStartGrantV1({ ...authoring,
+      start: { ...authoring.start, sharedProjectId: 'team-project', savedWorkSettings: privateChoices },
       mode: 'e2ee', keepStartContent: false }) : undefined;
     const armedWorkflow = grant ? undefined : { triggerId, sealedStart: await sealKeptWorkflowStartV1(authoring) };
     const { runInstalledRestrictedWorkflowFirstStart } = await import('./runInstalledRestrictedWorkflowFirstStart');
@@ -488,18 +490,28 @@ describe('scoped workflow claim admission', () => {
       } else {
         if (!grant) throw new Error('Expected the installed grant');
         const keptStart = AutomationKeptStartClaimV1Schema.parse({ v: 1, runId: currentRunId, homeId, automationId, templateVersion: 4,
-          armingGrantId, ...machineAdmission, tokenEpoch: 0, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial });
+          armingGrantId, ...machineAdmission, tokenEpoch: 0, stepActionIds: grant.stepActionIds, keptMaterial: grant.keptMaterial,
+          sharedProjectId: grant.sharedProjectId, sharedWorkSettings: { teamDefaults: {
+            team: { fixedSettings: { coordinationHelperQuietReport: { afterMinutes: 9 } } }, groups: {},
+          } } });
+        const claimRun = vi.fn(async () => ({ protocol: 'v3' as const, keptStart,
+          automation: { id: automationId, name: 'Check First', enabled: true }, accountCurrentness,
+          run: { id: currentRunId, automationId, recipeKind: 'workflow-v2' as const, leaseExpiresAt: Date.now() + 30_000, attempt: 1,
+            revision: 0, triggerId, cause, executionInputEnvelope: definitionEnvelope,
+            resultDelivery: { kind: 'none' as const }, causeWorkDepth: 0, machineAdmission } }));
         outcomes.push(await runInstalledRestrictedWorkflowFirstStart({ serverId: 'server-1', homeId, accountId: custodianAccountId,
           machineId, installationId, leaseDurationMs: 30_000, loadInstallationXWingSeed: async () => installationSeed.slice(),
-          claimRun: async () => ({ protocol: 'v3', keptStart, automation: { id: automationId, name: 'Check First', enabled: true }, accountCurrentness,
-            run: { id: currentRunId, automationId, recipeKind: 'workflow-v2', leaseExpiresAt: Date.now() + 30_000, attempt: 1,
-              revision: 0, triggerId, cause, executionInputEnvelope: definitionEnvelope,
-              resultDelivery: { kind: 'none' }, causeWorkDepth: 0, machineAdmission } }),
+          claimRun,
           coordinate: (claim, start) => {
             if (!start.kept || start.kept.mode !== 'e2ee') throw new Error('Expected the encrypted kept start');
+            expect(claim.keptWorkSettings).toMatchObject({
+              memberDefaults: { settings: privateChoices.member },
+              teamDefaults: keptStart.sharedWorkSettings?.teamDefaults,
+            });
             return coordinate(claim, bindKeptStartToCredentials({ token, encryption: null }, claim.runId, accountId, start.kept));
           }, heartbeatRun: async () => Date.now() + 30_000, failRun: vi.fn(),
         }));
+        expect(claimRun).toHaveBeenCalledTimes(1);
       }
     }
     expect.soft(outcomes).toMatchObject([

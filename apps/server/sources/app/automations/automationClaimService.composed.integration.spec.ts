@@ -26,6 +26,10 @@ import { AUTOMATION_TEMPLATE_V02_EXISTING_PLAIN, AUTOMATION_TEMPLATE_V02_EXISTIN
 
 import { eventRouter, type ClientConnection, type UpdatePayload } from "@/app/events/eventRouter";
 import { getDbProviderFromEnv } from "@/config/databaseProvider";
+import { createProjectSourceInTx, readProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { setTeamPolicyInTx } from '@/app/teams/policy';
+import { resolveLeveledSettingV1 } from '@happier-dev/protocol/teams/managedDefaults';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { removeTeamMemberForActorInTx } from '@/app/teams/memberships/memberAdministration';
@@ -365,6 +369,21 @@ describe("automationClaimService (integration)", () => {
             principal: { kind: "group", teamId: team.id, groupId: group.id }, level: "view", accessClass: "restricted",
         }))).toMatchObject({ kind: "saved" });
 
+        const projectTeam = await db.team.create({ data: { name: "Workflow Project Team", memberships: { create: [
+            { accountId: custodianAccountId, role: "owner" }, { accountId, role: "member" },
+        ] } } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, custodianAccountId, {
+            serverId: homeId, requestKey: randomUUID(), name: "Shared Workflow Project", owner: { kind: "team", teamId: projectTeam.id },
+        }));
+        if (!source.ok) throw new Error(source.error);
+        const sharedProjectId = source.source.id;
+        const savedWorkSettings = { member: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
+        const setFixed = (fixed: boolean, expectedRevision: number) => inTx(tx => setTeamPolicyInTx(tx, {
+            actorAccountId: custodianAccountId, teamId: projectTeam.id,
+            managedFixedSetting: fixed
+                ? { settingId: HELPER_QUIET_REPORT_SETTING_ID, mode: "fixed", value: { afterMinutes: 9 }, expectedRevision }
+                : { settingId: HELPER_QUIET_REPORT_SETTING_ID, mode: "member_choice", expectedRevision },
+        }));
         const automationId = randomUUID();
         const computer = { homeId, accountId, machineId, installationId };
         const firstTrigger = AutomationTriggerIdSchema.parse(randomUUID());
@@ -389,6 +408,7 @@ describe("automationClaimService (integration)", () => {
             const input = {
                 armingGrantId: randomUUID(), keepStartContent, settings,
                 start: { automationId, templateVersion, content: definition, workflowCopy: { children: {} },
+                    ...(!removeGuest ? { sharedProjectId, savedWorkSettings } : {}),
                     signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent },
                 },
             };
@@ -422,6 +442,10 @@ describe("automationClaimService (integration)", () => {
         const saved = await readSavedGrant();
         expect(saved.keptMaterial).toMatchObject({ mode, partA: expect.any(String), partB: expect.any(String) });
         expect(JSON.stringify(saved.keptMaterial)).not.toContain(retainedPrompt);
+        if (!removeGuest) {
+            expect(saved.sharedProjectId).toBe(sharedProjectId);
+            expect(JSON.stringify(saved)).not.toContain("Shared Workflow Project");
+        }
 
         const wake = () => db.machine.update({ where: { id: machineId }, data: { active: true, lastActiveAt: new Date() } });
         const queue = async (triggerId: string) => {
@@ -429,7 +453,7 @@ describe("automationClaimService (integration)", () => {
             if (!trigger.nextRunAt) throw new Error("Expected an active schedule");
             vi.setSystemTime(trigger.nextRunAt);
             await runAutomationScheduleWorkerPass({ now: trigger.nextRunAt });
-            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, triggerId } });
+            const run = await db.automationRun.findFirstOrThrow({ where: { automationId, triggerId, state: "queued" } });
             expect(run).toMatchObject({ state: "queued", attempt: 0 });
             return run;
         };
@@ -439,8 +463,9 @@ describe("automationClaimService (integration)", () => {
             await withAuthenticatedTestApp(registerAutomationV3Routes, async app => {
                 const path = AUTOMATION_WORKER_CLAIM_HTTP_PATH;
                 const body = { machineId, scope: "execution", leaseDurationMs: 30_000 };
-                const claim = (signedInstallationId = installationId) => app.inject({ method: "POST", url: path, payload: body, headers: {
+                const claim = (signedInstallationId = installationId, supportsSettings = true) => app.inject({ method: "POST", url: path, payload: body, headers: {
                     "x-test-user-id": custodianAccountId, "x-test-auth-token-kind": "terminal", "x-test-auth-machine-id": machineId,
+                    ...(supportsSettings ? { "x-happier-kept-work-settings": "1" } : {}),
                     [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: createSignedPluginInstallationPublisherHeader({
                         keyPair, machineId, installationId: signedInstallationId, path, body, nonce: randomUUID(),
                     }),
@@ -464,6 +489,7 @@ describe("automationClaimService (integration)", () => {
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: withdrawn.id }, select: { state: true, errorCode: true } }))
                     .toEqual({ state: "failed", errorCode: "automation_rearm_required" });
 
+                if (!removeGuest) expect(await setFixed(true, 0)).toMatchObject({ ok: true });
                 await wake();
                 expect((await claim(randomUUID())).statusCode).toBe(401);
                 const response = await claim();
@@ -475,15 +501,32 @@ describe("automationClaimService (integration)", () => {
                     keptStart: { encryptionMode: mode, templateVersion: 2, armingGrantId: renewed.grant.armingGrantId },
                 });
                 if (!first.keptStart) throw new Error("Expected the installed computer's kept start");
-                await expect(openAutomationKeptStartMaterialV1({
-                    keptMaterial: first.keptStart.keptMaterial, holder: { ...computer, automationId }, installationXWingSeed,
-                })).resolves.toMatchObject({ mode, material: {
+                const open = (claim: NonNullable<typeof first.keptStart>) => openAutomationKeptStartMaterialV1({
+                    keptMaterial: claim.keptMaterial, sharedProjectId: claim.sharedProjectId,
+                    holder: { ...computer, automationId }, installationXWingSeed,
+                });
+                const firstMaterial = await open(first.keptStart);
+                expect(firstMaterial).toMatchObject({ mode, material: {
                     scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: renewed.grant.armingGrantId },
                     definition: initial.definition,
                     signIns: { startContent: initial.startContent },
                 } });
+                if (!removeGuest) {
+                    expect(first.keptStart.sharedProjectId).toBe(sharedProjectId);
+                    expect(firstMaterial?.savedWorkSettings).toEqual(savedWorkSettings);
+                    expect(resolveLeveledSettingV1({ ...first.keptStart.sharedWorkSettings, id: HELPER_QUIET_REPORT_SETTING_ID,
+                        memberDefaults: { settings: firstMaterial?.savedWorkSettings?.member } })).toMatchObject({
+                        status: "available", source: "team", value: { afterMinutes: 9 },
+                    });
+                    await expect(open({ ...first.keptStart, sharedProjectId: randomUUID() })).resolves.toBeNull();
+                } else {
+                    expect(first.keptStart).not.toHaveProperty("sharedProjectId");
+                    expect(first.keptStart).not.toHaveProperty("sharedWorkSettings");
+                    expect(first.keptStart.keptMaterial).not.toHaveProperty("workSettings");
+                }
                 const assignment = await db.automationRunAssignment.findFirstOrThrow({ where: { runId: admitted.id } });
                 expect(JSON.stringify(assignment.restrictedRunGrant)).not.toContain(retainedPrompt);
+                expect(JSON.stringify(assignment.restrictedRunGrant)).not.toContain("sharedWorkSettings");
                 if (encrypted) expect(response.body).not.toContain(prompt);
 
                 await db.machine.update({ where: { id: machineId }, data: { active: false } });
@@ -524,15 +567,19 @@ describe("automationClaimService (integration)", () => {
                     ]);
                     return;
                 } else {
+                    expect(await setFixed(false, 1)).toMatchObject({ ok: true });
                     await wake();
                     const nextResponse = await claim();
                     expect(nextResponse.statusCode, nextResponse.body).toBe(200);
                     const next = AutomationV3WorkerClaimResponseSchema.parse(nextResponse.json());
                     expect(next.run?.id).toBe(waiting.id);
                     if (!next.keptStart) throw new Error("Missing edited kept start");
-                    await expect(openAutomationKeptStartMaterialV1({
-                        keptMaterial: next.keptStart.keptMaterial, holder: { ...computer, automationId }, installationXWingSeed,
-                    })).resolves.toMatchObject({ mode, material: {
+                    const nextMaterial = await open(next.keptStart);
+                    expect(resolveLeveledSettingV1({ ...next.keptStart.sharedWorkSettings, id: HELPER_QUIET_REPORT_SETTING_ID,
+                        memberDefaults: { settings: nextMaterial?.savedWorkSettings?.member } })).toMatchObject({
+                        status: "available", source: "member", value: { afterMinutes: null },
+                    });
+                    expect(nextMaterial).toMatchObject({ mode, material: {
                         scope: { templateVersion: editedGrant.templateVersion, armingGrantId: editedGrant.armingGrantId },
                         definition: edited.definition,
                         signIns: { startContent: edited.startContent },
@@ -548,11 +595,23 @@ describe("automationClaimService (integration)", () => {
                 }
 
                 await db.automationRun.update({ where: { id: admitted.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
-                const recovered = await claim();
+                const recovered = await claim(installationId, false);
                 expect(recovered.statusCode, recovered.body).toBe(200);
-                expect(AutomationV3WorkerClaimResponseSchema.parse(recovered.json())).toMatchObject({
-                    run: { id: admitted.id, attempt: 2 }, keptStart: first.keptStart,
-                });
+                const reclaimed = AutomationV3WorkerClaimResponseSchema.parse(recovered.json());
+                expect(reclaimed).toMatchObject({ run: { id: admitted.id, attempt: 2 },
+                    keptStart: { armingGrantId: first.keptStart.armingGrantId } });
+                expect(reclaimed.keptStart).not.toHaveProperty("sharedProjectId");
+                expect(reclaimed.keptStart).not.toHaveProperty("sharedWorkSettings");
+                expect(reclaimed.keptStart?.keptMaterial).not.toHaveProperty("workSettings");
+                if (!reclaimed.keptStart) throw new Error("Missing legacy compatible kept start");
+                await expect(open(reclaimed.keptStart)).resolves.toMatchObject({ mode });
+                const projectMembership = await db.teamMembership.findFirstOrThrow({ where: { accountId, teamId: projectTeam.id } });
+                expect(await inTx(tx => removeTeamMemberForActorInTx(tx, {
+                    teamId: projectTeam.id, actorAccountId: custodianAccountId, membershipId: projectMembership.id,
+                    authentication: { authenticationAuthority: "present_user" },
+                }))).toMatchObject({ ok: true });
+                const plainRead = await inTx(tx => readProjectSourceInTx(tx, accountId, { serverId: homeId, sourceId: sharedProjectId }));
+                expect(plainRead).toMatchObject({ ok: false, error: "source_unavailable" });
 
                 await inTx(tx => cancelWorkflowRunTx(tx, { accountId, runId: admitted.id, expectedRevision: 0,
                     accountEncryptionMode: mode }));
@@ -561,6 +620,19 @@ describe("automationClaimService (integration)", () => {
                 const settled = await db.automationRunAssignment.findUniqueOrThrow({ where: { runId_machineId: { runId: admitted.id, machineId } } });
                 expect(settled.restrictedRunGrant).toMatchObject({ keptStart: { v: 1, machineId, installationId, automationId } });
                 expect(settled.restrictedRunGrant).not.toHaveProperty("keptStart.frozen");
+
+                await db.machine.update({ where: { id: machineId }, data: { active: false } });
+                const afterLeaving = await queue(firstTrigger);
+                await wake();
+                const afterLeavingResponse = await claim();
+                expect(afterLeavingResponse.statusCode, afterLeavingResponse.body).toBe(200);
+                const afterLeavingClaim = AutomationV3WorkerClaimResponseSchema.parse(afterLeavingResponse.json());
+                expect(afterLeavingClaim.run?.id).toBe(afterLeaving.id);
+                expect(afterLeavingClaim.keptStart?.sharedWorkSettings).toMatchObject({
+                    projectDefaults: null,
+                    readFailures: { project: { errorCode: plainRead.ok ? "unexpected_success" : plainRead.error } },
+                });
+                expect(afterLeavingClaim.keptStart?.sharedWorkSettings).not.toHaveProperty("teamDefaults");
             });
         } finally {
             vi.useRealTimers();

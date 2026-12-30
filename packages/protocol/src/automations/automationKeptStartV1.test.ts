@@ -6,6 +6,7 @@ import { encodeBase64 } from '../crypto/base64.js';
 import { createXWingDraft11Recipient } from '../crypto/xWingDraft11.js';
 import { computeContentPublicKeyFingerprint } from '../machines/identity/contentPublicKeyFingerprint.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '../teams/leveledSettingsV1.js';
 import * as Api from './automationApiV3.js';
 import * as Material from './automationArmedWorkflowMaterialV1.js';
 
@@ -45,11 +46,19 @@ describe('installed Restricted Automation kept start', () => {
       bindingFingerprint: computeContentPublicKeyFingerprint(requesterPublicKey),
     } };
     const encryptedInput = { ...input, mode: 'e2ee' as const, computer, contentRoot: new Uint8Array(32).fill(17), runKeyCensus, randomBytes };
-    const saved = (await Material.prepareAutomationKeptStartGrantV1(encryptedInput)).keptMaterial;
+    const privateSettings = { project: { [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: null } } };
+    const grant = await Material.prepareAutomationKeptStartGrantV1({
+      ...encryptedInput, start: { ...encryptedInput.start, savedWorkSettings: privateSettings },
+    });
+    expect(grant).not.toHaveProperty('sharedProjectId');
+    const saved = grant.keptMaterial;
     const renewed = (await Material.prepareAutomationKeptStartGrantV1({ ...encryptedInput, keepStartContent: true,
       start: { ...input.start, templateVersion: 4, signIns: { accounts: [], defaultsByAgentTargetKey: {}, startContent: { kind: 'workflow', steps: [] } } } })).keptMaterial;
     expect(renewed.partB).toBe('keep_saved');
     if (renewed.mode !== 'e2ee' || saved.mode !== 'e2ee') throw new Error('Expected encrypted kept material');
+    if (saved.partB === 'keep_saved') throw new Error('Expected the saved encrypted content');
+    await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial: { ...saved, partB: saved.partB }, holder,
+      installationXWingSeed })).resolves.toMatchObject({ savedWorkSettings: privateSettings });
     const keptMaterial = { mode: renewed.mode, partA: renewed.partA, partB: saved.partB === 'keep_saved' ? null : saved.partB };
     expect(keptMaterial.partB).toEqual(expect.any(String));
     const opened = await Material.openAutomationKeptStartMaterialV1({ keptMaterial, holder, installationXWingSeed });
@@ -78,6 +87,18 @@ describe('installed Restricted Automation kept start', () => {
     await expect(Material.openAutomationKeptStartMaterialV1({ keptMaterial: prepared, holder })).resolves.toMatchObject({
       mode: 'plain', material: { definition, signIns },
     });
+  });
+
+  it('binds a shared Project to the saved Plain permission and omits the selector for private Projects', async () => {
+    const saved = await Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder,
+      start: { ...input.start, sharedProjectId: 'team-project' } });
+    expect(saved).toHaveProperty('sharedProjectId', 'team-project');
+    if (saved.keptMaterial.mode !== 'plain' || saved.keptMaterial.partB === 'keep_saved') throw new Error('Expected Plain material');
+    const material = { keptMaterial: saved.keptMaterial, holder };
+    await expect(Material.openAutomationKeptStartMaterialV1({ ...material, sharedProjectId: 'team-project' })).resolves.not.toBeNull();
+    await expect(Material.openAutomationKeptStartMaterialV1({ ...material, sharedProjectId: 'other-project' })).resolves.toBeNull();
+    const privateProject = await Material.prepareAutomationKeptStartGrantV1({ ...input, mode: 'plain', computer: holder });
+    expect(privateProject).not.toHaveProperty('sharedProjectId');
   });
 
   it('refuses a saved Action that requires the requester Account before writing a Restricted grant', async () => {

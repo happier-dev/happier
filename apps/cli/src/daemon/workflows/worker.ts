@@ -77,6 +77,7 @@ export type WorkflowClaimForCoordination = Readonly<{
   /** Recorded boundary Resume, consumed atomically by this successful claim. */
   workflowResumeRequestedRevision?: number;
   accountCurrentness: AutomationAccountCurrentnessWitnessV1;
+  keptWorkSettings?: import('@happier-dev/protocol/teams/managedDefaults').ManagedSessionDefaultsContext;
   restrictedFirstStart?: PlainRestrictedWorkflowFirstStart | (RestrictedWorkflowFirstStart & { mode?: 'e2ee' } & (Readonly<{
     grant: NonNullable<AutomationV3WorkerClaimRequest['restrictedRunGrant']>;
   }> | Readonly<{
