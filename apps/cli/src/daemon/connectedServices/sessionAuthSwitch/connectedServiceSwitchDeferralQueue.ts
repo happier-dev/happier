@@ -435,14 +435,8 @@ export function createConnectedServiceSwitchDeferralQueue(
 
         const admission = Promise.withResolvers<void>();
         const applyAtBoundary = async (): Promise<void> => {
-            if (account) {
-                if (input.event === 'turn_cancelled' && account.source === 'manual') {
-                    // Stop withdraws the manual account change but still releases the model choice.
-                    void rejectSupersededPending(account).catch((error) => settlePending(account, 'reject', error));
-                } else {
-                    await executePendingSwitch(account, 'completed_at_boundary', admission.resolve);
-                }
-            }
+            // Stop ends the answer; the account and model the person chose still apply.
+            if (account) await executePendingSwitch(account, 'completed_at_boundary', admission.resolve);
             // An accepted account restart settles the held model; the replacement reads saved intent.
             if (model) await executePendingSwitch(model, 'completed_at_boundary', admission.resolve);
         };

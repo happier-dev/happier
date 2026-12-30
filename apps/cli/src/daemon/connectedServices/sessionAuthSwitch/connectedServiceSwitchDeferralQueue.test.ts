@@ -185,7 +185,7 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         expect(runSwitch).toHaveBeenCalledTimes(1);
     });
 
-    it('cancels the queued switch when the user stops the live turn', async () => {
+    it('applies the chosen account when the person stops the live turn', async () => {
         const runSwitch = vi.fn(async () => {});
         const queue = createConnectedServiceSwitchDeferralQueue({ disableDeferral: false });
         queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'prompt_or_steer' });
@@ -194,8 +194,8 @@ describe('connectedServiceSwitchDeferralQueue', () => {
         const outcome = pending.then(() => 'applied', (error: unknown) =>
             error instanceof ConnectedServiceSwitchDeferralConflictError ? error.code : 'unknown');
         queue.recordTurnLifecycleEvent({ sessionId: 'stopped', event: 'turn_cancelled' });
-        expect(await outcome).toBe('switch_cancelled');
-        expect(runSwitch).not.toHaveBeenCalled();
+        expect(await outcome).toBe('applied');
+        expect(runSwitch).toHaveBeenCalledTimes(1);
     });
 
     it('applies the selected automatic account after the user stops the live turn', async () => {
