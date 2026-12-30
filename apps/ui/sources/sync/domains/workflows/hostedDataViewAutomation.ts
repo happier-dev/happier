@@ -745,7 +745,12 @@ export async function renewHostedDataViewAutomation(
             const rearmReceipt: BrokerReportRearmReceipt | undefined = missingReviewPin
                 ? { saved: true, brokerPermissionWithdrawal: 'not_withdrawn' } : undefined;
             draft.brokerAttempt = { ...attempt, predecessor, rearmReceipt };
-            await enrollHostedDataViewBrokerDelivery(broker, prepared);
+            try {
+                await enrollHostedDataViewBrokerDelivery(broker, prepared);
+            } catch (cause) {
+                draft.brokerAttempt = null;
+                throw cause;
+            }
             const result = await finishBrokerScheduleReplacement({
                 async write() {
                     const { set, triggerRevision: committedRevision } = await updateWorkflowTrigger({

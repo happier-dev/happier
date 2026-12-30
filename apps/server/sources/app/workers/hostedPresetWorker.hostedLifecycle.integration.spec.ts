@@ -5,6 +5,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import tweetnacl from 'tweetnacl';
+import type { ExpoPushMessage } from 'expo-server-sdk';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactHeaderV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -61,6 +62,14 @@ import { createE2bWeb, homeGuestCliEnv } from './hostedE2bWeb.testkit';
 import { createBoatWeb } from './hostedBoatWeb.testkit';
 import { startHostedPresetWorker } from './hostedPresetWorker';
 
+const sendPush = vi.hoisted(() => vi.fn(async (messages: ExpoPushMessage[]) => messages.map(() => ({ status: 'ok' }))));
+vi.mock('expo-server-sdk', () => ({ Expo: class {
+    static isExpoPushToken() { return true; }
+    chunkPushNotifications(messages: ExpoPushMessage[]) { return [messages]; }
+    async sendPushNotificationsAsync(messages: ExpoPushMessage[]) { return await sendPush(messages); }
+} }));
+const sentPushes = () => sendPush.mock.calls.flatMap(([messages]) => messages);
+
 const homeId = `srv_${'d'.repeat(32)}`;
 const homeProvider = { id: 'main', provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, state: 'active' };
 const initialEnv = snapshotEnv();
@@ -90,6 +99,7 @@ afterEach(async () => {
     try {
         await harness?.close();
     } finally {
+        sendPush.mockClear();
         restoreEnv(initialEnv);
     }
 });
@@ -1737,7 +1747,7 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
         }
     });
 
-    it('W21C-2 + W21C-5: +7d retains stopped with zero errors/5s retry storm, and Team expired >30d ago still gets 30d retention', async () => {
+    it('retains computers after a plan lapses and warns the custodian and Team managers before deletion', async () => {
         let clockMs = Date.now();
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         await inTx(tx => recordSandboxCreditEntryInTx(tx, {
@@ -1802,6 +1812,12 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             const deletionAt = lapseObservedAt + HOSTED_SANDBOX_DELETE_AFTER_MS;
             const noticeKind = deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 });
             const notices = (accountId = account.id) => db.artifact.findMany({ where: { accountId, kind: noticeKind } });
+            const readNoticeSource = (notice: Awaited<ReturnType<typeof notices>>[number]) => AccountNoticeArtifactHeaderV1Schema.parse(
+                decodePlainArtifactStoredContent(openArtifactStoredContentBytes({
+                    accountId: notice.accountId, artifactId: notice.id, field: 'header',
+                    mode: 'plain', content: notice.header, dataEncryptionKey: notice.dataEncryptionKey,
+                })!),
+            ).source;
             async function sweep() {
                 worker.wake();
                 await worker.settled();
@@ -1820,17 +1836,22 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             await sweep();
             await vi.waitFor(async () => expect(await notices()).toHaveLength(1));
             const [artifact] = await notices();
-            const header = AccountNoticeArtifactHeaderV1Schema.parse(decodePlainArtifactStoredContent(
-                openArtifactStoredContentBytes({
-                    accountId: account.id, artifactId: artifact!.id, field: 'header',
-                    mode: 'plain', content: artifact!.header, dataEncryptionKey: artifact!.dataEncryptionKey,
-                })!,
-            ));
-            expect(header.source).toEqual({ kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
-                target: { kind: 'managed_machine', id: managed.id }, deleteAt: deletionAt });
+            const source = { kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                target: { kind: 'managed_machine', id: managed.id }, deleteAt: deletionAt };
+            expect(readNoticeSource(artifact!)).toEqual(source);
             const manager = await db.account.create({ data: { encryptionMode: 'plain' } });
-            await db.teamMembership.create({
-                data: { teamId: pastGraceTeam.id, accountId: manager.id, role: 'owner', status: 'active' },
+            const member = await db.account.create({ data: { encryptionMode: 'plain' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: pastGraceTeam.id, accountId: manager.id, role: 'owner', status: 'active' },
+                { teamId: pastGraceTeam.id, accountId: member.id, role: 'member', status: 'active' },
+            ] });
+            const custodianToken = `ExponentPushToken[${randomUUID()}]`;
+            await db.accountPushToken.createMany({
+                data: [
+                    { accountId: account.id, token: custodianToken },
+                    { accountId: manager.id, token: `ExponentPushToken[${randomUUID()}]` },
+                    { accountId: member.id, token: `ExponentPushToken[${randomUUID()}]` },
+                ],
             });
             const stopped = await db.managedMachine.findUniqueOrThrow({ where: { id: managed.id } });
             const lease = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: managed.id } });
@@ -1849,10 +1870,27 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
                     hibernatedAt: lease.hibernatedAt, expiresAt: lease.expiresAt, fenceToken: randomUUID(),
                     reservedCredits: 0, includedReservedCredits: 0,
                 } });
+                return clone.id;
             }
-            await addStoppedComputer();
+            const teamComputerId = await addStoppedComputer();
+            const teamSource = { ...source, target: { kind: 'managed_machine', id: teamComputerId } };
             await sweep();
-            await vi.waitFor(async () => expect(await notices(manager.id)).toHaveLength(1));
+            await vi.waitFor(async () => {
+                const [custodianNotices, managerNotices, memberNotices] = await Promise.all([
+                    notices(), notices(manager.id), notices(member.id),
+                ]);
+                expect({
+                    custodian: custodianNotices.map(readNoticeSource),
+                    manager: managerNotices.map(readNoticeSource),
+                    member: memberNotices.map(readNoticeSource),
+                    pushes: sentPushes().filter(message => message.body).map(({ to, data }) => ({ to, data })),
+                }).toEqual({
+                    custodian: expect.arrayContaining([source, teamSource]),
+                    manager: [{ ...teamSource, teamId: pastGraceTeam.id }],
+                    member: [],
+                    pushes: [{ to: custodianToken, data: { accountId: account.id, managedId: teamComputerId, homeServerIdentityId: homeId } }],
+                });
+            });
 
             async function countSettledSweep() {
                 const statements: string[] = [];
@@ -1876,6 +1914,8 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             }
 
             const two = await countSettledSweep();
+            expect(sentPushes().filter(message => message.body)).toHaveLength(1);
+            await db.accountPushToken.deleteMany({ where: { accountId: account.id } });
             for (let i = 0; i < 18; i++) await addStoppedComputer();
             await sweep();
             await vi.waitFor(async () => expect(await notices(manager.id)).toHaveLength(19), { timeout: 10_000 });
@@ -1883,8 +1923,10 @@ describe('hostedPresetWorker Decision 1D funded Cloud sandbox lifecycle', () => 
             expect(two.statements).toBeGreaterThan(0);
             expect(twenty, `SQLite sweep Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`).toEqual(two);
             console.info(`Stopped-files notice sweep: Q(2)=${JSON.stringify(two)}, Q(20)=${JSON.stringify(twenty)}`);
-            expect(await notices()).toHaveLength(1);
+            expect(await notices()).toHaveLength(20);
             expect(await notices(manager.id)).toHaveLength(19);
+            expect(await notices(member.id)).toHaveLength(0);
+            expect(sentPushes().filter(message => message.body)).toHaveLength(1);
             expect(destroySpy).not.toHaveBeenCalled();
         } finally {
             await worker.stop();

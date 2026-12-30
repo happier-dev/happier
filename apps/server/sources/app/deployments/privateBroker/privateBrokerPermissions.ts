@@ -249,7 +249,8 @@ export function registerPrivateBrokerPermissionRoutes(app: FastifyInstance, stor
             const prior = predecessor.target.permission;
             if (isBrokerEventPermissionV1(prior) || !('endsAt' in prior)) return reply.code(403).send(brokerUnavailable());
             const previous = prior.subject;
-            if (prior.actions[0]?.actionId !== actionId || previous.schedule.kind !== schedule.schedule.kind
+            if (prior.actions[0]?.actionId !== actionId
+                || (previous.schedule.kind === 'once') !== (schedule.schedule.kind === 'once')
                 || previous.automationId !== schedule.automationId || previous.triggerId !== schedule.triggerId
                 || previous.requester.sessionId !== schedule.requester.sessionId) return reply.code(403).send(brokerUnavailable());
             occurrenceOperationId = predecessor.target.occurrenceOperationId

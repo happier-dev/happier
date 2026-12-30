@@ -182,11 +182,16 @@ export function parseNotificationTap(params: Readonly<{
             dedupeKey, accountId };
     }
 
-    // Scheduled local reminders carry IDs from this device. Rebuild the route from the saved Home.
+    // A deletion warning names its saved Home by the local profile or the Home's portable identity.
     if (isRecord(data) && data.topic === undefined && typeof data.managedId === 'string' && data.managedId
-        && typeof data.serverId === 'string' && data.serverId.trim() && typeof data.accountId === 'string' && data.accountId.trim()) {
+        && typeof data.accountId === 'string' && data.accountId.trim()
+        && (typeof data.homeServerIdentityId === 'string' || (typeof data.serverId === 'string' && data.serverId.trim()))) {
         if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
-        const home = resolveNotificationSavedHome({ serverId: data.serverId, serverUrl: '' });
+        const home = resolveNotificationSavedHome({
+            serverId: typeof data.serverId === 'string' ? data.serverId : undefined,
+            homeServerIdentityId: typeof data.homeServerIdentityId === 'string' ? data.homeServerIdentityId : undefined,
+            serverUrl: '',
+        });
         if (!home) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         const accountId = data.accountId.trim();
         return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,

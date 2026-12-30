@@ -126,7 +126,9 @@ export async function openHomeBrokerCloudRuntime(params: Readonly<{
             const body = open.kind === 'start' && pictures?.length ? pictureBody(open, pictures, effectSignal ?? signal) : undefined;
             const submitted = await openPrivateBrokerResponse(BROKER_SESSIONS_PATH, open, signal, undefined, undefined, body);
             if (!submitted.ok) {
-                refusalCode = submitted.body.errorCode;
+                if (open.kind !== 'start' || submitted.body.errorCode !== 'broker_operation_outcome_uncertain') {
+                    refusalCode = submitted.body.errorCode;
+                }
                 return;
             }
             const { response } = submitted;

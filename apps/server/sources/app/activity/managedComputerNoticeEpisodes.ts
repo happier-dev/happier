@@ -1,13 +1,16 @@
+import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import type { ManagedComputerNoticeSourceV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createHash } from 'node:crypto';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { db } from '@/storage/db';
-import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readTeamCredentialManagerIdsByTeamInTx } from '@/app/teams/memberships/capabilities';
 import { log } from '@/utils/logging/log';
-import { writeManagedComputerNoticeInTx } from './writeManagedComputerNotice';
+import { submitHomeAlert } from './remoteAlerts/submitHomeAlert';
+import { STOPPED_COMPUTER_FILES_DELETION_NOTICE_TITLE, writeManagedComputerNoticeInTx } from './writeManagedComputerNotice';
 
 type Phase = 'open' | 'recovered';
 type ComputerCondition = Readonly<{
@@ -25,12 +28,15 @@ function readEpisodeKey(accountId: string, source: ManagedComputerNoticeSourceV1
     return managedComputerNoticeAccountPrefix(accountId) + createHash('sha256').update(JSON.stringify([source.cause, ...subject])).digest('hex');
 }
 
-async function settleEpisodeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase) {
+async function settleEpisodeInTx(tx: Tx, accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase,
+    onOpened?: () => Promise<unknown>,
+) {
     if (phase === 'recovered') {
         await tx.simpleCache.deleteMany({ where: { key } });
     } else if (!await tx.simpleCache.findUnique({ where: { key }, select: { key: true } })
         && await writeManagedComputerNoticeInTx(tx, accountId, source)) {
         await tx.simpleCache.create({ data: { key, value: 'open' } });
+        if (onOpened) afterTx(tx, onOpened);
     }
 }
 
@@ -49,10 +55,12 @@ async function publishEpisode(accountId: string, source: ManagedComputerNoticeSo
     await publishEpisodeWithLock(accountId, source, key, phase);
 }
 
-async function publishEpisodeWithLock(accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase) {
+async function publishEpisodeWithLock(accountId: string, source: ManagedComputerNoticeSourceV1, key: string, phase: Phase,
+    onOpened?: () => Promise<unknown>,
+) {
     await inTx(async tx => {
         await acquireAccountChangePublicationLocksInTx(tx, [accountId], { intent: 'exclusive' });
-        await settleEpisodeInTx(tx, accountId, source, key, phase);
+        await settleEpisodeInTx(tx, accountId, source, key, phase, onOpened);
     }, { transactionClass: 'artifact-create', isolationLevel: 'Serializable' });
 }
 
@@ -100,6 +108,10 @@ export type StoppedComputerFilesDeletion = Readonly<{
     deleteAt: number;
 }>;
 
+export function readStoppedComputerFilesDeletionWarningAt(deleteAt: number): number {
+    return deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+}
+
 /** Home lifecycle sends this beside the sweep. The deletion date identifies a stop episode. */
 export async function reportStoppedComputerFilesDeletionNotices(computers: readonly StoppedComputerFilesDeletion[]): Promise<void> {
     const onFailure = () => log({ module: 'managed-computer-notice', level: 'warn', cause: 'stopped_files_delete' },
@@ -110,20 +122,29 @@ export async function reportStoppedComputerFilesDeletionNotices(computers: reado
             ? await inReadSnapshot(tx => readTeamCredentialManagerIdsByTeamInTx(tx, teamIds))
             : undefined;
         const episodes = computers.flatMap(({ custodianAccountId, teamId, managedMachineId, deleteAt }) => {
-            const source = { kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
-                target: { kind: 'managed_machine', id: managedMachineId }, deleteAt, ...(teamId ? { teamId } : {}) } as const;
-            const recipients = teamId ? managers?.get(teamId) ?? [] : [custodianAccountId];
-            return recipients.map(accountId => ({
-                accountId, source, key: readEpisodeKey(accountId, source, [managedMachineId, String(deleteAt)]),
-            }));
+            const recipients = new Set([custodianAccountId, ...(teamId ? managers?.get(teamId) ?? [] : [])]);
+            return Array.from(recipients, accountId => {
+                const isCustodian = accountId === custodianAccountId;
+                const source = { kind: 'host', topic: 'managed_computer', cause: 'stopped_files_delete',
+                    target: { kind: 'managed_machine', id: managedMachineId }, deleteAt,
+                    ...(!isCustodian && teamId ? { teamId } : {}) } as const;
+                return { accountId, source, key: readEpisodeKey(accountId, source, [managedMachineId, String(deleteAt)]),
+                    push: isCustodian && teamId !== null };
+            });
         });
         const sent = new Set<string>();
         for (const chunk of portableQueryChunks({ values: episodes.map(episode => episode.key), bindingsPerValue: 1 })) {
             const active = await db.simpleCache.findMany({ where: { key: { in: [...chunk] } }, select: { key: true } });
             for (const { key } of active) sent.add(key);
         }
-        for (const { accountId, source, key } of episodes) {
-            if (!sent.has(key)) await publishEpisodeWithLock(accountId, source, key, 'open').catch(onFailure);
+        for (const { accountId, source, key, push } of episodes) {
+            if (sent.has(key)) continue;
+            const onOpened = push ? () => submitHomeAlert({
+                accountId, event: 'service_health', body: STOPPED_COMPUTER_FILES_DELETION_NOTICE_TITLE,
+                logModule: 'managed-computer-notice',
+                readData: async () => ({ accountId, managedId: source.target.id, homeServerIdentityId: await getOrCreateServerIdentityId() }),
+            }) : undefined;
+            await publishEpisodeWithLock(accountId, source, key, 'open', onOpened).catch(onFailure);
         }
     } catch {
         onFailure();

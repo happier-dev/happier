@@ -1012,7 +1012,7 @@ describe('signed Broker jobs', () => {
 
             const interval = 60_000;
             const initialNow = Date.now();
-            const startsAt = initialNow + interval;
+            const startsAt = Math.ceil(initialNow / interval) * interval + interval;
             const second = startsAt + interval;
             const endsAt = Number.MAX_SAFE_INTEGER;
             const input = { text: 'Approved recurring text' };
@@ -1029,19 +1029,25 @@ describe('signed Broker jobs', () => {
             const { permission: scheduledPermission } = scheduled.enrollment;
             if (!('endsAt' in scheduledPermission)) throw new Error('Expected the signed schedule permission');
             const { subject } = scheduledPermission;
-            async function stage(replaces: NonNullable<Parameters<typeof prepareInstalledBrokerPermission>[1]['replaces']>, triggerRevision: number) {
+            async function stage(
+                replaces: NonNullable<Parameters<typeof prepareInstalledBrokerPermission>[1]['replaces']>,
+                triggerRevision: number,
+                schedule = subject.schedule,
+            ) {
                 const successor = await prepareInstalledBrokerPermission(authority, {
                     brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                     entries: [entry], actionId: scheduledId, input, startsAt, endsAt, replaces, withdrawsPredecessor: true,
                     subject: { kind: 'schedule', automationId: subject.automationId, triggerId: subject.triggerId,
-                        triggerRevision, schedule: subject.schedule },
+                        triggerRevision, schedule },
                 });
                 if (!successor) throw new Error('Expected a signed successor');
                 const response = await send(BROKER_PERMISSIONS_PATH_V1, successor.enrollment);
                 expect(response.statusCode, response.body).toBe(201);
                 return successor.ref;
             }
-            const firstEdit = await stage(scheduled.ref, 8);
+            const firstEdit = await stage(scheduled.ref, 8, {
+                kind: 'cron', scheduleExpr: '* * * * *', everyMs: null, timezone: 'UTC',
+            });
             const concurrentEdit = await stage(scheduled.ref, 8);
             const nextEdit = await stage(firstEdit, 9);
             const occurrence = (scheduledFor: number, operand = input, ref = scheduled.ref) => send(BROKER_JOBS_PATH_V1, {

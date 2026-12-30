@@ -30,12 +30,15 @@ export async function lockBrokerAccount(client: PoolClient, { homeId, accountId 
         [homeId, accountId]);
 }
 
+export async function isBrokerAccountClosed(database: Pool | PoolClient, { homeId, accountId }: BrokerAccount): Promise<boolean> {
+    const closed = await database.query('SELECT 1 FROM broker_closed_account WHERE home_id = $1 AND account_id = $2', [homeId, accountId]);
+    return Boolean(closed.rowCount);
+}
+
 export async function admitBrokerAccount<T>(pool: Pool, account: BrokerAccount, admit: (client: PoolClient) => Promise<T>): Promise<T | null> {
     return await inBrokerTransaction(pool, async client => {
         await lockBrokerAccount(client, account);
-        const closed = await client.query('SELECT 1 FROM broker_closed_account WHERE home_id = $1 AND account_id = $2',
-            [account.homeId, account.accountId]);
-        return closed.rowCount ? null : await admit(client);
+        return await isBrokerAccountClosed(client, account) ? null : await admit(client);
     });
 }
 

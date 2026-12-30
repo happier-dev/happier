@@ -2,11 +2,13 @@ import type { ManagedComputerNoticeSourceV1 } from '@happier-dev/protocol/activi
 import type { Tx } from '@/storage/inTx';
 import { writeAccountNoticeInTx } from './writeAccountNotice';
 
+export const STOPPED_COMPUTER_FILES_DELETION_NOTICE_TITLE = 'Files on a stopped computer will be deleted';
+
 const titles: Record<Exclude<ManagedComputerNoticeSourceV1['cause'], 'spending_limit'>, string> = {
     automatic_repair_completed: 'A computer came back after automatic repair',
     missed_restart: "A computer didn’t come back after a restart",
     repeated_restarts: "A computer restarted too often",
-    stopped_files_delete: 'Files on a stopped computer will be deleted',
+    stopped_files_delete: STOPPED_COMPUTER_FILES_DELETION_NOTICE_TITLE,
     ssh_host_key_changed: "A computer’s SSH identity changed",
     provider_sign_in: "A provider sign-in needs attention",
     unmatched_provider_resource: "A provider has a computer that is missing from this Home",

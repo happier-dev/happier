@@ -29,7 +29,7 @@ import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSign
 import { resolveHostedStoppedStorageRenewalAt } from '@/app/workers/hostedStoppedStorageRenewal';
 import { openManagedMachineProviderEffectHost } from '@/app/workers/hostedMachineProviderEffectHost';
 
-import { admitBrokerAccount, inBrokerTransaction } from './privateBrokerAccountStore';
+import { admitBrokerAccount, inBrokerTransaction, isBrokerAccountClosed } from './privateBrokerAccountStore';
 import { admitBrokerPress } from './privateBrokerJobs';
 import { admitPrivateBrokerRentalPerson } from './privateBrokerPermissions';
 import {
@@ -53,9 +53,11 @@ const actionByCommand = {
     repair: MACHINE_REPAIR_ACTION_IDS_V1.restart, close: ACCOUNT_DELETE_ACTION_ID_V1, wake: MANAGED_POWER_SET_ACTION_ID_V1, extend: MANAGED_RETENTION_UPDATE_ACTION_ID_V1,
 } as const;
 
-function readRentalCloseDeadline(rental: Pick<BrokerRentalRow, 'retention' | 'paused_at' | 'ends_at'>): number {
-    return rental.retention.kind === 'run' ? rental.retention.endsAt
-        : Number(rental.paused_at ?? rental.ends_at) + rental.retention.storageMs;
+function readRentalCloseDeadline(rental: Pick<BrokerRentalRow, 'retention' | 'paused_at' | 'ends_at'>, accountClosed = false): number {
+    if (rental.retention.kind === 'run') return rental.retention.endsAt;
+    const paidThrough = Number(rental.ends_at);
+    const pausedAt = rental.paused_at === null ? paidThrough : Number(rental.paused_at);
+    return (accountClosed ? Math.max(paidThrough, pausedAt) : pausedAt) + rental.retention.storageMs;
 }
 
 export function registerBrokerRentalClosePreview(app: FastifyInstance, store: Store,
@@ -129,15 +131,25 @@ export function createBrokerRentalControl(store: Store, settings: BrokerRentalSe
             return brokerFailure('broker_signer_unavailable');
         }
         const allowWithdrawn = input.command === 'delete' || input.command === 'close';
-        const closeUntil = input.command === 'close'
-            ? rentals.reduce((deadline, rental) => Math.min(deadline, readRentalCloseDeadline(rental)), Infinity) : undefined;
-        if (closeUntil !== undefined && job.press.request.expiresAt > closeUntil) return brokerUnavailable();
+        let closeUntil: number | undefined;
+        let requiresClosedAccount = false;
+        if (input.command === 'close') {
+            closeUntil = rentals.reduce((deadline, rental) => Math.min(deadline, readRentalCloseDeadline(rental)), Infinity);
+            if (job.press.request.expiresAt > closeUntil) {
+                // A failed deletion can pause storage after the Account closes. Its signed press can still use the earlier signing ceiling.
+                closeUntil = rentals.reduce((deadline, rental) => Math.min(deadline, readRentalCloseDeadline(rental, true)), Infinity);
+                if (job.press.request.expiresAt > closeUntil) return brokerUnavailable();
+                requiresClosedAccount = true;
+            }
+        }
         const admission = await admitBrokerPress({ job, settings, authenticatedHome, allowWithdrawn,
             store: { readEntries: digests => store.readEntries(digests, { standingRental: true }) },
             operation: { actionId: actionByCommand[input.command], allowsSessionRequester: true },
             resolveSigningKey: () => key, ...(closeUntil === undefined ? {} : { proofLifetimeMs: closeUntil - job.press.request.issuedAt }),
             ...(expiredClose ? { verificationTime: job.press.request.expiresAt - 1 } : {}) });
-        return admission.ok ? { ...admission, rentals, allowWithdrawn, renterSigningPublicKey: key } : admission;
+        if (!admission.ok) return admission;
+        if (requiresClosedAccount && !await isBrokerAccountClosed(store.pool, { homeId, accountId })) return brokerUnavailable();
+        return { ...admission, rentals, allowWithdrawn, renterSigningPublicKey: key };
     }
 
     async function runSigned(input: SignedControl, job: BrokerJobV1,

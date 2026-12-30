@@ -27,7 +27,8 @@ import {
 } from '@happier-dev/protocol/broker/brokerJobV1';
 import {
     BROKER_PERMISSIONS_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1, HOME_BROKER_PERMISSIONS_PATH_V1,
-    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, type BrokerPermissionRefV1,
+    HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BrokerPermissionEnrollmentV1Schema,
+    SignedBrokerPermissionWithdrawalV1Schema, type BrokerPermissionRefV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HostedDataViewBrokerPublishInputV1Schema } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
@@ -270,6 +271,8 @@ it('retries the committed schedule and preserves report approvals through replac
                 headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
             });
             let interruptedPredecessor: BrokerPermissionRefV1 | undefined;
+            let lostSuccessor: BrokerPermissionRefV1 | undefined;
+            const lostBrokerAnswers: number[] = [];
             for (const [homePath, brokerPath] of [
                 [HOME_BROKER_PERMISSIONS_PATH_V1, BROKER_PERMISSIONS_PATH_V1],
                 [HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, BROKER_WITHDRAW_PERMISSION_PATH_V1],
@@ -280,6 +283,12 @@ it('retries the committed schedule and preserves report approvals through replac
                         return { status: 503, body: { error: 'unavailable' } };
                     }
                     const response = await relay(brokerPath, input);
+                    if (lostSuccessor && (brokerPath === BROKER_PERMISSIONS_PATH_V1
+                        ? BrokerPermissionEnrollmentV1Schema.parse(input).permission.permissionId
+                        : SignedBrokerPermissionWithdrawalV1Schema.parse(input).request.permissionId) === lostSuccessor.permissionId) {
+                        lostBrokerAnswers.push(response.statusCode);
+                        return { status: 409, body: { ok: false, error: 'outcome_unknown', errorCode: 'outcome_unknown' } };
+                    }
                     return { status: response.statusCode, body: response.json() };
                 } });
             }
@@ -570,6 +579,11 @@ it('retries the committed schedule and preserves report approvals through replac
                 expect(await withdrawn(rejectedPin)).toBe(true);
                 expect.soft(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(seed);
 
+                mode = 'normal';
+                const interruptedEnrollment = newHostedDataViewAutomationDraft(artifactId);
+                lostSuccessor = await prepare(interruptedEnrollment, 1, seed);
+                await expect(renew(interruptedEnrollment)).rejects.toMatchObject({ errorCode: 'outcome_unknown' });
+                expect(automations.rows.get(automationId)?.observationOnly?.brokerDelivery?.permission).toEqual(seed);
                 const stillActive = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt);
                 expect(stillActive.json(), stillActive.body).toMatchObject({ ok: true });
                 expect(sends).toEqual([initialToken]);
@@ -922,6 +936,10 @@ it('retries the committed schedule and preserves report approvals through replac
                 const due = await runDue(reviews.get(seed.permissionId)!.brokerDelivery, startsAt + 3 * schedule.everyMs);
                 expect(due.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
                 expect(await withdrawn(seed)).toBe(true);
+                expect(await withdrawn(lostSuccessor)).toBe(true);
+                const abandoned = await runDue(reviews.get(lostSuccessor.permissionId)!.brokerDelivery, startsAt + 3 * schedule.everyMs);
+                expect(abandoned.json()).toMatchObject({ ok: false, errorCode: 'broker_credential_withdrawn' });
+                expect(lostBrokerAnswers).toEqual([201, 200]);
                 expect(sends).toEqual([initialToken, replacementToken]);
 
                 const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');

@@ -1,4 +1,7 @@
 import { z } from 'zod/mini';
+import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
+import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, ACCOUNT_ERASURE_RENTAL_CLOSE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ACCOUNT_ERASURE_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountErasure';
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
@@ -68,6 +71,7 @@ import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 
 import { createEphemeralTlsServerFixture } from '../../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
 
+import { sweepHomeBrokerRentalLeases } from './homeBrokerRentalLifecycle';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { connectPrivateBrokerStore } from './privateBrokerStore';
 import { BROKER_RENTAL_HOME_PATH_V1, brokerRentalOperandContext, type BrokerRentalStartV1 } from './privateBrokerRentalWire';
@@ -142,6 +146,7 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const e2b = createE2bWeb(homeId, () => Date.now());
         const revoked = new Set<string>();
         const deletionKeys: string[] = [];
+        let refuseDeletionFor: string | undefined;
         let blockedRequest: { suffix: string; entered: () => void; released: Promise<void> } | undefined;
         const enrollmentCommands: Array<{ command: string; stdin: string }> = [];
         let sealedEnrollment: { machineId: string; oldGuest: boolean } | undefined;
@@ -169,7 +174,10 @@ it('lets a different encrypted Account rent on operator entries by press and by 
                 await released;
             }
             const credential = new Headers(init?.headers).get('authorization') ?? '';
-            if (init?.method === 'DELETE') deletionKeys.push(credential);
+            if (init?.method === 'DELETE') {
+                deletionKeys.push(credential);
+                if (credential === refuseDeletionFor) return Response.json({ ok: false, code: 'unauthorized' }, { status: 401 });
+            }
             return revoked.has(credential)
                 ? Response.json({ ok: false, code: 'unauthorized' }, { status: 401 }) : provider.request(url, init);
         };
@@ -352,8 +360,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         const enroll = async (...params: Parameters<typeof enrollEntry>) => (await enrollEntry(...params)).entryDigest;
         const offered = await enrollEntry(1, 'key-of-operator');
         const { entryDigest } = offered;
-        const signed = async (actionId: BrokerPressV1['actionId'], input: object, entries: string[], signer = renter, operationId = randomUUID(), deadline?: number) => {
-            const issuedAt = Date.now();
+        const signed = async (actionId: BrokerPressV1['actionId'], input: object, entries: string[],
+            signer = renter, operationId = randomUUID(), deadline?: number, issuedAt = Date.now()) => {
             const request = { v: 1, brokerId, homeId, actionId, operationId, issuedAt, expiresAt: deadline ?? issuedAt + proofLifetimeMs,
                 requester: { accountId: signer.accountId, sessionId: null }, entries: entries.toSorted().map(entryDigest => ({ entryDigest })),
                 inputDigest: computeActionInputApprovalDigestV1(actionId, input) } satisfies BrokerPressV1;
@@ -1064,6 +1072,11 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             rentals: z.tuple([z.object({ deleteAt: z.number(), power: z.literal('stopped') })]),
         }).parse(BrokerJobSuccessV1Schema.parse(await paused.json()).result);
         const beforeOwnerDeletion = deletionKeys.length;
+        const afterPausePress = await signed(ACCOUNT_DELETE_ACTION_ID_V1,
+            { kind: 'rental-control', command: 'close', managedIds: [leavingRental.managedId] }, [leavingEntry], leavingOwner, randomUUID(), deleteAt + 1);
+        const overPausedDeadline = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+            { operation: 'account.close', homeId, accountId: leavingOwner.accountId, rentalPress: afterPausePress });
+        expect(overPausedDeadline.status).toBe(403);
         const withNoDeleteList = () => toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
             { operation: 'account.close', homeId, accountId: leavingOwner.accountId });
         const expectRetainedClose = async () => {
@@ -1177,6 +1190,49 @@ it('lets a different encrypted Account rent on operator entries by press and by 
         } });
         expect(deletionKeys.slice(beforeAuthorizedDeletion)).toEqual(['Bearer key-of-withdrawing-owner', 'Bearer key-of-withdrawing-owner']);
 
+        const retryOwner = await account(91);
+        const retryEntry = await enroll(1, 'key-of-retry-owner', retryOwner);
+        const retryRental = await start(retryEntry, retryOwner, 300_000);
+        const retryPreview = AccountErasurePreviewResponseV1Schema.parse((await preview(retryOwner.bearer, true)).json());
+        if (retryPreview.rentalClose?.kind !== 'sign') throw new Error('Expected the signing projection');
+        const retryExpiry = retryPreview.rentalClose.expiresAt;
+        const retryPress = await signed(ACCOUNT_DELETE_ACTION_ID_V1,
+            { kind: 'rental-control', command: 'close', managedIds: [retryRental.managedId] },
+            [retryEntry], retryOwner, randomUUID(), retryExpiry, Date.now() + 20_000);
+        const attempts = deletionKeys.length;
+        refuseDeletionFor = 'Bearer key-of-retry-owner';
+        const retryClose = await send(ACCOUNT_ERASURE_HTTP_PATH_V1, { confirmation: 'DELETE', rentalPress: retryPress }, retryOwner.bearer);
+        refuseDeletionFor = undefined;
+        expect(retryClose.statusCode, retryClose.body).toBe(200);
+        expect(Date.now()).toBeLessThan(retryPress.press.request.issuedAt);
+        expect(retryClose.json()).toMatchObject({ status: 'deleted', unconfirmedExternalSteps: ['deployment_access'] });
+        expect(deletionKeys.slice(attempts)).toEqual(['Bearer key-of-retry-owner']);
+        expect([...provider.sandboxes.values()]).toContainEqual(expect.objectContaining({ managedId: retryRental.managedId, state: 'archived' }));
+        const replayClose = async (rentalPress = retryPress) => {
+            const response = await toBroker(DEPLOYMENT_BROKER_PRIVATE_ACCOUNT_CLOSE_HTTP_PATH_V1,
+                { operation: 'account.close', homeId, accountId: retryOwner.accountId, rentalPress });
+            return { status: response.status, body: await response.json() };
+        };
+        const confirmedClose = { status: 200, body: { ok: true, rentals: { ok: true, result: {
+            rentals: [{ managedId: retryRental.managedId, availability: 'absent' }],
+        } } } };
+        const overSigningCeiling = await signed(ACCOUNT_DELETE_ACTION_ID_V1, retryPress.input,
+            [retryEntry], retryOwner, randomUUID(), retryExpiry + 1);
+        expect(await replayClose(overSigningCeiling)).toMatchObject({ status: 403, body: { ok: false, errorCode: 'broker_operation_unavailable' } });
+        refuseDeletionFor = 'Bearer key-of-retry-owner';
+        try {
+            expect.soft((await replayClose()).status).toBe(503);
+            expect.soft(deletionKeys.slice(attempts)).toEqual(['Bearer key-of-retry-owner', 'Bearer key-of-retry-owner']);
+        } finally { refuseDeletionFor = undefined; }
+        const atRetryExpiry = vi.spyOn(Date, 'now').mockReturnValue(retryExpiry + 1);
+        try {
+            expect.soft(await replayClose()).toMatchObject(confirmedClose);
+            expect.soft(await replayClose()).toMatchObject(confirmedClose);
+        } finally { atRetryExpiry.mockRestore(); }
+        expect(deletionKeys.slice(attempts)).toEqual([
+            'Bearer key-of-retry-owner', 'Bearer key-of-retry-owner', 'Bearer key-of-retry-owner',
+        ]);
+
         const verifyTeamStart = async (plain: boolean) => {
             const teamId = randomUUID();
             const teamOwner = await account(plain ? 183 : 182);
@@ -1213,7 +1269,8 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             const beforeTeam = provider.state.created;
             const callsBeforeTeam = provider.calls.length;
             const tryTeam = (status: number, id = teamId) =>
-                start(teamEntry, teamMember, 300_000, undefined, status, undefined, undefined, { teamId: id, plain });
+                start(teamEntry, teamMember, plain ? DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS + 24 * 60 * 60_000 : 300_000,
+                    undefined, status, undefined, undefined, { teamId: id, plain });
             expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             await enrollPerson(false);
             expect((await tryTeam(403)).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
@@ -1222,6 +1279,60 @@ it('lets a different encrypted Account rent on operator entries by press and by 
             expect((await tryTeam(403, randomUUID())).response.json()).toMatchObject({ ok: false, errorCode: 'broker_signer_unavailable' });
             const allocated = await tryTeam(200);
             expect(provider.state.created - beforeTeam).toBe(1);
+
+            if (plain) {
+                const { managedId } = allocated;
+                const pause = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'pause', managedIds: [managedId] });
+                expect(pause.status, await pause.clone().text()).toBe(200);
+                const { rentals: [{ deleteAt }] } = z.object({
+                    rentals: z.tuple([z.object({ deleteAt: z.int(), power: z.literal('stopped') })]),
+                }).parse(BrokerJobSuccessV1Schema.parse(await pause.json()).result);
+                const due = await toBroker(BROKER_RENTAL_HOME_PATH_V1, { homeId, command: 'due', managedIds: [managedId] });
+                expect(BrokerJobSuccessV1Schema.parse(await due.json()).result).toEqual({ rentals: [
+                    { managedId, deleteAt, nextAt: expect.any(Number) },
+                ] });
+
+                // Restore the Home records left when this funded computer parked.
+                const { id: machineId } = await db.machine.create({ data: {
+                    id: randomUUID(), accountId: teamMember.accountId, metadata: '{}',
+                } });
+                await db.managedMachine.create({ data: {
+                    id: managedId, homeId, custodianAccountId: teamMember.accountId, enrolledMachineId: machineId,
+                    admittedActionRequestId: allocated.operationId, desired: 'stop', allocation: 'bound',
+                    admittedInput: { computeInput: { homeFunding: allocated.input.funding, brokerRental: {
+                        press: allocated.payload.press, input: allocated.payload.input,
+                    } }, hostedLifecycle: { state: 'stopped', deleteAt } },
+                    launch: {}, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+                    observation: { observedAt: Date.now(), availability: 'present', power: 'stopped', storage: 'retained' },
+                } });
+                await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: {
+                    status: 'hibernated', teamId, hibernatedAt: new Date(), endedAt: new Date(),
+                    reservedCredits: 0, includedReservedCredits: 0,
+                } });
+                const errors: unknown[] = [];
+                const sweep = (now = new Date()) => sweepHomeBrokerRentalLeases({ homeId, signal: new AbortController().signal, now,
+                    hearingSince: 0, retryDelayMs: 1_000, onSlotFreed: () => {}, onError: error => errors.push(error),
+                    readRunEnds: async () => new Map(), scope: { runIds: [], machineIds: [machineId] },
+                });
+                const notices = () => db.artifact.count({ where: {
+                    accountId: teamMember.accountId, kind: deriveArtifactStoredKindV1({ kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1 }),
+                } });
+                const warnAt = deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+                const noticesBeforeWarning = await notices();
+                expect.soft(await sweep()).toBe(warnAt);
+                expect(await notices()).toBe(noticesBeforeWarning);
+                const clock = vi.spyOn(Date, 'now').mockReturnValue(warnAt);
+                try {
+                    // Date.now controls the Broker. The Home takes its own injected time.
+                    await sweep(new Date(warnAt));
+                    expect.soft(await notices()).toBe(noticesBeforeWarning + 1);
+                    await sweep(new Date(warnAt));
+                    expect(errors).toEqual([]);
+                    expect.soft(await notices()).toBe(noticesBeforeWarning + 1);
+                } finally {
+                    clock.mockRestore();
+                }
+            }
 
             const withdrawal = await toBroker(BROKER_WITHDRAW_PERMISSION_PATH_V1, { kind: 'team', request: {
                 v: 1, homeId, brokerId, ...permission, ownerAccountId: teamOwner.accountId, teamId,

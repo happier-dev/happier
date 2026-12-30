@@ -11,6 +11,7 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 
+import { log } from '@/log';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { bindUiBrokerAccount } from '@/sync/ops/connectedAccounts/connectedAccountBroker';
 
@@ -59,9 +60,18 @@ export function sameInstalledBrokerSchedulePermission(left: BrokerPermissionRefV
 }
 
 export async function postInstalledBrokerScheduleEnrollment(bound: Bound, permission: BrokerPermissionRefV1,
-    enrollment: BrokerPermissionEnrollmentV1, refuse = brokerScheduleRefusal): Promise<void> {
-    const reply = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment));
-    if (!reply.success || !sameInstalledBrokerSchedulePermission(reply.data, permission)) refuse('broker_operation_unavailable');
+    enrollment: BrokerPermissionEnrollmentV1, refuse = brokerScheduleRefusal, stop?: InstalledBrokerScheduleStop): Promise<void> {
+    try {
+        const reply = BrokerPermissionEnrollmentSuccessV1Schema.safeParse(await bound.post(HOME_BROKER_PERMISSIONS_PATH_V1, enrollment));
+        if (!reply.success || !sameInstalledBrokerSchedulePermission(reply.data, permission)) refuse('broker_operation_unavailable');
+    } catch (cause) {
+        if (stop?.predecessor) {
+            // The caller has yet to offer this candidate to Home. Its predecessor still owns the schedule.
+            await postInstalledBrokerScheduleWithdrawal(bound, enrollment.permission.ownerAccountId, stop, refuse, 'candidate')
+                .catch(() => log.log('[Workflows] Failed to withdraw a Broker schedule candidate'));
+        }
+        throw cause;
+    }
 }
 
 export async function postInstalledBrokerScheduleWithdrawal(bound: Bound, ownerAccountId: string,
@@ -102,7 +112,7 @@ export async function enrollInstalledBrokerSchedule(
         : { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({
             kind: stopContentKind, material: storage.material, writePolicy: storage.writePolicy, payload, randomBytes: getRandomBytes,
         }) };
-    await postInstalledBrokerScheduleEnrollment(bound, permission.ref, permission.enrollment);
+    await postInstalledBrokerScheduleEnrollment(bound, permission.ref, permission.enrollment, brokerScheduleRefusal, payload);
     return { brokerId, permission: permission.ref, stop };
 }
 

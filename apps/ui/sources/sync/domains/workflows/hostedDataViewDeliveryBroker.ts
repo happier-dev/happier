@@ -192,24 +192,27 @@ export async function prepareHostedDataViewBrokerDelivery(broker: BoundBroker, r
     });
     const databaseLogin = source.kind === 'database_query';
     if (!prepared?.withdrawalSeed) refuseSigner(databaseLogin);
-    const payload = reviewSchema.safeParse({
-        ...address, delivery, permission: prepared.ref,
-        ...(!telegram && storage.mode === 'e2ee' && name !== undefined ? { name } : {}),
-        receiptPublicKey: prepared.receiptPublicKey, withdrawalSeed: prepared.withdrawalSeed,
+    const stop = {
+        permission: prepared.ref, receiptPublicKey: prepared.receiptPublicKey, withdrawalSeed: prepared.withdrawalSeed,
         ...(predecessor ? { predecessor } : {}),
+    };
+    const payload = reviewSchema.safeParse({
+        ...address, delivery, ...stop,
+        ...(!telegram && storage.mode === 'e2ee' && name !== undefined ? { name } : {}),
     });
     if (!payload.success) brokerRefusal('data_view_invalid_request');
     return {
         brokerDelivery: { brokerId, permission: prepared.ref, input } satisfies BrokerDataViewDeliveryPinV1,
         brokerDeliveryReview: await sealHostedDataViewBrokerReview(payload.data, storage, async () => authority),
         enrollment: prepared.enrollment, databaseLogin,
+        stop,
         ...(delivery.kind === 'alert' && storage.mode === 'plain' && name !== undefined ? { displayName: name } : {}),
     };
 }
 
 export async function enrollHostedDataViewBrokerDelivery(broker: BoundBroker, prepared: Awaited<ReturnType<typeof prepareHostedDataViewBrokerDelivery>>) {
     try {
-        await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal);
+        await postInstalledBrokerScheduleEnrollment(broker, prepared.brokerDelivery.permission, prepared.enrollment, brokerRefusal, prepared.stop);
     } catch (error) {
         if (error instanceof Error && 'errorCode' in error && error.errorCode === 'broker_signer_unavailable') refuseSigner(prepared.databaseLogin);
         throw error;

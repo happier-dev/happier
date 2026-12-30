@@ -1,8 +1,7 @@
 import { WORKFLOW_PRESET_MANAGED_BY_OTHER_MEMBER } from '@happier-dev/protocol/workflows/workflowOperationErrorCodeV1';
 import { isManagedProviderResourceObservationAuthoritativeV1 } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import type { Prisma } from '@prisma/client';
-import { DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
-import { reportStoppedComputerFilesDeletionNotices, type StoppedComputerFilesDeletion } from '@/app/activity/managedComputerNoticeEpisodes';
+import { readStoppedComputerFilesDeletionWarningAt, reportStoppedComputerFilesDeletionNotices, type StoppedComputerFilesDeletion } from '@/app/activity/managedComputerNoticeEpisodes';
 import { reportRefusedComputeSpendingLimit } from '@/app/sandboxes/computeNotices';
 import { runHomeComputeInventoryPass, HOME_COMPUTE_INVENTORY_PERIOD_MS } from '@/app/sandboxes/homeComputeInventory';
 import {
@@ -1061,7 +1060,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                     } else {
                         const homeProvided = isHomeProvidedMachine(row);
                         if (homeProvided && isManagedMachineObservedAsleep(row)) {
-                            const warnAt = deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+                            const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
                             if (leaseNow < warnAt) consider(now + warnAt - leaseNow);
                             else stoppedFilesNotices.push({ managedMachineId: row.id, custodianAccountId: row.custodianAccountId,
                                 teamId: lease?.teamId ?? null, deleteAt });
@@ -1371,7 +1370,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const considerStoppedStorage = async (row: HostedLifecycleRow, stoppedAt: number, deleteAt: number) => {
             const nextAt = await readStoppedStorageRenewalAt(row, stoppedAt, deleteAt) ?? deleteAt;
             const checkedAt = (input.now ?? (() => new Date()))().getTime();
-            const warnAt = deleteAt - DEFAULT_MANAGED_MACHINE_DELETION_REMINDER_LEAD_TIME_MS;
+            const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
             const next = isHomeProvidedMachine(row) && warnAt > checkedAt ? Math.min(nextAt, warnAt) : nextAt;
             consider(Date.now() + Math.max(0, next - checkedAt));
         };

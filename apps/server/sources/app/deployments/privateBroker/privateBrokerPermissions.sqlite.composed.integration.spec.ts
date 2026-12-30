@@ -117,7 +117,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             let rejectContinuationPart = false;
             let holdPostNow: (() => Promise<void>) | undefined;
             let lostManualReply: { operationId: string; receipt: unknown } | undefined;
-            let holdDueMember: { text: string; status: number; wait: () => Promise<void> } | undefined;
+            let holdDueMember: { text: string; send: () => Promise<Response> } | undefined;
             let observeStoppedGroup: ((answer: Promise<Response>, signal?: AbortSignal | null) => Promise<Response>) | undefined;
             let blockNext: (() => Promise<Response>) | undefined;
             let disconnectHome: (() => void) | undefined;
@@ -172,10 +172,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     sends.push(sent);
                     if (disconnectHome && sent.text === 'Second target in flight') disconnectHome();
                     if (blockNext && sent.text === 'Second target in flight') return blockNext();
-                    if (holdDueMember && sent.text === holdDueMember.text) {
-                        await holdDueMember.wait();
-                        return Response.json({}, { status: holdDueMember.status });
-                    }
+                    if (holdDueMember && sent.text === holdDueMember.text) return holdDueMember.send();
                     if (rejectContinuationPart && sent.text === 'Unsent reply') return Response.json({}, { status: 429 });
                     if (providerStatus) return Response.json({}, { status: providerStatus });
                     return Response.json({ data: { id: 'published-post' } }, { status: 201 });
@@ -1192,8 +1189,10 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     }
                 }
 
-                for (const stopCase of ['published', 'unknown', 'earlier-manual'] as const) {
+                for (const stopCase of ['published', 'held-member-published', 'unknown', 'earlier-manual'] as const) {
                     const earlierManual = stopCase === 'earlier-manual';
+                    const heldMemberPublishes = stopCase === 'held-member-published';
+                    const groupPublishes = stopCase === 'published' || heldMemberPublishes;
                     const targets = (earlierManual ? [first, second] : [first, second, third]).map((entry, index) => {
                         const { ref: destination } = entry.signedEntry.entry;
                         if (!('service' in destination)) throw new Error('Expected a Social account entry');
@@ -1262,10 +1261,17 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         const settledBefore = before?.settled ?? 0;
                         expect(before?.reserved ?? 0).toBe(0);
                         const heldIndex = earlierManual ? 0 : 1;
-                        holdDueMember = { text: targets[heldIndex]!.parts[0]!.text,
-                            status: earlierManual ? 403 : 500,
-                            wait: () => { beginMember.resolve(); return releaseMember.promise; } };
-                        if (stopCase === 'unknown') providerStatus = 500;
+                        holdDueMember = {
+                            text: targets[heldIndex]!.parts[0]!.text,
+                            send: async () => {
+                                beginMember.resolve();
+                                await releaseMember.promise;
+                                return heldMemberPublishes
+                                    ? Response.json({ data: { id: 'published-post' } }, { status: 201 })
+                                    : Response.json({}, { status: earlierManual ? 403 : 500 });
+                            },
+                        };
+                        if (heldMemberPublishes || stopCase === 'unknown') providerStatus = 500;
                         observeStoppedGroup = async answer => {
                             const response = await answer;
                             brokerAnswer.resolve(response.clone());
@@ -1300,11 +1306,11 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         }).parse(result);
                         const stored = await brokerDb.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [receipt.operationId]);
                         expect(stored.rows).toEqual([{ result: { ok: true, result } }]);
+                        const siblingStatus = stopCase === 'published' ? 'published' : 'outcome_unknown';
+                        const heldStatus = heldMemberPublishes ? 'published' : 'outcome_unknown';
                         const expectedTargets = earlierManual ? [
                             { outcome: { status: 'failed' } }, { retained: 'published' },
-                        ] : ['published', 'outcome_unknown', 'published'].map(status => ({
-                            outcome: { status: stopCase === 'unknown' ? 'outcome_unknown' : status },
-                        }));
+                        ] : [siblingStatus, heldStatus, siblingStatus].map(status => ({ outcome: { status } }));
                         expect(receipt.targets).toMatchObject(expectedTargets);
                         // Replay the original due job through the Broker. Its stored answer must produce no more sends.
                         expect((await due(signed.ref, draft, slot)).json()).toEqual({ ok: true, result });
@@ -1323,13 +1329,13 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         await worker.stop();
                         const terminal = await db.automationRun.findUniqueOrThrow({ where: { id: run.id } });
                         expect(terminal.state).toBe('outcome_uncertain');
-                        const settledUsage = { reserved: 0, settled: settledBefore + (stopCase === 'published' ? 1 : 0) };
+                        const settledUsage = { reserved: 0, settled: settledBefore + (groupPublishes ? 1 : 0) };
                         expect(await readUsage(), stopCase).toEqual(settledUsage);
                         expect((await fromHome(stopUrl, {})).statusCode).toBe(404);
                         if (!terminal.claimedByWorkerId) throw new Error('Expected the stopped worker attempt');
                         await reconcileStoppedCloudSocialPublication({
                             runId: run.id, accountId, workerId: terminal.claimedByWorkerId, attempt: terminal.attempt,
-                        }, stopCase === 'published');
+                        }, groupPublishes);
                         expect(await readUsage(), `replayed ${stopCase}`).toEqual(settledUsage);
                     } finally {
                         releaseMember.resolve();

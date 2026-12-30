@@ -125,7 +125,8 @@ it.each([false, true])('addresses a Task before the signed Broker Start and retr
 const firstDeliveryScenarios = [
     'lost_admission_press', 'lost_admission_open', 'offered_options', 'before_start',
     'withdrawn_after_admission', 'replaced_after_admission', 'changed_launch',
-    'picture_refusal', 'lost_receipt', 'lost_original_acceptance', 'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
+    'picture_refusal', 'lost_receipt', 'lost_original_observations', 'lost_original_acceptance',
+    'twice', 'concurrent', 'restart_home', 'restart_broker', 'expired_before_broker',
 ] as const;
 
 it.each(firstDeliveryScenarios)('settles first-message delivery after %s', firstDelivery =>
@@ -387,7 +388,8 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
             let checkBrokerSelectionDigest = false;
             let corruptNextPicture = options?.firstDelivery === 'picture_refusal';
             let corruptedPictureResponse: unknown;
-            let cutOriginalAcceptance = options?.firstDelivery === 'lost_original_acceptance';
+            const lostOriginalAcceptance = options?.firstDelivery === 'lost_original_acceptance';
+            let cutOriginalStream = lostOriginalAcceptance || options?.firstDelivery === 'lost_original_observations';
             const originalAcceptance = Promise.withResolvers<string>();
             const relay = vi.spyOn(globalThis, 'fetch').mockImplementation(async (target, init) => {
                 const url = new URL(String(target));
@@ -441,9 +443,9 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     if (request?.kind === 'attach') failedAttaches += 1;
                     throw error;
                 });
-                if (cutOriginalAcceptance && url.pathname === BROKER_SESSIONS_PATH
+                if (cutOriginalStream && url.pathname === BROKER_SESSIONS_PATH
                     && new Headers(init?.headers).get('content-type') === 'application/octet-stream') {
-                    cutOriginalAcceptance = false;
+                    cutOriginalStream = false;
                     expect(response.ok).toBe(true);
                     let acceptedInput: string | undefined;
                     for await (const frame of readBrokerNdjson(response.body!)) {
@@ -452,7 +454,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                         if (privateBrokerSessionAcceptedSchema.safeParse(frame).success) {
                             if (!acceptedInput) throw new Error('Expected the Broker to accept the original input before its durable receipt');
                             originalAcceptance.resolve(acceptedInput);
-                            // The receipt was durable before this cut. Home gets it, but no input or turn observations.
+                            if (lostOriginalAcceptance) throw new TypeError('Start response lost');
                             return new Response(JSON.stringify(frame) + '\n', { headers: response.headers });
                         }
                     }
@@ -977,7 +979,7 @@ async function exerciseBrokerCloudSession(mode: 'plain' | 'e2ee', options?: {
                     const startReply = await app.inject(startRequest);
                     expect(startReply.json(), startReply.body).toMatchObject({ execution: { ok: true, result: { sessionId } } });
 
-                    if (options.firstDelivery === 'lost_original_acceptance') {
+                    if (lostOriginalAcceptance || options.firstDelivery === 'lost_original_observations') {
                         try {
                             const localId = await originalAcceptance.promise;
                             const operationId = startJob.press.request.operationId;

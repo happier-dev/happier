@@ -1,6 +1,9 @@
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { z } from 'zod/mini';
 
+import {
+    readStoppedComputerFilesDeletionWarningAt, reportStoppedComputerFilesDeletionNotices, type StoppedComputerFilesDeletion,
+} from '@/app/activity/managedComputerNoticeEpisodes';
 import { readStoredManagedRetention } from '@/app/machines/managed/managedMachineProjection';
 import { reportHostedPresetProviderAbsence, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { reportManagedStoppedObservationInTx, updateManagedHostedLifecycleInTx } from '@/app/machines/managed/managedMutations';
@@ -62,7 +65,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
     const findLeases = (ids?: readonly string[]) => db.hostedSandboxLease.findMany({
         where: { status: { in: ['reserved', 'running', 'hibernated'] }, ...(ids ? { managedMachineId: { in: [...ids] } } : {}),
             AND: [{ resource: jsonPathEquals(['kind'], BROKER_RENTAL_LEASE_KIND) }, { resource: jsonPathEquals(['homeId'], input.homeId) }] },
-        select: { id: true, accountId: true, managedMachineId: true, status: true, expiresAt: true, hibernatedAt: true, resource: true },
+        select: { id: true, accountId: true, teamId: true, managedMachineId: true, status: true, expiresAt: true, hibernatedAt: true, resource: true },
     });
     const chunks = (ids: Iterable<string>) => portableQueryChunks({ values: [...new Set(ids)], bindingsPerValue: 1, fixedBindings: 9 });
     const scope = input.scope;
@@ -97,6 +100,7 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
     const consider = (at: number | undefined) => {
         if (at !== undefined && (nextAt === undefined || at < nextAt)) nextAt = at;
     };
+    const stoppedFilesNotices: StoppedComputerFilesDeletion[] = [];
     await Promise.all(leases.map(async lease => {
         if (input.signal.aborted) return;
         if (lease.status === 'reserved' && lease.expiresAt > input.now
@@ -175,34 +179,51 @@ export async function sweepHomeBrokerRentalLeases(input: Readonly<{
                 consider(rental.nextAt ?? undefined);
                 if (rental.renewAt !== undefined) consider(Math.max(now, rental.renewAt));
             }
-            if (!absent && (!stopped || (lease.status === 'reserved' && !expiredWake))) return;
             const rentalAdmission = admitted && (admitted.scheduledBrokerRental || readManagedBrokerRental(admitted));
-            if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now)) {
-                consider(input.now.getTime() + input.retryDelayMs);
-                return;
-            }
-            await inTx(async tx => {
-                if (stopped && rentalAdmission && running) {
-                    const row = await tx.managedMachine.findUnique({ where: { id: lease.managedMachineId } });
-                    if (row?.allocation === 'bound' && row.creationState === 'active' && row.archivedAt === null && row.desired !== 'delete') {
-                        await reportManagedStoppedObservationInTx(tx, row, { observedAt: input.now.getTime() }, {
-                            hostedRetentionStop: true, hostedLifecycle: { state: 'stopped', deleteAt: rental.deleteAt ?? null },
-                            ...(decision?.kind === 'stop' && decision.reason === 'deadline' ? { suspendDeadline: decision.at } : {}),
-                            fundingStop: !pauseNow && now >= heldUntil && resource?.renewalRefusal?.heldUntil === heldUntil
-                                ? resource.renewalRefusal.code : undefined,
-                        });
-                    }
+            // Broker due replies can report the deletion date without another power observation.
+            let parked = lease.status === 'hibernated' && machine?.desired === 'stop' && machine.archivedAt === null
+                && admitted?.hostedLifecycle?.state === 'stopped' && (rental.power === undefined || stopped);
+            if (absent || (stopped && (lease.status !== 'reserved' || expiredWake))) {
+                if (absent && machine && rentalAdmission && !await reportHostedPresetProviderAbsence(machine, input.now)) {
+                    consider(input.now.getTime() + input.retryDelayMs);
+                    return;
                 }
-                await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
-                    managedMachineId: lease.managedMachineId, endedAt: input.now, activeStatus: absent ? 'settled' : 'hibernated',
-                    confirmedAbsent: absent ? true : undefined,
+                const newlyParked = await inTx(async tx => {
+                    let recorded = false;
+                    if (stopped && rentalAdmission && running) {
+                        const row = await tx.managedMachine.findUnique({ where: { id: lease.managedMachineId } });
+                        if (row?.allocation === 'bound' && row.creationState === 'active' && row.archivedAt === null && row.desired !== 'delete') {
+                            await reportManagedStoppedObservationInTx(tx, row, { observedAt: input.now.getTime() }, {
+                                hostedRetentionStop: true, hostedLifecycle: { state: 'stopped', deleteAt: rental.deleteAt ?? null },
+                                ...(decision?.kind === 'stop' && decision.reason === 'deadline' ? { suspendDeadline: decision.at } : {}),
+                                fundingStop: !pauseNow && now >= heldUntil && resource?.renewalRefusal?.heldUntil === heldUntil
+                                    ? resource.renewalRefusal.code : undefined,
+                            });
+                            recorded = true;
+                        }
+                    }
+                    await settleActiveHostedSandboxLeaseForMachineInTx(tx, {
+                        managedMachineId: lease.managedMachineId, endedAt: input.now, activeStatus: absent ? 'settled' : 'hibernated',
+                        confirmedAbsent: absent ? true : undefined,
+                    });
+                    return recorded;
+                }, sandboxReserveTx);
+                parked ||= newlyParked;
+                if (rentalAdmission && lease.status !== 'hibernated') input.onSlotFreed();
+            }
+            const deleteAt = rental.deleteAt;
+            if (lease.teamId && machine && rentalAdmission && parked && !absent && deleteAt != null && now < deleteAt) {
+                const warnAt = readStoppedComputerFilesDeletionWarningAt(deleteAt);
+                if (now < warnAt) consider(warnAt);
+                else stoppedFilesNotices.push({
+                    managedMachineId: machine.id, custodianAccountId: machine.custodianAccountId, teamId: lease.teamId, deleteAt,
                 });
-            }, sandboxReserveTx);
-            if (rentalAdmission && lease.status !== 'hibernated') input.onSlotFreed();
+            }
         } catch (error) {
             input.onError(error);
             consider(input.now.getTime() + input.retryDelayMs);
         }
     }));
+    if (stoppedFilesNotices.length > 0) await reportStoppedComputerFilesDeletionNotices(stoppedFilesNotices);
     return nextAt;
 }
