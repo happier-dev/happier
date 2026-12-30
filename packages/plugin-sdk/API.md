@@ -3207,6 +3207,7 @@
 | `./protocol` | `HostedDataViewDeliveryBindingV1ProtocolSchema` | value | any |
 | `./protocol` | `HostedDataViewPublishInputV1ProtocolSchema` | value | any |
 | `./protocol` | `INTERNAL_TASK_SOURCE_V1` | value | any |
+| `./protocol` | `InternalTaskGraphPreviewV1ProtocolSchema` | value | any |
 | `./protocol` | `LaunchProfileCheckoutPreferenceV1` | type | any |
 | `./protocol` | `LaunchProfilePlacementPreferenceV1` | type | any |
 | `./protocol` | `MAX_CONVERSATION_CHANNEL_RELATION_ID_ASCII_BYTES` | value | any |

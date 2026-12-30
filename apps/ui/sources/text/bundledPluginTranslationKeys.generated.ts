@@ -11776,6 +11776,11 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.make'
     | 'plugins.triage.tasks.markCompleted'
     | 'plugins.triage.tasks.mine'
+    | 'plugins.triage.tasks.move.canStart'
+    | 'plugins.triage.tasks.move.children.one'
+    | 'plugins.triage.tasks.move.children.other'
+    | 'plugins.triage.tasks.move.done'
+    | 'plugins.triage.tasks.move.out'
     | 'plugins.triage.tasks.myTasks'
     | 'plugins.triage.tasks.new'
     | 'plugins.triage.tasks.newTaskHint'
@@ -23934,6 +23939,11 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.make",
   "plugins.triage.tasks.markCompleted",
   "plugins.triage.tasks.mine",
+  "plugins.triage.tasks.move.canStart",
+  "plugins.triage.tasks.move.children.one",
+  "plugins.triage.tasks.move.children.other",
+  "plugins.triage.tasks.move.done",
+  "plugins.triage.tasks.move.out",
   "plugins.triage.tasks.myTasks",
   "plugins.triage.tasks.new",
   "plugins.triage.tasks.newTaskHint",
