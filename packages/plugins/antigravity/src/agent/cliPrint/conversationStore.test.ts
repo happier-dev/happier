@@ -1,4 +1,4 @@
-import { mkdir, open, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, open, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 
@@ -80,6 +80,22 @@ describe('Antigravity cliPrint conversation store', () => {
       conversationId: 'conv-title',
     });
     expect(candidate?.title).toBe('Review the candidate titles');
+  });
+
+  it('shortens a Browse title without splitting an emoji at the cutoff', async () => {
+    const brainDir = await mkdtemp(join(tmpdir(), 'antigravity-title-surrogate-'));
+    const prompt = 'a'.repeat(116) + '🚀xyz';
+    try {
+      await createConversation(brainDir, 'conv-title-surrogate', [JSON.stringify({
+        step_index: 0,
+        type: 'USER_INPUT',
+        content: `<USER_REQUEST>\n${prompt}\n</USER_REQUEST>`,
+      })]);
+      const candidate = await resolveAntigravityConversationCandidate({ brainDir, conversationId: 'conv-title-surrogate' });
+      expect(candidate?.title).toBe('a'.repeat(116) + '...');
+    } finally {
+      await rm(brainDir, { recursive: true, force: true });
+    }
   });
 
   it('projects delivery metadata out of the native user request title', async () => {

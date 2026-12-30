@@ -165,7 +165,6 @@ function buildPiExternalSessionLinkData(params: Readonly<{
   return { runtimeDescriptorV1 };
 }
 
-const PI_CANDIDATE_TITLE_MAX_CHARS = 120;
 // Candidate precedence must not vary with the smaller link-result envelope.
 // Keep the private inspection ceiling aligned with the established Browse
 // maximum, while each public operation still enforces its own output bound.
@@ -182,13 +181,9 @@ const PI_IO_CONCURRENCY = 16;
  */
 function formatPiCandidateTitle(value: string | null): string | null {
   if (typeof value !== 'string') return null;
-  const normalized = projectExternalSessionCandidateTitle(
-    readSessionInputPromptUserTextV1(value), { source: 'prompt' });
-  if (!normalized) return null;
-  if (normalized.length <= PI_CANDIDATE_TITLE_MAX_CHARS) return normalized;
-  let cut = PI_CANDIDATE_TITLE_MAX_CHARS - 3;
-  if ((normalized.codePointAt(cut - 1) ?? 0) > 0xffff) cut -= 1;
-  return `${normalized.slice(0, cut).trimEnd()}...`;
+  return projectExternalSessionCandidateTitle(
+    readSessionInputPromptUserTextV1(value), { source: 'prompt', compact: true },
+  ) || null;
 }
 
 function ok<T>(value: T): AgentExternalSessionsResult<T> {

@@ -141,6 +141,12 @@ last row returned) and the lazy row reads; return `null` from its row reader
 for a row the listing excludes, such as an internal thread in a top-level
 listing.
 
+In **0.3 development**, use `projectExternalSessionCandidateTitle` from the
+same SDK entry point for candidate titles. Pass `{ source: 'prompt' }` for a
+title derived from a user prompt. Sources that return compact Browse titles can
+add `compact: true` to fit the title, including the ellipsis when needed, within
+120 UTF-16 code units without splitting a surrogate pair.
+
 `readCandidateIndexState` hands back the opaque `candidateIndexState` you
 returned for a row the last time the host served it. Validate it against your
 own source facts (for example size and modification time) and reuse it to skip

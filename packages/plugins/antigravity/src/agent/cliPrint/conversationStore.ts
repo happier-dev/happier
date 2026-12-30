@@ -122,19 +122,15 @@ export type AntigravityConversationCandidate = Readonly<{
   title?: string;
 }>;
 
-const CONVERSATION_TITLE_MAX_CHARS = 120;
-
 /**
  * The classified user step already carries the user-authored request body: the
  * mapper owns stripping Antigravity's prompt scaffolding, so the title only has
  * to normalize whitespace and bound the length.
  */
 function formatAntigravityConversationTitle(text: string): string | null {
-  const normalized = projectExternalSessionCandidateTitle(readSessionInputPromptUserTextV1(text), { source: 'prompt' });
-  if (!normalized) return null;
-  return normalized.length <= CONVERSATION_TITLE_MAX_CHARS
-    ? normalized
-    : `${normalized.slice(0, CONVERSATION_TITLE_MAX_CHARS - 3).trimEnd()}...`;
+  return projectExternalSessionCandidateTitle(
+    readSessionInputPromptUserTextV1(text), { source: 'prompt', compact: true },
+  ) || null;
 }
 
 async function readAntigravityConversationTitle(params: Readonly<{
