@@ -231,8 +231,17 @@ async function withOwnAgentsInContext(account: LazyActionAccountContext, signIns
 
 export async function readWorkflowRunSignInsInContext(account: LazyActionAccountContext,
     needs: ReturnType<typeof readWorkflowRunSignInNeedsV1>, computer: OtherComputer, signal?: AbortSignal,
-    access: 'full' | 'restricted' = 'full', permissionSettings?: Readonly<Record<string, string>>): Promise<WorkflowRunSignInsV1 | undefined> {
-    if (access !== 'full') {
+    access: 'full' | 'restricted' | 'plain-restricted' = 'full', permissionSettings?: Readonly<Record<string, string>>): Promise<WorkflowRunSignInsV1 | undefined> {
+    if (access === 'plain-restricted') {
+        const { signIns } = await readSignInsInContext(account, needs, computer, signal);
+        if (signIns) assertRunProviderPlacementV1(signIns);
+        const blocked = signIns?.accounts.find(({ content }) => 'refusal' in content && content.refusal === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED);
+        if (blocked) throw createActionExecuteFailureError({ ok: false,
+            errorCode: CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED, error: t('session.startFailure.cause.connected_account_own_machine_required'),
+            details: { service: blocked.account.service }, effectAttempted: false });
+        return withWorkflowRunPermissionDefaultsV1(signIns, needs.permissionDefaultAgentTargetKeys, permissionSettings);
+    }
+    if (access === 'restricted') {
         const chosen = await readSignInChoicesInContext(account, needs, computer.machineId, signal);
         if (chosen?.accounts.length) throw createActionExecuteFailureError({ ok: false,
             errorCode: 'hosted_worker_use_not_allowed', error: 'Choose your own computer with Full access to use this sign-in.',

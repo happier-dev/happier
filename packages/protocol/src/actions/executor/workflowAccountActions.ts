@@ -1,3 +1,4 @@
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../../connect/pluginConnectedAccountAuthenticationV2.js';
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actionIds.js';
 import { WORKFLOW_SUBJECTS_LIST_ACTION_ID_V1 } from '../actionIds.js';
@@ -182,7 +183,7 @@ export function normalizeWorkflowActionThrownError(error: unknown, diagnostic?: 
       failureCause: sourceCause ?? projectActionFailureCauseV1(error, phase, { allowUnknownErrorCode: true }) };
   if (isWorkflowCheckNowRefusalCodeV1(result.errorCode)) return result;
   if (result.errorCode === 'server_unreachable' || result.errorCode === 'client_required' || result.errorCode === 'e2ee_machine_required'
-    || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED
+    || result.errorCode === SAVED_CONTENT_AUTHORSHIP_REQUIRED || result.errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED
     || result.errorCode === 'saved_secret_unavailable' || result.errorCode === 'artifact_encryption_material_unavailable'
     || result.errorCode === 'plugin_account_execution_artifact_unavailable' || result.errorCode === 'session_data_key_unavailable'
     || result.errorCode === 'permission_denied' || result.errorCode === 'review_not_found') return result;

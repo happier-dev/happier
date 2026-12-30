@@ -1893,6 +1893,100 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
+    it.each([false, true])('requires a verified computer for a Plain guest Workflow using an API key (verified: %s)', async verified => {
+        if (!account) throw new Error('Expected the plain Account');
+        const { PLUGIN_MANIFEST } = await import('../../../../../packages/plugins/claude/src/manifest');
+        const { PluginPortableReleaseManifestV1Schema } = await import('@happier-dev/protocol/plugins/availability');
+        const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
+        const { projectBundledPluginUiFirstPaintDeclaration } = await import('../../../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs');
+        const { replacePluginAccountAvailabilityProjection, ensureBundledPluginUiDeclarationsLoaded } =
+            await import('@/sync/domains/plugins/availability/projection');
+        const { createUiConnectedAccountContent } = await import('@/sync/ops/connectedAccounts/connectedAccountContent');
+        const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+        const declaration = { pluginId: manifest.id, pluginVersion: manifest.version, displayName: 'Claude',
+            packageName: '@happier-dev/plugins-claude', normalizedManifest: manifest, entriesById: projectPluginPortableUiDeclarationsV1(manifest),
+            artifactGraphs: [], collectionContracts: [], declaredExecution: { daemonActions: false, contributionPoints: false } };
+        packagedPlugins.cold = { ...await projectBundledPluginUiFirstPaintDeclaration(declaration), loadDeclaration: async () => declaration };
+        onTestFinished(() => { packagedPlugins.cold = undefined; });
+        await ensureBundledPluginUiDeclarationsLoaded();
+        replacePluginAccountAvailabilityProjection({ scope: account.accountLifetime.scope,
+            snapshot: { availabilityCursor: 1, intentReads: [], materializations: [], snapshots: [] } });
+        homes.answer(serverId, 'GET /v4/connect/qualified/credential', { body: {
+            ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'guest-api-key' },
+            authenticationModeId: 'api-key', revisionSemantics: 'revisioned', credentialRevision: 'csr_guest-workflow-fixture-1234567', configurationRevision: null,
+            metadata: { kind: 'token' }, content: await createUiConnectedAccountContent(account).seal('credential', 'plain', { v: 1, values: { token: 'synthetic-guest-api-key' } }),
+        } });
+
+        const actionId = WORKFLOW_RUN_START_ACTION_ID_V1;
+        const machineId = 'machine-1';
+        const installationId = 'guest-workflow-installation';
+        const runId = '3dd1f1f0-6d5a-4f0c-9d62-0f3f7a1c2b3d';
+        const root = { ...binding, actionId, requestId: runId };
+        const custodian = { accountId: 'other-account' };
+        const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
+        const installation = installationRecipientAnswerFixture(installedEd, installationId);
+        const homeId = binding.serverIdentityId;
+        let installationRecipient: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['installationRecipient'];
+        if (verified) {
+            const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
+            const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');
+            const { signMachineInstallationBindingV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationBindingV1');
+            const { makeSignedAccountResourceRecipient } = await import('@/dev/testkit/harness/accountResourceRecipient');
+            const recoverySecret = getRandomBytes(32);
+            const pqSigningSeed = deriveAccountSigningSeedV2(recoverySecret);
+            const { projection: custodianRecipient } = await makeSignedAccountResourceRecipient({
+                homeId, accountId: custodian.accountId, recoverySecret, incumbentSigningSeed: recoverySecret, pqSigningSeed,
+            });
+            const installationBinding = await signMachineInstallationBindingV1({
+                recoverySecret, randomBytes: getRandomBytes,
+                accountMlDsa65Pk: encodeBase64(await deriveAccountMlDsa65PublicKey(pqSigningSeed), 'base64url'),
+                payload: { v: 1, homeId, accountId: custodian.accountId, machineId, installationId,
+                    installationEd25519Pk: installation.installationPublicKey, installationXWingPk: installation.installationXWingPublicKey },
+            });
+            if (!installationBinding) throw new Error('Expected the signed installation fixture');
+            installationRecipient = { ...installation, accessClass: 'restricted', installationBinding, custodianRecipient };
+        }
+        homes.answer(serverId, '/v2/account/settings', { body: { version: 7, content: { t: 'plain', v: {} } } });
+        await homes.setActionPolicy(serverId, actionId, 'ui', 'allowed');
+        const mintPath = bindExternalActionExecutionAuthorizationHttpPathV1(actionId);
+        const actionPath = `/v1/actions/${actionId}`;
+        homes.answer(serverId, actionPath, { body: {} });
+        homes.answer(serverId, mintPath, { select: body => {
+            const { envelope, workflowRequesterConfirmation } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+            expect(JSON.stringify(envelope)).not.toContain('synthetic-guest-api-key');
+            return { body: { v: 1, token: 'home-plain-workflow-proof', installationRecipient, binding: { ...root, machineId, installationId,
+                custodianAccountId: custodian.accountId, admittedMachineRole: 'use', accountEncryptionMode: 'plain',
+                restrictedTarget: true, restrictedWorkflowStart: true, workflowRequesterConfirmation,
+                requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        } });
+        const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+        const result = await executeOriginalAccountActionTransport({ account, accountMode: 'plain', binding: root,
+            authority: 'present_user', input: { runId, source: { kind: 'inline', definition: {
+                version: 1, defaults: { agentTarget }, blocks: [{ kind: 'step', id: 'ask', document: { text: 'Answer' }, execution: {
+                    connectedServices: { v: 2, bindingsByServiceId: {
+                        'happier.agent.claude/anthropic': { source: 'connected', selection: 'profile', profileId: 'guest-api-key' },
+                    } },
+                } }],
+            } } },
+            machineCustody: { accountMode: 'plain', installationId, custodian, accessClass: 'restricted', sessionStart: 'scoped' },
+        });
+        const dispatched = homes.requestsFor(actionPath);
+        if (!verified) {
+            expect(result).toMatchObject({ ok: false, errorCode: 'recipient_key_unavailable', effectAttempted: false });
+            expect(dispatched).toHaveLength(0);
+            return;
+        }
+        expect(dispatched, JSON.stringify(result)).toHaveLength(1);
+        expect(JSON.stringify(dispatched[0]?.input)).not.toContain('synthetic-guest-api-key');
+        const { executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(dispatched[0]?.input);
+        if (!executionAuthorization) throw new Error('Expected the delivered Workflow authorization');
+        const opened = await openManagedControllerActionCodecV1({ authorization: executionAuthorization, includeInvocation: true,
+            installationXWing: installationXWingFixture(installedEd.secretKey), machineId, installationId, serverIdentityId: homeId });
+        const accounts = opened?.runSignIns?.accounts;
+        expect(accounts?.map(({ account }) => account.accountId)).toEqual(['guest-api-key']);
+        expect(JSON.stringify(accounts)).toContain('synthetic-guest-api-key');
+    });
+
     // The own connected account case must observe the cold bundled declaration before the helper case loads it.
     it.each(['approval, Restricted access', 'approval, Full access', 'caller', 'caller with an opened Project', 'composer', 'composer, Full access', 'caller, Full access without a custodian signature', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'Team pick whose source needs a new sign-in', 'refused Team pick', 'lost Team pick reply', 'Team model', 'Team model, unfinished Account upgrade', 'Team model whose key can\'t be opened', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'borrowed Pool Session', 'borrowed default Pool Session', 'borrowed Pool Session, own Restricted computer', 'borrowed default Pool Session, own Restricted computer', 'Direct-only Pool Session', 'personal Pool Session', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'Full managed move', 'Full managed move with a lost reply', 'another Session than the moved one', 'foreground Cloud Computer Setup', 'foreground Cloud Computer Setup with a changed secret', 'sign-out before lost Start reply', 'lost Start reply for a different window’s birth', 'confirmed-miss resend for a different window’s birth', 'first start with a helper account', 'start with no directory'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const helperLoan = caller === 'first start with a helper account';

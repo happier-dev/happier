@@ -1860,7 +1860,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ]);
                 const settings = settingsParse(snapshot.raw);
                 const signIns = await readWorkflowRunSignInsInContext(account, readWorkflowRunSignInNeedsV1({ ...signInChoices, roles }),
-                    { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal, 'restricted',
+                    { machineId: receivingMachineId, custodianAccountId: custody.custodian.accountId }, params.signal,
+                    plainGuestBackgroundStart ? 'plain-restricted' : 'restricted',
                     account.accountId !== custody.custodian.accountId ? settings.sessionDefaultPermissionModeByTargetKey : undefined);
                 plainWorkflowSignIns = signIns;
                 plainWorkflowMaterial = { workflowRunActionChoices: settings.actionsSettingsV1,
@@ -3026,10 +3027,14 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const detachedWork = signedForeign && root.accountEncryptionMode === 'e2ee' && root.target.kind === 'machine'
             && isExactDetachedRunOrReview(root.actionId, requestedInput, root.target, root.machineId);
         if (managedControllerCodec !== Boolean(controllerCodecMaterial)) return failure('admission_unavailable');
-        if (custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root)) {
+        const plainScopedBackgroundStart = custody?.accountMode === 'plain' && isPlainRestrictedBackgroundStartBindingV1(root);
+        const workflowNeedsRecipient = Boolean(plainWorkflowSignIns?.accounts.length);
+        if (workflowNeedsRecipient && !plainScopedBackgroundStart) return { ...failure('recipient_key_unavailable'), effectAttempted: false };
+        if (plainScopedBackgroundStart) {
             if (wake) return failure('admission_unavailable');
             const proof = await readProvenAuthorizationRecipientV1(authorization.data);
             if (proof.kind === 'invalid') return failure('admission_unavailable');
+            if (workflowNeedsRecipient && proof.kind === 'missing') return { ...failure('recipient_key_unavailable'), effectAttempted: false };
             if (proof.kind === 'verified') {
                 if (restrictedWorkflowRequest?.success) {
                     const sources = {

@@ -11,6 +11,8 @@ import { DiscussionWorkflowProducerV1Schema } from '../discussions/content.js';
 import { FILESYSTEM_WRITE_GUARD_ERROR_CODES, FilesystemEffectFailureDetailsV1Schema } from '../machines/filesystemFailure.js';
 import { WorkflowListedRepositorySourceV1Schema, WorkflowRepositoryDigestV1Schema, WorkflowRepositoryPathV1Schema, WorkflowRepositoryRefV1Schema } from './workflowDefinitionRefV1.js';
 import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encryptionMode.js';
+import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '../connect/pluginConnectedAccountAuthenticationV2.js';
+import { ConnectedAccountServiceIdentityV1Schema } from '../connect/qualifiedConnectedAccountPersistence.js';
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
@@ -1718,6 +1720,11 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
   }),
   z.extend(envelope, {
     errorCode: z.literal('e2ee_machine_required'),
+    effectAttempted: z.literal(false),
+  }),
+  z.extend(envelope, {
+    errorCode: z.literal(CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED),
+    details: z.strictObject({ service: asProtocolZod(ConnectedAccountServiceIdentityV1Schema) }),
     effectAttempted: z.literal(false),
   }),
   z.extend(envelope, {

@@ -800,6 +800,18 @@ describe('createActionExecutor (Workflow family)', () => {
     expect(WorkflowActionFailureV1Schema.parse(result)).toEqual(result);
   });
 
+  it('preserves a Workflow sign-in refusal before dispatch', async () => {
+    const refusal = {
+      ok: false, errorCode: 'connected_account_own_machine_required',
+      error: 'Use an API key to run on another computer.',
+      details: { service: { pluginId: 'happier.agent.claude', localId: 'claude' } }, effectAttempted: false,
+    };
+    const executor = createActionExecutor({ workflowAction: async () => refusal } as unknown as ActionExecutorDeps);
+    await expect(executor.execute('workflow.run.start', {
+      runId: '11111111-1111-4111-8111-111111111111', source: { kind: 'catalog', workflow: 'builtin:plan-with-a-panel' },
+    }, { surface: 'ui' })).resolves.toEqual(refusal);
+  });
+
   it.each([
     { error: 'invalid_token', authorizationRefusal: 'effect_family' },
     { error: 'credential_scope_denied', details: { reason: 'action_not_granted' } },
