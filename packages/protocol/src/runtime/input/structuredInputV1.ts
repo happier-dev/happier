@@ -4,7 +4,6 @@ import { createStoredReadSchema, defineStoredReadProjection } from '../../json/s
 import { BrowserContextMessageMetaV1Schema, BrowserContextMessagePayloadV1Schema } from '../../browser/context/v1.js';
 
 import { PageEditorDraftPromptContextV1Schema } from '../../deployments/deploymentVersionsV1.js';
-import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
 import { readSessionInputForgeEvidenceAttachmentV1, SessionInputForgeEvidenceV1Schema } from '../../sessions/messages/sessionInputForgeEvidenceV1.js';
 import { readNonBlankOpaqueIdentifier } from '../../strings/opaqueIdentifier.js';
@@ -393,7 +392,7 @@ const HappierStructuredInputV1ObjectSchema = lazyZodSchema(() => z.looseObject({
   /** A detached Workflow input must reopen this many admitted Artifact images before dispatch. */
   workflowImageInputCount: z.optional(z.number().check(z.int(), z.positive())),
   browserContext: z.optional(BrowserContextMessagePayloadV1Schema),
-  pageEditorDraft: z.optional(asProtocolZod(PageEditorDraftPromptContextV1Schema)),
+  pageEditorDraft: z.optional(PageEditorDraftPromptContextV1Schema),
   composerAttachments: z.optional(z.array(ComposerAttachmentInputV1Schema).check(z.maxLength(MAX_COMPOSER_ATTACHMENT_INSTANCES_V1))),
   executionRunCompletion: z.optional(ExecutionRunCompletionV1Schema),
   discussionSelectionSourceV1: z.optional(z.omit(DiscussionSelectionSourceV1Schema, { draftCorrelationId: true })),
