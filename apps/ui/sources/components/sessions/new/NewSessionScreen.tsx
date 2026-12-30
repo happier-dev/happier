@@ -485,13 +485,18 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     // Pressing Start another is asking to write the next one. After a Send, the next draft takes the keyboard only
     // when the composer's pin keeps it across sends, as a Session's composer does.
     const startAnother = useEventCallback(() => openAnother(true));
-    const startAnotherAfterSend = useEventCallback(() => openAnother(keepFocusAfterSend));
+    const closePageOwned = useNewSessionEmbeddedHost()?.onClosePageOwned;
+    const startAnotherAfterSend = useEventCallback(() => {
+        if (!closePageOwned) return openAnother(keepFocusAfterSend);
+        // A field that belongs to a page has done its work: the page itself shows the Session that started.
+        launchHandOffRef.current?.();
+        closePageOwned();
+    });
     React.useEffect(() => {
         if (!focusNextDraftRef.current) return;
         focusNextDraftRef.current = false;
         return focusNewSessionComposerWhenPresented(draftIdentity.draftId);
     }, [draftIdentity.draftId]);
-    const closePageOwned = useNewSessionEmbeddedHost()?.onClosePageOwned;
     const deleteDraft = useEventCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
         const deleted = await draftAction.deleteDraft();
         if (!deleted || !draftScope || !draftAction.isCurrent()) return;

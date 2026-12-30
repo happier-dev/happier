@@ -622,6 +622,8 @@ it.each([false, true])('restores the originating phone footer only when Send han
     if (accepted) {
       await vi.waitFor(() => expect(getComputedStyle(bar).display).not.toBe('none'));
       expect(bar.getAttribute('aria-hidden')).not.toBe('true');
+      // The page shows the Session that started; the field doesn't stay behind with another draft.
+      await vi.waitFor(() => expect(shell!.interactive).toBe(false));
     } else {
       await vi.waitFor(() => {
         expect(find('new-session-start-failure-details')).toBeTruthy();
