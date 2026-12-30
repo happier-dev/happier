@@ -89,6 +89,8 @@ const EXPECTED_PRIVATE_ICON_NAMES: Readonly<Record<string, IconName>> = Object.f
     undo: 'arrow-counter-clockwise',
     mic: 'microphone',
     grid: 'squares-four',
+    calendar: 'calendar',
+    image: 'image',
 });
 
 describe('resolvePluginUiIconToken', () => {
