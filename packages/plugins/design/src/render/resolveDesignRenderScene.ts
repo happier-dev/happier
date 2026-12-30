@@ -19,7 +19,7 @@ export function resolveDesignSceneTokens(mode: DesignTokenModeV1 | undefined, re
     return { ...base?.tokens, ...linked?.tokens, ...mode?.tokens };
 }
 
-export function projectDesignSceneTokenModes(work: DesignWorkV1, repoTokenModes?: readonly DesignTokenModeV1[]) {
+export function projectDesignSceneTokenModes(work: Pick<DesignWorkV1, 'themeModes'>, repoTokenModes?: readonly DesignTokenModeV1[]) {
     if (!repoTokenModes?.length) return work.themeModes;
     return (work.themeModes.length ? work.themeModes : repoTokenModes).map(mode => ({
         ...mode, tokens: resolveDesignSceneTokens(mode, repoTokenModes)!,

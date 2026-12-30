@@ -1358,15 +1358,29 @@ it.each(['literal edit', 'surviving binding'] as const)(
     }
 });
 
-it.each([DESIGN_ACTION_IDS.setTokens, DESIGN_ACTION_IDS.modes])(
-    '%s preserves a sibling binding added while publishing a token removal', async actionId => {
+it.each([
+    { actionId: DESIGN_ACTION_IDS.setTokens, linked: 'none' },
+    { actionId: DESIGN_ACTION_IDS.modes, linked: 'none' },
+    { actionId: DESIGN_ACTION_IDS.modes, linked: 'removed' },
+    { actionId: DESIGN_ACTION_IDS.modes, linked: 'retained' },
+])('$actionId protects a sibling binding only when a token value disappears (linked mode: $linked)', async ({ actionId, linked }) => {
     const io = await checkout();
     const token = '--sc-shared-width';
     const tokenValue = '48px';
     const binding = { styles: { width: `var(${token})` } };
     const light = { id: 'light', name: 'Light', kind: 'light' as const };
+    const dark = { id: 'dark', name: 'Dark', kind: 'dark' as const };
+    const hasLinkedModes = linked !== 'none';
+    const lightTokens: Record<string, string> = hasLinkedModes ? { '--sc-ink': 'blue' } : {};
+    if (hasLinkedModes) {
+        await writeFile(join(root, 'DESIGN.md'), '# System');
+        await writeFile(join(root, 'tokens.css'), projectDesignTokensCss([
+            { ...light, tokens: lightTokens }, { ...dark, tokens: { [token]: tokenValue } },
+        ]));
+    }
     const initial = editDesignWorkLayers({
-        ...work, themeModes: [{ ...light, tokens: { [token]: tokenValue, '--sc-unused-width': '24px' } }],
+        ...work, themeModes: hasLinkedModes ? [{ ...dark, tokens: {} }]
+            : [{ ...light, tokens: { [token]: tokenValue, '--sc-unused-width': '24px' } }],
     }, 'frame', [{ op: 'set_styles', nodeId: 'image', styles: { width: '40px' } }], 42).work;
     await seed(io.port, initial);
 
@@ -1396,9 +1410,13 @@ it.each([DESIGN_ACTION_IDS.setTokens, DESIGN_ACTION_IDS.modes])(
         expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
     });
 
-    await replaceTokens(await openStudio(), { [token]: tokenValue });
+    if (!hasLinkedModes) await replaceTokens(await openStudio(), { [token]: tokenValue });
+    const readMode = (opened: StudioWork) => resolveDesignRenderScene(opened.work, opened.work.frames.frame!,
+        opened.breakpointProjection, opened.repoTokenModes);
+    const originalMode = hasLinkedModes ? dark : light;
+    const originalTokens = { ...lightTokens, [token]: tokenValue };
     const observed = await openStudio();
-    expect(observed.work.themeModes[0]!.tokens).toEqual({ [token]: tokenValue });
+    expect(readMode(observed)).toMatchObject({ ok: true, modeId: originalMode.id, tokens: originalTokens });
     expect(observed.work.frames.frame!.layerTree.nodes.image).toMatchObject({ styles: { width: '40px' } });
     io.beforeWrite(async path => {
         if (path !== ref.path) return;
@@ -1407,18 +1425,27 @@ it.each([DESIGN_ACTION_IDS.setTokens, DESIGN_ACTION_IDS.modes])(
             { op: 'set_styles', nodeId: 'image', styles: binding.styles },
         ])).resolves.toMatchObject({ verdict: 'committed' });
     });
+    if (linked === 'retained') {
+        await expect(replaceTokens(observed, { [token]: tokenValue })).resolves.toMatchObject({
+            work: { themeModes: [{ ...light, tokens: { [token]: tokenValue } }] },
+        });
+        const reopened = await openStudio();
+        expect(readMode(reopened)).toMatchObject({ ok: true, modeId: light.id, tokens: originalTokens });
+        expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject(binding);
+        return;
+    }
     await expect.soft(replaceTokens(observed, {})).rejects.toMatchObject({ code: 'version_mismatch' });
 
     const reopened = await openStudio();
     expect.soft(reopened.repoSaveBasis.manifestHash).toBe(observed.repoSaveBasis.manifestHash);
-    expect.soft(reopened.work.themeModes[0]!.tokens).toEqual({ [token]: tokenValue });
+    expect.soft(readMode(reopened)).toMatchObject({ ok: true, modeId: originalMode.id, tokens: originalTokens });
     expect(reopened.work.frames.frame!.layerTree.nodes.image).toMatchObject(binding);
     const frozen = await invoke(DESIGN_ACTION_IDS.previewFreeze, { ref, repoSaveBasis: reopened.repoSaveBasis });
     if (!frozen || typeof frozen !== 'object' || !('contentBase64' in frozen) || typeof frozen.contentBase64 !== 'string') {
         throw new Error('Expected the frozen preview bytes');
     }
     expect.soft(decodePublishedDesignContentV1('designTemplate', decodeBase64(frozen.contentBase64))).toMatchObject({
-        themeModes: [{ ...light, tokens: { [token]: tokenValue } }],
+        themeModes: [{ ...originalMode, tokens: originalTokens }],
         frames: { frame: { layerTree: { nodes: { image: binding } } } },
     });
 
@@ -1430,6 +1457,7 @@ it.each([DESIGN_ACTION_IDS.setTokens, DESIGN_ACTION_IDS.modes])(
     // Whole-map replacement can intentionally remove a binding's value from a freshly observed Work.
     await replaceTokens(refreshed, {});
     const replaced = await openStudio();
+    expect(readMode(replaced)).toMatchObject({ ok: true, modeId: light.id, tokens: lightTokens });
     expect(replaced.work.themeModes[0]!.tokens).toEqual({});
     expect(replaced.work.frames.frame!.layerTree.nodes.image).toMatchObject(binding);
 });

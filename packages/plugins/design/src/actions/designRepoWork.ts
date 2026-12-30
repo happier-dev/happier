@@ -18,10 +18,10 @@ import {
     collectDesignSceneAssetIds, designLayerEditRemovesToken, designLayerEditUsesMode, DesignWorkV1Schema,
     setDesignWorkPages, type DesignFrameV1, type DesignWorkV1,
 } from '../artifacts/designWorkV1.js';
-import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens } from '../render/resolveDesignRenderScene.js';
+import { designWorkWithEffectiveTokens, editDesignWithLinkedTokens, projectDesignSceneTokenModes } from '../render/resolveDesignRenderScene.js';
 import { readDeclaredDesignTokens } from '../sources/extractDesignEvidence.js';
 import { applyDesignFrameOperations, checksAfterEdit } from './designFrameEditing.js';
-import type { DesignBreakpointProjection } from '../artifacts/designSystemV1.js';
+import type { DesignBreakpointProjection, DesignTokenModeV1 } from '../artifacts/designSystemV1.js';
 import {
     DESIGN_REPO_DIRECTORY, DESIGN_REPO_MANIFEST, DESIGN_REPO_MEDIA_CHUNK_BYTES, DesignRepoRefSchema,
     type DesignRepoAssetChunkRequest, type DesignRepoAssetChunkResult, type DesignRepoAssetDemand,
@@ -40,7 +40,7 @@ type RepoMedia = Readonly<{ assets: readonly DesignPackageAssetV1[]; fontFaces?:
 type CopyInput = Readonly<{ ref: DesignRepoRef; title: string; work: DesignWorkV1; media?: RepoMedia }>;
 type SaveInput = Omit<CopyInput, 'title'> & Readonly<{
     repoSaveBasis: DesignRepoSaveBasis; before: DesignWorkV1; title?: string; confirmUnsupportedMarkup?: DesignRepoMarkupConfirmation;
-    linkedTokens?: true; preserveTokenBindings?: true;
+    linkedTokens?: true; preserveTokenBindings?: true; repoTokenModes?: readonly DesignTokenModeV1[];
 }>;
 
 function fail(code: string, message: string, details?: JsonValue): never {
@@ -525,10 +525,10 @@ export function saveDesignRepoWork(checkout: DesignRepoCheckout, input: SaveInpu
     return writeDesignRepoWork(checkout, { ...input, observeSceneAssets: true });
 }
 
-function removedWorkTokenNames(previous: DesignRepoManifest, work: DesignWorkV1) {
-    const next = new Map(work.themeModes.map(mode => [mode.id, mode.tokens]));
-    return previous.themeModes.flatMap(({ id, tokens }) => {
-        const retained = next.get(id);
+function removedWorkTokenNames(previous: readonly DesignTokenModeV1[], next: readonly DesignTokenModeV1[]) {
+    const tokensByMode = new Map(next.map(mode => [mode.id, mode.tokens]));
+    return previous.flatMap(({ id, tokens }) => {
+        const retained = tokensByMode.get(id) ?? next[0]?.tokens;
         const names = Object.keys(tokens).filter(name => !retained || !Object.hasOwn(retained, name));
         return names.length ? [{ id, names }] : [];
     });
@@ -542,7 +542,11 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     const folder = folderPath(ref);
     const manifestBasis = observed ?? await readManifest(checkout, ref, repoSaveBasis.manifestHash);
     const { value: previous, eol, manifestHash } = manifestBasis;
-    const removedNames = removedWorkTokenNames(previous, work);
+    const repoTokenModes = input.repoTokenModes ?? source?.opened.repoTokenModes;
+    const removedNames = removedWorkTokenNames(
+        projectDesignSceneTokenModes(previous, repoTokenModes),
+        projectDesignSceneTokenModes(work, repoTokenModes),
+    );
     // Restores can remove a token incidentally, so also check for surviving bindings there.
     const recoveryRemovals = input.preserveTokenBindings ? removedNames : [];
     const retainedParameters = new Set(work.parameters?.map(({ key }) => key));

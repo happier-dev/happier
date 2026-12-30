@@ -274,6 +274,7 @@ async function saveRepo(context: PluginAccountActionContext, basis: RepoMutation
     const result = DesignRepoSaveResultSchema.parse(await executeRepoAction(context, ids.repoSave, basis.ref.machineId, {
         ref: basis.ref, repoSaveBasis: basis.expectedRepoSaveBasis, before: basis.work, work,
         ...(basis.repoTokenModes || changesThemeModes ? { linkedTokens: true } : {}),
+        ...(changesThemeModes && basis.repoTokenModes ? { repoTokenModes: basis.repoTokenModes } : {}),
         ...(changesThemeModes && basis.preserveTokenBindings ? { preserveTokenBindings: true } : {}),
         ...(title === undefined ? {} : { title }),
         ...(basis.confirmUnsupportedMarkup ? { confirmUnsupportedMarkup: basis.confirmUnsupportedMarkup } : {}),
