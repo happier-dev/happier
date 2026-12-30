@@ -1,6 +1,6 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
@@ -114,11 +114,15 @@ export function isOriginalAccountSessionSpawnCustodyV1(binding: OriginalExternal
     && !binding.handoffAdmission && !binding.managedAdmission && !binding.sessionPresetAcquisition;
 }
 
-const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_RESULT_GET_ACTION_ID_V1];
+const API_TOKEN_SESSION_INPUT_ACTION_IDS_V1: readonly string[] = [
+  SESSION_MESSAGE_SEND_ACTION_ID_V1,
+  SESSION_INPUT_RESULT_GET_ACTION_ID_V1,
+  SESSION_USER_ACTION_ANSWER_ACTION_ID_V1,
+];
 
 /**
  * The Actions a foreign token's exact-Session custody covers: Send, its result read,
- * Status, and discovery for the SDK's mixed-version `reply` support check.
+ * Answer a question, Status, and discovery for the SDK's mixed-version `reply` support check.
  */
 export function isApiTokenSessionInputTargetV1(actionId: string, target: Readonly<{ kind: string }>): boolean {
   return target.kind === 'session' && (API_TOKEN_SESSION_INPUT_ACTION_IDS_V1.includes(actionId)

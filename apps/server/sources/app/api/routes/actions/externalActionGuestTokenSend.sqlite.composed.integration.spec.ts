@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { expect, it, beforeEach, vi } from 'vitest';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
-    SESSION_STATUS_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+    SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -529,6 +529,24 @@ it.each([
                         return openExternalActionResponseV2({ ...prepared, envelope: result });
                     };
                     await runWithServerHttpBaseUrl(server.baseUrl, async () => {
+                        const answerAction = SESSION_USER_ACTION_ANSWER_ACTION_ID_V1;
+                        const answerToken = await mintToken(guest.id, [sharedSession], answerAction);
+                        const answer = await prepare(answerAction, answerToken, {
+                            sessionId: sharedSession, requestId: 'ordinary-question',
+                            answers: [{ question: 'choice', values: ['fixture-answer'] }],
+                        }, 'exact');
+                        const authorization = answer.body.executionAuthorization;
+                        expect(authorization.binding).toMatchObject({
+                            accountId: guest.id, custodianAccountId: server.accountId, credentialId: answerToken.tokenId,
+                            machineId: shared.id, installationId: shared.installationId, actionId: answerAction,
+                            target: { kind: 'session', sessionId: sharedSession },
+                            grant: { actions: { ids: [answerAction] }, targets: { sessions: [sharedSession] } },
+                        });
+                        expect(ExternalActionExecutionAuthorizationV1Schema.safeParse({
+                            ...authorization,
+                            binding: { ...authorization.binding, authentication: { kind: 'account', tokenEpoch: 0 } },
+                        }).success).toBe(false);
+
                         const input = { sessionId: sharedSession, localId };
                         const read = await prepare(replyAction, replyToken, input, 'exact');
                         const expectedResult = { ok: true, sessionId: sharedSession, localId,
