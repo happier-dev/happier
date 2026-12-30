@@ -16,6 +16,8 @@ import { TransferSessionStore } from '../../../../transfers/src/node/transferSes
 import { configuration } from '../../../../../apps/cli/src/configuration';
 import { isExternalActionRequestWithinLimit, prepareExternalActionResponseEnvelopeV1 } from '../../../../protocol/src/actions/externalActionApi';
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
+import { designBlockParameterKey } from '../artifacts/designBlocks.js';
+import { applyDesignParameters } from '../artifacts/designParameters.js';
 import { projectDesignTokensCss } from '../artifacts/designSystemV1.js';
 import { decodeDesignRepoManifest, encodeDesignRepoManifest } from '../artifacts/designRepoFormat.js';
 import { designRepoMarkup } from '../artifacts/designMarkup.js';
@@ -1161,6 +1163,88 @@ it.each(['before replay', 'during publication', 'with a refreshed basis'] as con
     await apply(unbindBasis, 'frame', [{ op: 'set_styles', nodeId: 'image', styles: { width: null } }]);
     await apply(await openDesignRepoWork(io.port, ref), 'Frame', make.result.inverse);
     expect((await openDesignRepoWork(io.port, ref)).work.themeModes[0]!.tokens[token]).toBeUndefined();
+});
+
+const headingParameters = [{ key: 'heading', label: 'Heading', kind: 'text', defaultValue: 'Mine' }] as const;
+const declareHeading = [
+    { op: 'set_parameters', parameters: [...headingParameters] },
+    { op: 'set_attributes', nodeId: 'label', attributes: { 'data-design-param': 'heading' } },
+] satisfies Parameters<typeof editDesignWorkLayers>[2];
+
+function workWithHeadings() {
+    return DesignWorkV1Schema.parse({ ...work, frames: Object.fromEntries(Object.entries(work.frames).map(([id, frame]) => [
+        id, { ...frame, layerTree: { roots: ['label', 'image'], nodes: {
+            ...frame.layerTree.nodes,
+            label: { kind: 'element', namespace: 'html', tag: 'h1', attributes: {}, styles: {}, children: ['title'] },
+        } } },
+    ])) });
+}
+
+function expectSiblingHeadingFills(opened: Awaited<ReturnType<typeof openDesignRepoWork>>) {
+    const [generated] = applyDesignParameters(opened.work, undefined, { rows: [{ values: { heading: 'Next heading' } }], frameIds: ['frame'] });
+    const [frame] = Object.values(generated!.work.frames);
+    expect(Object.values(frame!.layerTree.nodes)).toContainEqual({ kind: 'text', text: 'Next heading' });
+}
+
+it.each(['before refresh', 'after refresh', 'during publication', 'draft save'] as const)(
+    'preserves a sibling parameter binding when Undo removes its declaration (%s)', async timing => {
+    const io = await checkout();
+    const manifest = await seed(io.port, workWithHeadings());
+    const apply = (basis: Awaited<ReturnType<typeof openDesignRepoWork>>, frameId: string,
+        operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignRepoFrame(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, edit: {
+            frameId, expectedFrameRevision: basis.work.frames[frameId]!.frameRevision, operations: [...operations],
+        } }, async () => ({ breakpoints: [1200, 360], personalBreakpoints: [] }));
+
+    const initial = await openDesignRepoWork(io.port, ref);
+    const made = await apply(initial, 'Frame', declareHeading);
+    const afterMake = await openDesignRepoWork(io.port, ref);
+    const siblingPath = join(root, folder + manifest.frames.frame!.file);
+    const boundByPeer = async () => {
+        await apply(afterMake, 'frame', declareHeading);
+        expect((await openDesignRepoWork(io.port, ref)).repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+        return readFile(siblingPath);
+    };
+    let peerBytes: Buffer | undefined;
+    if (timing === 'during publication') {
+        io.beforeWrite(async path => {
+            if (path === ref.path && !peerBytes) peerBytes = await boundByPeer();
+        });
+    } else {
+        peerBytes = await boundByPeer();
+        expectSiblingHeadingFills(await openDesignRepoWork(io.port, ref));
+    }
+
+    const fresh = timing === 'after refresh' || timing === 'draft save';
+    const basis = fresh ? await openDesignRepoWork(io.port, ref) : afterMake;
+    if (timing === 'draft save') {
+        const undone = editDesignWorkLayers(afterMake.work, 'Frame', made.result.inverse, afterMake.work.frames.Frame!.frameRevision);
+        await expect.soft(saveDesignRepoWork(io.port, { ref, repoSaveBasis: basis.repoSaveBasis, before: basis.work,
+            work: mergeCheckoutDraft(afterMake.work, undone.work, basis.work) })).rejects.toMatchObject({ code: 'design_invalid_edit' });
+    } else {
+        await expect.soft(apply(basis, 'Frame', made.result.inverse)).rejects.toMatchObject({
+            code: fresh ? 'design_invalid_edit' : 'version_mismatch',
+        });
+    }
+    io.beforeWrite(undefined);
+    const reopened = await openDesignRepoWork(io.port, ref);
+    expect.soft(await readFile(siblingPath)).toEqual(peerBytes);
+    expect.soft(reopened.repoSaveBasis.manifestHash).toBe(afterMake.repoSaveBasis.manifestHash);
+    expect.soft(reopened.work.parameters).toEqual(headingParameters);
+    expectSiblingHeadingFills(reopened);
+    if (timing !== 'after refresh') return;
+
+    await expect(apply(reopened, 'Frame', made.result.inverse)).rejects.toMatchObject({ code: 'design_invalid_edit' });
+    const changed = await apply(afterMake, 'CON', [{ op: 'set_text', nodeId: 'title', text: 'Independent' }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'CON', changed.result.inverse);
+    expect((await openDesignRepoWork(io.port, ref)).work.frames.CON!.layerTree.nodes.title).toMatchObject({ text: 'Launch' });
+
+    await apply(await openDesignRepoWork(io.port, ref), 'frame',
+        [{ op: 'set_attributes', nodeId: 'label', attributes: { 'data-design-param': null } }]);
+    await apply(await openDesignRepoWork(io.port, ref), 'Frame', made.result.inverse);
+    const undone = await openDesignRepoWork(io.port, ref);
+    expect(undone.work.parameters ?? []).toEqual([]);
+    expect(designBlockParameterKey(undone.work.frames.frame!.layerTree.nodes.label!)).toBeUndefined();
 });
 
 it.each(['literal edit', 'surviving binding'] as const)(

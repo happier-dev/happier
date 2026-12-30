@@ -3,6 +3,7 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64, pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import { createPortablePathCollisionRegistry, isPortableRelativePath } from '@happier-dev/plugin-sdk/protocol';
 import type { z } from 'zod/v4';
+import { designBlockParameterKey } from '../artifacts/designBlocks.js';
 import { projectDesignFrameHandoff } from '../artifacts/designExport.js';
 import { sameDesignInlineStyles, sameDesignLayerTree } from '../artifacts/designMarkup.js';
 
@@ -543,6 +544,8 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
     const { value: previous, eol, manifestHash } = manifestBasis;
     // Restores can remove a token incidentally. Explicit token-map replacement has its own intent.
     const removedNames = input.preserveTokenBindings ? removedWorkTokenNames(previous, work) : [];
+    const retainedParameters = new Set(work.parameters?.map(({ key }) => key));
+    const removedParameters = new Set(previous.parameters?.map(({ key }) => key).filter(key => !retainedParameters.has(key)));
     let operands = source?.operands;
     const { assets, fontFaces, pending: addedAssets } = planAssets(work, media, previous);
     const files = { ...repoSaveBasis.files };
@@ -560,31 +563,36 @@ async function writeDesignRepoWork(checkout: DesignRepoCheckout,
         files[file] = hash;
         pathsToGuard[folder + file] = hash;
     };
-    if (removedNames.length) {
+    if (removedNames.length || removedParameters.size) {
         const read = source ?? await openDesignRepoManifest(checkout, ref, manifestBasis, {
-            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: true,
+            includeAssets: false, repoSaveBasis, verifyAllObserved: false, linkedTokens: removedNames.length > 0,
         });
         operands = read.operands;
-        const effective = designWorkWithEffectiveTokens(work, read.opened.repoTokenModes);
+        const effective = removedNames.length ? designWorkWithEffectiveTokens(work, read.opened.repoTokenModes) : work;
         const modes = new Map(effective.themeModes.map(mode => [mode.id, mode]));
         const removed = removedNames.flatMap(({ id, names }) => {
             const mode = modes.get(id) ?? effective.themeModes[0];
             const missing = names.filter(name => !mode || !Object.hasOwn(mode.tokens, name));
             return missing.length ? [{ mode, names: new Set(missing) }] : [];
         });
-        if (removed.length) {
-            // Sibling edits can bind a token without changing the manifest. Guard the checked frame
+        if (removed.length || removedParameters.size) {
+            // Sibling edits can add bindings without changing the manifest. Guard the checked frame
             // versions through publication, including frames that this save leaves untouched.
             for (const file of Object.values(previous.frames).flatMap(frameFiles)) {
                 if (repoSaveBasis.files[file] !== operands.hashes.get(file)) conflict(file);
                 guard(file);
             }
-            for (const { mode, names } of removed) {
+            const frames = Object.values(effective.frames);
+            const parameterStillBound = removedParameters.size > 0 && frames.some(frame =>
+                Object.values(frame.layerTree.nodes).some(layer => {
+                    const key = designBlockParameterKey(layer);
+                    return key !== undefined && removedParameters.has(key);
+                }));
+            const tokenStillBound = removed.some(({ mode, names }) => {
                 const tokenScope = { ...effective, themeModes: mode ? [mode] : [] };
-                const stillBound = Object.values(effective.frames).some(frame =>
-                    projectDesignFrameHandoff(tokenScope, frame).tokenNames.some(name => names.has(name)));
-                if (stillBound) fail('design_invalid_edit', 'The updated work has invalid scene references.');
-            }
+                return frames.some(frame => projectDesignFrameHandoff(tokenScope, frame).tokenNames.some(name => names.has(name)));
+            });
+            if (parameterStillBound || tokenStillBound) fail('design_invalid_edit', 'The updated work has invalid scene references.');
         }
     }
     const guardExistingAsset = (assetId: string, selectedBytes?: Uint8Array) => {
