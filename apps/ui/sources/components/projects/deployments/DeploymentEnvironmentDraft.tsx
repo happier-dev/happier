@@ -281,7 +281,8 @@ async function deployCreatedEnvironment(input: Readonly<{
 }>): Promise<DeploymentActionOutcome> {
   const hostedCredential = input.hostedRequest?.hostedCredential ?? input.hostedCredential;
   if (input.controllerMachineId === null && hostedCredential) {
-    return runDeploymentAction(() => {
+    return runDeploymentAction(async () => {
+      const source = input.projectSource ?? (!input.hostedRequest && input.hostedBrokerEntry ? await input.resolveSource() : null);
       input.onDispatch();
       const branch = input.ref ?? undefined;
       return input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId, hostedCredential,
@@ -292,7 +293,7 @@ async function deployCreatedEnvironment(input: Readonly<{
             targetLinkId: input.targetLinkId, expectedTargetLinkRevision: input.targetLinkRevision,
             hostedCredential, provider: input.hostedProvider }, { operation: 'vercel.deploy', branch }),
           ...hostedDeploymentReview({ hostedCredential, claim: input.hostedProvider, target: input.hostedTarget,
-            source: input.projectSource, environmentRevision: input.environmentRevision, targetLinkRevision: input.targetLinkRevision }),
+            source, environmentRevision: input.environmentRevision, targetLinkRevision: input.targetLinkRevision }),
         }),
       }, undefined, input.confirm);
     }, DEPLOYMENT_DEPLOY_ACTION_ID_V1);
@@ -1488,10 +1489,15 @@ export const DeploymentEnvironmentDraft = React.memo(
           const createdProjectSourceId = createdEnvironment.projectSourceId;
           const createdRevision = createdEnvironment.revision;
           const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy,
-            resolveSource: () => resolvedPastedSource ? Promise.resolve(resolvedPastedSource)
-              : props.pastedRepository && createdNewProject && createdProjectSourceId && props.lifetime
-                ? readProjectSourcesCatalog(props.lifetime, executeProjectSourceAction).readSource(createdProjectSourceId).settle()
-                : resolveSource(),
+            resolveSource: async () => {
+              if (resolvedPastedSource) return resolvedPastedSource;
+              if (!props.pastedRepository || !createdNewProject || !createdProjectSourceId || !props.lifetime) return resolveSource();
+              const reader = readProjectSourcesCatalog(props.lifetime, executeProjectSourceAction).readSource(createdProjectSourceId);
+              const resolved = await reader.settle();
+              if (resolved) return resolved;
+              const code = reader.controller.getSnapshot().issue ?? 'source_unavailable';
+              throw new HappyError(code, false, { code });
+            },
             environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId, ref: deployRef,
             projectSourceId: createdEnvironment.projectSourceId, targetLinkRevision: runtimeTargetLinkRevision,
             environmentRevision: createdRevision, projectSource: resolvedPastedSource ?? source,

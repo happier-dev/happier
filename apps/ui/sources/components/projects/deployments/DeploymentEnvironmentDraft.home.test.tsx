@@ -1,11 +1,22 @@
 import * as React from 'react';
+import { randomBytes } from 'node:crypto';
+import { Platform } from 'react-native';
 import { afterEach, expect, it, vi } from 'vitest';
 import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { BrokerEntrySubmissionV1Schema, computeBrokerEntryDigestV1, HOME_BROKER_ENTRIES_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
+import { deriveDeploymentTargetLinkIdV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
+import { DeploymentHostedBrokerTargetReadV1Schema } from '@happier-dev/protocol/deployments/deploymentTargetInspectionV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentSchemaV1';
 import type { AccountPlanResponseV1 } from '@happier-dev/protocol/plans/accountPlanV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { lookedAfterByChoiceId } from '@happier-dev/plugin-ui/components';
 import { HappierRadioChoiceList } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -17,6 +28,13 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock());
 vi.mock('expo-router', () => router.module);
+vi.mock('@/platform/cryptoRandom', () => ({ getRandomBytes: (length: number) => randomBytes(length) }));
+const native = vi.hoisted(() => ({ manifest: undefined as unknown }));
+vi.mock('expo-modules-core', async importOriginal => {
+  const actual = await importOriginal<typeof import('expo-modules-core')>();
+  return { ...actual, requireOptionalNativeModule: (name: string) => name === 'ExponentConstants'
+    ? { manifest: native.manifest } : actual.requireOptionalNativeModule(name) };
+});
 // The Home's path asks no Machine anything; the Machine RPC boundary records any attempt.
 const machineRpc = vi.hoisted(() => ({ call: vi.fn() }));
 vi.mock('@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async () =>
@@ -31,9 +49,12 @@ const { NewAppDeploySteps } = await import('../starters/NewAppDeploySteps');
 const { NewAppScreen } = await import('../starters/NewAppScreen');
 type DeploymentDraftFrame = import('./DeploymentEnvironmentDraft').DeploymentDraftFrame;
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { bindUiBrokerAccount } = await import('@/sync/ops/connectedAccounts/connectedAccountBroker');
+const { consentDeploymentSavedSecretWithBroker } = await import('@/sync/ops/settings/deploymentSavedSecretBroker');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { createDeploymentActions } = await import('./deploymentActions');
+const { readDeploymentReadRefusalRecovery } = await import('./deploymentPresentation');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
 const { DeploymentPlatformInspectState } = await import('./DeploymentPlatformInspectState');
 const { DeploymentHostedCredentialField } = await import('./DeploymentHostedCredentialField');
@@ -42,7 +63,8 @@ const { DeploymentServingReceipt } = await import('./DeploymentServingReceipt');
 const { ActionInputFields } = await import('@/components/sessions/actions/ActionInputFields');
 const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
 const { DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreatePreviewV1Schema,
-  DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentHostedTargetLinkInputV1Schema, DeploymentTargetHostedCheckInputV1Schema } =
+  DeploymentHostedDeployAdmissionInputV1Schema, DeploymentHostedEnvironmentCreateInputV1Schema, DeploymentHostedTargetLinkInputV1Schema,
+  DeploymentTargetHostedCheckInputV1Schema, DeploymentTargetLinkStorageInputV1Schema } =
   await import('@happier-dev/protocol/deployments/deploymentActionsV1');
 const { t } = await import('@/text');
 await import('@/sync/ops/actions/defaultActionExecutor');
@@ -71,10 +93,22 @@ const REPOSITORY = {
   protocol: 'https',
 } as const;
 
-async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void>; custody?: 'broker' }> = {}) {
-  const suffix = options.custody ? `broker-${machines.length}` : options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
-  const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: `https://deploy-from-home-${suffix}.test`,
-    accountId: 'alice', serverIdentityId: `srv_${'7'.repeat(32)}`, currentAccount: true });
+async function openDraft(machines: readonly string[], options: Readonly<{ create?: boolean; pasted?: boolean; fresh?: boolean; discard?: Promise<void>; custody?: 'broker'; signed?: 'available' | 'refused' }> = {}) {
+  const suffix = options.signed ? `signed-${options.signed}` : options.custody ? `broker-${machines.length}` : options.discard ? 'discard' : options.fresh ? 'fresh' : options.pasted ? 'pasted' : String(machines.length);
+  const homeOrigin = `https://deploy-from-home-${suffix}.test`;
+  const homeId = `srv_${(options.signed === 'available' ? '8' : options.signed ? '9' : '7').repeat(32)}`;
+  const serverId = await homes.addHome({ name: 'Deploy from Home', serverUrl: homeOrigin, accountId: 'alice',
+    serverIdentityId: homeId, currentAccount: true, accountEncryptionMode: 'plain' });
+  if (options.signed) {
+    const wrappingKey = await createXWingDraft11Recipient(randomBytes(32));
+    wrappingKey.secretKey.fill(0);
+    native.manifest = { extra: { app: { happierCloudBrokerPin: {
+      v: 1, homeOrigin, homeId, brokerId: 'broker', proofLifetimeMs: 60_000,
+      wrappingKey: { keyId: 'broker-wrap', publicKey: encodeBase64(wrappingKey.publicKey, 'base64url') },
+      callbackUrl: 'https://broker.test/v1/broker/oauth/callback',
+      appCallbackUrl: `${homeOrigin}/oauth/connected-account/callback`,
+    } } } };
+  }
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
   const pluginId = `com.example.home-draft-${suffix}`;
@@ -82,8 +116,8 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
     accountLifetime: account.accountLifetime, publishProjection: true });
-  homes.answer(serverId, '/v1/account/plan', { body: options.custody
-    ? { ...PLAN, offers: { ...PLAN.offers!, deploymentCredentialCustody: options.custody } } : PLAN });
+  homes.answer(serverId, '/v1/account/plan', { body: options.custody || options.signed
+    ? { ...PLAN, offers: { ...PLAN.offers!, deploymentCredentialCustody: 'broker' } } : PLAN });
   const sourceWrites: unknown[] = [];
   for (const route of ['POST /v1/projects/sources', 'PATCH /v1/projects/sources/source-app']) {
     homes.answer(serverId, route, { select: input => {
@@ -102,11 +136,30 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   } });
   homes.answer(serverId, 'GET /v1/deployments/environments', { body: { ok: true, items: [], nextCursor: null } });
   homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
-  homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [{
+  const savedKey = {
     ref: `happier:shared-secret:v1:${TOKEN.resourceId}`, source: 'shared_resource', relationship: 'owner', name: 'Beta deploy token',
     kind: 'token', revision: TOKEN.resourceRevision, materialStatus: 'ready', encryptionMode: 'plain',
-    hostedWorkerConsents: [{ service: 'always_on', purpose: 'api_deploy' }],
-    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } }] } });
+    hostedWorkerConsents: [HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1],
+    capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true },
+  };
+  homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=true', { body: { resources: [savedKey] } });
+  let hostedBrokerEntry;
+  if (options.signed) {
+    const custody = bindUiBrokerAccount(account);
+    if (custody.kind !== 'bound') throw new Error(`Action custody is ${custody.kind}`);
+    homes.answer(serverId, `POST ${HOME_BROKER_ENTRIES_PATH_V1}`, { select: input => ({
+      status: 201, body: { ok: true, entryDigest: computeBrokerEntryDigestV1(BrokerEntrySubmissionV1Schema.parse(input).entry) },
+    }) });
+    const content = await consentDeploymentSavedSecretWithBroker(custody.broker, { mode: 'plain', resourceId: TOKEN.resourceId,
+      revision: TOKEN.resourceRevision, name: savedKey.name, kind: 'token', value: 'synthetic-provider-token',
+      consent: HOSTED_DEPLOYMENT_SAVED_SECRET_CONSENT_V1 });
+    const storedContent = sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId: TOKEN.resourceId, content });
+    const entry = { ...savedKey, ownerAccountId: account.accountId, storage: storedContent.storage };
+    const entryMaterial = { resourceId: TOKEN.resourceId, entry, encryptionMode: 'plain', storedContent, recipientEnvelope: null };
+    hostedBrokerEntry = { accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), entryMaterial };
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources?includeHostedWorkerConsents=broker', { body: { resources: [entry] } });
+    homes.answer(serverId, 'GET /v1/account/saved-secrets/resources/materials', { body: { resources: [entryMaterial] } });
+  }
   const provider = { credentialPrincipal: { kind: 'account', accountId: 'alice',
     purpose: { consumer: { pluginId, localId: 'inspect-beta' }, purpose: 'beta.manage' },
     target: { kind: 'hosted', hostedCredential: TOKEN } },
@@ -114,7 +167,9 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   providerEnvironment: { kind: 'native', selection: { kind: 'production' } } };
   const checks: unknown[] = [];
   const optionReads: unknown[] = [];
-  homes.answer(serverId, 'POST /v1/deployments/targets/check', { select: payload => {
+  homes.answer(serverId, 'POST /v1/deployments/targets/check', { select: input => {
+    const payload = options.signed
+      ? DeploymentHostedBrokerTargetReadV1Schema.parse((input as { brokerJob: { input: unknown } }).brokerJob.input).selection : input;
     if (payload !== null && typeof payload === 'object' && 'fieldPath' in payload) {
       optionReads.push(payload);
       return { body: { options: [{ value: 'beta-west', label: 'Beta West' }] } };
@@ -131,10 +186,24 @@ async function openDraft(machines: readonly string[], options: Readonly<{ create
   const linked: unknown[] = [];
   homes.answer(serverId, 'POST /v1/deployments/environments/home-env/targets', { select: payload => {
     linked.push(payload);
+    if (options.signed) {
+      const link = DeploymentTargetLinkStorageInputV1Schema.parse(payload);
+      if (!('hostedProvider' in link) || !link.requestKey) throw new Error('Expected a signed target link');
+      return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkRevision: 1,
+        targetLinkId: deriveDeploymentTargetLinkIdV1(link.environmentId, link.requestKey), targetClaim: link.hostedProvider?.v.targetClaim,
+        hostedBrokerEntry } };
+    }
     return { body: { ok: true, environmentId: 'home-env', revision: 2, targetLinkId: 'home-link', targetLinkRevision: 1, targetClaim: TARGET_CLAIM } };
   } });
+  homes.answer(serverId, 'GET /v1/projects/sources/new-source', { select: () => options.signed === 'refused'
+    ? { status: 403, body: { ok: false, error: 'source_access_denied' } }
+    : { body: { ok: true, canManage: true, source: {
+      id: 'new-source', revision: 3, name: 'fresh-app', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+      createdByAccountId: 'alice', defaultRef: 'main', repository: { ...REPOSITORY,
+        repository: { nameWithOwner: 'alice/fresh-app', cloneUrl: 'https://github.com/alice/fresh-app.git', defaultBranch: 'main' } },
+    } } } });
   const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
-  const homeEnvironment = { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: `srv_${'7'.repeat(32)}`,
+  const homeEnvironment = { ...createDeploymentEnvironmentHeaderV1({ id: 'home-env', projectSourceId, serverId: homeId,
     owner: { kind: 'account', accountId: 'alice' } }), controllerMachineId: null };
   homes.answer(serverId, 'GET /v1/deployments/environments/home-env', { body: { ok: true, targetLinks: [], environment: homeEnvironment } });
   // What the hand-off's card reads once the Environment exists: its content, and no attempt recorded yet.
@@ -310,73 +379,103 @@ it.each([{ machines: [] }, { machines: ['runtime'] }])('deploys a platform the B
   }
 });
 
-it('deploys an unsaved GitHub repository pasted into New app without a Machine', async () => {
+it.each([
+  { name: 'a Home key', signed: undefined },
+  { name: 'a saved key in the private service', signed: 'available' },
+  { name: 'a saved key in the private service and a refused Source read', signed: 'refused' },
+] as const)('pastes an unsaved GitHub repository into New app without a Machine using $name', async ({ signed }) => {
   machineRpc.call.mockReset();
-  const view = await openDraft([], { fresh: true });
+  const originalPlatform = Platform.OS;
+  if (signed) Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+  let view: Awaited<ReturnType<typeof openDraft>> | undefined;
   try {
-    const addressField = () => view.screen.root.findAll(node => node.props.testID === 'newApp.code.address'
+    const draft = await openDraft([], { fresh: true, signed });
+    view = draft;
+    const addressField = () => draft.screen.root.findAll(node => node.props.testID === 'newApp.code.address'
       && typeof node.props.onChangeText === 'function')[0];
-    await view.settle(() => expect(addressField()).toBeDefined());
+    await draft.settle(() => expect(addressField()).toBeDefined());
     await act(async () => addressField()!.props.onChangeText('https://github.com/alice/fresh-app.git'));
     await act(async () => addressField()!.props.onSubmitEditing());
     const press = async (testID: string) => {
-      const button = () => view.screen.findByTestId(testID);
-      await view.settle(() => expect(button()?.props.disabled, view.screen.getTextContent()).toBe(false));
+      const button = () => draft.screen.findByTestId(testID);
+      await draft.settle(() => expect(button()?.props.disabled, draft.screen.getTextContent()).toBe(false));
       await act(async () => { void button()!.props.onPress(); });
     };
     await press('newApp.continue');
-    const targets = () => view.screen.findAllByType(HappierRadioChoiceList)
+    const targets = () => draft.screen.findAllByType(HappierRadioChoiceList)
       .find(node => node.props.testIDPrefix === 'project-deployments.draft.target');
-    const targetId = `${view.pluginId}/beta`;
-    await view.settle(() => expect(targets()?.props.options).toContainEqual(expect.objectContaining({ id: targetId })));
+    const targetId = `${draft.pluginId}/beta`;
+    await draft.settle(() => expect(targets()?.props.options).toContainEqual(expect.objectContaining({ id: targetId })));
     await act(async () => targets()!.props.onChange(targetId));
-    await view.settle(() => expect(view.editor()?.props.environment.controllerMachineId).toBeNull());
-    await view.settle(() => expect(view.optionReads.length).toBeGreaterThan(0));
+    await draft.settle(() => expect(draft.editor()?.props.environment.controllerMachineId).toBeNull());
+    await draft.settle(() => expect(draft.optionReads.length).toBeGreaterThan(0));
     // The only eligible resource is selected from the Home options by the editor.
-    await view.settle(() => expect(view.screen.findAllByType(ActionInputFields)[0]?.props.input)
+    await draft.settle(() => expect(draft.screen.findAllByType(ActionInputFields)[0]?.props.input)
       .toMatchObject({ beta: 'beta-west' }));
     const fill = async (path: string, value: unknown) => {
-      const field = () => view.screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
-      await view.settle(() => expect(field(), view.screen.getTextContent()).toBeDefined());
+      const field = () => draft.screen.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === path);
+      await draft.settle(() => expect(field(), draft.screen.getTextContent()).toBeDefined());
       await act(async () => field()!.props.onPatch({ [path]: value }));
     };
     await fill('providerAccountId', 'cloud');
     await fill('providerEnvironment', { kind: 'native', selection: { kind: 'production' } });
-    await view.settle(() => {
-      const observed = view.screen.findAllByType(DeploymentPlatformInspectState)[0]?.props.outcome;
+    await draft.settle(() => {
+      const observed = draft.screen.findAllByType(DeploymentPlatformInspectState)[0]?.props.outcome;
       const refusal = observed?.kind === 'refused' ? observed.code : observed?.kind;
-      expect(view.checks, `${refusal ?? 'No Check outcome'}\n${view.screen.getTextContent()}`).toHaveLength(1);
+      expect(draft.checks, `${refusal ?? 'No Check outcome'}\n${draft.screen.getTextContent()}`).toHaveLength(1);
     });
-    const check = DeploymentTargetHostedCheckInputV1Schema.parse(view.checks[0]);
+    const check = DeploymentTargetHostedCheckInputV1Schema.parse(draft.checks[0]);
     const newProject = { name: 'fresh-app', requestKey: expect.any(String), owner: { kind: 'account', accountId: 'alice' },
       repository: { provider: { id: 'happier.scm.forge.github/github', baseUrl: 'https://github.com' },
         repository: { nameWithOwner: 'alice/fresh-app', cloneUrl: 'https://github.com/alice/fresh-app.git' }, protocol: 'https' } };
     expect(check).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, fields: { beta: 'beta-west' }, newProject });
     expect(check).not.toHaveProperty('projectSourceId');
-    expect(view.optionReads[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, fieldPath: 'beta', newProject: check.newProject });
-    expect(view.optionReads[0]).not.toHaveProperty('projectSourceId');
+    expect(draft.optionReads[0]).toMatchObject({ controllerMachineId: null, hostedCredential: TOKEN, fieldPath: 'beta', newProject: check.newProject });
+    expect(draft.optionReads[0]).not.toHaveProperty('projectSourceId');
     await press('project-deployments.draft.continue');
-    await view.settle(() => expect(view.screen.findAllByType(ProjectRefSelect)).toHaveLength(1));
-    await act(async () => view.screen.findAllByType(ProjectRefSelect)[0]!.props.onChange('release'));
-    expect(view.sourceWrites).toHaveLength(0);
-    expect(view.created).toHaveLength(0);
-    expect(view.linked).toHaveLength(0);
-    expect(view.deployed).toHaveLength(0);
+    await draft.settle(() => expect(draft.screen.findAllByType(ProjectRefSelect)).toHaveLength(1));
+    await act(async () => draft.screen.findAllByType(ProjectRefSelect)[0]!.props.onChange('release'));
+    expect(draft.sourceWrites).toHaveLength(0);
+    expect(draft.created).toHaveLength(0);
+    expect(draft.linked).toHaveLength(0);
+    expect(draft.deployed).toHaveLength(0);
     await press('project-deployments.draft.deploy');
-    await view.settle(() => expect(view.deployed).toHaveLength(1));
-    expect(view.created).toHaveLength(1);
-    const create = DeploymentHostedEnvironmentCreateInputV1Schema.parse(view.created[0]);
+    if (signed === 'refused') {
+      await draft.settle(() => {
+        const refusal = draft.screen.root.findAllByType(SurfaceStateCard)
+          .find(card => card.props.testID === 'project-deployments.draft.refused');
+        expect(refusal?.props.diagnosticCode, draft.screen.getTextContent()).toBe('source_access_denied');
+        const remedy = readDeploymentReadRefusalRecovery('source_access_denied')?.remedy;
+        expect(remedy).toBeDefined();
+        expect(draft.screen.getTextContent()).toContain(remedy);
+      });
+      expect(draft.deployed).toHaveLength(0);
+    } else {
+      await draft.settle(() => expect(draft.screen.findAllByType(DeploymentFirstDeployCard)[0]?.props, draft.screen.getTextContent())
+        .toMatchObject({ environmentId: 'home-env', projectSourceId: 'new-source' }));
+      expect(draft.deployed).toHaveLength(1);
+      const submission = DeploymentHostedDeployAdmissionInputV1Schema.parse(draft.deployed[0]);
+      expect(submission).toMatchObject({ environmentId: 'home-env', branch: 'release', hostedCredential: TOKEN });
+      if (signed) {
+        expect(submission.brokerJob?.input).toMatchObject({ role: 'deploy', operands: { sourceIntent: {
+          kind: 'repositoryRef', projectSourceId: 'new-source', sourceRevision: 3, branch: 'release',
+        } } });
+      } else {
+        expect(submission.targetLinkId).toBe('home-link');
+      }
+    }
+    expect(draft.created).toHaveLength(1);
+    const create = DeploymentHostedEnvironmentCreateInputV1Schema.parse(draft.created[0]);
     expect(create).toMatchObject({ controllerMachineId: null, newProject: check.newProject, definition: { from: 'repository', ref: 'release' } });
     expect(create).not.toHaveProperty('projectSourceId');
-    expect(view.linked).toHaveLength(1);
-    expect(view.linked[0]).toMatchObject({ environmentId: 'home-env', hostedProvider: { t: 'plain', v: view.provider } });
-    expect(view.deployed[0]).toMatchObject({ environmentId: 'home-env', targetLinkId: 'home-link', branch: 'release', hostedCredential: TOKEN });
-    await view.settle(() => expect(view.screen.findAllByType(DeploymentFirstDeployCard)[0]?.props)
-      .toMatchObject({ environmentId: 'home-env', projectSourceId: 'new-source' }));
-    expect(view.sourceWrites).toHaveLength(0);
+    expect(draft.linked).toHaveLength(1);
+    expect(draft.linked[0]).toMatchObject({ environmentId: 'home-env', hostedProvider: { t: 'plain', v: draft.provider } });
+    expect(draft.sourceWrites).toHaveLength(0);
     expect(machineRpc.call).not.toHaveBeenCalled();
   } finally {
-    await view.dispose();
+    await view?.dispose();
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: originalPlatform });
+    native.manifest = undefined;
   }
 });
 
