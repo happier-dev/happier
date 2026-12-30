@@ -55,7 +55,8 @@ import { SessionWorkDepthV1Schema } from './sessionWorkDepthV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { readBackgroundRunAgentTargetV1 } from '../../execution/runs/runPrimitives.js';
 import { readRecord } from '../../inputs/inputRecords.js';
-import { SessionCapabilitySelectionV1Schema } from '../../reach/sessionCapabilitySelectionV1.js';
+import { SessionCapabilitySelectionV1Schema, setSessionCapabilitySelectionItemV1 } from '../../reach/sessionCapabilitySelectionV1.js';
+import { isCrewRowPresetEligibleV1 } from '../crews/openCrewStartDocumentsV1.js';
 import type { RunStartContentOmissionsV1 } from '../messages/sessionCapabilityNoticeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
 import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
@@ -81,13 +82,13 @@ export const RestrictedStartLaunchProfileV1Schema = lazyZodSchema(() => AiLaunch
 export type RestrictedStartLaunchProfileV1 = z.infer<typeof RestrictedStartLaunchProfileV1Schema>;
 
 export async function prepareRestrictedStartLaunchProfileV1(profileId: string,
-  read: (id: string) => Promise<AiLaunchProfile | null>) {
+  read: (id: string) => Promise<AiLaunchProfile | null>, crew?: Readonly<{ roleId?: string }>) {
   const selected = await read(profileId);
-  if (!selected || selected.id !== profileId) {
+  if (!selected || selected.id !== profileId || (crew && !isCrewRowPresetEligibleV1(selected, crew.roleId))) {
     return refuse('profile_launch_unavailable', `Preset '${profileId}' is unavailable.`, { profileId });
   }
   const libraryParts = [...(selected.promptStack?.length ? ['instructions'] : []), ...(selected.skillSeeds?.length ? ['skills'] : [])];
-  if (libraryParts.length > 0) {
+  if (!crew && libraryParts.length > 0) {
     return refuse('profile_launch_unavailable',
       `Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which that Machine can't read.`, { profileId });
   }
@@ -97,7 +98,8 @@ export async function prepareRestrictedStartLaunchProfileV1(profileId: string,
   const launchProfile = literals.length === 0 ? body : isLaunchProfileV2(body)
     ? { ...body, extraEnvironmentVariables: body.extraEnvironmentVariables.filter(variable => !isLiteralSecret(variable)) }
     : { ...body, environmentVariables: body.environmentVariables.filter(variable => !isLiteralSecret(variable)) };
-  return { ok: true as const, launchProfile, literals, secretBindings: selected.secretBindings };
+  return { ok: true as const, launchProfile, literals, secretBindings: selected.secretBindings,
+    ...(crew ? { crewContent: { promptStack: selected.promptStack, skillSeeds: selected.skillSeeds } } : {}) };
 }
 
 type StartEnvironmentInput = Readonly<{
@@ -198,6 +200,7 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   mcp: z.optional(RestrictedStartToolServersV1Schema),
   /** Without its person's sign-in a start carries at most the one Role it starts with. */
   roles: z.optional(RequesterRolesV1Schema),
+  bringsCrewStarts: z.optional(z.literal(true)),
   /** Which variables the Session's `startEnvironment` grant brings. */
   secretEnvironmentNames: z.optional(z.array(z.string().check(z.minLength(1))).check(z.minLength(1))),
   /** The Skills chosen for this Session and those its person's rules add (`rule`). One with a version comes with its files in the
@@ -579,8 +582,13 @@ function readRestrictedRunStartContentProbeV1(input: unknown) {
 }
 
 export function prepareRestrictedRunStartContentV1(input: unknown, machineId: string,
-  ports: StartContentPortsV1 & StartContentLendingPortsV1) {
-  return prepareSelectedRunStartContentV1(readRestrictedRunStartContentProbeV1(input), machineId, ports);
+  ports: StartContentPortsV1 & StartContentLendingPortsV1, crewContent?: PreparedLaunchProfile['crewContent']) {
+  const probe = readRestrictedRunStartContentProbeV1(input);
+  let capabilitySelection = probe.capabilitySelection;
+  for (const skillId of crewContent?.skillSeeds ?? []) {
+    capabilitySelection = setSessionCapabilitySelectionItemV1(capabilitySelection ?? {}, 'skill', skillId, 'on');
+  }
+  return prepareSelectedRunStartContentV1({ ...probe, capabilitySelection, promptStack: crewContent?.promptStack ?? probe.promptStack }, machineId, ports);
 }
 
 async function prepareSelectedRunStartContentV1({ agentTarget, cwd, capabilitySelection, promptStack, lateFolder }: StartContentProbeV1,

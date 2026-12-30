@@ -120,6 +120,7 @@ import { executeRequesterActionOperationV1, readRequesterOperationRequestV1, typ
 import { ACTION_OPERATION_CANCEL_ACTION_ID_V1, ACTION_OPERATION_GET_ACTION_ID_V1, ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { ActionOperationGetV1ResponseSchema, ActionOperationListV1ResponseSchema, readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { randomBytes, randomUUID } from 'node:crypto';
 
 import { ExternalActionActionIdV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationVerifyResponseV1Schema, ExternalActionRequestEnvelopeSchema, externalActionTargetsEqualV1, projectExternalActionWorkflowPreparationTargetV1, bindExternalActionExecutionAuthorizationHttpPathV1, bindExternalActionExecutionAuthorizationVerifyHttpPathV1, isScopedDetachedRunBindingV1, isScopedReviewStartBindingV1, startsEncryptedForeignRunV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -3272,6 +3273,7 @@ async function prepareOriginalAccountAction(
           teamConnectedAccount: { selection: requesterRunTeamCredential, payload: opened.payload } };
       } catch (error) { return projectRequesterSealFailure(error, input.signal); }
     }
+    let crewStarts: RetainedCrewRunStartsV1 | undefined;
     if (encryptedRestrictedSpawn && installationRecipient) {
       if (!sessionInput?.success || !sessionSpawnAdmission?.directory) return fail('admission_unavailable', 'dispatch.restricted_spawn_recipient');
       try {
@@ -3310,6 +3312,31 @@ async function prepareOriginalAccountAction(
         const { roleId } = sessionInput.data;
         if (restrictedStart && (root.sealsRequesterSignIn || roleId)) restrictedStart = { ...restrictedStart,
           startValues: { ...restrictedStart.startValues, roles: await restrictedStart.readRequesterRoles(root.sealsRequesterSignIn ? undefined : roleId) } };
+        if (root.sealsRequesterSignIn && restrictedStart && input.invocation?.admittedSessionRolesV1?.crew) {
+          const [{ createRequesterAgentReads }, { prepareCliRestrictedRunStartContent }] = await Promise.all([
+            import('@/session/creation/requesterAgentReads'), import('@/session/creation/restrictedSessionStart'),
+          ]);
+          const capabilityContext = { credentials: input.credentials, serverHttpBaseUrl: homeUrl, serverIdentityId: root.serverIdentityId,
+            machineId: root.machineId, signal: input.signal, isCurrent };
+          const reads = createRequesterAgentReads({ ...capabilityContext, custodianAccountId: root.custodianAccountId });
+          const { data: startInput } = sessionInput;
+          const directory = sessionSpawnAdmission.directory;
+          crewStarts = await prepareRetainedCrewRunStartsV1(input.invocation.admittedSessionRolesV1,
+            restrictedStart.startValues.roles, startInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
+            const launch = await reads.prepareRunStartEnvironment({ launchProfileId: presetId }, undefined, { roleId });
+            if (!launch || !launch.ok) return launch;
+            const { launchProfile } = launch.environment;
+            if (!launchProfile) return null;
+            const target = selectTarget(launchProfile);
+            if (!target) return null;
+            const { backendTarget, agentTargetKey } = target;
+            const { content, omissions } = await prepareCliRestrictedRunStartContent(capabilityContext, reads, {
+              backendTarget, cwd: directory.kind === 'path' ? directory.path : undefined, capabilitySelection: launchProfile.capabilitySelection,
+            }, launch.crewContent);
+            return { agentTargetKey, environment: { ...launch.environment, launchProfile }, content, omissions };
+          });
+          if (crewStarts) restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, bringsCrewStarts: true } };
+        }
       } catch (error) {
         return parseActionExecuteFailure(error) ?? fail('requester_account_material_unavailable');
       }
@@ -3612,8 +3639,8 @@ async function prepareOriginalAccountAction(
                 const material = (await (selectedMaterials ??= readSelectedMaterials())).get(credential.resourceId);
                 await checkCurrent();
                 return material ? { kind: 'savedSecret' as const, value: material.value } : null;
-              } })), ...(startSecrets ? [{ credential: { kind: 'startEnvironment' as const },
-                open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets }) }] : []),
+              } })), ...(startSecrets || crewStarts ? [{ credential: { kind: 'startEnvironment' as const },
+                open: async () => ({ kind: 'startEnvironment' as const, values: startSecrets ?? {}, crewStarts }) }] : []),
               ...(startSkills ? [{ credential: { kind: 'startSkills' as const },
                 open: async () => ({ kind: 'startSkills' as const, skills: [...startSkills] }) }] : []),
               ...(startProject ? [{ credential: { kind: 'startProject' as const },

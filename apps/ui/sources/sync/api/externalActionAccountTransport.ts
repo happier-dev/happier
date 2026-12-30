@@ -150,6 +150,7 @@ import { prepareRestrictedStartPromptsV1 } from '@happier-dev/protocol/sessions/
 import { createUiStartPromptPorts } from '@/sync/ops/actions/readUiStartPrompts';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
 import { readSelectedProfileCatalogProfileInContext } from '@/sync/api/account/apiProfileCatalog';
+import { prepareRetainedCrewRunStartsV1, type RetainedCrewRunStartsV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { prepareForeignRunLaunch, type readForeignRunLaunchProfile } from '@/sync/api/account/prepareForeignWorkflowLaunch';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { randomUUID } from '@/platform/randomUUID';
@@ -1801,6 +1802,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let restrictedStartValues: RestrictedSessionStartValuesV1 | undefined;
     let crewBirthMemory: ReturnType<typeof mergeSessionBirthMemoryV1> | undefined;
     let startSecrets: Readonly<Record<string, string>> | undefined;
+    let crewStarts: RetainedCrewRunStartsV1 | undefined;
     let startSkills: PreparedRestrictedSessionStartV1['startSkills'];
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
@@ -2668,6 +2670,26 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     // all of them beside the sign-in, else the one this Session starts with.
                     if (root.sealsRequesterSignIn || spawnInput.roleId) restrictedStartValues = { ...restrictedStartValues,
                         roles: await readUiRequesterRoles(account, params.signal, root.sealsRequesterSignIn ? undefined : spawnInput.roleId) };
+                    if (root.sealsRequesterSignIn && params.invocation?.admittedSessionRolesV1?.crew) {
+                        const ports = createUiRunStartContentPorts(account, root, params.signal);
+                        crewStarts = await prepareRetainedCrewRunStartsV1(params.invocation.admittedSessionRolesV1,
+                            restrictedStartValues?.roles, spawnInput.agentTarget, async ({ presetId, roleId, selectTarget }) => {
+                                const launch = await prepareForeignRunLaunch(account, { profileId: presetId },
+                                    params.signal, undefined, undefined, undefined, { roleId });
+                                if (!launch.ok) return launch;
+                                if (!launch.launchProfile) return null;
+                                const target = selectTarget(launch.launchProfile);
+                                if (!target) return null;
+                                const { backendTarget, agentTargetKey } = target;
+                                const { content, omissions } = await prepareRestrictedRunStartContentV1({
+                                    backendTarget, cwd: spawnInput.directory.kind === 'path' ? spawnInput.directory.path : undefined,
+                                    capabilitySelection: launch.launchProfile.capabilitySelection,
+                                }, root.machineId, ports, launch.crewContent);
+                                return { agentTargetKey, environment: { selection: launch.selection, values: launch.values,
+                                    launchProfile: launch.launchProfile }, content, omissions };
+                            });
+                        if (crewStarts) restrictedStartValues = { ...restrictedStartValues, bringsCrewStarts: true };
+                    }
                 } catch (error) {
                     if (params.signal?.aborted || isActionAccountScopeChangedError(error)) throw error;
                     return parseActionExecuteFailure(error) ?? failure('requester_account_material_unavailable');
@@ -3202,8 +3224,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         const material = await readSavedSecretReferenceInContext(current, ref, publishSignal,
                             { expectedRevision: revision, requireManage: false });
                         return material.ok && material.revision === revision ? { kind: 'savedSecret' as const, value: material.value } : null;
-                    } })), ...(values ? [{ credential: { kind: 'startEnvironment' as const },
-                        open: async () => ({ kind: 'startEnvironment' as const, values }) }] : []),
+                    } })), ...(values || crewStarts ? [{ credential: { kind: 'startEnvironment' as const },
+                        open: async () => ({ kind: 'startEnvironment' as const, values: values ?? {}, crewStarts }) }] : []),
                     ...(skills ? [{ credential: { kind: 'startSkills' as const },
                         open: async () => ({ kind: 'startSkills' as const, skills: [...skills] }) }] : []),
                     ...(project ? [{ credential: { kind: 'startProject' as const },

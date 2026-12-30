@@ -9,7 +9,7 @@ export type { ActionStartDiagnosticV1, ActionStartPhaseV1 } from './actionStartD
 import { isDelegatedPresetStartV1 } from '../../auth/restrictedMachineCredentialScope.js';
 import { admitAgentStartV1, readAgentMachineReachRefusalV1, readAgentStartCallerWorkDepthV1, AgentStartSessionCallerV1Schema, type AgentStartRefusalV1, type AgentStartFactsV1, type AgentStartContextV1, type AgentStartRequestV1, type Unresolved } from '../../account/settings/admitAgentStartV1.js';
 import { readMachineReachDenialDetailsV1, SessionAgentSpawnPolicyV1StrictSchema } from '../../account/settings/sessionAgentSpawnPolicyV1.js';
-import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
+import { BackendTargetKeyV2InputSchema, PersistedBackendTargetRefV2Schema, buildBackendTargetKeyV2, normalizeBackendTargetKeyV2Input, parseBackendTargetKeyV2, readBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '../../backends/targets/backendTargetRefV2.js';
 import { normalizeConnectedServiceSelectionInput } from '../../connect/normalizeConnectedServiceSelectionInput.js';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID, readProviderReasoningEffortSelection } from '../../providers/catalog/reasoningEffort.js';
 import { AgentStartBaselineSelectionErrorV1, resolveAgentStartBaselineSelectionV1 } from './agentStartBaselineSelectionV1.js';
@@ -422,6 +422,8 @@ export async function openCrewRunStartV1(
         parent: { sessionId, crew } }, {
         roles: agent?.roles ?? {},
         rolesLeftOut: agent?.rolesLeftOut,
+        readRetainedCrewRunStarts: retainedSessionOnly ? () => context.readRetainedCrewRunStarts?.(context.signal)
+            ?? Promise.resolve(undefined) : undefined,
         isSessionEngine: agent ? engine => isCallerEngineV1(engine, agent.baseline) : undefined,
         openRole: person ? id => openStartRoleV1(id, deps, context) : undefined,
         ...createCrewStartDocumentPortsV1(deps, context),
@@ -429,7 +431,7 @@ export async function openCrewRunStartV1(
     if (!opened.ok) return opened;
     if (!opened.startedCrewRow) return undefined;
     const requestedPresetId = readNonEmptyString(input.presetId ?? input.launchProfileId) ?? undefined;
-    if (retainedSessionOnly && requestedPresetId) {
+    if (retainedSessionOnly && (requestedPresetId || opened.rowPreset && input.secretReferenceOverlay !== undefined)) {
         return { ...actionStartTargetUnavailableV1(context, 'agent_start_context', 'profile_unavailable'), effectAttempted: false };
     }
     // The Preset the start names comes before the row's own setup, as in a Session start; the row keeps its Role.
@@ -456,12 +458,17 @@ export async function openCrewRunStartV1(
         return actionInputIssueFailure({ code: 'invalid_selection', path: ['backendTargetKeys'] });
     }
     const backendTarget = delegateTargets ? readExecutionRunStartTargetV1(delegateTargets[0]) : readAgentStartTargetV1(input.backendTarget);
-    const authoredTarget = backendTarget ? routingFor(buildBackendTargetKeyV2(backendTarget)) : undefined;
-    if ((delegateTargets || input.backendTarget !== undefined) && !authoredTarget) {
+    const keptTarget = opened.retainedPresetAgentTargetKey;
+    const authoredTargetKey = backendTarget ? buildBackendTargetKeyV2(backendTarget) : undefined;
+    const selectedTargetKey = keptTarget ?? authoredTargetKey;
+    const selectedTarget = selectedTargetKey ? routingFor(selectedTargetKey) : undefined;
+    if ((selectedTargetKey && !selectedTarget)
+        || ((delegateTargets || input.backendTarget !== undefined) && (!authoredTargetKey || (keptTarget && authoredTargetKey !== keptTarget)))
+        || (keptTarget && input.runnerAgentTarget !== undefined && readBackendTargetKeyV2(input.runnerAgentTarget) !== keptTarget)) {
         return actionStartTargetUnavailableV1(context, 'agent_start_context', 'selection_unavailable');
     }
     // Naming the Session's own model on its own Agent chooses nothing else, so the row still runs like the Session.
-    const targetKey = authoredTarget?.key ?? attachedRouting?.key;
+    const targetKey = selectedTarget?.key ?? attachedRouting?.key;
     const takesSessionAgent = opened.takesSessionAgent === true && !preset && targetKey === attachedRouting?.key;
     const namesSessionModel = takesSessionAgent && !!agent && targetKey !== undefined && typeof input.modelId === 'string'
         && input.modelSelection === undefined && input.teamCredentialModel === undefined
@@ -473,7 +480,8 @@ export async function openCrewRunStartV1(
     const connectedSetup = authoredCredentials ? undefined
         : readSessionStartConnectedAccountLayersV1(preset?.connectedAccounts, opened.row?.connectedAccounts);
     const selection = prepareSessionStartV1({
-        composer: { target: authoredTarget, capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
+        composer: { target: selectedTarget,
+            capabilitySelection: SessionCapabilitySelectionAuthoringV1Schema.safeParse(input.capabilitySelection).data },
         preset,
         row: opened.row,
         // The Session's snapshot names its own engine for a Role that names none; the Run host takes that selection whole.
@@ -522,9 +530,10 @@ export async function openCrewRunStartV1(
         && model === undefined && credentials === undefined && !hasAuthoredModel && !authoredCredentials;
     const config = fields.configuration && input.sessionConfigOptionOverrides === undefined && input.configOptions === undefined
         ? buildSessionConfigOptionOverridesFromServerStart(fields.configuration) : undefined;
-    return { ok: true as const, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
+    return { ok: true as const, retainedSessionOnly, startedCrewRow: opened.startedCrewRow, machineId, preset: named.preset, rowPreset: opened.rowPreset,
         role: opened.role, input: {
         ...request, sessionId,
+        ...(keptTarget && input.runnerAgentTarget !== undefined ? { runnerAgentTarget: fields.agentTarget } : {}),
         roleId: opened.role?.roleId,
         ...(actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1
             ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : { backendTarget: fields.agentTarget }),

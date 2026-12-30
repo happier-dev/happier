@@ -15850,6 +15850,16 @@ export async function startDaemonSessionControlRuntime(
               } } };
             }
             if (demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+            if (demand.kind === 'crew_starts') {
+              const read = scopedRequester?.startValues?.bringsCrewStarts && bootstrap.settingsWithheld
+                ? await readScopedSessionGrants({
+                  token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl,
+                }, sessionId, scopedRequester, { bringsCrewStarts: true }, context.signal) : null;
+              const starts = read && 'grants' in read ? read.grants.crewStarts : undefined;
+              return await isCurrent()
+                ? { ok: true, result: { kind: 'admitted_facts', facts: { kind: demand.kind, starts } } }
+                : unavailable;
+            }
             if (demand.kind === 'role_sources') {
               const { readAdmittedRoleSources } = await import('../agentRuntime/readAdmittedRoleSources');
               return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readAdmittedRoleSources({

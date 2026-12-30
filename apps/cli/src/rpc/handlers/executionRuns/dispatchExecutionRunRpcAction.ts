@@ -18,6 +18,7 @@ import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_ENSURE_ACTION_ID_V1, EXECUTION_RUN
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { refuseExecutionRunSendV1 } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { readRetainedCrewRunSetupV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { ActionFailureCauseV1Schema, createActionExecuteFailureError, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
@@ -238,6 +239,7 @@ type ExecutionRunRpcActionContext = Pick<ExecutionRunRpcHandlerContext, 'machine
   peerMediationObservability?: DaemonPeerMediationObservabilityRuntimeActionContext | null;
   getServerFeaturesSnapshot?: () => CliServerFeaturesSnapshot | undefined;
   resolveAccountSettings?: ExecutionRunRpcHandlerContext['resolveAccountSettings'];
+  readRetainedCrewRunStarts?: ExecutionRunRpcHandlerContext['readRetainedCrewRunStarts'];
   readProtectedRunSettings?: ExecutionRunRpcHandlerContext['readProtectedRunSettings'];
   /** Session-owned Run listing dependency, injected by the runtime principal owner. */
   sessionList?: ActionExecutorDeps['sessionList'];
@@ -981,6 +983,17 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         persona: { serverId: homeIdentity, sessionId }, origin: null,
       } : undefined;
       const startCaller = usesBackgroundTaskRunner ? actionOptions : caller?.admittedWorkflowStepStart ? caller : undefined;
+      const crewRow = actionOptions?.startedCrewRow;
+      const crewPresetId = parsed.data.launchProfileId;
+      const crewStarts = sessionId && crewRow && crewPresetId
+        ? await params.context.readRetainedCrewRunStarts?.(caller?.signal) : undefined;
+      const crewStart = crewRow && crewPresetId
+        ? readRetainedCrewRunSetupV1(crewStarts ?? undefined, crewRow.rowId, crewPresetId) : undefined;
+      if (crewStart && 'ok' in crewStart) return beforeStart(crewStart);
+      if (crewStarts !== undefined && !crewStart) {
+        return beforeStart({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable',
+          details: { reason: 'profile_unavailable', profileId: crewPresetId } });
+      }
       const detachedStartEnvironments = (runRequester?.runSignIns ?? readScopedRunSignIns(reviewAuthorization ?? runAuthorization))?.startEnvironments;
       const hasStartEnvironmentReceipt = invocation?.heldStartEnvironment?.receipt !== undefined
         || (Array.isArray(detachedStartEnvironments) && detachedStartEnvironments.some(environment => environment.receipt !== undefined));
@@ -1073,8 +1086,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, invocation?.heldStartEnvironment || appliedSessionSelection
-        ? { ...startCaller, heldStartEnvironment: invocation?.heldStartEnvironment, appliedSessionSelection }
+      }, crewStart || invocation?.heldStartEnvironment || appliedSessionSelection
+        ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment, appliedSessionSelection }
         : startCaller);
       return { ok: true, ...started };
     } catch (error) {

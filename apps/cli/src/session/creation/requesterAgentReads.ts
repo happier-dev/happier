@@ -70,12 +70,12 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       throw error;
     }
   };
-  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources']) => {
+  const prepareRunStartEnvironment = async (input: unknown, expectedSources?: RunStartChoiceV1['sources'], crew?: Readonly<{ roleId?: string }>) => {
     const run = readRecord(input);
     const profileId = typeof run.launchProfileId === 'string' ? run.launchProfileId : undefined;
     const secretReferenceOverlay = SecretReferenceOverlayV1Schema.safeParse(run.secretReferenceOverlay).data;
     if (!profileId && !secretReferenceOverlay) return null;
-    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile) : undefined;
+    const profile = profileId ? await prepareRestrictedStartLaunchProfileV1(profileId, readLaunchProfile, crew) : undefined;
     if (profile && !profile.ok) return profile;
     const environmentVariables = SessionSpawnEnvironmentVariablesV2Schema.safeParse(run.environmentVariables).data;
     const selection = { profileId, secretReferenceOverlay, environmentVariables };
@@ -101,7 +101,7 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       }
     }, expectedSources);
     if (!prepared.ok) return prepared;
-    return { ok: true as const, sources: prepared.sources, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
+    return { ok: true as const, sources: prepared.sources, crewContent: profile?.crewContent, environment: { selection: projectRunStartEnvironmentSelectorV1(selection),
       values: prepared.environment, ...(profile ? { launchProfile: profile.launchProfile } : {}) } };
   };
   const readAcpCatalog = async () => {

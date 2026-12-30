@@ -2580,7 +2580,17 @@ async function runHostedSessionRuntime(
   const admittedRoleOverrides = protectedRequesterLaunch && daemonTurnContributionsBridge?.readAdmittedFacts
     ? createAdmittedRoleOverridesSource(daemonTurnContributionsBridge.readAdmittedFacts, protectedRequesterLaunch.projection.accountId)
     : undefined;
+  let retainedCrewStarts: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | undefined;
   const sessionRoleContext = createSessionRoleContext({
+    readRetainedCrewRunStarts: async signal => {
+      const read = readProtectedAdmittedFacts();
+      if (!read || !protectedRequesterLaunch?.projection.settingsWithheld) return undefined;
+      if (!retainedCrewStarts) {
+        const facts = await read({ kind: 'crew_starts' }, signal);
+        if (facts.kind === 'crew_starts' && read === readProtectedAdmittedFacts()) retainedCrewStarts = facts.starts;
+      }
+      return retainedCrewStarts;
+    },
     readOperationContext: readSessionOpenAccountOperation,
     readMetadata: () => currentLifecycleSession.getMetadataSnapshot?.() ?? runtimeMetadata,
     readRetainedSessionCrewRowsAsRuns: () =>

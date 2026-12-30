@@ -152,6 +152,7 @@ export async function prepareCrewRunStartV1(actionId: Parameters<typeof openCrew
   const opened = await openCrewRunStartV1(actionId, input, deps, context, start);
   const preset = opened?.ok ? opened.preset ?? opened.rowPreset : undefined;
   if (!opened?.ok || !preset) return opened;
+  if (opened.retainedSessionOnly) return { ...opened, input: { ...opened.input, launchProfileId: preset.id } };
   const captured = captureRowPresetSecretBindingsV1(opened.preset, opened.rowPreset,
     SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data, context);
   if (!captured.ok) return { ...captured, effectAttempted: false };

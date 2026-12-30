@@ -1,5 +1,6 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
+import { readRetainedCrewRowStartV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionRolesV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -34,6 +35,7 @@ export function createSessionRoleContext(params: Readonly<{
   prepareAccountRoleOverrides?: (signal?: AbortSignal) => Promise<void>;
   readOperationContext?: () => SavedSecretOperationContextV1 | undefined;
   readDefaultEngine?: () => RoleEngineV1;
+  readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | undefined>;
   readRetainedSessionCrewRowsAsRuns?: () => true | undefined;
   /** Existing Session-admitted Agent registry; selection policy stays with inventory. */
   readAgentCatalogSnapshot?: typeof import('@/agent/catalog/snapshot').readAgentCatalogSnapshot;
@@ -153,7 +155,14 @@ export function createSessionRoleContext(params: Readonly<{
     const retainedCrewRowRoles = retainedCrew
       ? resolveRolesSnapshotV1({ sessionRoles: sessionRoles ?? undefined, defaultEngine: params.readDefaultEngine?.() })
       : undefined;
+    const crewStarts = retainedCrew && crewRows.some(row => row.setup?.kind === 'preset')
+      ? await params.readRetainedCrewRunStarts?.(signal) : undefined;
+    const retainedCrewRowFailures = crewStarts && retainedCrewRowRoles ? new Map(crewRows.map(row => {
+      const start = readRetainedCrewRowStartV1(row, { roles: retainedCrewRowRoles, crewStarts });
+      return [row.rowId, start.ok ? null : start] as const;
+    })) : undefined;
     return {
+      ...(retainedCrewRowFailures ? { retainedCrewRowFailures } : {}),
       ...(role ? { role } : {}), availableRoles: Object.values(roles),
       ...(organization.origin ? { originKind: organization.origin.kind } : {}),
       ...(sessionRoles?.notes ? { notes: sessionRoles.notes } : {}),
@@ -166,6 +175,7 @@ export function createSessionRoleContext(params: Readonly<{
   };
   return {
     resolvePromptContext, resolveRoles, prepare, readAccountOverrides,
+    readRetainedCrewRunStarts: params.readRetainedCrewRunStarts,
     readRetainedSessionCrewRowsAsRuns: params.readRetainedSessionCrewRowsAsRuns,
     readRoleSources: params.readRoleSources,
     /** For the list the last resolution read. */

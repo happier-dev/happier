@@ -337,6 +337,7 @@ export async function startProjectDaemonFixture(params: Readonly<{
           return readDecryptedSessionMetadataV2({ ...request, credentials });
         };
         const account = { name, auth, terminal, credentials,
+          serverHttpBaseUrl: actionServerApiUrl, accountEncryptionMode: plain ? 'plain' as const : 'e2ee' as const,
           ...await createCliActions(credentials),
           uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: cliAuthMode }), cliAuthMode,
           /** Only post-quantum enrollment switches an Account's sign-in proof. */

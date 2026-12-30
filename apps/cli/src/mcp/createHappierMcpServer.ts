@@ -1024,7 +1024,8 @@ function createHappierMcpToolRuntime(
         ...(signal ? { signal } : {}),
         ...(policy?.sessionAgentSpawnPolicyV1 === undefined ? {} : { sessionAgentSpawnPolicyV1: policy.sessionAgentSpawnPolicyV1 }),
         ...(policy && 'machineDriveReach' in policy ? { machineDriveReach: policy.machineDriveReach } : {}),
-        ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns } : {}),
+        ...(retainedSessionCrewRowsAsRuns ? { retainedSessionCrewRowsAsRuns,
+          readRetainedCrewRunStarts: client.getSessionRoleContext?.()?.readRetainedCrewRunStarts } : {}),
       });
     },
   };

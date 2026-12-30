@@ -29,6 +29,7 @@ type CrewStartDocumentsV1 = Readonly<{
   role?: ResolvedRoleV1;
   row?: SessionStartRowV1;
   rowPreset?: LaunchProfileV2;
+  retainedPresetAgentTargetKey?: string;
   crew?: SessionCrewRosterV1;
   startedCrewRow?: StartedCrewRowV1;
   /** Neither the row's Setup nor its Role names an Agent: it runs like the Session it starts in, on its model and accounts. */
@@ -82,6 +83,7 @@ export async function openCrewStartDocumentsV1(
   ports: Readonly<{
     roles: ResolvedRolesSnapshotV1;
     rolesLeftOut?: readonly RoleLeftOutV1[];
+    readRetainedCrewRunStarts?: () => Promise<import('./crewRowStartAvailabilityV1.js').RetainedCrewRunStartsV1 | undefined>;
     /** The Session's own engine, which its Roles snapshot gives to a Role that names no Agent. */
     isSessionEngine?: (engine: RoleEngineV1) => boolean;
     openRole?: (roleId: string) => Promise<Readonly<{ ok: true; role: ResolvedRoleV1 }> | ActionExecuteFailure>;
@@ -102,7 +104,9 @@ export async function openCrewStartDocumentsV1(
   if (assignment && resolveSessionCrewRowStartKindV1(assignment, crewRowId ? input.retainedSessionOnly : undefined) !== input.kind) {
     return refuse('crew_row_wrong_run_kind', { crewRowId: assignment.rowId });
   }
-  const retainedAssignment = input.retainedSessionOnly && assignment ? readRetainedCrewRowStartV1(assignment, ports) : undefined;
+  const retainedAssignment = input.retainedSessionOnly && assignment ? readRetainedCrewRowStartV1(assignment, {
+    ...ports, crewStarts: assignment.setup?.kind === 'preset' ? await ports.readRetainedCrewRunStarts?.() : undefined,
+  }) : undefined;
   if (retainedAssignment && !retainedAssignment.ok) return retainedAssignment;
   const openRole = async (target: string | undefined) => {
     if (!target) return { ok: true as const, role: undefined };
@@ -141,7 +145,8 @@ export async function openCrewStartDocumentsV1(
   const [leadRole, recipientChoices, presetRead] = await Promise.allSettled([
     lead ? openRole(lead.roleId) : assignmentRole.value,
     launchCrewId && needs?.length ? ports.readRecipientChoices?.(launchCrewId) : undefined,
-    setup?.kind === 'preset' ? ports.openPreset(setup.presetId) : undefined,
+    retainedAssignment?.preset ? { ok: true as const, preset: retainedAssignment.preset.environment.launchProfile }
+      : setup?.kind === 'preset' ? ports.openPreset(setup.presetId) : undefined,
   ]);
   if (leadRole.status === 'rejected') throw leadRole.reason;
   if (!leadRole.value.ok) {
@@ -220,5 +225,7 @@ export async function openCrewStartDocumentsV1(
     ...(startedFrom.instructions === undefined ? {} : { instructions: startedFrom.instructions }),
   } : undefined;
   const takesSessionAgent = assignment && (!launchRole?.engine || ports.isSessionEngine?.(launchRole.engine)) && !(row && getProfileDefaultBackendTarget(row));
-  return { ok: true, role: launchRole, row, rowPreset, crew, startedCrewRow, ...(takesSessionAgent ? { takesSessionAgent } : {}) };
+  return { ok: true, role: launchRole, row, rowPreset, crew, startedCrewRow,
+    ...(retainedAssignment?.preset ? { retainedPresetAgentTargetKey: retainedAssignment.preset.agentTargetKey } : {}),
+    ...(takesSessionAgent ? { takesSessionAgent } : {}) };
 }

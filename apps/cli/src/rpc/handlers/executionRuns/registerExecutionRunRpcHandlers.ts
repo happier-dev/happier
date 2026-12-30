@@ -162,6 +162,7 @@ export type ExecutionRunRpcHandlerContext = Readonly<{
   onExecutionRunPublicStateUpdated?: (run: ExecutionRunPublicState) => void;
   onExecutionRunVoiceAgentWelcomed?: (run: ExecutionRunPublicState, welcomedEpoch: number) => void | Promise<void>;
   resolveAccountSettings?: (actionId?: ActionId, demand?: Readonly<{ allowCacheFallback?: boolean | 'stored' }>) => Promise<Record<string, unknown> | null> | Record<string, unknown> | null;
+  readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;
   readProtectedRunSettings?: (context?: RpcActionExecutorContext) => Promise<import('@/agent/runtime/lifecycle/sessionHostRequesterSettings').ProtectedSessionRunSettings>;
   resolveProtectedVoicePromptPreparation?: ConstructorParameters<typeof ExecutionRunHostBridge>[0]['resolveProtectedVoicePromptPreparation'];
   /** Settings snapshot bound to the runtime owner's Account/Home, never ambient active state. */

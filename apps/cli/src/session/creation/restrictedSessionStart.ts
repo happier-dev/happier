@@ -219,7 +219,8 @@ function createCliStartOmissionPorts(input: StartCapabilityContext,
 }
 
 export function prepareCliRestrictedRunStartContent(input: StartCapabilityContext & Readonly<{ machineId: string; isCurrent(): Promise<boolean> }>,
-  requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>, runInput: unknown) {
+  requester: Pick<ReturnType<typeof createRequesterAgentReads>, 'readOperation' | 'readSavedSecretValues'>, runInput: unknown,
+  crewContent?: Parameters<typeof prepareRestrictedRunStartContentV1>[3]) {
   return prepareRestrictedRunStartContentV1(runInput, input.machineId, {
     ...createCliStartOmissionPorts(input, requester.readOperation, true),
     readStartProject: async directory => {
@@ -228,7 +229,7 @@ export function prepareCliRestrictedRunStartContent(input: StartCapabilityContex
     },
     readSavedSecretRevisions: createCliStartSecretRevisionReader(input),
     readSavedSecretValues: requester.readSavedSecretValues,
-  });
+  }, crewContent);
 }
 
 export function prepareCliKeptWorkflowStartContent(input: StartCapabilityContext & Readonly<{ machineId: string; serverId: string; isCurrent(): Promise<boolean> }>,

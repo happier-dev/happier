@@ -59,6 +59,7 @@ export type ExecutionRunRequestedStartParams = ExecutionRunIngressStartParams & 
 export type ExecutionRunStartCaller = Pick<ActionExecutorContext,
   'callerInputConstraints' | 'externalActionCredential' | 'admittedWorkflowStepStart'> & Readonly<{
     appliedSessionSelection?: Extract<import('./runtime/openInputs').ExecutionRunAppliedParentSelection, { status: 'applied' }>;
+    heldCrewStart?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunSetupV1;
     heldStartEnvironment?: import('@happier-dev/protocol/workflows/workflowRunSignInsV1').RunStartEnvironmentV1;
   }>;
 

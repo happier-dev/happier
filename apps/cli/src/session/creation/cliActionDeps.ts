@@ -72,6 +72,7 @@ import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCus
 import { readAdmittedSessionStartValues, readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
+import { selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { createRoleLeftOutFailureV1, listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
@@ -1278,6 +1279,23 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
           return { ok: false, errorCode: code, error: code };
         }
         initialSessionRolesV1 = { roleId, overrides: {}, sessionRoles: roles, notes: '' };
+      }
+      if (initialSessionRolesV1?.crew && startsForAnotherAccount && startAuthorization
+        && readRestrictedSessionBirthCarrier(startAuthorization)?.birth.credentials) {
+        const brought = readStartRoles(startAuthorization);
+        const overrides = brought && readRequesterRoleOverridesV1(brought);
+        if (brought && overrides?.status === 'ready') {
+          const roles = resolveRolesSnapshotV1({ roleSourceInventory: readRequesterRoleSourcesV1(brought),
+            settingsOverrides: overrides.overrides,
+            defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget),
+              ...(modelSelection?.ref.modelId ? { modelId: modelSelection.ref.modelId } : {}) },
+          });
+          const sessionRoles = { ...initialSessionRolesV1.sessionRoles };
+          for (const { roleId: memberRoleId } of selectSessionCrewRowsV1(initialSessionRolesV1)) {
+            if (memberRoleId && Object.hasOwn(roles, memberRoleId)) sessionRoles[memberRoleId] = roles[memberRoleId];
+          }
+          initialSessionRolesV1 = { ...initialSessionRolesV1, sessionRoles };
+        }
       }
       if (signal?.aborted) {
         return { type: 'error', code: 'cancelled', retryable: true };

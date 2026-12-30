@@ -138,6 +138,8 @@ export type ExecutionRunHostRunScopeBinding = Readonly<{
 }>;
 
 export type NativeAgentSessionInteractionHostBinding = Readonly<{
+    readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<
+      import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1 | null | undefined>;
     /** Exact currently admitted native turn, independent of stored metadata. */
     readCurrentTurnId?: () => string | null | undefined;
     readAppliedChildSelection?: import('@/agent/runtime/bridges/executionRun/runtime/openInputs').ExecutionRunAppliedParentSelectionReader;

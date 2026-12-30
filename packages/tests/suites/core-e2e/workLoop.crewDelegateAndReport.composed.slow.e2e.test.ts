@@ -10,6 +10,8 @@ import { SessionTranscriptGetSemanticSuccessSchema } from '@happier-dev/protocol
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ArtifactReadBatchInputV1Schema, ArtifactReadHeadersBatchInputV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ArtifactRevisionV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema } from '@happier-dev/protocol/home/governance/projection';
 import { readSessionBotV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
@@ -28,6 +30,7 @@ import { SessionInitialTriggerV1Schema, WorkflowTriggerListResultV1Schema } from
 import { installPersonFirstUseAnswerBoundary } from '@happier-tests/ui-action-client';
 
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { readDaemonState } from '../../src/testkit/daemon/daemon';
 import { createIsolatedFakeClaudeControlShim, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
@@ -485,17 +488,34 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
       .toMatchObject({ ok: false });
   }, 480_000);
 
-  it('offers the encrypted guest’s lead only Crew rows it can start on the borrowed Machine', async () => {
+  it('starts an encrypted guest’s own library Crew rows on the borrowed Machine', async () => {
     await shareMachineWithRequester();
+    const roleInstructions = 'Follow the guest’s signed release checklist.';
     const role = RoleActionOutputSchemasV1['roles.create'].parse(succeeded(await requester.executeReviewed('roles.create', {
-      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Guest release reader' },
+      role: { ...BUILT_IN_ROLES_V1.builder, name: 'Guest release reader', instructions: roleInstructionsFromTextV1(roleInstructions) },
     }), 'roles.create'));
     const presetId = randomUUID();
     const now = Date.now();
-    succeeded(await requester.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile: {
+    const created = succeeded(await requester.executeReviewed('launch_profiles.create', { expectedRevision: 'absent', profile: {
       v: 3, id: presetId, name: 'Guest release setup', createdAt: now, updatedAt: now,
       preferredAgentTargetKey: buildBackendTargetKeyV2(claude),
+      envVarRequirements: [{ name: 'RELEASE_TOKEN', kind: 'secret', required: true }],
     } }), 'launch_profiles.create');
+    if (!isRecord(created) || typeof created.revision !== 'number') throw new Error('Preset creation omitted its revision');
+    const token = randomUUID();
+    const resourceId = randomUUID();
+    const accountId = readAccountIdFromToken(requester.credentials.token);
+    if (!accountId) throw new Error('Guest Account identity missing');
+    succeeded(await requester.executeReviewed('secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+      credentials: requester.credentials, accountId, accountMode: 'e2ee', resourceId,
+      displayName: 'Guest release token', kind: 'token', value: token, serverHttpBaseUrl: fixture.server.baseUrl,
+    })), 'secrets.shared.create');
+    succeeded(await requester.executeReviewed('launch_profiles.save', { id: presetId, expectedRevision: created.revision,
+      profile: { v: 3, id: presetId, name: 'Guest release setup', createdAt: now, updatedAt: now,
+        preferredAgentTargetKey: buildBackendTargetKeyV2(claude),
+        envVarRequirements: [{ name: 'RELEASE_TOKEN', kind: 'secret', required: true }] },
+      secretBindings: { RELEASE_TOKEN: formatSharedSavedSecretRefV1(resourceId) },
+    }), 'launch_profiles.save');
     const nestedCrewId = await createCrew({ name: 'Guest API Crew', lead, members: [] }, requester);
     const roleRow = { ...builder, rowId: 'guest-role', label: 'Guest reader', roleId: role.roleId };
     const presetRow = { ...builder, rowId: 'guest-preset', label: 'Guest reviewer',
@@ -505,8 +525,16 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     const members = [builder, roleRow, presetRow, nestedRow];
     const leadInstructions = `Coordinate the guest release ${randomUUID()}.`;
     const crewId = await createCrew({ name: 'Guest release Crew', lead: { ...lead, instructions: leadInstructions }, members }, requester);
-    const ownKey = await selectOwnAgentKey(requester, SYNTHETIC_CREDENTIAL_MARKER + randomUUID());
-    const { prompt, starts } = await requester.withPersonActionClient(async (execute, compose) => {
+    const agentKeyId = randomUUID();
+    const agentKey = SharedSavedSecretMutationOutputV1Schema.parse(succeeded(await requester.executeReviewed('secrets.shared.create',
+      await prepareSavedSecretResourceCreateForOperation({
+        credentials: requester.credentials, accountId, accountMode: 'e2ee', resourceId: agentKeyId,
+        displayName: 'Guest Agent key', kind: 'apiKey', value: SYNTHETIC_CREDENTIAL_MARKER + randomUUID(),
+        serverHttpBaseUrl: fixture.server.baseUrl,
+      })), 'secrets.shared.create'));
+    const ownKey = { secretReferenceOverlay: { v: 1 as const,
+      bindings: { ANTHROPIC_API_KEY: { ref: formatSharedSavedSecretRefV1(agentKeyId), revision: agentKey.revision } } } };
+    const { prompt, starts, leadId } = await requester.withPersonActionClient(async (execute, compose) => {
       const [{ createElement }, { renderScreen }, { NewSessionStartAsContent }] = await Promise.all([
         import('react'),
         import('../../../../apps/ui/sources/dev/testkit/render/renderScreen'),
@@ -550,7 +578,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
         const previous = await readLead();
         try {
           starts.push(await fixture.executeSessionMcpAction(requester, { sessionId: leadId, logPath: nativeLog },
-            'subagents.delegate.start', { crewRowId: rowId, instructions: 'Check the release notes.',
+            'subagents.delegate.start', { crewRowId: rowId, instructions: `Check the release notes for ${rowId}.`,
               notifyParentOnCompletion: false }, { sendPrompt: execute }));
         } catch (error) {
           const events = await readFakeClaudeLogEvents(nativeLog);
@@ -563,19 +591,41 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
           return current.latestTurnId !== previous.latestTurnId && current.latestTurnStatus === 'completed';
         }, { context: `the guest lead completes the turn for Crew row ${rowId}`, timeoutMs: turnWaitMs });
       }
-      return { prompt, starts };
+      return { prompt, starts, leadId };
     });
     readDelegateRun(starts[0]!);
-    expect(starts.slice(1)).toMatchObject([
-      { ok: false, errorCode: 'role_target_unavailable', effectAttempted: false, details: { roleId: role.roleId } },
-      { ok: false, errorCode: 'target_unavailable', effectAttempted: false, details: { reason: 'profile_unavailable', presetId } },
-      { ok: false, errorCode: 'crew_content_unavailable', effectAttempted: false, details: { crewId: nestedCrewId } },
-    ]);
+    const actionId = 'subagents.delegate.start';
+    const input = { crewRowId: presetRow.rowId, instructions: 'Check the release boundary.' };
+    expect(await nativeAction(leadId, actionId, { ...input, crewRowId: 'off-roster' }, requester))
+      .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+    const anotherLead = await spawn(await createCrew({ name: 'Different guest Crew', lead, members: [builder] }, requester),
+      false, requester, { ...ownKey, permissionMode: 'yolo' });
+    expect(await nativeAction(anotherLead, actionId, input, requester))
+      .toMatchObject({ ok: false, errorCode: 'crew_row_unavailable' });
+    expect(await owner.executeAsPerson(actionId, { ...input, sessionId: leadId })).toMatchObject({ ok: false });
+    expect(starts[3]).toMatchObject({
+      ok: false, errorCode: 'crew_content_unavailable', effectAttempted: false, details: { crewId: nestedCrewId },
+    });
+    readDelegateRun(starts[1]!);
+    readDelegateRun(starts[2]!);
+    expect(await nativeAction(leadId, 'execution.run.start', {
+      ...input, sessionId: leadId, runnerAgentTarget: codex, intent: 'delegate',
+      retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'request_response',
+      notifyParentOnCompletion: false,
+    }, requester)).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    const rolePrompt = await waitForFakeClaudeUserText(nativeLog, text =>
+      text.includes(`Check the release notes for ${roleRow.rowId}.`) && !text.includes('SESSION_MCP_ACTION_JSON:'), { timeoutMs: turnWaitMs });
+    const presetPrompt = await waitForFakeClaudeUserText(nativeLog, text =>
+      text.includes(`Check the release notes for ${presetRow.rowId}.`) && !text.includes('SESSION_MCP_ACTION_JSON:'), { timeoutMs: turnWaitMs });
+    const events = await readFakeClaudeLogEvents(nativeLog);
+    expect(events.filter(event => event.invocationId === events.find(event => event.type === 'sdk_stdin' && event.userText === rolePrompt)?.invocationId)
+      .some(event => JSON.stringify(event).includes(roleInstructions))).toBe(true);
+    expect(events.find(event => event.type === 'invocation' && event.invocationId === events.find(event => event.type === 'sdk_stdin' && event.userText === presetPrompt)?.invocationId))
+      .toMatchObject({ environmentAttestation: { RELEASE_TOKEN: { present: true, byteLength: token.length,
+        sha256: createHash('sha256').update(token).digest('hex') } } });
     const offered = members.filter(({ rowId }) => prompt.includes(`subagents.delegate.start {"crewRowId":"${rowId}"}`)).map(({ rowId }) => rowId);
     expect(offered).toEqual(members.filter((_, index) => starts[index]?.ok).map(({ rowId }) => rowId));
-    for (const { label } of [roleRow, presetRow, nestedRow]) {
-      expect(prompt).toContain(`${label} can't be started here: `);
-    }
+    expect(prompt).toContain(`${nestedRow.label} can't be started here: `);
   });
 
   it('refuses a deleted Role at the member or lead admission that needs it (Presets and Crews U3, F4)', async () => {

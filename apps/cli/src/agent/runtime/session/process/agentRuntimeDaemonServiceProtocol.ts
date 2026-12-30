@@ -42,6 +42,7 @@ import { ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptPa
 import { ConnectedServiceMaterializationIdentityV1Schema } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { RunnerDaemonPluginServicesPreparationCauseV1Schema, SessionRuntimeCarrierFailureV1Schema, SessionRuntimeTeamCredentialDenialDetailsV1Schema, SessionRuntimeFailureCauseV1Schema, SessionRuntimeUsageLimitDetailsV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { RetainedCrewRunStartsV1Schema } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { asHostProtocolZod } from '@/plugins/runtime/protocolComposableZodAdapter';
 import { WorkflowProjectTargetV1Schema } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { McpRequestAuthOpenV1Schema, McpRequestAuthCloseV1Schema, McpRequestAuthResultV1Schema, McpRequestAuthClosedV1Schema } from '@/mcp/runtime/mcpRequestAuth';
@@ -231,6 +232,7 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('capability_selection') }),
   z.strictObject({ kind: z.literal('widget_references'),
     references: z.array(z.strictObject({ ref: OpaqueIdSchema, opaque: OpaqueIdSchema })) }),
+  z.strictObject({ kind: z.literal('crew_starts') }),
   z.strictObject({ kind: z.literal('role_sources'), roleIds: z.optional(z.array(OpaqueIdSchema)) }),
   z.strictObject({ kind: z.literal('role_overrides') }),
   /** Account, Profile and Session attachments, which the runner can't read without its owner's key. */
@@ -281,6 +283,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
     ref: OpaqueIdSchema, available: z.boolean(), label: z.optional(z.string()),
     readAction: z.optional(z.string()), unavailableCode: z.optional(z.string()),
   })) }),
+  z.strictObject({ kind: z.literal('crew_starts'), starts: z.optional(asHostProtocolZod(RetainedCrewRunStartsV1Schema)) }),
   z.strictObject({ kind: z.literal('role_sources'), inventory: z.strictObject({
     status: z.enum(['ready', 'partial']), entries: z.array(asHostProtocolZod(RoleActionEntryV1Schema)),
     diagnostics: z.array(asHostProtocolZod(RoleSourceDiagnosticV1Schema)),

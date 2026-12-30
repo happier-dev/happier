@@ -87,6 +87,7 @@ import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/
 import { readActionCompletionRunObservationV1, isActionCompletionRunObservationPendingV1 } from '@happier-dev/protocol/actions/actionCompletion';
 import { listSecretReferenceOverlayV1BindingNames } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { refuseSavedSecret } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { readRetainedCrewRunSetupV1 } from '@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1';
 import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, selectRunStartEnvironmentV1, selectWorkflowStepProviderV1, type RunStartEnvironmentV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { REVIEW_NEW_ROUND_ACTION_ID_V1, SIDE_QUESTION_PROMOTE_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -4378,10 +4379,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       environments = signIns?.startEnvironments;
       if (signIns?.startContent?.kind === 'direct') broughtContent = signIns.startContent.content;
       startContentOmissions = signIns?.startContentOmissions;
+    } else if (startCaller?.heldCrewStart) {
+      broughtContent = startCaller.heldCrewStart.content;
+      startContentOmissions = startCaller.heldCrewStart.omissions;
     } else if (startCaller?.heldStartEnvironment) {
       environments = [startCaller.heldStartEnvironment];
     }
-    const broughtEnvironment = selectRunStartEnvironmentV1(environments, {
+    const broughtEnvironment = startCaller?.heldCrewStart?.environment ?? selectRunStartEnvironmentV1(environments, {
       profileId: ingress.launchProfileId, secretReferenceOverlay: ingress.secretReferenceOverlay,
     });
     const broughtPreset = broughtEnvironment?.launchProfile ?? workflowPreset;
@@ -5502,7 +5506,19 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const accountSnapshotResolver = Object.hasOwn(params, 'resolveAccountSettingsSnapshot')
       ? params.resolveAccountSettingsSnapshot
       : this.bindInvocationAccountSettingsSnapshot(params.projectLaunchContext?.ingress);
-    const startEnvironment = readResumedRunEnvironment(retainedRun, params);
+    const origin = retainedRun?.launch?.launchOrigin;
+    const presetId = retainedRun?.launchProfileId;
+    const host = this.sessionInteractionHost;
+    const crewStart = (params.resume === true || params.resume === 'if_running') && origin?.kind === 'session' && origin.crewRowId && presetId
+      && host && origin.sessionId === host.session.sessionId && retainedRun?.sessionId === origin.sessionId
+      ? readRetainedCrewRunSetupV1(await host.readRetainedCrewRunStarts?.(params.signal) ?? undefined, origin.crewRowId, presetId)
+      : undefined;
+    const keptSetup = crewStart && !('ok' in crewStart) ? crewStart : undefined;
+    if (keptSetup && retainedRun && this.runs.get(runId) === retainedRun
+      && retainedRun.broughtStartContent !== keptSetup.content) {
+      this.runs.set(runId, { ...retainedRun, broughtStartContent: keptSetup.content, startContentOmissions: keptSetup.omissions });
+    }
+    const startEnvironment = keptSetup?.environment ?? readResumedRunEnvironment(retainedRun, params);
     const resolution = await this.resolveExecutionRunProfileCatalog(this.runs.get(runId)?.backendTarget, runId, true);
     const runtimeSnapshot = this.bindExecutionRunRuntimeSnapshot(
       resolution,

@@ -616,11 +616,17 @@ export function registerSessionClientRuntimeHandlers(
             return result;
         };
     }
+    const readRetainedCrewRunStarts = async (signal?: AbortSignal) => {
+        const roles = disposed ? undefined : parentSessionForTools?.getSessionRoleContext?.();
+        return roles?.readRetainedSessionCrewRowsAsRuns?.()
+            ? await roles.readRetainedCrewRunStarts?.(signal) ?? null : undefined;
+    };
     const sessionInteractionHost = parentSessionForTools
         ? {
             session: parentSessionForTools,
             machineId: sessionMachineId,
             readOwnerAccountCredentials,
+            readRetainedCrewRunStarts,
             readCodingPromptBehavior,
             readAppliedChildSelection,
             readCurrentTurnId: () => disposed ? null : parentSessionForTools.getActiveTurnPermissionWitness?.()?.turnId,
@@ -1460,6 +1466,7 @@ export function registerSessionClientRuntimeHandlers(
     };
 
     const executionRunHandlersRegistration = registerExecutionRunHandlers(params.rpcHandlerManager, {
+        readRetainedCrewRunStarts,
         sessionId: params.sessionId,
         resolveExecutionRunProfileCatalog: async (...input) => {
             // Explicit child selection skips applied-parent model readiness, but

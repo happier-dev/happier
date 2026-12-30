@@ -1339,6 +1339,8 @@ export type ActionExecutorContext = Readonly<{
   agentStartContext?: AgentStartContextV1;
   /** The bound Session's retained requester sign-in may start its Crew rows as local Runs. */
   retainedSessionCrewRowsAsRuns?: true;
+  readRetainedCrewRunStarts?: (signal?: AbortSignal) => Promise<
+    import('../../sessions/crews/crewRowStartAvailabilityV1.js').RetainedCrewRunStartsV1 | undefined>;
   /** Workflow trigger admission's caller and work policy before the recipe needs any launch facts. */
   workflowAgentStartScope?: AgentStartContextV1;
   /** Live lead Session configuration stamped by its host, never Action input. */

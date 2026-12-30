@@ -14,6 +14,7 @@ export type SessionRolePromptContextV1 = Readonly<{
   notes?: string;
   crewRows?: readonly SessionCrewRowV1[];
   retainedSessionCrewRowsAsRuns?: true;
+  retainedCrewRowFailures?: ReadonlyMap<string, import('../../actions/actionExecutionResult.js').ActionExecuteFailure | null>;
   retainedCrewRowRoles?: ResolvedRolesSnapshotV1;
   startedCrewRow?: StartedCrewRowV1;
   worker?: Readonly<{ leadSessionId: string; taskBoundary: string }>;
@@ -79,7 +80,9 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
     const unavailableRows: string[] = [];
     for (const row of context.crewRows) {
       const title = escape(readSessionCrewRowTitleV1(row));
-      const availability = context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
+      const availability = context.retainedCrewRowFailures
+        ? context.retainedCrewRowFailures.get(row.rowId)
+        : context.retainedCrewRowRoles && readRetainedCrewRowStartV1(row, { roles: context.retainedCrewRowRoles });
       if (availability && !availability.ok) {
         const reason = availability.error === availability.errorCode
           ? retainedRowRefusalCopy[availability.errorCode] ?? availability.error : availability.error;

@@ -20,6 +20,9 @@ import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.
 import { BUILT_IN_ROLES_V1 } from '../prompts/roles/builtInRolesV1.js';
 import { ExecutionRunStartRequestSchema } from '../execution/runs/startRequest.js';
 import type { ResolvedRoleV1 } from '../prompts/roles/rolesV1.js';
+import type { SessionCrewRosterV1 } from '../prompts/roles/sessionRolesSnapshot.js';
+import { prepareRetainedCrewRunStartsV1 } from '../sessions/crews/crewRowStartAvailabilityV1.js';
+import { projectRunStartEnvironmentSelectorV1 } from '../workflows/workflowRunSignInsV1.js';
 
 const source = 'c123456789012345678901234';
 const target = 'c123456789012345678901235';
@@ -471,6 +474,51 @@ describe('Machine reach through existing Session Action targets', () => {
       expect(starts[0]).not.toHaveProperty('request.crewRowId');
       expect(starts[0]).not.toHaveProperty('request.connectedServices.bindingsByServiceId.parent/auth');
     });
+
+  it('starts a retained Crew Preset on its prepared Agent after the lead changes Agents', async () => {
+    const { agentStartContext } = agent;
+    if (!agentStartContext) throw new Error('Expected the Agent caller fixture');
+    const changedAgent = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const crew: SessionCrewRosterV1 = { source: { kind: 'session_edit', sessionId: source }, rows: [{
+      rowId: 'review', label: 'Reviewer', as: 'session', job: 'Read the diff',
+      setup: { kind: 'preset', presetId: 'saved', presetName: 'Saved' },
+    }] };
+    const retained = await prepareRetainedCrewRunStartsV1({ crew, overrides: {}, sessionRoles: {}, notes: '' },
+      undefined, startHere.agentTarget, async ({ presetId, selectTarget }) => {
+        const profile = AiLaunchProfileV1Schema.parse({
+          v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Saved', createdAt: 1, updatedAt: 1,
+        });
+        const target = selectTarget(profile);
+        if (!target) throw new Error('Expected the Agent from the original lead');
+        return { agentTargetKey: target.agentTargetKey, environment: {
+          selection: projectRunStartEnvironmentSelectorV1({ profileId: presetId }), values: {}, launchProfile: profile,
+        } };
+      });
+    const starts: unknown[] = [];
+    const executor = createActionExecutor({
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'own' }),
+      executionRunStart: async (sessionId, request) => {
+        starts.push({ sessionId, request });
+        return { runId: 'crew-run', callId: 'crew-call', sidechainId: 'crew-call' };
+      },
+    });
+    const context: ActionExecutorContext = {
+      ...agent, retainedSessionCrewRowsAsRuns: true, readRetainedCrewRunStarts: async () => retained,
+      agentStartContext: { ...agentStartContext, crew,
+        baseline: { ...agentStartContext.baseline, configuration: { agentTarget: changedAgent } } },
+    };
+    const input = {
+      sessionId: source, crewRowId: 'review', instructions: 'Check the work', intent: 'delegate',
+      retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response',
+    };
+
+    const started = await executor.execute('execution.run.start', input, context);
+    expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+    expect(starts).toMatchObject([{ sessionId: source, request: { backendTarget: startHere.agentTarget, launchProfileId: 'saved' } }]);
+    await expect(executor.execute('execution.run.start', { ...input, backendTarget: changedAgent }, context))
+      .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable', details: { agentStartRefusal: { reason: 'selection_unavailable' } } });
+    expect(starts).toHaveLength(1);
+  });
 
   it.each(['execution.run.start', 'subagents.delegate.start'] as const)(
     'starts only a retained Crew row on the Session computer and within its permission through %s', async actionId => {

@@ -8,7 +8,7 @@ import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
 
 /** What a guest's own device sealed last for their Session here, read with the start their Home signed. Null when it isn't there or doesn't open. */
 export async function readScopedSessionGrants(home: Parameters<typeof readScopedSessionHomeAuthority>[0], sessionId: string,
-  requester: StoppedScopedSession['scopedSessionRequester'], wanted: Readonly<{ bringsProject: true; projectRead?: 'reopen' } | { bringsSignIn: true }
+  requester: StoppedScopedSession['scopedSessionRequester'], wanted: Readonly<{ bringsProject: true; projectRead?: 'reopen' } | { bringsSignIn: true } | { bringsCrewStarts: true }
     | Pick<Parameters<typeof readRestrictedDaemonSessionEnvironment>[0], 'connectedSelection' | 'automaticConnectedServices'>
     | Pick<Parameters<typeof readRestrictedDaemonSessionEnvironment>[0], 'teamSelection' | 'readRecordedTeamModel'>>,
   signal?: AbortSignal, signedStart?: NonNullable<Awaited<ReturnType<typeof readScopedSessionHomeAuthority>>>) {

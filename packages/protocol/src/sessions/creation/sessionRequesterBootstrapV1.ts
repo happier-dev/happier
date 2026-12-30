@@ -782,6 +782,7 @@ z.refine(({ authorization, restrictedSessionBirth }) =>
 z.refine(({ authorization, restrictedSessionBirth }) => !restrictedSessionBirth
   || (authorization.binding.sealsRequesterSignIn === true) === (restrictedSessionBirth.credentials !== undefined)),
 z.refine(({ restrictedSessionBirth, startValues }) => startValues === undefined || restrictedSessionBirth !== undefined
+  && (!startValues.bringsCrewStarts || restrictedSessionBirth.credentials !== undefined)
   && (startValues.roles === undefined || restrictedSessionBirth.credentials !== undefined
     // Without that person's sign-in, at most the one Role the Session starts with.
     || listRequesterRoleIdsV1(startValues.roles).length <= 1)),

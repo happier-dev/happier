@@ -50,6 +50,7 @@ export type RestrictedDaemonSessionTeamModel = Readonly<{
 
 /** What a Restricted birth's own grants carry: secret values by name, each picked connected account's credential by service, each direct Team pick's material, the Skills chosen for the Session, and the person's Project. */
 export type RestrictedDaemonSessionGrants = Readonly<{
+  crewStarts?: import('@happier-dev/protocol/sessions/crews/crewRowStartAvailabilityV1').RetainedCrewRunStartsV1;
   environment: Readonly<Record<string, string>>;
   connectedServices: ReadonlyMap<string, RestrictedDaemonSessionConnectedServiceGrant>;
   teamCredentials: readonly RestrictedDaemonSessionTeamGrant[];
@@ -109,6 +110,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   projectRead?: 'birth' | 'reopen';
   /** Reads the sign-in the person's device brought again for a Session whose own one ended. */
   bringsSignIn?: boolean;
+  bringsCrewStarts?: true;
   /** Opens this Session with the key its grants were made with. */
   openSession: () => ReturnType<typeof openRestrictedDaemonSession>;
   onReadiness?: ApiMachineClient['onRestrictedSessionBirthReadiness'];
@@ -128,7 +130,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   const teamModel = teamSelection.find((entry): entry is TeamModelSelection => entry.pick.slot.kind === 'provider_model');
   const credentials = [...[...selection, ...connectedSelection].map(({ credential }) => credential),
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
-    ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
+    ...(suppliedSecretNames.length > 0 || input.bringsCrewStarts ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
     ...(input.bringsProject ? [startProject] : []), ...(input.bringsSignIn ? [requesterSignIn] : [])];
   // A secret that something else in the Session uses too isn't optional.
   const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
@@ -144,8 +146,8 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       if (content?.kind !== 'savedSecret') return null;
       environment[name] = content.value;
     }
+    const content = open(startEnvironment);
     if (suppliedSecretNames.length > 0) {
-      const content = open(startEnvironment);
       if (content?.kind !== 'startEnvironment') return null;
       for (const name of suppliedSecretNames) {
         const value = content.values[name];
@@ -180,6 +182,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     const project = input.bringsProject ? open(startProject) : undefined;
     const broughtSignIn = input.bringsSignIn ? open(requesterSignIn) : undefined;
     return Object.freeze({ environment: Object.freeze(environment), connectedServices, teamCredentials: Object.freeze(teamCredentials),
+      ...(input.bringsCrewStarts && content?.kind === 'startEnvironment' ? { crewStarts: content.crewStarts } : {}),
       ...(project?.kind === 'startProject' ? { startProject: project.project,
         ...(project.projectWorkspaceRef ? { projectWorkspaceRef: project.projectWorkspaceRef } : {}) } : {}),
       ...(broughtSignIn?.kind === 'requesterSignIn' ? { signIn: broughtSignIn.credentials } : {}),
