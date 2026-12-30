@@ -96,7 +96,8 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   approveLabel?: string;
   /** What approving needs isn't in view yet. */
   approveDisabled?: boolean;
-  /** What is read before deciding, at the start of the bar's own line; declining is plain text there. */
+  /** What is read before deciding, at the start of the bar's own line; declining is plain text there. On a phone it stands
+   * above, and the two answers share the line under it at their full height. */
   leading?: React.ReactNode;
 }>) {
   const { decision } = props;
@@ -110,9 +111,9 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
         .filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')
     : undefined;
   const bar = <ApprovalDecisionBar
-      size="small"
+      size={props.leading && props.layout === 'stacked' ? 'normal' : 'small'}
       quiet={props.leading ? 'reject' : undefined}
-      layout={props.layout}
+      layout={props.leading ? 'inline' : props.layout}
       disabled={decision.deciding !== null}
       irreversible={decision.decidesHere && decision.review?.irreversible === true}
       approve={decision.decidesHere ? {

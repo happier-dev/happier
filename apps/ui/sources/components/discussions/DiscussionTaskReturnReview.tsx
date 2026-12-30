@@ -138,7 +138,7 @@ function Fact(props: Readonly<{ testID: string; icon: IconName; text: string }>)
 const styles = StyleSheet.create((theme) => ({
     review: { gap: theme.space.s8 },
     facts: { gap: theme.space.s4, flexShrink: 1 },
-    frame: { gap: theme.space.s10, padding: theme.space.s12, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s4,
+    frame: { gap: theme.space.s10, marginTop: theme.space.s12, padding: theme.space.s12, borderRadius: SURFACE_CARD_RADIUS_PX + theme.space.s4,
         borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.inset },
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     name: { flexShrink: 1 },
