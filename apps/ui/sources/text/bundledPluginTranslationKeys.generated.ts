@@ -11645,6 +11645,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.draft.suggestedPlace'
     | 'plugins.triage.tasks.draft.titlePlaceholder'
     | 'plugins.triage.tasks.draft.unavailable'
+    | 'plugins.triage.tasks.draft.visibleInPlace'
+    | 'plugins.triage.tasks.draft.visibleToYou'
     | 'plugins.triage.tasks.draftUnavailable'
     | 'plugins.triage.tasks.due.overdue'
     | 'plugins.triage.tasks.due.today'
@@ -11691,6 +11693,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.canceled'
     | 'plugins.triage.tasks.job.countCanStart.one'
     | 'plugins.triage.tasks.job.countCanStart.other'
+    | 'plugins.triage.tasks.job.countFailed.one'
+    | 'plugins.triage.tasks.job.countFailed.other'
     | 'plugins.triage.tasks.job.countNeedYou.one'
     | 'plugins.triage.tasks.job.countNeedYou.other'
     | 'plugins.triage.tasks.job.countReview.one'
@@ -11707,6 +11711,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.job.doneSeen.one'
     | 'plugins.triage.tasks.job.doneSeen.other'
     | 'plugins.triage.tasks.job.empty'
+    | 'plugins.triage.tasks.job.failed'
     | 'plugins.triage.tasks.job.filterAgents'
     | 'plugins.triage.tasks.job.filterAll'
     | 'plugins.triage.tasks.job.filterMine'
@@ -23779,6 +23784,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.draft.suggestedPlace",
   "plugins.triage.tasks.draft.titlePlaceholder",
   "plugins.triage.tasks.draft.unavailable",
+  "plugins.triage.tasks.draft.visibleInPlace",
+  "plugins.triage.tasks.draft.visibleToYou",
   "plugins.triage.tasks.draftUnavailable",
   "plugins.triage.tasks.due.overdue",
   "plugins.triage.tasks.due.today",
@@ -23825,6 +23832,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.canceled",
   "plugins.triage.tasks.job.countCanStart.one",
   "plugins.triage.tasks.job.countCanStart.other",
+  "plugins.triage.tasks.job.countFailed.one",
+  "plugins.triage.tasks.job.countFailed.other",
   "plugins.triage.tasks.job.countNeedYou.one",
   "plugins.triage.tasks.job.countNeedYou.other",
   "plugins.triage.tasks.job.countReview.one",
@@ -23841,6 +23850,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.job.doneSeen.one",
   "plugins.triage.tasks.job.doneSeen.other",
   "plugins.triage.tasks.job.empty",
+  "plugins.triage.tasks.job.failed",
   "plugins.triage.tasks.job.filterAgents",
   "plugins.triage.tasks.job.filterAll",
   "plugins.triage.tasks.job.filterMine",

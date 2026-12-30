@@ -15,6 +15,13 @@ export type ArtifactsActionInputById = {
         body: string;
         artifactId?: string | undefined;
         owner?: ActionDtoShape_7329bd0273040256;
+        visualSnapshot?: undefined | {
+            sessionId: string;
+            itemId: string;
+            revision: string;
+            at: number;
+            unavailablePlaces: number;
+        };
     } | {
         uploadPath: string;
         header: Record<string, unknown>;
