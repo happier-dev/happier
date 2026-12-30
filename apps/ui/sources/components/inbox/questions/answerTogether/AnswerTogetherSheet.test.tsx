@@ -21,13 +21,13 @@ function member(key: string): QuestionSetMember {
             arguments: { questions: [{ question: 'Where?' }] } } };
 }
 
-function Sheet() {
+function Sheet({ onSay }: Readonly<{ onSay?: (words: string) => void }>) {
     const set = useQuestionSet();
     const [chrome, setChrome] = React.useState<CustomModalChromeConfig | null>(null);
     const onClose = React.useCallback(() => {}, []);
     return <>
         <AnswerTogetherSheet set={set} setChrome={setChrome} initialView="one" onClose={onClose}
-            renderQuestion={() => null} onOpenAsker={() => {}} />
+            renderQuestion={() => null} onOpenAsker={() => {}} onSay={onSay} />
         {chrome?.kind === 'card' ? chrome.footer : null}
     </>;
 }
@@ -93,4 +93,18 @@ it('still offers Send, and no result yet, when a question closes before anything
     await screen.pressByTestIdAsync('answer-together.send');
     expect(execute).toHaveBeenCalledTimes(1);
     expect(screen.findByTestId('answer-together.done')).toBeTruthy();
+});
+
+it('offers one answer to all of them on the first question only, and hands over the words without an answer of its own', async () => {
+    captureServerCredentialAccountScopeLifetime({ kind: 'bound', scope });
+    questionSet.start([member('first'), member('second')]);
+    const onSay = vi.fn();
+    const screen = await renderScreen(<Sheet onSay={onSay} />);
+    expect(screen.findByTestId('answer-together.say-who')).toBeFalsy();
+    await React.act(async () => { screen.changeTextByTestId('answer-together.say', ' Tuesday, and the tall vase '); });
+    await screen.pressByTestIdAsync('answer-together.say-who');
+    expect(onSay).toHaveBeenCalledWith('Tuesday, and the tall vase');
+    expect(questionSet.readState().entries.map(entry => entry.answered)).toEqual([0, 0]);
+    await screen.pressByTestIdAsync('answer-together.skip');
+    expect(screen.findByTestId('answer-together.say')).toBeFalsy();
 });

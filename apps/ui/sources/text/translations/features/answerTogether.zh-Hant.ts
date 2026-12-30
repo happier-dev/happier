@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits}/${total}`,
     selectAll: '全選',
     selectNone: '取消全選',
+    say: '一次說完',
+    sayPlaceholder: '週二，挪威先不寄，用高花瓶',
+    sayHint: '代理會把它變成每個問題的回答。傳送前由你檢查。',
+    sayWho: '選擇由誰來做',
+    sayLine: ({ words }) => `我對這些問題的回答，一次說完：\n「${words}」\n請據此給每個有編號的問題各自的回答。我沒有提到的問題請略過。`,
 });

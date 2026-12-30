@@ -33,6 +33,13 @@ export type AnswerTogetherCopy = Readonly<{
     someOf: (params: { label: string; fits: number; total: number }) => string;
     selectAll: string;
     selectNone: string;
+    /** One answer to several questions at once, in the person's own words. */
+    say: string;
+    sayPlaceholder: string;
+    sayHint: string;
+    sayWho: string;
+    /** What the chosen adviser gets, in the person's name; its answer must stay one per numbered question. */
+    sayLine: (params: { words: string }) => string;
 }>;
 
 export function createAnswerTogetherTranslations(copy: AnswerTogetherCopy) {

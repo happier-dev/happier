@@ -14,6 +14,8 @@ export type OpenAskSomebodyInput = Readonly<{
     items: readonly AskSomebodyItem[];
     /** Passages picked before the window opened (a selection in a document or a chat). */
     picked?: readonly string[];
+    /** What the person already said; it stands in the window's line, still theirs to change. */
+    line?: string;
     /** Asks the same questions again, from what was sent before. */
     again?: Consultation;
 }>;

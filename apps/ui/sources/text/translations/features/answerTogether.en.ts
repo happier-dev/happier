@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} of ${total}`,
     selectAll: 'Select all',
     selectNone: 'Select none',
+    say: 'Say it in one go',
+    sayPlaceholder: 'Tuesday, not to Norway yet, and the tall vase',
+    sayHint: 'An agent turns this into an answer for each question. You check them before you send.',
+    sayWho: 'Choose who',
+    sayLine: ({ words }) => `My answer to all of these, in one go:\n“${words}”\nGive each numbered question its own answer from that. Leave a question out when I said nothing about it.`,
 });

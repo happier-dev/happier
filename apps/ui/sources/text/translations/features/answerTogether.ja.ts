@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits}/${total}`,
     selectAll: 'すべて選択',
     selectNone: '選択を解除',
+    say: 'まとめて伝える',
+    sayPlaceholder: '火曜日に、ノルウェーはまだ、表紙は背の高い花瓶で',
+    sayHint: 'エージェントが質問ごとの回答にします。送る前に確認できます。',
+    sayWho: '頼む相手を選ぶ',
+    sayLine: ({ words }) => `これらの質問すべてへの、まとめての回答です：\n「${words}」\nここから番号ごとに回答を分けてください。何も言っていない質問は省いてください。`,
 });

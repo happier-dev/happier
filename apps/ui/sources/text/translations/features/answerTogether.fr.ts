@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} sur ${total}`,
     selectAll: 'Tout sélectionner',
     selectNone: 'Ne rien sélectionner',
+    say: 'Dites tout d’un coup',
+    sayPlaceholder: 'Mardi, pas encore en Norvège, et le grand vase',
+    sayHint: 'Un agent en fait une réponse pour chaque question. Vous les vérifiez avant l’envoi.',
+    sayWho: 'Choisir qui',
+    sayLine: ({ words }) => `Ma réponse à toutes ces questions, d’un coup :\n« ${words} »\nDonne à chaque question numérotée sa propre réponse à partir de cela. Laisse de côté une question si je n’en ai rien dit.`,
 });

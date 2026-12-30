@@ -82,7 +82,7 @@ function BoundWindow(props: WindowProps & Readonly<{
     const [screen, setScreen] = React.useState<'ask' | 'who' | 'passages'>('ask');
     const [chosen, setChosen] = React.useState<Chosen | null>(() => readChosenAgain(again));
     const hasChosen = React.useRef(chosen !== null);
-    const [value, setValue] = React.useState<Omit<AskSomebodyValue, 'pick'>>({ mayAnswer: false, line: repeat?.line ?? '',
+    const [value, setValue] = React.useState<Omit<AskSomebodyValue, 'pick'>>({ mayAnswer: false, line: repeat?.line ?? props.line ?? '',
         picked: repeat?.picked ?? props.picked ?? [], share: false });
     const [pending, setPending] = React.useState(false);
     const [failure, setFailure] = React.useState<string | null>(null);

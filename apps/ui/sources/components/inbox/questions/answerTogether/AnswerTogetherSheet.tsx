@@ -14,6 +14,7 @@ import { t } from '@/text';
 
 import { AnswerAsker } from './AnswerAsker';
 import { CheckAnswers } from './CheckAnswers';
+import { SayInOneGo } from './SayInOneGo';
 
 export type AnswerTogetherView = 'one' | 'check';
 
@@ -24,6 +25,10 @@ type SheetProps = CustomModalInjectedProps & Readonly<{
     renderQuestion: (entry: QuestionSetEntry) => React.ReactNode;
     /** Leaves for the chat that asked; the answers stay as they are. */
     onOpenAsker: (entry: QuestionSetEntry) => void;
+    /** Offered while several questions wait for an answer: the person answers them all in their own words. */
+    onSay?: (words: string) => void;
+    /** What somebody who was asked prepares; its line stands above the answers, a question shows its own. */
+    renderHelp?: (view: AnswerTogetherView) => React.ReactNode;
 }>;
 
 const settled = (entry: QuestionSetEntry) => entry.outcome === 'sent' || entry.outcome === 'waiting' || entry.outcome === 'replaced' || entry.outcome === 'unconfirmed';
@@ -103,6 +108,8 @@ export function AnswerTogetherSheet(props: SheetProps) {
         onAdd: () => commands.current.includeArrivals() } : undefined;
     return (
         <View style={[styles.body, { paddingHorizontal: gutter }]}>
+            {props.renderHelp?.(view)}
+            {view === 'one' && at === 0 && props.onSay ? <SayInOneGo onSay={props.onSay} /> : null}
             {view === 'one' && entry ? (
                 <OneByOne itemKey={entry.key} position={at} onNext={answered || settled(entry) ? goOn : noop} onPrevious={previous} arrived={arrived}>
                     <View style={styles.question}>

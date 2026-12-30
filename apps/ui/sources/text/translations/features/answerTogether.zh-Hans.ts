@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits}/${total}`,
     selectAll: '全选',
     selectNone: '取消全选',
+    say: '一次说完',
+    sayPlaceholder: '周二，挪威先不发，用高花瓶',
+    sayHint: '智能体会把它变成每个问题的回答。发送前由你检查。',
+    sayWho: '选择由谁来做',
+    sayLine: ({ words }) => `我对这些问题的回答，一次说完：\n“${words}”\n请据此给每个带编号的问题各自的回答。我没有提到的问题请略过。`,
 });

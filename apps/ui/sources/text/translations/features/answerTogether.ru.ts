@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} из ${total}`,
     selectAll: 'Выбрать все',
     selectNone: 'Снять выбор',
+    say: 'Скажите всё сразу',
+    sayPlaceholder: 'Во вторник, в Норвегию пока нет, и высокая ваза',
+    sayHint: 'Агент сделает из этого ответ на каждый вопрос. Вы проверите их перед отправкой.',
+    sayWho: 'Выбрать, кто',
+    sayLine: ({ words }) => `Мой ответ на все эти вопросы сразу:\n«${words}»\nДай по нему отдельный ответ на каждый вопрос с номером. Пропусти вопрос, о котором ничего не сказано.`,
 });

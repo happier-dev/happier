@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} di ${total}`,
     selectAll: 'Seleziona tutto',
     selectNone: 'Deseleziona tutto',
+    say: 'Dillo tutto in una volta',
+    sayPlaceholder: 'Martedì, in Norvegia non ancora, e il vaso alto',
+    sayHint: 'Un agente ne ricava una risposta per ogni domanda. Le controlli prima di inviarle.',
+    sayWho: 'Scegli chi',
+    sayLine: ({ words }) => `La mia risposta a tutte queste domande, in una volta:\n«${words}»\nDai a ogni domanda numerata la sua risposta a partire da questo. Tralascia una domanda se non ne ho detto nulla.`,
 });

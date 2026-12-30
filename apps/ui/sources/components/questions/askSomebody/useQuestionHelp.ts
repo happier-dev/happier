@@ -10,21 +10,59 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { t } from '@/text';
 
 import { canAskSomebody } from './canAskSomebody';
-import type { AdviceSuggestion, Consultation, ConsultationResult } from './askSomebodyTypes';
+import type { AdviceSuggestion, Consultation, ConsultationAdvice, ConsultationResult } from './askSomebodyTypes';
 import { consultationFailureLabel } from './consultationFailureLabel';
 import { createConsultationActions } from './consultationActions';
-import { consultationOccurrenceKey, readConsultationRecord } from './consultationState';
+import { consultationOccurrenceKey, readConsultationRecord, type ConsultationRecord } from './consultationState';
 import type { QuestionHelp, QuestionHelpActions } from './QuestionHelpLine';
 import { readAdviceForQuestion, readAdvicePart } from './readAdviceForQuestion';
 import { useConsultationAdvice } from './useConsultationAdvice';
 import { useQuestionConsultations } from './useQuestionConsultations';
 
 type QuestionEditor = Pick<ReturnType<typeof useQuestionForm>, 'tryApplyAdviceDraft' | 'update'>;
+type QuestionReply = Readonly<{ text: string; suggestion: AdviceSuggestion | null }>;
 const noHelp: readonly QuestionHelp[] = [];
 
 // The update function identifies the retained form across presentations. The
 // form still decides whether the person edited the field and whether it can be written.
 const filledDrafts = new WeakMap<QuestionEditor['update'], Map<string, Set<number>>>();
+
+function readReplies(advice: ConsultationAdvice, questions: readonly Question[], first: number, questionCount: number): readonly QuestionReply[] {
+    if (advice.status !== 'advised' || advice.advice.length === 0) return [];
+    return questions.map((question, index) => {
+        let said: string | null = null;
+        for (const reply of advice.advice) {
+            const part = readAdvicePart(reply.text, first + index, questionCount);
+            const suggestion = readAdviceForQuestion(reply.text, first + index, question, questionCount);
+            if (suggestion) return { text: part ?? reply.text, suggestion };
+            said ??= part;
+        }
+        return { text: said ?? advice.advice[0]!.text, suggestion: null };
+    });
+}
+
+function fillDraft(editor: QuestionEditor, id: string, index: number, draft: AdviceSuggestion, replace: boolean): void {
+    const byConsultation = filledDrafts.get(editor.update) ?? new Map<string, Set<number>>();
+    const applied = byConsultation.get(id) ?? new Set<number>();
+    if (applied.has(index)) return;
+    byConsultation.set(id, applied);
+    filledDrafts.set(editor.update, byConsultation);
+    applied.add(index);
+    if (!editor.tryApplyAdviceDraft(index, draft, { replace })) applied.delete(index);
+}
+
+function fillReplies(editor: QuestionEditor, id: string, questions: readonly Question[], replies: readonly QuestionReply[]): void {
+    replies.forEach(({ suggestion }, index) => {
+        if (suggestion && !questions[index]?.freeform?.initialValue) fillDraft(editor, id, index, suggestion, false);
+    });
+}
+
+/** Fills the drafts of a question that isn't on the screen, by the same rules as the one that is. */
+export function fillQuestionFromAdvice(editor: QuestionEditor, record: ConsultationRecord, occurrence: PendingRequestOccurrence,
+    questions: readonly Question[], advice: ConsultationAdvice): void {
+    const first = record.positions[consultationOccurrenceKey(record.scope, occurrence)];
+    if (first !== undefined) fillReplies(editor, record.id, questions, readReplies(advice, questions, first, record.questionCount));
+}
 
 export function useQuestionHelp(input: Readonly<{
     scope: ServerAccountScope | null;
@@ -45,39 +83,19 @@ export function useQuestionHelp(input: Readonly<{
     const record = latest ? readConsultationRecord(latest.scope, latest.id) : undefined;
     const first = record && visibleOccurrence ? record.positions[consultationOccurrenceKey(record.scope, visibleOccurrence)] : undefined;
     const replies = React.useMemo(() => {
-        if (first === undefined || !record || advice.status !== 'advised' || advice.advice.length === 0) return [];
-        return questions.map((question, index) => {
-            let said: string | null = null;
-            for (const reply of advice.advice) {
-                const part = readAdvicePart(reply.text, first + index, record.questionCount);
-                const suggestion = readAdviceForQuestion(reply.text, first + index, question, record.questionCount);
-                if (suggestion) return { text: part ?? reply.text, suggestion };
-                said ??= part;
-            }
-            return { text: said ?? advice.advice[0]!.text, suggestion: null };
-        });
+        return first === undefined || !record ? [] : readReplies(advice, questions, first, record.questionCount);
     }, [advice.advice, advice.status, first, questions, record]);
 
     const id = latest?.id;
     const filled = id ? filledDrafts.get(editor.update)?.get(id) : undefined;
     const { tryApplyAdviceDraft, update } = editor;
     const apply = React.useCallback((index: number, draft: AdviceSuggestion, replace: boolean) => {
-        if (!id || !canAnswer) return;
-        const byConsultation = filledDrafts.get(update) ?? new Map<string, Set<number>>();
-        const applied = byConsultation.get(id) ?? new Set<number>();
-        if (applied.has(index)) return;
-        byConsultation.set(id, applied);
-        filledDrafts.set(update, byConsultation);
-        applied.add(index);
-        if (!tryApplyAdviceDraft(index, draft, { replace })) applied.delete(index);
+        if (id && canAnswer) fillDraft({ update, tryApplyAdviceDraft }, id, index, draft, replace);
     }, [canAnswer, id, tryApplyAdviceDraft, update]);
 
     React.useEffect(() => {
-        if (!canAnswer) return;
-        replies.forEach(({ suggestion }, index) => {
-            if (suggestion && !questions[index]?.freeform?.initialValue) apply(index, suggestion, false);
-        });
-    }, [apply, canAnswer, questions, replies]);
+        if (id && canAnswer) fillReplies({ update, tryApplyAdviceDraft }, id, questions, replies);
+    }, [canAnswer, id, questions, replies, tryApplyAdviceDraft, update]);
 
     const open = React.useCallback(() => {
         if (!canAnswer || !scope || !visibleOccurrence) return;

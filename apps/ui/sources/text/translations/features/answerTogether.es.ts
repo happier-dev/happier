@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} de ${total}`,
     selectAll: 'Seleccionar todo',
     selectNone: 'No seleccionar nada',
+    say: 'Dilo de una vez',
+    sayPlaceholder: 'El martes, a Noruega todavía no, y el jarrón alto',
+    sayHint: 'Un agente lo convierte en una respuesta para cada pregunta. Las revisas antes de enviarlas.',
+    sayWho: 'Elegir quién',
+    sayLine: ({ words }) => `Mi respuesta a todas estas preguntas, de una vez:\n«${words}»\nDa a cada pregunta numerada su propia respuesta a partir de eso. Omite una pregunta si no he dicho nada sobre ella.`,
 });

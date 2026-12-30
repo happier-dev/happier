@@ -29,4 +29,9 @@ export const answerTogether = createAnswerTogetherTranslations({
     someOf: ({ label, fits, total }) => `${label} · ${fits} de ${total}`,
     selectAll: 'Selecciona-ho tot',
     selectNone: 'No seleccionis res',
+    say: 'Digues-ho tot d’un cop',
+    sayPlaceholder: 'Dimarts, a Noruega encara no, i el gerro alt',
+    sayHint: 'Un agent ho converteix en una resposta per a cada pregunta. Les revises abans d’enviar-les.',
+    sayWho: 'Tria qui',
+    sayLine: ({ words }) => `La meva resposta a totes aquestes preguntes, d’un cop:\n«${words}»\nDona a cada pregunta numerada la seva resposta a partir d’això. Omet una pregunta si no n’he dit res.`,
 });
