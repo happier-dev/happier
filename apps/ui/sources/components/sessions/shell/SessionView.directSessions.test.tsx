@@ -93,6 +93,7 @@ import type { SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionD
 import { ComposerContentClaimRequestV1Schema, ComposerContentHandleV1Schema } from '@happier-dev/protocol/runtime/input/composerContentV1';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { SessionDeliveryFailureContext, type SessionDeliveryFailureLine } from '@/components/sessions/pending/sessionDeliveryFailureContext';
+import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
 import type { SessionViewPresentation } from '@/components/sessions/shell/embedded/embeddedSessionPresentation';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -585,7 +586,8 @@ vi.mock('@/components/sessions/transcript/ChatList', () => ({
   ChatList: (props: any) => {
     chatListPropsSpy(props);
     // The pending block under the transcript reads it from here.
-    return React.createElement('ChatList', { ...props, deliveryFailure: React.useContext(SessionDeliveryFailureContext) });
+    return React.createElement('ChatList', { ...props, deliveryFailure: React.useContext(SessionDeliveryFailureContext),
+      visibleUsageLimitFailure: React.useContext(VisibleUsageLimitFailureContext) });
   },
 }));
 vi.mock('@/components/ui/empty/EmptyMessages', () => ({
@@ -4000,6 +4002,37 @@ describe('SessionView (direct sessions)', () => {
     // The status badge stands in for the banner once it is hidden.
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-hide'));
     expect(findUsageLimitStatusBadge(screen)).toEqual(expect.objectContaining({ label: statusLabel }));
+  });
+
+  it('withdraws transcript quota coverage while Hand over hides the quota card', async () => {
+    const { closeHandOver, openHandOver } = await import('@/components/sessions/stayInCharge/handOverPageState');
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    const resetAtMs = Date.now() + 60_000;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1, active: true,
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
+        occurredAt: 1, agentId: 'codex',
+        usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
+      },
+    };
+    const address = { sessionId: 's1', serverId: canonicalDraftScope.serverId };
+    const screen = await renderSessionViewAndSettle({ routeServerId: address.serverId });
+    const quotaCard = 'session-usageLimit-recovery';
+    const coverage = () => screen.root.findAllByType('ChatList' as any)[0]?.props.visibleUsageLimitFailure;
+    expect(screen.findByTestId(quotaCard)).toBeTruthy();
+    expect(coverage()).toEqual(expect.any(String));
+
+    try {
+      await act(async () => { openHandOver(address); });
+      expect(screen.findByTestId(quotaCard)).toBeNull();
+      expect(coverage()).toBeNull();
+    } finally {
+      await act(async () => { closeHandOver(address); });
+    }
+    expect(screen.findByTestId(quotaCard)).toBeTruthy();
+    expect(coverage()).toEqual(expect.any(String));
   });
 
   it('does not offer a resume-now action for an active reset-elapsed issue when no interrupted work remains', async () => {

@@ -52,6 +52,7 @@ installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 await import('./MessageView');
 const { VisibleSessionStartFailureContext } = await import('../startFailure/sessionStartFailureNotice');
+const { TranscriptRuntimeIssueRepeatCountsContext } = await import('./events/runtimeIssueRepeatProjection');
 
 const FAILURE_TEXT = 'custom-acp turn failed: Internal error: Cannot connect to API: Unable to connect. Is the computer able to access the url?';
 
@@ -131,27 +132,34 @@ describe('MessageView runtime failure rows', () => {
         const connectedThrottle = code === 'claude.provider.rate_limit';
         // The retained OpenCode Workflow step printed the daemon's CLI preview in the old transcript row.
         const preview = endpointCopy ? `Provider request failed (${endpointCode}). Reload current Provider state and try again.` : undefined;
+        const nativeQuota = code === 'usage_limit';
+        const occurredAt = nativeQuota ? Date.now() : 1_000;
         const issue = { v: 1, scope: 'primary_session', status: 'failed', code, source: credentialRefused ? 'auth_error' : 'agent_session_error',
             ...(preview ? { sanitizedPreview: preview } : {}),
+            // A native Qwen subscription quota ends the committed turn with an account reset time.
+            ...(nativeQuota ? { source: 'usage_limit', agentId: 'qwen', agentTurnId: 'accepted',
+                usageLimit: { v: 1, quotaScope: 'account', recoverability: 'wait', limitCategory: 'usage_limit',
+                    resetAtMs: occurredAt + 600_000, retryAfterMs: null },
+            } as const : {}),
             ...(connectedThrottle ? { source: 'agent_status_error',
                 usageLimit: { v: 1, quotaScope: 'unknown', recoverability: 'wait', limitCategory: 'rate_limit',
                     resetAtMs: null, retryAfterMs: 35_000, connectedService: { serviceId: 'happier.agent.claude/claude-subscription',
                         profileId: 'work', groupId: null } },
                 temporaryThrottle: { v: 1, retryAfterMs: 35_000, recoverability: 'retry' },
             } as const : {}),
-            occurredAt: 1_000, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } as const : {}),
+            occurredAt, ...(providerErrorCode === 'plan_invalid' ? { usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'model', recoverability: 'manual', limitCategory: 'plan_invalid' } } as const : {}),
             ...(providerErrorCode === 'access_removed' ? { source: 'team_credential', teamCredential: { v: 1, resourceId: 'removed', reasonCode: 'access_removed' } } as const : {}),
             failureCause: credentialRefused
                 ? { phase: 'authentication', failureReason: 'authentication_required', providerErrorCode, httpStatus: 400 }
                 : endpointCause
                   ? { phase: 'turn', failureReason: 'unclassified_provider_error', code: endpointCause }
-                  : { phase: 'turn', failureReason: 'unknown', ...(providerErrorCode === null ? {} : { providerErrorCode }) } } satisfies SessionRuntimeIssueV1;
+                  : { phase: 'turn', failureReason: nativeQuota ? 'usage_limit' : 'unknown', ...(providerErrorCode === null ? {} : { providerErrorCode }) } } satisfies SessionRuntimeIssueV1;
         const failure = projectPersistedRows([{ id: 'failure', data: { type: 'message', message: preview ? `OpenCode turn failed: ${preview}` : 'Provider failed' },
             meta: { source: 'runtime', runtimeIssueV1: issue } }])[0]!;
         const input: Message = { kind: 'user-text', id: 'committed', seq: 1, localId: 'original', createdAt: 1,
             text: 'Keep my exact committed input' };
         const queued: Message = { ...input, id: 'queued', seq: 2, localId: 'later', text: 'A different queued input' };
-        const accepted = { turnId: 'accepted', status: 'failed', startedAt: 1, updatedAt: 1_000,
+        const accepted = { turnId: 'accepted', status: 'failed', startedAt: 1, updatedAt: occurredAt,
             lastRuntimeIssue: issue, transcriptAnchors: { startUserMessageSeq: 1, userMessageSeqs: [1] } } satisfies SessionTurnV1;
         const source = { ...createTestSessionTranscriptSource({ sessionId: 's1', serverId: 'home-a', messages: [input, queued, failure],
             interaction: { canSendMessages: true, canApprovePermissions: true } }),
@@ -172,7 +180,7 @@ describe('MessageView runtime failure rows', () => {
         try {
             const row = <MessageView message={failure} metadata={null} sessionId="s1" serverId="home-a" />;
             const screen = await renderScreen(row, source);
-            if (code === 'usage_limit' || connectedThrottle) {
+            if (nativeQuota || connectedThrottle) {
                 // Both an owner and a guest who can steer reach the same recovery controls.
                 const failureIdentity = (candidate: SessionRuntimeIssueV1) =>
                     readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(candidate));
@@ -192,11 +200,24 @@ describe('MessageView runtime failure rows', () => {
                     expect(present(999)).toBeNull();
                     expect(present(null)).toBeNull();
                 }
+                const notice = 'transcript-event-runtime-issue';
+                expect(screen.findByTestId(notice)).not.toBeNull();
                 const sameFailure = await renderScreen(withCard(failureIdentity(issue)), source);
+                if (connectedThrottle) {
+                    expect(sameFailure.findByTestId(notice)).not.toBeNull();
+                } else {
+                    expect(sameFailure.findByTestId(notice)).toBeNull();
+                    const groupedFailures = await renderScreen(
+                        <TranscriptRuntimeIssueRepeatCountsContext.Provider value={{ [failure.id]: 2 }}>
+                            {withCard(failureIdentity(issue))}
+                        </TranscriptRuntimeIssueRepeatCountsContext.Provider>, source);
+                    expect(groupedFailures.findByTestId(notice)).not.toBeNull();
+                }
                 expect(sameFailure.findByTestId('transcript-event-runtime-issue-details-toggle')).not.toBeNull();
                 expect(sameFailure.findByTestId('transcript-turn-failure-retry')).toBeNull();
                 expect(sameFailure.findByTestId('transcript-turn-failure-edit')).toBeNull();
-                const otherFailure = await renderScreen(withCard(failureIdentity({ ...issue, occurredAt: 2_000 })), source);
+                const otherFailure = await renderScreen(withCard(failureIdentity({ ...issue, occurredAt: occurredAt + 1_000 })), source);
+                expect(otherFailure.findByTestId(notice)).not.toBeNull();
                 expect(otherFailure.findByTestId('transcript-turn-failure-retry')).not.toBeNull();
                 expect(otherFailure.findByTestId('transcript-turn-failure-edit')).not.toBeNull();
             }

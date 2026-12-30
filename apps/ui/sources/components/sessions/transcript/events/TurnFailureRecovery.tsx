@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { buildUsageLimitIssueFingerprint, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 
 import { readSessionComposerPresentationTargetAtAddress, requestRegisteredSessionComposerFocus, subscribeSessionComposerPresentationTargets } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { useSessionModelPickerEntry } from '@/components/sessions/presentation/useSessionModelPickerEntry';
@@ -11,7 +10,7 @@ import { useSessionMessageViewerScope } from '@/components/sessions/transcript/u
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { alertComposerActionResultFailure, alertComposerError } from '@/components/sessions/composer/alertComposerFailure';
 import { executePendingRecovery } from '@/components/sessions/pending/executePendingRecovery';
-import { isAgentsAtOnceLimitIssue, isUsageLimitedRuntimeIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isAgentsAtOnceLimitIssue, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -19,8 +18,7 @@ import { useSessionPendingMessages, useSessionSelector } from '@/sync/store/hook
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { isTemporaryThrottleIssue } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
-import { VisibleUsageLimitFailureContext } from '@/components/sessions/usageLimitRecovery/VisibleUsageLimitFailureContext';
+import { useRuntimeIssueCoveredByVisibleUsageLimitCard } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 
 /** An accepted turn is history. Recovery creates a new input through the transcript's normal submit owner. */
 export function TurnFailureRecovery({ issue, address, currentTurnAction, offerResend = true }: Readonly<{
@@ -29,10 +27,7 @@ export function TurnFailureRecovery({ issue, address, currentTurnAction, offerRe
     currentTurnAction?: React.ReactNode;
     offerResend?: boolean;
 }>) {
-    const visibleUsageLimitFailure = React.useContext(VisibleUsageLimitFailureContext);
-    const recoveryIsOnCard = visibleUsageLimitFailure !== null
-        && (isUsageLimitedRuntimeIssue(issue) || isTemporaryThrottleIssue(issue))
-        && readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(issue)) === visibleUsageLimitFailure;
+    const recoveryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(issue);
     const turns = useSessionTranscriptSource().useSessionTurns?.();
     const failed = turns?.find(candidate => candidate.status === 'failed'
         && candidate.lastRuntimeIssue?.occurredAt === issue.occurredAt

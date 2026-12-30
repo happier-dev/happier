@@ -2546,7 +2546,7 @@ export function useSessionComposerController({
         const helpers = workProjection?.sessions.filter(isUsageLimitedWorkItem) ?? [];
         return helpers.length > 0 ? <UsageLimitHelpersNote helpers={helpers} serverId={sessionRouteServerId} /> : undefined;
     }, [handingOver, sessionRouteServerId, usageLimitRecoveryPresentation, usageLimitResultShown, workProjection?.sessions]);
-    const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed
+    const visibleUsageLimitRecoveryPresentation = usageLimitRecoveryBanner.collapsed || handingOver || usageLimitResultShown
         ? null
         : usageLimitRecoveryPresentation;
     const nativeResetCreditOffered = canConsumeRuntimeResetCredit
@@ -8107,7 +8107,7 @@ export function useSessionComposerController({
                 onWait={visibleUsageLimitRecoveryPresentation?.waiting ? KEEP_WAITING : visibleUsageLimitRecoveryPresentation && !visibleUsageLimitRecoveryPresentation.needsPerson && [visibleUsageLimitRecoveryPresentation.banner.mode,
                     ...visibleUsageLimitRecoveryPresentation.banner.secondaryActions.map(action => action.kind)].includes('enable')
                     ? () => { void handleUsageLimitRecoveryAction('enable'); } : undefined}
-            >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation && !handingOver ? (
+            >{(onUseAnotherAccount, deciding) => visibleUsageLimitRecoveryPresentation ? (
                     <SessionUsageLimitRecoveryCard
                         serverId={sessionRouteServerId}
                         viewerOwnsSession={ownsSession}

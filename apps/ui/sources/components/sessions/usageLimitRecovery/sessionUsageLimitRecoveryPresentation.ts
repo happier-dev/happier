@@ -1,3 +1,4 @@
+import { useContext } from 'react';
 import type { SessionUsageLimitRecoveryOperationResultV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
 import type {
     ConnectedServiceQuotaRecoveryCreditsV1} from '@happier-dev/protocol/connect/connected-service-schemas';
@@ -13,6 +14,7 @@ import {
     buildUsageLimitIssueFingerprint,
     isDaemonRetryWaitForIssue,
     isTemporaryThrottleRecoveryFingerprint,
+    readUsageLimitIssueFailureIdentity,
     isSessionUsageLimitIssueCurrentV1,
 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 export { readSessionUsageLimitRecoveryFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
@@ -24,6 +26,7 @@ import { hasSessionUsageLimitResetElapsed, isAgentsAtOnceLimitIssue, isSessionPr
 import { connectedServicePoolOutcomeText, connectedServicePoolServiceLabel } from '@/components/sessions/connectedServices/diagnostics/poolExclusionPresentation';
 import { t } from '@/text';
 
+import { VisibleUsageLimitFailureContext } from './VisibleUsageLimitFailureContext';
 import { formatExhaustedAccountPoolWait } from './formatExhaustedAccountPoolWait';
 import { readMatchingSessionUsageLimitRecovery } from './sessionUsageLimitWorkFacts';
 
@@ -205,6 +208,14 @@ export function presentMultiProviderPoolRecovery(
 
 export function isTemporaryThrottleIssue(issue: SessionRuntimeIssueV1 | null | undefined): boolean {
     return issue?.temporaryThrottle?.v === 1 && issue.temporaryThrottle.recoverability === 'retry';
+}
+
+export function useRuntimeIssueCoveredByVisibleUsageLimitCard(issue: SessionRuntimeIssueV1 | null): boolean {
+    const visibleFailure = useContext(VisibleUsageLimitFailureContext);
+    return visibleFailure !== null
+        && issue !== null
+        && (isUsageLimitedRuntimeIssue(issue) || isTemporaryThrottleIssue(issue))
+        && readUsageLimitIssueFailureIdentity(buildUsageLimitIssueFingerprint(issue)) === visibleFailure;
 }
 
 export function isSessionUsageLimitRecoveryCheckNowAction(kind: SessionUsageLimitRecoveryActionKind): boolean {

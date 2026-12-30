@@ -26,7 +26,8 @@ import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetai
 import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import type { FindTextRange } from '@happier-dev/plugin-ui/presentation';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
-import { presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { isUsageLimitedRuntimeIssue, presentSessionAuthSwitchFailure, presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { useRuntimeIssueCoveredByVisibleUsageLimitCard } from '@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryPresentation';
 import { resolveConnectedServiceUxDiagnosticPresentation } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import {
     isTerminalComposerDraftBlockedEvent,
@@ -913,9 +914,13 @@ export function TranscriptFailureNotice(props: Readonly<{
     /** The row's stored words when `text` stands in for them. */
     agentText?: string | null;
     recovery?: React.ReactNode;
+    quotaSummaryCanMoveToCard?: boolean;
     vendorLink?: Readonly<{ url: string; label: string; serverId?: string }>;
     tone?: 'warning';
 }>) {
+    const quotaSummaryIsOnCard = useRuntimeIssueCoveredByVisibleUsageLimitCard(
+        props.quotaSummaryCanMoveToCard && isUsageLimitedRuntimeIssue(props.issue) ? props.issue : null,
+    );
     // The issue itself carries only a general line; an Agent's own reason for not starting is in the row.
     const preview = props.issue?.sanitizedPreview;
     const agentText = preview && props.agentText?.endsWith(preview) ? null : props.agentText;
@@ -927,7 +932,7 @@ export function TranscriptFailureNotice(props: Readonly<{
         : null;
     return (
         <View style={styles.container}>
-            <HappierBodyEdgeContext.Provider value>
+            {quotaSummaryIsOnCard ? null : <HappierBodyEdgeContext.Provider value>
                 <SurfaceStateCard
                     testID="transcript-event-runtime-issue"
                     size="line"
@@ -936,7 +941,7 @@ export function TranscriptFailureNotice(props: Readonly<{
                     titleContent={props.findSourceRanges?.length
                         ? <FindHighlightedText text={props.text} ranges={props.findSourceRanges} selectable /> : undefined}
                 />
-            </HappierBodyEdgeContext.Provider>
+            </HappierBodyEdgeContext.Provider>}
             {technicalLines.length ? <View style={styles.failureRecovery}><TechnicalDetailsDisclosure
                 testID="transcript-event-runtime-issue-details-toggle"
                 title={t('approvals.technicalDetails')} lines={technicalLines} /></View> : null}
