@@ -12,6 +12,11 @@ import { normalizeToolCallV2 } from '@/agent/tools/normalization';
 import type { EphemeralSendOutcome } from '@/api/session/client/transcript/ephemeralSendOutcome';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { TranscriptRawAgentRecordV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import {
+  createRuntimeTranscriptProjector,
+  useSessionScopedRuntimeToolIds,
+  type RuntimeTranscriptProjectionSession,
+} from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 
 let nextRuntimeEventSequence = 0;
 
@@ -896,5 +901,31 @@ describe('projectRuntimeTranscriptEvent tool lifecycle', () => {
         },
       },
     });
+  });
+
+  it.each([false, true])('settles a restored call once with its own result (session-scoped tool ids=%s)', async (sessionScoped) => {
+    const results: unknown[] = [];
+    const session: RuntimeTranscriptProjectionSession = {
+      sessionId: 'session-1',
+      async enqueueAgentMessageCommitted(_provider, body) {
+        if (body.type === 'tool-result') results.push(body);
+        return { persisted: true, delivered: true };
+      },
+    };
+    if (sessionScoped) useSessionScopedRuntimeToolIds(session);
+    const project = createRuntimeTranscriptProjector();
+    project.restoreForegroundToolCall(session, {
+      turnId: 'turn-1', toolCallId: 'call-1', toolName: 'Bash', createdAtMs: 1,
+    });
+    for (const event of [
+      { kind: 'tool-result', toolCallId: 'call-1', output: { stdout: 'done' }, isError: false, emittedAtMs: 2 },
+      { kind: 'turn-complete', emittedAtMs: 3 },
+    ]) {
+      await project({
+        session, provider: 'cursor',
+        event: canonicalRuntimeEvent({ sessionId: 'session-1', turnId: 'turn-1', ...event }),
+      });
+    }
+    expect(results).toEqual([expect.objectContaining({ callId: 'call-1', output: expect.objectContaining({ stdout: 'done' }) })]);
   });
 });

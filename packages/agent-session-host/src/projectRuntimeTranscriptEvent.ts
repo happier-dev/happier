@@ -446,7 +446,7 @@ export function createRuntimeTranscriptProjector() {
       turnId: string; toolCallId: string; toolName: string; createdAtMs: number;
     }>) {
       const identity = { sessionId: session.sessionId, turnId: call.turnId, toolCallId: call.toolCallId };
-      pendingCalls.set(buildRuntimeToolLocalId(identity, 'tool-call', session), {
+      pendingCalls.set(buildRuntimeToolLocalId(identity, 'tool-call'), {
         ...identity, createdAtMs: call.createdAtMs, awaitsProcessExit: false,
         isHelper: canonicalizeGenericSubAgentToolName(call.toolName) === 'SubAgent',
       });
