@@ -726,6 +726,7 @@ export class ApiSessionClient extends EventEmitter {
     private readonly runtimePrincipalCredentials: ApiSessionClientOptions['runtimePrincipalCredentials'];
     private readonly localMachineId: ApiSessionClientOptions['localMachineId'];
     private readonly sessionBirth: ApiSessionClientOptions['sessionBirth'];
+    private readonly readExecutionHomeIdentity: (onlyCurrent?: boolean) => string | null | undefined;
     private readonly readServerFeaturesSnapshot: () => CliServerFeaturesSnapshot | undefined;
     private readonly readInjectedOwnerCredentials: (() => Promise<StoredCredentials | null>) | null;
     private mcpRequestAuth: import('@/mcp/runtime/mcpRequestAuth').McpRequestAuthPort | undefined;
@@ -1346,6 +1347,7 @@ export class ApiSessionClient extends EventEmitter {
         event: SessionSocketAckWriteEvent,
         operationSignal?: AbortSignal,
         isReady: () => boolean = () => this.isSessionSocketOnlineForAckWrite(),
+        observeServerContract = false,
     ): Promise<void> {
         operationSignal?.throwIfAborted();
         if (isReady()) return;
@@ -1369,6 +1371,7 @@ export class ApiSessionClient extends EventEmitter {
             let settled = false;
             const cleanup = () => {
                 this.off(SESSION_CONNECTION_STATE_EVENT, onStateChange);
+                if (observeServerContract) this.off(SESSION_SYNC_SERVER_CONTRACT_EVENT, onStateChange);
                 signal.removeEventListener('abort', onStateChange);
                 operationSignal?.removeEventListener('abort', onStateChange);
             };
@@ -1413,6 +1416,7 @@ export class ApiSessionClient extends EventEmitter {
             const onStateChange = () => check();
 
             this.on(SESSION_CONNECTION_STATE_EVENT, onStateChange);
+            if (observeServerContract) this.on(SESSION_SYNC_SERVER_CONTRACT_EVENT, onStateChange);
             signal.addEventListener('abort', onStateChange);
             operationSignal?.addEventListener('abort', onStateChange, { once: true });
 
@@ -2593,7 +2597,7 @@ export class ApiSessionClient extends EventEmitter {
             await this.transcriptApi.preparePendingMessageComposerAdmission(request)
         );
 
-        const { userSocket, sessionConnectionSupervisor, getServerFeaturesSnapshot } = initializeSessionClientConnection({
+        const { userSocket, sessionConnectionSupervisor, getServerFeaturesSnapshot, getExecutionHomeIdentity } = initializeSessionClientConnection({
             token: this.token,
             transport: options.transport,
             sessionId: this.sessionId,
@@ -2763,6 +2767,7 @@ export class ApiSessionClient extends EventEmitter {
         this.holdAccountEncryptionCurrentness(userSocket, options.transport.serverUrl);
         this.sessionConnectionSupervisor = sessionConnectionSupervisor;
         this.readServerFeaturesSnapshot = options.getServerFeaturesSnapshot ?? getServerFeaturesSnapshot;
+        this.readExecutionHomeIdentity = getExecutionHomeIdentity;
         this.releaseProtectedSessionSettings = options.observeProtectedSessionSettings?.(settings => {
             this.receiveProtectedSessionSettings(settings);
         });
@@ -5032,6 +5037,17 @@ export class ApiSessionClient extends EventEmitter {
 
     getServerIdentityId(): string | null | undefined {
         return readServerIdentityIdFromFeaturesSnapshot(this.getServerFeaturesSnapshot());
+    }
+
+    getExecutionHomeIdentity(): string | null | undefined {
+        return this.closed ? undefined : this.readExecutionHomeIdentity();
+    }
+
+    async waitForExecutionHomeAfterDisconnect(signal: AbortSignal): Promise<void> {
+        if (typeof this.getExecutionHomeIdentity() !== 'string') return;
+        await this.waitForSessionSocketOnlineForAckWrite('session-runtime-activity-snapshot', signal,
+            () => this.isSessionSocketOnlineForAckWrite() && this.readExecutionHomeIdentity(true) !== undefined,
+            true);
     }
 
     getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {

@@ -91,6 +91,7 @@ export function initializeSessionClientConnection(
 ): Readonly<{
     userSocket: AccountUpdatesSocket | null;
     sessionConnectionSupervisor: ManagedConnectionSupervisor;
+    getExecutionHomeIdentity: ReturnType<typeof createSessionSyncPendingInputServerContractController>['getExecutionHomeIdentity'];
     getServerFeaturesSnapshot: ReturnType<typeof createSessionSyncPendingInputServerContractController>['getServerFeaturesSnapshot'];
 }> {
     const onInstalledAccountAuthRefusal = readHostedSessionScope()?.onInstalledAccountAuthRefusal;
@@ -339,6 +340,7 @@ export function initializeSessionClientConnection(
                 else sessionConnectionSupervisor.reportProbeResult?.(probe, scope);
             },
         },
+        getExecutionHomeIdentity: serverContractController.getExecutionHomeIdentity,
         getServerFeaturesSnapshot: serverContractController.getServerFeaturesSnapshot,
     };
 }

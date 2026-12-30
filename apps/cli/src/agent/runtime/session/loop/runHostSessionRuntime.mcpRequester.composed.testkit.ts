@@ -35,6 +35,7 @@ export async function startMcpRequesterParent(input: Readonly<{
   backendTarget?: HostSessionRuntimeRunOptions['backendTarget'];
   nativeParentSelection?: boolean;
   authorizeNativeParentTurn?: Parameters<typeof createNativeAgentRuntimeSessionPlan>[0]['authorizeNewTurn'];
+  onRuntimeStopReady?: (stop: () => Promise<void>) => void;
   foregroundRunnerBootstrap?: Readonly<{ agentId: string; bootstrapFilePath: string; authorityFilePath: string }>;
 
   agentConfig?: Pick<HostSessionRuntimeConfig, 'flavor' | 'policyAgentId' | 'backendDisplayName' | 'providerName'
@@ -167,8 +168,11 @@ export async function startMcpRequesterParent(input: Readonly<{
       homeDir: metadata.path, happyHomeDir: metadata.path, happyLibDir: metadata.path },
     loadTerminalDisplay: async () => () => null, shouldRenderTerminalDisplay: () => false,
     formatPromptErrorMessage: String, startRuntimeBeforeFirstPrompt: true,
-    ...(input.nativeParentSelection ? { processLifecycleOwnership: 'caller' as const,
-      onRuntimeStopReady: (stop: () => Promise<void>) => { requestRuntimeStop = stop; } } : {}),
+    ...(input.nativeParentSelection || input.onRuntimeStopReady ? { processLifecycleOwnership: 'caller' as const,
+      onRuntimeStopReady: (stop: () => Promise<void>) => {
+        requestRuntimeStop = stop;
+        input.onRuntimeStopReady?.(stop);
+      } } : {}),
     onAfterStart: async ({ runtime }) => {
       startedRuntime = runtime;
       ready.resolve();

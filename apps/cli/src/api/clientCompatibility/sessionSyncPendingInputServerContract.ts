@@ -6,6 +6,7 @@ import { PENDING_INPUT_PROTOCOL_VERSION_V1, PENDING_INPUT_PROTOCOL_VERSION_V3, P
 import { PENDING_NATIVE_ANSWER_DAEMON_VERSION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import {
     observeServerFeaturesSnapshot,
+    readServerIdentityIdFromFeaturesSnapshot,
     type CliServerFeaturesSnapshot,
 } from '@/features/serverFeaturesClient';
 
@@ -170,6 +171,23 @@ export function createSessionSyncPendingInputServerContractController(options: R
     });
     const isCurrent = (attempt: NonNullable<typeof active>): boolean => active === attempt;
 
+    let executionHome: string | undefined;
+    let lastObservedHome: string | null | undefined;
+    const observeFeatures = (attempt: NonNullable<typeof active>, snapshot: CliServerFeaturesSnapshot) => {
+        if (attempt.serverFeaturesSnapshot === snapshot) return;
+        attempt.serverFeaturesSnapshot = snapshot;
+        const identity = readServerIdentityIdFromFeaturesSnapshot(snapshot);
+        if (identity === undefined) return;
+        lastObservedHome = identity;
+        executionHome ??= identity ?? undefined;
+    };
+    const getServerFeaturesSnapshot = (): CliServerFeaturesSnapshot | undefined => {
+        if (active?.socket.connected !== true) return undefined;
+        const published = options.readHomeFeaturesSnapshot?.();
+        if (published?.status === 'ready') observeFeatures(active, published);
+        return active.serverFeaturesSnapshot;
+    };
+
     async function run(
         probe: EpochProbe,
         attempt: NonNullable<typeof active>,
@@ -191,7 +209,7 @@ export function createSessionSyncPendingInputServerContractController(options: R
                 return answer(probe, INDETERMINATE);
             }
             // The host publication can go away while this Session connection is still live.
-            attempt.serverFeaturesSnapshot = snapshot;
+            observeFeatures(attempt, snapshot);
             if (
                 snapshot.status === 'error'
                 && (snapshot.httpStatus === 401 || snapshot.httpStatus === 403)
@@ -212,11 +230,13 @@ export function createSessionSyncPendingInputServerContractController(options: R
 
     return {
         /** Reuse the exact connection's Home observation for Session Action policy. */
-        getServerFeaturesSnapshot(): CliServerFeaturesSnapshot | undefined {
-            if (active?.socket.connected !== true) return undefined;
-            const published = options.readHomeFeaturesSnapshot?.();
-            if (published?.status === 'ready') active.serverFeaturesSnapshot = published;
-            return active.serverFeaturesSnapshot;
+        getServerFeaturesSnapshot,
+        /** Session requester execution remains bound across outages. Null means the bound Home changed. */
+        getExecutionHomeIdentity(onlyCurrent = false): string | null | undefined {
+            const snapshot = getServerFeaturesSnapshot();
+            if (executionHome === undefined) return undefined;
+            if (onlyCurrent && snapshot?.status !== 'ready') return undefined;
+            return executionHome === lastObservedHome ? executionHome : null;
         },
         resolve(probe: EpochProbe): Promise<SessionSyncPendingInputServerContractResult> {
             if (!probe.machineId?.trim() || probe.socket.connected !== true) {

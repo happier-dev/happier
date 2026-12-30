@@ -254,6 +254,8 @@ export function createMutableApiSessionClientFixture<TMetadata extends Record<st
         getServerBinding: () => serverBinding,
         getServerFeaturesSnapshot: () => null,
         getServerIdentityId: () => readServerIdentityIdFromFeaturesSnapshot(options?.overrides?.getServerFeaturesSnapshot?.()),
+        getExecutionHomeIdentity: (): string | undefined => fixture.getServerIdentityId() ?? undefined,
+        waitForExecutionHomeAfterDisconnect: async () => {},
         bindMcpRequestAuthPort(port: Parameters<ApiSessionClient['bindMcpRequestAuthPort']>[0]) {
             mcpRequestAuth = port;
         },
