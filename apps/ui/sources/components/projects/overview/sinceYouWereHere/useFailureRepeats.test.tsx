@@ -7,6 +7,7 @@ import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workfl
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { storage } from '@/sync/domains/state/storageStore';
+import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -89,8 +90,8 @@ describe('Do it now on what didn’t work', () => {
 
         // The new try ends: what it made or what went wrong now has its own row.
         const scope = storage.getState().profileScope;
-        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'again', updatedAt: 2,
-            automation: createAutomationRunFixture({ id: 'again', automationId: 'stock-list', state: 'succeeded', revision: 2, finishedAt: 2 }) }], scope); });
+        await act(async () => { storage.getState().upsertWorkflowRuns([workflowRunRowFromAutomationRun(
+            createAutomationRunFixture({ id: 'again', automationId: 'stock-list', state: 'succeeded', revision: 2, updatedAt: 2, finishedAt: 2 }))], scope); });
         expect(hook.getCurrent().rows).toEqual([yesterday]);
         await hook.unmount();
     });
@@ -130,7 +131,7 @@ describe('Do it now on what didn’t work', () => {
         await act(async () => { hook.getCurrent().repeatOf(stockList)?.onPress?.(); });
         await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
         activeRuns = [run!];
-        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'again', updatedAt: 3, summary: run! }], storage.getState().profileScope); });
+        await act(async () => { storage.getState().upsertWorkflowRuns([{ ...workflowRunRowFromSummary(run!), updatedAt: 3 }], storage.getState().profileScope); });
         await hook.rerender({ rows: [again] });
         expect(hook.getCurrent().rows).toEqual([again]);
         expect(hook.getCurrent().repeatOf(again)?.onPress).toBeTypeOf('function');

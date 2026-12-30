@@ -1843,7 +1843,7 @@ describe('Artifact composed view reads', () => {
         const artifact = Object.assign(row, {
             header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
         });
-        const namedRun = { id: 'nightly', updatedAt: 1, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
+        const namedRun = { id: 'nightly', revision: 1, updatedAt: 1, summary: null, automation: null, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {
             const { t } = await import('@/text');

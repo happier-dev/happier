@@ -186,7 +186,7 @@ describe('/projects/results', () => {
         await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
             metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Step one', updatedAt: 1 } } as never })]); });
         await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Step one'));
-        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'stock-run', updatedAt: 1,
+        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'stock-run', revision: 1, updatedAt: 1, summary: null, automation: null,
             metadata: { kind: 'available', value: { v: 1, title: 'Weekly stock list' } } }], storage.getState().profileScope); });
         await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Weekly stock list'));
         expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).not.toContain('Step one');

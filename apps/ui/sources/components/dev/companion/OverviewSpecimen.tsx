@@ -57,7 +57,7 @@ export function OverviewSpecimen({ summary, phone }: Readonly<{ summary: Session
                 <ScrollView contentContainerStyle={styles.content}>
                     <SessionOverviewGroups address={address} session={sessions[0]!} summary={summary} demanded={false} testID="specimen-overview" />
                     <OverviewGroup testID="specimen-repeats" title={t('sessionCompanion.overview.didntWork')}>
-                        {REPEATS.map(([item, repeat]) => <OverviewRowCard key={item.key}><InboxWorkItemRow item={item} repeat={repeat} placeInHeader presentation="popover"
+                        {REPEATS.map(([item, repeat]) => <OverviewRowCard key={item.key}><InboxWorkItemRow item={item} workflowServerId={serverId} repeat={repeat} placeInHeader presentation="popover"
                             spansHomes={false} identityDisplay="none" navigate={() => {}} settle={NOTHING} setReminder={NOTHING} /></OverviewRowCard>)}
                     </OverviewGroup>
                 </ScrollView>
