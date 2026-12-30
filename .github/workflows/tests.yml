@@ -3995,6 +3995,10 @@ jobs:
             --target linux-amd64 \
             --output "$GITHUB_WORKSPACE/apps/cli/tools/unpacked/happier-cliproxyapi-managed"
 
+      # Both Core E2E jobs restore the same native binaries and publication records.
+      - *setup-process-custody-go
+      - *prepare-native-custody
+
       - *adopt-prepared-install
       - *archive-prepared-workspace
       - name: Publish the prepared core workspace
@@ -4067,8 +4071,6 @@ jobs:
           toolchain: 1.94.1
 
       - *setup-process-custody-go
-
-      - *prepare-native-custody
 
       - name: Install Chromium for core journeys
         uses: ./.github/actions/install-ci-chromium
@@ -4210,8 +4212,6 @@ jobs:
       - *restore-core-workspace
 
       - *setup-process-custody-go
-
-      - *prepare-native-custody
 
       - name: Install exact-compatibility Playwright browser
         uses: ./.github/actions/install-ci-chromium
