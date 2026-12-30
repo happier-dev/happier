@@ -5446,6 +5446,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.officePage.ofChanges'
     | 'plugins.documentPreviews.officePage.ok'
     | 'plugins.documentPreviews.officePage.onSlide'
+    | 'plugins.documentPreviews.officePage.ordinals'
+    | 'plugins.documentPreviews.officePage.paragraph'
+    | 'plugins.documentPreviews.officePage.paragraphNew'
+    | 'plugins.documentPreviews.officePage.paragraphNth'
+    | 'plugins.documentPreviews.officePage.paragraphNthUnder'
+    | 'plugins.documentPreviews.officePage.paragraphUnder'
     | 'plugins.documentPreviews.officePage.password'
     | 'plugins.documentPreviews.officePage.previous'
     | 'plugins.documentPreviews.officePage.quickView'
@@ -7889,9 +7895,12 @@ export type BundledPluginTranslationKey =
     | 'plugins.posthog.settings.sources.subtitle'
     | 'plugins.posthog.text.assignPosthogIssue'
     | 'plugins.posthog.text.assignThisPosthogIssueQuestion'
+    | 'plugins.posthog.text.changeFlag'
     | 'plugins.posthog.text.changesTheAssigneeInPosthogAndMay'
     | 'plugins.posthog.text.changesThisIssueToResolvedInPosthog'
     | 'plugins.posthog.text.configurePosthogErrorIssues'
+    | 'plugins.posthog.text.confirmToggleFlag'
+    | 'plugins.posthog.text.confirmToggleFlagBody'
     | 'plugins.posthog.text.copyTheKeyAndEnterTheMatching'
     | 'plugins.posthog.text.createAPersonalApiKeyWithThe'
     | 'plugins.posthog.text.discoverPosthogOrganizations'
@@ -17713,6 +17722,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.officePage.ofChanges",
   "plugins.documentPreviews.officePage.ok",
   "plugins.documentPreviews.officePage.onSlide",
+  "plugins.documentPreviews.officePage.ordinals",
+  "plugins.documentPreviews.officePage.paragraph",
+  "plugins.documentPreviews.officePage.paragraphNew",
+  "plugins.documentPreviews.officePage.paragraphNth",
+  "plugins.documentPreviews.officePage.paragraphNthUnder",
+  "plugins.documentPreviews.officePage.paragraphUnder",
   "plugins.documentPreviews.officePage.password",
   "plugins.documentPreviews.officePage.previous",
   "plugins.documentPreviews.officePage.quickView",
@@ -20156,9 +20171,12 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.posthog.settings.sources.subtitle",
   "plugins.posthog.text.assignPosthogIssue",
   "plugins.posthog.text.assignThisPosthogIssueQuestion",
+  "plugins.posthog.text.changeFlag",
   "plugins.posthog.text.changesTheAssigneeInPosthogAndMay",
   "plugins.posthog.text.changesThisIssueToResolvedInPosthog",
   "plugins.posthog.text.configurePosthogErrorIssues",
+  "plugins.posthog.text.confirmToggleFlag",
+  "plugins.posthog.text.confirmToggleFlagBody",
   "plugins.posthog.text.copyTheKeyAndEnterTheMatching",
   "plugins.posthog.text.createAPersonalApiKeyWithThe",
   "plugins.posthog.text.discoverPosthogOrganizations",
