@@ -366,6 +366,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
      * it was chosen stays in its accessible hint and in the picker (owner 11-10: the picker keeps its label).
      */
     compact?: boolean;
+    /** The chip stands only while a person must act (the Machine is off or gone, or none is chosen) or its picker is open. */
+    onlyWhenNeeded?: boolean;
     rail?: boolean;
     machineCandidates?: readonly MachineAdministrationCandidateV1[];
 }>) {
@@ -491,7 +493,8 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         const valueLabel = rail && current.needsPerson ? attentionLabel : chipName ?? attentionLabel;
         // No Machine to name, remembered or to choose: a chip would be a control with nothing to say or do.
         const showsChip = canvasFit ? pickerOpen : rail ? pickerOpen || (current.needsPerson && (hasCandidates || Boolean(storedTarget)))
-            : (!placePending || pickerOpen)
+            : (props.onlyWhenNeeded !== true || current.needsPerson === true || pickerOpen)
+                && (!placePending || pickerOpen)
                 && (chipName !== undefined || hasCandidates || Boolean(storedTarget));
         return <>{projectionDemands}{showsChip ? <SelectionListFilterChip {...(toolbarFit && 'compact' in toolbarFit ? { compactSuffix: toolbarFit } : {})}
             {...(canvasFit ? { externalAnchor: canvasFit.anchor } : rail && !current.needsPerson ? { externalAnchor: menuAnchor } : {})} filter={{

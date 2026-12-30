@@ -1329,11 +1329,12 @@ describe('plugin app page host route (EU-5b)', () => {
         } finally { releaseRead(); }
     });
 
-    it('draws the parent Back row and Machine control on a cold phone PR entry', async () => {
+    it('draws the parent Back row without the Machine control on a cold phone PR entry', async () => {
         const { Dimensions } = await import('react-native');
         const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         const { AuthProvider } = await import('@/auth/context/AuthContext');
         const { DefaultBackButton } = await import('@/components/navigation/Header');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
         const releaseRead = deferPageAccountEncryptionRead();
         const pluginId = 'happier.triage';
         const localId = 'triage';
@@ -1368,13 +1369,15 @@ describe('plugin app page host route (EU-5b)', () => {
             expect(routerReplacements).toEqual(['/']);
             await plain.unmount();
 
+            await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope,
+                [{ ...storage.getState().machines['machine-1']!, activeAt: Date.now() }]);
             const detail = await renderPage({ pluginId, localId, subPath, projection, wrap: wrap(pathname) });
             expect(detail.findByTestId('plugin-app-page-host')).toBeTruthy();
             expect(reactNativeSurfaceProps).toHaveLength(0);
             expect(detail.findByTestId('main-tab-nav-row')).toBeNull();
             const header = detail.findByTestId('workspace-destination-header');
             expect(header).toBeTruthy();
-            expect(header!.findAll(node => node.props.testID === 'plugin-page-execution.chip').length).toBeGreaterThan(0);
+            expect(header!.findAll(node => node.props.testID === 'plugin-page-execution.chip')).toHaveLength(0);
             const back = header!.findByType(DefaultBackButton);
             expect(back.props.label).toBe('PRs & Issues');
             await back.props.onPress();
@@ -1382,6 +1385,54 @@ describe('plugin app page host route (EU-5b)', () => {
         } finally {
             window.mockRestore();
             releaseRead();
+        }
+    });
+
+    it('leaves the Machine control out of a phone\'s bar while an item is open, unless its Machine is off', async () => {
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const { act } = await import('react-test-renderer');
+        const { AuthProvider } = await import('@/auth/context/AuthContext');
+        const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+        const pluginId = 'happier.triage';
+        const localId = 'triage';
+        const root = `/plugins/${pluginId}/${localId}`;
+        try {
+            const page = await renderPage({ pluginId, localId, projection: daemonProjection({ primaryPage: { pluginId, localId, label: 'PRs & Issues' } }),
+                wrap: children => (
+                    <AuthProvider initialCredentials={pageConnection!.credentials}>
+                    <DestinationInstanceHost tabId="phone-triage" ref={{ kind: 'plugin:happier.triage:triage', params: { pluginId, localId } }}
+                        pathname={root} phone focused visible navigation={{ push() {}, replace() {}, back() {}, canGoBack: () => false }}>
+                        {children}
+                    </DestinationInstanceHost>
+                    </AuthProvider>
+                ) });
+            await vi.waitFor(() => expect(reactNativeSurfaceProps.length).toBeGreaterThan(0));
+            const chips = () => page.findByTestId('workspace-destination-header')!
+                .findAll(node => node.props.testID === 'plugin-page-execution.chip').length;
+            const go = (subPath: string, step?: { backLocation: string }) => act(async () => {
+                await readRenderContext().hostApi.replacePageLocation(subPath, step);
+            });
+            const machine = { ...storage.getState().machines['machine-1']!, activeAt: Date.now() };
+            const show = (shown: typeof machine) => act(async () => {
+                await publishMachineInventoryForTest(pluginSurfaceAccountLifetime.value!.scope, [shown]);
+            });
+            await show(machine);
+            await vi.waitFor(() => expect(chips()).toBeGreaterThan(0));
+            const surfaces = new Set(reactNativeSurfaceInstanceRefs).size;
+
+            await go('entries/7', { backLocation: 'entries' });
+            expect(chips()).toBe(0);
+            await show({ ...machine, active: false, activeAt: 0 });
+            await vi.waitFor(() => expect(chips()).toBeGreaterThan(0));
+            await show(machine);
+            await vi.waitFor(() => expect(chips()).toBe(0));
+
+            await go('entries');
+            expect(chips()).toBeGreaterThan(0);
+            expect(new Set(reactNativeSurfaceInstanceRefs).size).toBe(surfaces);
+        } finally {
+            window.mockRestore();
         }
     });
 

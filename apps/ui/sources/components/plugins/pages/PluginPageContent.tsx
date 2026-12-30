@@ -96,6 +96,8 @@ function PluginPageRouteActions(props: Readonly<{
     pagePicker: PluginOriginPagePicker;
     renderAccountReleaseChoice?: (onSelected: () => void) => React.ReactNode;
     compact: boolean;
+    /** On a phone an open item has the bar for its own place and buttons; its Machine is chosen one Back away. */
+    itemOpen: boolean;
     headerActions: Omit<React.ComponentProps<typeof PluginPageHeaderActions>, 'isDaemonExecutionCurrent'> | null;
 }>): React.ReactElement {
     const needsMachineExecution = !!props.page && isPluginSurfaceMachineBound({
@@ -120,7 +122,7 @@ function PluginPageRouteActions(props: Readonly<{
         })
         : props.headerActions?.actionAuthority;
     return <>
-        {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact}
+        {needsMachineExecution && !fixedMachine && execution.canChooseMachine ? <PluginMachineExecutionOriginSelectorView pluginId={props.pluginId} pagePicker={props.pagePicker} selection={execution.selection} presentation="chip" compact={props.compact} onlyWhenNeeded={props.itemOpen}
             renderAccountReleaseChoice={props.renderAccountReleaseChoice}
             groupTitle={t('settingsPlugins.executionOriginTitle')} testIDPrefix="plugin-page-execution" /> : null}
         {props.headerActions ? <PluginPageHeaderActions {...props.headerActions}
@@ -503,6 +505,9 @@ export function PluginPageContent(props: Readonly<{
                     testID="plugin-app-page-account-release"
                 />
             )) : null, [accountLifetime, props.pluginId, releaseChoices]);
+    // An addressed entry is already pushed on a phone, even before its renderer reports a Back step.
+    const phoneEntry = props.appChrome === true && phone && props.entryDismissHref != null;
+    const pageBackStep = React.useSyncExternalStore(locationOwner.subscribe, locationOwner.hasBackStep, locationOwner.hasBackStep);
     const routeActions = React.useMemo(() => <PluginPageRouteActions
         pluginId={props.pluginId}
         pagePicker={pagePicker}
@@ -512,6 +517,7 @@ export function PluginPageContent(props: Readonly<{
         // A phone keeps the Machine chip compact (its mark), so a name arriving late never widens the head and wraps it
         // (QA-WAVE-1115 H3); the picker it opens names the Machine in full.
         compact={phoneTitleChrome || phone}
+        itemOpen={phone && (pageBackStep || phoneEntry)}
         surfaceTarget={props.projectContext?.target}
         contextualExecutionTarget={props.contextualExecutionTarget}
         accountLifetime={accountLifetime}
@@ -542,11 +548,10 @@ export function PluginPageContent(props: Readonly<{
         props.projectContext?.target,
         phoneTitleChrome,
         phone,
+        pageBackStep,
+        phoneEntry,
     ]);
-    // An addressed entry is already pushed on a phone, even before its renderer reports a Back step.
-    const phoneEntry = props.appChrome === true && phone && props.entryDismissHref != null;
     const rootPath = props.routePathFor('', null);
-    const pageBackStep = React.useSyncExternalStore(locationOwner.subscribe, locationOwner.hasBackStep, locationOwner.hasBackStep);
     const mainScreen = useIsAppDestinationRootPath(rootPath) && !pageBackStep && !phoneEntry;
     const hosted = useDestinationInstanceKey() !== null;
     const pageLabel = page?.label;

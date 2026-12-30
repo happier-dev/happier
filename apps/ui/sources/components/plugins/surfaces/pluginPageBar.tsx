@@ -16,7 +16,8 @@ function DetailPlaceBack(props: Readonly<{ press: () => void; label: string | un
     const separator = <Text style={[Typography.variant('reading'), styles.quiet]}>/</Text>;
     return (
         <View style={styles.line}>
-            <DefaultBackButton onPress={props.press} accessibilityLabel={props.label} />
+            {/* The arrow keeps its room: only names give way. */}
+            <View style={styles.back}><DefaultBackButton onPress={props.press} accessibilityLabel={props.label} /></View>
             <HappierBreadcrumb
                 style={styles.path}
                 linkStyle={styles.link}
@@ -81,7 +82,8 @@ export function usePluginPageBar(): Readonly<{
 
 const styles = StyleSheet.create((theme) => ({
     line: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0 },
-    path: { flexShrink: 1, gap: theme.space.s6, marginLeft: theme.space.s4 },
+    back: { flexShrink: 0 },
+    path: { flexShrink: 1, gap: theme.space.s6, marginLeft: theme.space.s8 },
     link: { minHeight: 44, justifyContent: 'center' },
     quiet: { color: theme.colors.text.secondary },
     nearest: { color: theme.colors.chrome.header.foreground },
