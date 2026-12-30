@@ -4375,7 +4375,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
                 for (const method of input.viewerMethods ?? []) {
                     if (method === 'context') continue;
                     const handler = method === 'executeAction' ? executeAction
-                        : method === 'writeClipboard' ? localHostHandlers.writeClipboard
+                        : method === 'writeClipboard' || method === 'deviceState' ? localHostHandlers[method]
                         : method === 'selectActionInput' ? machineHandlers.selectActionInput : mounted[method];
                     if (handler) handlers[method] = handler;
                 }

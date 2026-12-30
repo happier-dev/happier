@@ -1,3 +1,5 @@
+import { readdir, readFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import {
     createActionExecutor} from '@happier-dev/protocol/actions/actionExecutor';
 import {
@@ -35,6 +37,7 @@ import { installBundledPluginUiDeclarationsForTests } from '@/dev/testkit/mocks/
 import { widgetInstalledPackage, widgetProjectionOf } from '@/dev/testkit/fixtures/pluginWidgetProjectionFixtures';
 import { normalizePluginUiDestinationBindingV1 } from '@happier-dev/protocol/plugins/contributions/ui';
 import {
+    PLUGIN_UI_HOST_METHODS_V1,
     PluginUiJsonValueV1Schema,
     PluginUiSelectActionInputResultV1Schema,
     type PluginUiHostApiRequestEnvelopeV1,
@@ -4651,34 +4654,57 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         expect(fileHead.read()).toBeNull();
     });
 
-    it.each((documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer)).flatMap(renderer => renderer.kind === 'hostedWeb'
-        ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
-            view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
-            requiredHostMethods: renderer.requiredHostMethods ?? null,
-        })) : []),
-    )('offers the hosted page of $view every host method it requires', ({ kind, requiredHostMethods }) => {
+    const officeHostedViews = (documentPreviewsManifest.contributes?.ui?.renderers ?? []).map(renderer => PluginUiRendererV2Schema.parse(renderer))
+        .flatMap(renderer => renderer.kind === 'hostedWeb'
+            ? (documentPreviewsManifest.contributes?.ui?.views ?? []).filter(view => view.renderer === renderer.id).map(view => ({
+                view: view.id, kind: view.target.kind === 'app' ? 'artifact' as const : 'workspaceFile' as const,
+                requiredHostMethods: renderer.requiredHostMethods ?? null,
+            })) : []);
+    async function mountOfficePage({ kind, requiredHostMethods }: Omit<typeof officeHostedViews[number], 'view'>) {
+        const { createPluginSurfaceHostedFileHead } = await import('./pluginSurfaceHostedFileHead');
         const viewer = createBoundPluginSurfaceController({
-            facts: { ...FACTS, openableContentRequiredHostMethods: requiredHostMethods },
+            facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: requiredHostMethods },
             binding: {
+                fileHead: createPluginSurfaceHostedFileHead(),
                 openableContent: {
                     ref: { kind, handle: `${kind}_opaque` },
                     stat: async () => ({ status: 'unsupported' as const }),
                     read: async () => ({ status: 'unsupported' as const }),
+                    save: async () => ({ status: 'unsupported' as const }),
                     watch: () => () => undefined,
                 },
                 // What the composer beside the page brings; everything else has to come from the page's own host.
                 createMountedHostApiHandlers: () => ({ handlers: {
                     activeComposer: () => null, readComposer: () => null, applyComposer: () => null, focusComposer: () => null,
-                    updateEntityDragDrop: () => null,
+                    watchComposer: () => null, disposeHostResource: () => null, updateEntityDragDrop: () => null,
                 } }),
             },
         });
         onTestFinished(() => viewer.dispose());
+        return viewer;
+    }
 
+    it.each(officeHostedViews)('offers the hosted page of $view every host method it requires', async page => {
+        const viewer = await mountOfficePage(page);
         expect(resolvePluginUiRendererTechnicalAdmission({
-            requiredHostMethods, structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
+            requiredHostMethods: page.requiredHostMethods,
+            structuralHostMethods: resolveNegotiatedPluginSurfaceHostApiMethods({ installedMethods: viewer.admissionMethods, canPushToSurface: true }),
             resolveSourceAdmission: () => 'page',
         })).toEqual({ kind: 'available', sourceAdmission: 'page' });
+    });
+
+    // The page works around a method it doesn't get, so nothing else shows that the App never offers one.
+    it.each(officeHostedViews)('offers the hosted page of $view every host method its code calls', async page => {
+        const source = resolve(import.meta.dirname, '../../../../../../packages/plugins/document-previews/src');
+        const files = (await readdir(source, { recursive: true })).filter(file => /\.tsx?$/u.test(file));
+        const code = (await Promise.all(files.map(file => readFile(resolve(source, file), 'utf8')))).join('\n');
+        const called = PLUGIN_UI_HOST_METHODS_V1.filter(method => new RegExp(`\\b(?:host|hostApi)\\??\\.${method}\\b`, 'u').test(code));
+        expect(called).toEqual(expect.arrayContaining(['statOpenableContent', 'saveOpenableContent', 'watchComposer']));
+
+        const { admissionMethods } = await mountOfficePage(page);
+        // Only a kept result is handed to a Session, after its computer was chosen.
+        const keptOnly = page.kind === 'artifact' ? [] : ['selectActionInput', 'attachOpenableContentToSession'];
+        expect(called.filter(method => !admissionMethods.includes(method) && !keptOnly.includes(method))).toEqual([]);
     });
 
     it('keeps a file viewer supplied by another person within its existing read scope', async () => {

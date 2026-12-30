@@ -1013,7 +1013,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
             || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
             || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop' || method === 'writeClipboard'
-            || method === 'selectActionInput' || method === 'attachOpenableContentToSession')
+            || method === 'selectActionInput' || method === 'attachOpenableContentToSession' || method === 'deviceState')
         : []);
     if (viewerMethods.has('readComposer')) {
         // Whoever may read the message may also hear that it was sent, and stop listening.

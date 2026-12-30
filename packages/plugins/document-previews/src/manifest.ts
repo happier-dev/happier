@@ -23,7 +23,8 @@ const officeMimeTypes: Readonly<Record<string, readonly string[]>> = {
     pptx: ['application/vnd.openxmlformats-officedocument.presentationml.presentation'],
 };
 const officeHostMethods = ['context', 'watchContext', 'statOpenableContent', 'readOpenableContent', 'watchOpenableContent',
-    'executeAction', 'activeComposer', 'readComposer', 'applyComposer', 'focusComposer', 'writeClipboard', 'updateEntityDragDrop'] as const;
+    'executeAction', 'activeComposer', 'readComposer', 'applyComposer', 'focusComposer', 'writeClipboard', 'updateEntityDragDrop',
+    'deviceState'] as const;
 const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
     (['project', 'session', 'app'] as const).flatMap(kind => {
         if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];

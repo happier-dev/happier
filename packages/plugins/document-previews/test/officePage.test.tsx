@@ -854,6 +854,26 @@ it('says when the device has no room for the typed words', async () => {
     await settle(() => expect(typing.get()).toMatchObject({ onlyHere: true, drafts: [{ typed: '19' }] }));
 });
 
+it('keeps typed words out of other files when their own file can no longer be opened', async () => {
+    const page = await setup();
+    const device = deviceStore();
+    page.options.host.deviceState = device.deviceState;
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    await act(async () => { await page.view().typing!.begin(places[0]); page.view().typing!.type('19'); });
+    await page.close();
+
+    page.read.mockResolvedValueOnce({ status: 'unavailable', errorCode: 'access_denied' });
+    await page.mount();
+    expect(page.view()).toMatchObject({ content: { status: 'failed', code: 'access_denied' }, typing: null });
+    await page.close();
+
+    page.options.file = { ...file, source: { ...source, path: 'my own prices.xlsx' } };
+    await page.mount();
+    await settle(() => expect(page.view().typing?.get().canSave).toBe(true));
+    expect(page.view().typing!.get().drafts).toEqual([]);
+});
+
 it.each(['newer edition', 'own save'] as const)('handles notification of %s while reopening a typed save', async notice => {
     const page = await setup('number');
     await page.mount();

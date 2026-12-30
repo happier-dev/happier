@@ -146,6 +146,7 @@ it('opens, selects, reviews and reopens an undone workbook in the built hosted p
                             review = false;
                             return { kind: 'undone', change };
                         }
+                        case 'deviceState': return { status: 'ready', value: null };
                         default: throw new Error(`Unexpected workbook host request: ${message.method}`);
                     }
                 });
