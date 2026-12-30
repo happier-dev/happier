@@ -513,8 +513,9 @@ function BoardColumn<Item>(props: Readonly<{
         </View>
       )}
       {/* An empty column says so by its header's count ("Needs you 0"); only a dense Board's caller adds a line. */}
-      {dense && props.showHeader && section.items.length === 0 && group?.emptyStatement !== undefined ? <HappierText variant="body" tone="secondary"
+      {dense && props.showHeader && section.items.length === 0 && group?.emptyStatement !== undefined && !present(group.lead) ? <HappierText variant="body" tone="secondary"
         style={denseEmptyStyle}>{group.emptyStatement}</HappierText> : null}
+      {dense && group !== null && present(group.lead) ? <View style={denseLeadStyle}>{group.lead}</View> : null}
       <View style={props.pageScroll ? undefined : fillStyle}>
         <ListCollectionControlContext.Provider value={control}>
           <List<Item>
@@ -1409,6 +1410,7 @@ function revealNearest(node: unknown): void {
 
 const denseHeaderStyle: HappierPortableStyle = { minHeight: DENSE.headerHeight, justifyContent: 'center', paddingHorizontal: DENSE.headerInsetX };
 const denseHeaderLineStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: DENSE.markGap, minWidth: 0 };
+const denseLeadStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: 12 };
 const denseEmptyStyle: HappierPortableStyle = { paddingHorizontal: DENSE.headerInsetX + 2, paddingVertical: 6 };
 const densePageListContentStyle: HappierPortableStyle = { gap: 0, paddingBottom: 7 };
 const denseListContentStyle: HappierPortableStyle = { gap: 0, paddingBottom: 96 };

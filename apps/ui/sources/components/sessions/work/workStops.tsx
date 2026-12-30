@@ -44,6 +44,7 @@ import {
     type SelectedWorkStopOutcome,
     type SelectedWorkStopTarget,
 } from './selectedWorkStop';
+import { readWorkItemGroupInput } from './workBoardProjection';
 import { readWorkSessionKey, type WorkItem } from './workProjection';
 
 export type WorkStopRecord = SelectedWorkStopOutcome & Readonly<{
@@ -107,6 +108,52 @@ function isClosedMessage(result: unknown): boolean {
     return sent.success && (sent.data.status === 'failed' || sent.data.status === 'cancelled');
 }
 
+/** The one way a helper that stands still goes on: its message, or its start where no message is owed. */
+async function sendGoOn(
+    target: WorkGoOnTarget, session: ReturnType<typeof createSessionActionTarget>, continuation: WorkStopRecord['continuation'],
+): Promise<Readonly<{ outcome: WorkGoOnOutcome; closed: boolean }>> {
+    let outcome: WorkGoOnOutcome = { target, status: 'unconfirmed', code: 'invalid_action_output' };
+    let closed = false;
+    try {
+        await executeSessionAction({ actionId: SESSION_ACTION_RESUME_ID, target: session, context: { operations: {
+            resumeSession: async sessionId => {
+                const { serverId, expectedAccountId } = target;
+                const actionContext = {
+                    surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId,
+                } satisfies NonNullable<Parameters<typeof executeAction>[2]>;
+                const response = continuation
+                    ? await createFrontDoorActionExecute(undefined, {
+                        sessionMessageAuthoringInput: () => ({ sessionId, ...continuation }),
+                    })(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, ...continuation }, {
+                        ...actionContext, actionRequestId: continuation.localId,
+                    })
+                    : await executeAction(SESSION_OPEN_ACTION_ID_V1, { sessionId, serverId, intent: 'resume' }, actionContext);
+                if (!response.ok) {
+                    outcome = selectedTargetActionFailure(target, response);
+                    return false;
+                }
+                const receipt = classifyHomeActionOutcome(response);
+                if (receipt.kind === 'approval_pending') outcome = { target, status: 'pending', code: 'approval_request_created' };
+                if (receipt.kind !== 'completed') return false;
+                if (continuation) {
+                    outcome = readGoOnSendOutcome(target, receipt.result);
+                    closed = isClosedMessage(receipt.result);
+                    return outcome.status === 'done';
+                }
+                if (receipt.result && typeof receipt.result === 'object'
+                    && 'status' in receipt.result && receipt.result.status === 'opened') {
+                    outcome = { target, status: 'done' };
+                    return true;
+                }
+                return false;
+            },
+        } } });
+    } catch (error) {
+        outcome = selectedTargetActionFailure(target, parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null));
+    }
+    return { outcome, closed };
+}
+
 /** Why the last Go on did not reach this agent, or null. */
 export function describeGoOnFailure(outcome: WorkGoOnOutcome | undefined): string | null {
     if (outcome?.status === 'unconfirmed') return t('stepIn.noAnswer');
@@ -132,6 +179,12 @@ export type WorkStandstill = Readonly<{
     failures: readonly string[];
 }>;
 
+/** A helper whose last turn failed and that a new message reaches. `outcome` is of this failure's own Try again. */
+export type FailedWorkHelper = Readonly<{ key: string; outcome?: WorkGoOnOutcome }>;
+
+/** One Try again for one failed turn. */
+type FailedAttempt = Readonly<{ turnId: string | null; localId: string; outcome: WorkGoOnOutcome }>;
+
 export type StoppedWorkHelper = Readonly<{ key: string; stoppedAtMs: number }>;
 
 export type WorkStops = Readonly<{
@@ -148,11 +201,14 @@ export type WorkStops = Readonly<{
     stoppedHelpers: readonly StoppedWorkHelper[];
     goOnOutcomes: ReadonlyMap<string, WorkGoOnOutcome>;
     goOn: (keys: readonly string[]) => Promise<readonly WorkGoOnOutcome[]>;
+    failedHelpers: ReadonlyMap<string, FailedWorkHelper>;
+    /** Goes on with helpers that failed, the way Go on does after a Stop. */
+    tryAgain: (keys: readonly string[]) => Promise<void>;
 }>;
 
 const NO_STOPS: WorkStops = {
     lead: null, records: new Map(), stop: () => {}, stopAll: () => {}, stoppingAll: false, standstill: null, retryable: () => [], retry: () => {},
-    stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [],
+    stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [], failedHelpers: new Map(), tryAgain: async () => {},
 };
 const WorkStopsContext = React.createContext<WorkStops>(NO_STOPS);
 const WorkStandstillContext = React.createContext<WorkStandstill | null>(null);
@@ -226,6 +282,18 @@ function readStoppedHelper(record: WorkStopRecord, lead: SelectedWorkStopLead, i
     if (hold && ('status' in hold || hold.managerSessionId)) return null;
     const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
     return session.canResume && session.isOwnedByCurrentUser && !session.isArchived ? { target, session } : null;
+}
+
+function readFailedHelper(lead: SelectedWorkStopLead, item: WorkItem | undefined, resumeCapabilityOptions: ResumeCapabilityOptions | undefined) {
+    if (item?.open.kind !== 'session' || readWorkItemGroupInput(item).lastAttempt !== 'failed') return null;
+    const current = readWorkSession(lead, item);
+    if (!current) return null;
+    const session = createSessionActionTarget({ session: current, serverId: lead.serverId, resumeCapabilityOptions });
+    // A failed turn leaves its agent running, where the message is enough.
+    if (!session.isOwnedByCurrentUser || session.isArchived || !(session.isActive || session.canResume)) return null;
+    const { serverId, expectedAccountId } = lead;
+    const target: WorkGoOnTarget = { key: item.key, kind: 'session', sessionId: item.open.sessionId, serverId, expectedAccountId };
+    return { target, session, turnId: current.latestTurnId ?? null };
 }
 
 /** Asked and not answered yet; a Stop that waits for an approval stands in its row. */
@@ -308,6 +376,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     const [stoppedTogether, setStoppedTogether] = React.useState<readonly string[]>([]);
     const [ownRecords, setRecords] = React.useState<ReadonlyMap<string, WorkStopRecord>>(NO_STOPS.records);
     const [goOnOutcomes, setGoOnOutcomes] = React.useState<ReadonlyMap<string, WorkGoOnOutcome>>(NO_STOPS.goOnOutcomes);
+    const [attempts, setAttempts] = React.useState<ReadonlyMap<string, FailedAttempt>>(new Map());
     const [resumeFacts, setResumeFacts] = React.useState<ReadonlyMap<string, ResumeCapabilityOptions>>(new Map());
     const onResumeFacts = React.useCallback((key: string, facts: ResumeCapabilityOptions) => {
         setResumeFacts(previous => previous.get(key) === facts ? previous : new Map(previous).set(key, facts));
@@ -316,6 +385,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
     currentRows.current = rows;
     const latest = React.useRef(ownRecords);
     const latestGoOn = React.useRef(goOnOutcomes);
+    const latestAttempts = React.useRef(attempts);
     const readCurrent = React.useCallback((key: string) => {
         const row = currentRows.current.get(key);
         return binding?.isCurrent() && lead && row ? readSelectedWorkStopTarget(row, lead) : null;
@@ -457,46 +527,7 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             const { target, session } = helper;
             publish(record, { target, status: 'pending' });
             return [(async (): Promise<WorkGoOnOutcome> => {
-                let outcome: WorkGoOnOutcome = { target, status: 'unconfirmed', code: 'invalid_action_output' };
-                let closed = false;
-                try {
-                    await executeSessionAction({ actionId: SESSION_ACTION_RESUME_ID, target: session, context: { operations: {
-                        resumeSession: async sessionId => {
-                            const { serverId, expectedAccountId } = target;
-                            const actionContext = {
-                                surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId, expectedAccountId,
-                            } satisfies NonNullable<Parameters<typeof executeAction>[2]>;
-                            const continuation = record.continuation;
-                            const response = continuation
-                                ? await createFrontDoorActionExecute(undefined, {
-                                    sessionMessageAuthoringInput: () => ({ sessionId, ...continuation }),
-                                })(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, ...continuation }, {
-                                    ...actionContext, actionRequestId: continuation.localId,
-                                })
-                                : await executeAction(SESSION_OPEN_ACTION_ID_V1, { sessionId, serverId, intent: 'resume' }, actionContext);
-                            if (!response.ok) {
-                                outcome = selectedTargetActionFailure(target, response);
-                                return false;
-                            }
-                            const receipt = classifyHomeActionOutcome(response);
-                            if (receipt.kind === 'approval_pending') outcome = { target, status: 'pending', code: 'approval_request_created' };
-                            if (receipt.kind !== 'completed') return false;
-                            if (continuation) {
-                                outcome = readGoOnSendOutcome(target, receipt.result);
-                                closed = isClosedMessage(receipt.result);
-                                return outcome.status === 'done';
-                            }
-                            if (receipt.result && typeof receipt.result === 'object'
-                                && 'status' in receipt.result && receipt.result.status === 'opened') {
-                                outcome = { target, status: 'done' };
-                                return true;
-                            }
-                            return false;
-                        },
-                    } } });
-                } catch (error) {
-                    outcome = selectedTargetActionFailure(target, parseActionExecuteFailure(error) ?? projectUnexpectedActionFailureV1(null));
-                }
+                const { outcome, closed } = await sendGoOn(target, session, record.continuation);
                 publish(record, outcome);
                 if (closed && record.continuation && latest.current.get(key) === record) {
                     latest.current = new Map(latest.current).set(key, {
@@ -514,12 +545,43 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         } else record('went_on', wentOn);
         return outcomes;
     };
+    const failedHelpers = lead ? new Map([...rows.values()].flatMap(item => {
+        const failed = readFailedHelper(lead, item, resumeFacts.get(item.key));
+        const attempt = attempts.get(item.key);
+        return failed ? [[item.key, { key: item.key, ...(attempt?.turnId === failed.turnId ? { outcome: attempt.outcome } : {}) }] as const] : [];
+    })) : NO_STOPS.failedHelpers;
+    const tryAgain = async (keys: readonly string[]) => {
+        if (!binding?.isCurrent() || !lead) return;
+        const wentOn = await Promise.all([...new Set(keys)].map(async key => {
+            const failed = readFailedHelper(lead, currentRows.current.get(key), resumeFacts.get(key));
+            if (!failed) return [];
+            const { target, session, turnId } = failed;
+            const previous = latestAttempts.current.get(key);
+            const same = previous?.turnId === turnId ? previous : undefined;
+            if (same?.outcome.status === 'pending' || same?.outcome.status === 'done') return [];
+            // One failure is answered by one message, also when its first reply was lost.
+            const localId = same?.localId ?? randomUUID();
+            const publish = (outcome: WorkGoOnOutcome, nextId = localId) => {
+                if (!binding.isCurrent()) return;
+                latestAttempts.current = new Map(latestAttempts.current).set(key, { turnId, localId: nextId, outcome });
+                setAttempts(latestAttempts.current);
+            };
+            publish({ target, status: 'pending' });
+            const { outcome, closed } = await sendGoOn(target, session, { localId, message: t('stepIn.goOnMessage') });
+            publish(outcome, closed ? randomUUID() : localId);
+            return outcome.status === 'done' ? [key] : [];
+        }));
+        record('went_on', wentOn.flat());
+    };
     return (
-        <WorkStopsContext.Provider value={{ lead, records, stop, stopAll, stoppingAll, standstill, retryable, retry: keys => stop(retryable(keys)), stoppedHelpers, goOnOutcomes, goOn }}>
+        <WorkStopsContext.Provider value={{ lead, records, stop, stopAll, stoppingAll, standstill, retryable, retry: keys => stop(retryable(keys)), stoppedHelpers, goOnOutcomes, goOn, failedHelpers, tryAgain }}>
             {lead ? [...records.values()].map(({ status, target }) => status !== 'pending' && target.kind === 'session'
                 && rows.get(target.key)?.status.state === 'stopped' ? (
                     <StoppedHelperResumeFacts key={target.key} itemKey={target.key} sessionId={target.sessionId} serverId={lead.serverId} onFacts={onResumeFacts} />
                 ) : null) : null}
+            {lead ? [...rows.values()].map(item => item.open.kind === 'session' && readWorkItemGroupInput(item).lastAttempt === 'failed' ? (
+                <StoppedHelperResumeFacts key={`failed:${item.key}`} itemKey={item.key} sessionId={item.open.sessionId} serverId={lead.serverId} onFacts={onResumeFacts} />
+            ) : null) : null}
             <WorkStandstillContext.Provider value={standstill}>
                 {props.children}
             </WorkStandstillContext.Provider>

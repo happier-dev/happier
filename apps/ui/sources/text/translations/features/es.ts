@@ -19700,6 +19700,11 @@ const es: typeof en = {
         all: ({ count }: { count: string }) => `Los ${count}`,
         allColumns: 'Todas las columnas',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Dos', 'Tres', 'Cuatro', 'Cinco', 'Seis', 'Siete', 'Ocho', 'Nueve', 'Diez'][count - 2] ?? count} fallaron por lo mismo`,
+        choose: ({ count }: { count: number }) => `Elegir los ${['dos', 'tres', 'cuatro', 'cinco', 'seis', 'siete', 'ocho', 'nueve', 'diez'][count - 2] ?? count}`,
+        chosen: 'Elegidos',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agentes\nhan terminado`,
         ofTasks: ({ total }: { total: string }) => `de ${total} tareas\nestán terminadas`,

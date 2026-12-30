@@ -19707,6 +19707,11 @@ const zhHant: typeof en = {
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有欄',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${count} 項因同一原因失敗`,
+        choose: ({ count }: { count: number }) => `選擇這 ${count} 項`,
+        chosen: '已選擇',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} 個代理\n已完成`,
         ofTasks: ({ total }: { total: string }) => `/ ${total} 個任務\n已完成`,

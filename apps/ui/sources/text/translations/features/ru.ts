@@ -19843,6 +19843,11 @@ const ru: typeof en = {
         all: ({ count }: { count: string }) => `Все ${count}`,
         allColumns: 'Все столбцы',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `Одна и та же причина сбоя: ${count}`,
+        choose: ({ count }: { count: number }) => `Выбрать все (${count})`,
+        chosen: 'Выбрано',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `из ${total} агентов\nзавершили работу`,
         ofTasks: ({ total }: { total: string }) => `из ${total} задач\nготово`,

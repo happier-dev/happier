@@ -19833,6 +19833,11 @@ const pl: typeof en = {
         all: ({ count }: { count: string }) => `Wszystkie ${count}`,
         allColumns: 'Wszystkie kolumny',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `Ta sama przyczyna błędu: ${count}`,
+        choose: ({ count }: { count: number }) => `Wybierz wszystkie (${count})`,
+        chosen: 'Wybrano',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `z ${total} agentów\nskończyło`,
         ofTasks: ({ total }: { total: string }) => `z ${total} zadań\ngotowe`,

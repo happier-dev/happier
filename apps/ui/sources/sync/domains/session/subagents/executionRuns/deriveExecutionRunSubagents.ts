@@ -117,10 +117,12 @@ export function deriveExecutionRunSubagents(params: Readonly<{
         const backendLabel = transcriptState ? resolveTranscriptBackendLabel(transcriptState) : null;
 
         const outputLimit = listedRun ? readExecutionRunLimitedAnswer(listedRun) : undefined;
+        const executionRunFailure = effectiveStatus === 'failed' && listedRun?.status === 'failed' ? listedRun.error : undefined;
         roster.push({
             id: `execution_run:${runId}`,
             kind: 'execution_run',
             ...(outputLimit ? { outputLimit } : {}),
+            ...(executionRunFailure ? { executionRunFailure } : {}),
             status: effectiveStatus,
             isActive: isExecutionRunActive({
                 status: effectiveStatus,

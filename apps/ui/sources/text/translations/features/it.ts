@@ -19810,6 +19810,11 @@ const it: typeof en = {
         all: ({ count }: { count: string }) => `Tutti e ${count}`,
         allColumns: 'Tutte le colonne',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Due', 'Tre', 'Quattro', 'Cinque', 'Sei', 'Sette', 'Otto', 'Nove', 'Dieci'][count - 2] ?? count} si sono fermati allo stesso modo`,
+        choose: ({ count }: { count: number }) => `Scegli i ${['due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove', 'dieci'][count - 2] ?? count}`,
+        chosen: 'Scelti',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `di ${total} agenti\nhanno finito`,
         ofTasks: ({ total }: { total: string }) => `di ${total} attività\nsono completate`,

@@ -37,7 +37,7 @@ import { useSessionContentDemand } from '@/sync/domains/session/useSessionConten
 import { readSessionCanStop } from '@/components/sessions/actions/sessionActionContext';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 import {
-    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
+    createSessionListPresentationSource, readSessionListPresentationDisplay, readSessionListPresentationRuntime, readSessionPresentationRecord, readSessionPresentationInputSource, readSessionPresentationInputDisplay,
     type SessionRelationRecord, type SessionPresentationRecord,
 } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { readSessionListRowsForServerId, resolveSessionListHomeKey, resolveSessionListHomeSubscriptionKeys } from '@/sync/domains/session/listing/sessionListRowStateLookup';
@@ -204,6 +204,17 @@ function readSessionWorkActivity(
     return workerUpdateHeadline?.trim() || null;
 }
 
+function readReportFailureIssue(
+    runtime: Pick<SessionPresentationRecord, 'latestTurnStatus' | 'latestTurnId' | 'lastRuntimeIssue'>,
+    status: WorkReportSessionSource['statusFacts'],
+): WorkReportSessionSource['failureIssue'] {
+    const { primary } = status.awareness.operational;
+    if (primary !== 'failed' || runtime.latestTurnStatus !== 'failed') return undefined;
+    const issue = runtime.lastRuntimeIssue;
+    if (!issue || (issue.agentTurnId && runtime.latestTurnId && issue.agentTurnId !== runtime.latestTurnId)) return undefined;
+    return issue;
+}
+
 export function toWorkReportSessionSource(
     input: SessionRelationRecord,
     nowMs: number,
@@ -220,6 +231,7 @@ export function toWorkReportSessionSource(
     const location = getSessionWorkContextParts(display, display.serverId).locationLabel;
     const machineId = resolveSessionMachineId(display.metadata);
     const statusFacts = readSessionWorkStatusFacts(session, nowMs, presentationSource);
+    const failureIssue = readReportFailureIssue(presentationSource ? readSessionListPresentationRuntime(presentationSource) : session, statusFacts);
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
     const canStop = session.active === true && session.archivedAt == null
@@ -249,6 +261,7 @@ export function toWorkReportSessionSource(
         activity: readSessionWorkActivity(statusFacts, (update && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
             || context.lastWord),
         atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt }),
+        ...(failureIssue ? { failureIssue } : {}),
         statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),
         archived: typeof session.archivedAt === 'number',
@@ -267,6 +280,7 @@ function toGuestWorkReportSessionSource(
     const row = { ...viewerRow, managedSessions: null, workDisplay: null, workflowHeadline: null, openApprovalObservedAt: null };
     const source = createSessionListPresentationSource(row, { serverId });
     const statusFacts = readSessionWorkStatusFacts(row, nowMs, source);
+    const failureIssue = readReportFailureIssue(readSessionListPresentationRuntime(source), statusFacts);
     const display = readSessionListPresentationDisplay(source);
     return {
         sessionId: row.id,
@@ -277,6 +291,7 @@ function toGuestWorkReportSessionSource(
         facts: [],
         createdAt: row.createdAt,
         atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...source.lifecycle, createdAt: row.createdAt }),
+        ...(failureIssue ? { failureIssue } : {}),
         statusFacts,
         stalled: sessionWorkStalledFromStatus(source.lifecycle, statusFacts),
         archived: typeof row.archivedAt === 'number',
@@ -536,6 +551,7 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
                 lastWord: lastWords.get(readSessionPresentationRecord(input).id), stopScopeLifetime: operationBinding,
             })),
             agentEntries: entries,
+            readExecutionRunFailure: (entryId) => readSubagentForEntry(entryId)?.executionRunFailure,
             runStops: leadCanWrite
                 ? new Map(subagents.flatMap(({ kind, runRef, capabilities }) => (
                     kind === 'execution_run' && runRef && capabilities.canStop

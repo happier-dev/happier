@@ -136,6 +136,8 @@ export type HappierCollectionGroup = Readonly<{
    * dense one says this line in its lane.
    */
   emptyStatement?: string;
+  /** On a dense Board: what stands at the head of the column, before its cards. */
+  lead?: ReactNode;
   /**
    * The page section this group is one part of, when groups nest one level ("Deployed by Happier · 3 environments"
    * › "shop · Production"). In a page list, consecutive groups naming one section share its heading and one sheet,

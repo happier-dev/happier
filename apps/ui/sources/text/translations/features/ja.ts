@@ -19746,6 +19746,11 @@ const ja: typeof en = {
         all: ({ count }: { count: string }) => `${count}件すべて`,
         allColumns: 'すべての列',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${count} 件が同じ理由で失敗しました`,
+        choose: ({ count }: { count: number }) => `この ${count} 件を選択`,
+        chosen: '選択済み',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} エージェント\nが完了`,
         ofTasks: ({ total }: { total: string }) => `/ ${total} 件のタスク\nが完了`,

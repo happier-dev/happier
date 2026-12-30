@@ -13,11 +13,12 @@ import { filterWorkProjection, type WorkPieceSource } from '@/components/session
 import { WorkPieceSection } from '@/components/sessions/work/WorkPieceRow';
 import { SessionWorkMapView } from '@/components/sessions/work/SessionWorkMapView';
 import { projectSessionWorkMap } from '@/components/sessions/work/workMapProducer';
+import { WorkSelectionProvider } from '@/components/sessions/work/workSelection';
 import { useWorkShow } from '@/components/sessions/work/WorkShowFilter';
 import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
 import { projectWork, type WorkProjection } from '@/components/sessions/work/workProjection';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 
 /**
@@ -48,23 +49,30 @@ const MANY: readonly Fixture[] = PLACES.flatMap((place, p) => JOBS.map((job, j):
 /** Sessions carry their Agent; a waiting or failed one is work inside the lead's own Session. */
 const TURNS: Partial<Record<AgentActivityEntry['status'], 'in_progress' | 'completed' | 'needs_you'>> = { running: 'in_progress', succeeded: 'completed', waiting: 'needs_you' };
 
+/** A helper that one refused key stopped, with every other one of it. */
+const KEY_REFUSED = 'key-refused';
+
 function project(fixtures: readonly Fixture[], pieceSources?: readonly WorkPieceSource[], managerOf: (index: number) => string = () => 'lead'): WorkProjection {
     const rows = fixtures.map(([title, agentId, status, minutes, detail], index) => ({ id: `work-${index}`, title, agentId, status, at: NOW - minutes * 60_000, detail, managerSessionId: managerOf(index) }));
     return projectWork({
         sessionId: 'lead', pieceSources, workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
         reportSessions: rows.flatMap(({ id, title, agentId, status, at, detail, managerSessionId }) => {
-            const turn = TURNS[status];
+            const refused = detail === KEY_REFUSED;
+            const turn = refused ? 'failed' as const : TURNS[status];
             return turn ? [{
-                sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: detail ? [detail] : [], atMs: at, stalled: false, archived: false,
+                sessionId: id, createdAt: at, managerSessionId, title, agentId, facts: [], ...(detail && !refused ? { activity: detail } : {}), atMs: at, stalled: false, archived: false,
                 statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
                     id, active: true, activeAt: at,
                     ...(turn === 'needs_you'
                         ? { latestTurnStatus: undefined, updatedAt: at, hasPendingPermissionRequests: true, pendingRequestObservedAt: at }
                         : { latestTurnStatus: turn, latestTurnStatusObservedAt: at }),
+                    ...(refused ? { viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }) } : {}),
                 }), NOW),
+                ...(refused ? { failureIssue: { v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: at, code: 'team_credential',
+                    teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: 'shop-key' } } } : {}),
             }] : [];
         }),
-        agentEntries: rows.filter(row => !TURNS[row.status]).map(({ id, title, status, at, detail }) => ({
+        agentEntries: rows.filter(row => !TURNS[row.status] && row.detail !== KEY_REFUSED).map(({ id, title, status, at, detail }) => ({
             id, kind: 'subagent', status, title, metaDetail: detail ?? null, startedAtMs: at, endedAtMs: status === 'failed' ? NOW - 60_000 : null,
             provenance: 'local', detailState: 'loaded', parentId: null, runId: null, sidechainId: null, subagentId: id,
             attentionKinds: NO_SESSION_AGENT_ACTIVITY_ATTENTION,
@@ -107,9 +115,11 @@ const SCREEN_WORK = SCREENS.flatMap(([part, names, done, back, working]) => name
     state: index < done ? 'completed' as const : index < done + back ? 'ready_for_review' as const : index < done + back + working ? 'started' as const : 'unstarted' as const })));
 const DOING = ['Moves it to the new buttons', 'Tries it on a small phone', 'Reads what the old one did', 'Runs the tests'];
 const BEGUN = SCREEN_WORK.filter(({ state }) => state !== 'unstarted');
+/** Five of the products failed the same way (lab s=7, `same`). */
+const REFUSED = new Set(BEGUN.flatMap(({ part, state }, index) => part === 'Products' && state === 'started' ? [index] : []).slice(-5));
 const screensAnywhere = project([
     ...BEGUN.map(({ title, state }, index): Fixture => [title, index % 3 ? 'claude' : 'codex',
-        state === 'completed' ? 'succeeded' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, state === 'started' ? DOING[index % DOING.length] : undefined]),
+        REFUSED.has(index) ? 'failed' : state === 'started' ? 'running' : 'succeeded', 2 + index % 21, REFUSED.has(index) ? KEY_REFUSED : state === 'started' ? DOING[index % DOING.length] : undefined]),
     ...Array.from({ length: 36 }, (_, index): Fixture => [`Second look ${index + 1}`, index % 2 ? 'codex' : 'claude', index < 9 ? 'running' : 'succeeded', 3 + index]),
 ], SCREEN_WORK.map((screen, index): WorkPieceSource => { const { part, title, state } = screen; return {
     ref: { kind: 'task', ownerAccountId: 'nora', taskId: `screen-${index}` }, title, href: '/dev/work-sections', phase: { key: part, title: part },
@@ -169,14 +179,14 @@ function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjecti
     useComputerNames();
     const sources = { sessionId: 'lead', serverId: HOME, projection: job, operationBinding: HOME_BINDING } as unknown as SessionWorkSources;
     return (
-        <SessionWorkSourcesProvider value={sources}>
+        <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider rowKeys={new Set(job.pieces.map(({ key }) => key))}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
                 {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
                 <View style={styles.pane}>{props.phone ? <View style={styles.row}>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>
                 <View style={styles.pane}><WorkPieceSection projection={job} onOpenItem={noop} /></View>
                 <View style={styles.pane}><SessionWorkMapView map={map} projection={shown} showFacts={false} testIDPrefix="specimen-map" onOpenItem={noop} /></View>
             </ScrollView>
-        </SessionWorkSourcesProvider>
+        </WorkSelectionProvider></SessionWorkSourcesProvider>
     );
 }
 

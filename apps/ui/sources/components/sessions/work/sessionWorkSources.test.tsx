@@ -337,6 +337,37 @@ describe('the Session Work operation source', () => {
         expect(toWorkReportSessionSource({ record: row, baseSession: waiting, serverId: waiting.serverId }, now).activity)
             .toBe('sessionWork.row.needsApproval');
     });
+    it('groups failures of the same Team credential and retains a different credential and a superseded issue as separate pieces', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { groupPiecesByFailure } = await import('./workPieces');
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { createSessionViewerFixture } = await import('@/dev/testkit/fixtures/sessionFixtures');
+        const now = Date.now();
+        const reports = ['first', 'second', 'different', 'stale'].map((id, index) => createSessionFixture({
+            id, manager: { sessionId: 'lead' }, active: true, activeAt: now, latestTurnStatus: 'failed',
+            latestTurnStatusObservedAt: now, latestTurnId: id,
+            viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+            lastRuntimeIssue: {
+                v: 1, scope: 'primary_session', status: 'failed', source: 'team_credential', occurredAt: now,
+                agentTurnId: index === 3 ? 'superseded' : id, code: 'team_credential',
+                teamCredential: { v: 1, reasonCode: 'source_unavailable', resourceId: index === 2 ? 'other-key' : 'shared-key' },
+            },
+        }));
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: reports.map((report, index) => toWorkReportSessionSource(index % 2 === 0 ? report
+                : { record: buildSessionListRenderableFromSession(report, undefined, []), serverId: report.serverId }, now)),
+            agentEntries: [], managedRuns: [], workflowHeadlineRuns: [], ownTriggerRunIds: new Set(),
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            pieceSources: reports.map(({ id }) => ({
+                ref: { kind: 'assignment', sessionId: id, name: id }, title: id,
+                classification: { state: 'started' }, workerKeys: [`session:${id}`],
+            })),
+        });
+        expect(projection.pieces[2]?.cause?.key).toBeTruthy();
+        expect(projection.pieces[3]?.cause).toBeUndefined();
+        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+    });
+
     it('says what a finished helper said instead of its state a second time', () => {
         const now = Date.now();
         const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: false, activeAt: now });

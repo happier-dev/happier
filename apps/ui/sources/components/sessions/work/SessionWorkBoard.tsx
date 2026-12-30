@@ -14,7 +14,8 @@ import { t } from '@/text';
 import { presentWorkItem } from './WorkItemRow';
 import { groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
 import { describePieceForReaders, describePieceWork, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
-import type { WorkPieceFilter } from './workPieces';
+import { WorkFailureCards } from './WorkFailureCards';
+import { groupPiecesByFailure, type WorkPieceFilter } from './workPieces';
 import { renderWorkTime } from './workTime';
 import type { WorkItem, WorkProjection } from './workProjection';
 
@@ -83,13 +84,19 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
             },
         },
     }), [leads, projection.piecesByWorkerKey, show, theme]);
+    const gathered = React.useMemo(() => {
+        const shown = new Set(entries.map(({ key }) => key));
+        const groups = groupPiecesByFailure(projection.pieces.filter(({ key }) => shown.has(key)));
+        return groups.length === 0 ? undefined
+            : { column: 'waiting' as const, keys: new Set(groups.flatMap(({ pieces }) => pieces.map(({ key }) => key))), content: <WorkFailureCards groups={groups} /> };
+    }, [entries, projection.pieces]);
     const describeCount = React.useCallback((count: number) => t('sessionWork.board.agents', { count }), []);
     const openPiece = useOpenWorkPiece(onOpenItem);
     const open = React.useCallback((entry: WorkBoardEntry) => {
         if (entry.item === undefined) openPiece(entry.piece, entry.workers);
         else onOpenItem(entry.item);
     }, [onOpenItem, openPiece]);
-    return <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs}
+    return <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs} gathered={gathered}
         onOpen={open} testID="session-work-board" />;
 });
 

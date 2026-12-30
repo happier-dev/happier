@@ -124,11 +124,13 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     readAtMs?: (entry: Entry) => number | null | undefined;
     /** "36 agents", for a stack. */
     describeCount?: (count: number, aside: boolean) => string;
+    /** Entries of one column that are shown together at its head. Beside other columns they have no cards of their own. */
+    gathered?: Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode }>;
     accessibilityLabel?: string;
     onOpen: (entry: Entry) => void;
     testID: string;
 }>) {
-    const { anatomy, describeCount, entries, onOpen, partOf, readAtMs, round = false } = props;
+    const { anatomy, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false } = props;
     const layout = props.layout === 'tabs' && entries.length < TABS_MIN ? 'stacked' : props.layout;
     const theme = useWorkTheme();
     const windowHeight = useWindowDimensions().height;
@@ -141,18 +143,19 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     const column = tab === null && chosenColumn !== null && occupied.includes(chosenColumn) ? chosenColumn : null;
     // On a phone the chosen group is a page of its own already.
     const only = tab ?? column;
+    const wide = column !== null && layout === 'columns';
     const rows = React.useMemo(() => {
         const byGroup = new Map<PieceGroup, Entry[]>();
         // What went wrong and what could start stand before the others of their column.
         for (const group of PIECE_GROUP_ORDER) for (const entry of entries) {
-            if (entry.group !== group) continue;
+            if (entry.group !== group || (only === null && gathered?.keys.has(entry.key))) continue;
             const members = byGroup.get(columnOf(entry));
             if (members) members.push(entry);
             else byGroup.set(columnOf(entry), [entry]);
         }
         const countByPart = new Map(groupByPart(entries.filter(({ aside }) => aside !== true), partOf).map(({ part, entries: all }) => [part?.key ?? '', all.length]));
         return [...byGroup].flatMap(([group, members]) => only !== null && group !== only ? [] : layOutColumn(group, members, partOf, only !== null, key => countByPart.get(key) ?? 0, readAtMs));
-    }, [entries, only, partOf, readAtMs]);
+    }, [entries, gathered, only, partOf, readAtMs]);
     const shownGroups = (only !== null ? [only] : keepsEmpty ? lasting : occupied).join(' ');
     const groups = React.useMemo((): HappierCollectionGrouping<Row<Entry>> => ({
         axis: PIECE_COLUMNS.filter((group) => shownGroups.split(' ').includes(group)).map((group): HappierCollectionGroup => {
@@ -167,12 +170,13 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 count: members.length - aside,
                 // Beside other columns the head has no room for them; their own rows below say who they are.
                 ...(aside === 0 || describeCount === undefined || layout === 'columns' ? {} : { description: t('sessionWork.board.andAgents', { agents: describeCount(aside, true) }) }),
+                ...(!wide && gathered?.column === group ? { lead: gathered.content } : {}),
                 ...(group in EMPTY_WORDS ? { emptyStatement: t(EMPTY_WORDS[group as keyof typeof EMPTY_WORDS]) } : {}),
             };
         }),
         groupOf,
-        retainEmpty: keepsEmpty && only === null,
-    }), [describeCount, entries, keepsEmpty, layout, only, round, shownGroups, theme]);
+        retainEmpty: only === null && (keepsEmpty || gathered !== undefined),
+    }), [describeCount, entries, gathered, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
     const boardAnatomy = React.useMemo((): CollectionAnatomy<Row<Entry>> => {
         const of = <T,>(read: ((entry: Entry) => T) | undefined, whenStack: T) => (row: Row<Entry>) => row.entry === undefined || read === undefined ? whenStack : read(row.entry);
         const countOf = (stack: Stack<Entry>) => stack.aside || round ? describeCount?.(stack.count, stack.aside) ?? String(stack.count)
@@ -218,7 +222,6 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         const room = Math.max(COLUMN_MIN_PX, windowHeight - PAGE_CHROME_PX);
         return longest > room ? room : undefined;
     }, [layout, only, rows, windowHeight]);
-    const wide = column !== null && layout === 'columns';
     return (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
             {tab === null ? null : (
@@ -243,6 +246,7 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 </View>
             )}
             <View testID={`${props.testID}-scope`} style={[layout === 'columns' ? styles.columns : tab !== null ? styles.underTabs : null, layout === 'columns' && !wide ? styles.ruled : null, height === undefined ? null : { height }]}>
+                {wide && gathered?.column === only ? <View style={styles.gathered}>{gathered.content}</View> : null}
                 <Collection
                     model={model}
                     anatomy={boardAnatomy}
@@ -288,6 +292,7 @@ const styles = StyleSheet.create((theme) => ({
     quiet: { color: theme.colors.text.secondary },
     nobody: { opacity: 0.4 },
     underTabs: { marginTop: -14 },
+    gathered: { paddingHorizontal: theme.space.s16, paddingVertical: 6, maxWidth: 452 },
     grow: { flex: 1 },
     part: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 26, paddingHorizontal: 6 },
     laterPart: { marginTop: 7 },

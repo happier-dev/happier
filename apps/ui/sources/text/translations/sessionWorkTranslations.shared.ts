@@ -178,6 +178,11 @@ export const en = {
         all: ({ count }: { count: string }) => `All ${count}`,
         allColumns: 'All columns',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'][count - 2] ?? count} failed the same way`,
+        choose: ({ count }: { count: number }) => `Choose the ${['two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'][count - 2] ?? count}`,
+        chosen: 'Chosen',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `of ${total} agents\nare done`,
         ofTasks: ({ total }: { total: string }) => `of ${total} Tasks\nare done`,

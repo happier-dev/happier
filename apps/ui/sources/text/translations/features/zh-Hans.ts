@@ -19686,6 +19686,11 @@ const zhHans: typeof en = {
         all: ({ count }: { count: string }) => `全部 ${count}`,
         allColumns: '所有列',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${count} 项因同一原因失败`,
+        choose: ({ count }: { count: number }) => `选择这 ${count} 项`,
+        chosen: '已选择',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `/ ${total} 个代理\n已完成`,
         ofTasks: ({ total }: { total: string }) => `/ ${total} 个任务\n已完成`,

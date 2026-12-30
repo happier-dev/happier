@@ -4,9 +4,10 @@ import { describe, expect, it } from 'vitest';
 import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
-import { NO_SESSION_AGENT_ACTIVITY_ATTENTION } from '@/sync/domains/session/agentActivity';
+import { deriveAgentActivityEntries, NO_SESSION_AGENT_ACTIVITY_ATTENTION, toLocalAgentActivityEntry } from '@/sync/domains/session/agentActivity';
+import { deriveExecutionRunSubagents } from '@/sync/domains/session/subagents/executionRuns/deriveExecutionRunSubagents';
 import { projectWork, type WorkProjectionInput } from './workProjection';
-import { readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
+import { groupPiecesByFailure, readWorkPieceKey, selectWorkPieces, type WorkPieceRef, type WorkPieceSource } from './workPieces';
 
 const now = 100;
 const working = readSessionWorkStatusFacts(createSessionListRenderableSessionFixture({
@@ -32,6 +33,57 @@ function workInput(sessionId: string, sources: readonly WorkPieceSource[]): Work
         pieceSources: sources,
     };
 }
+
+describe('failed pieces on the Work board', () => {
+    it('groups five equal causes, preserves a different cause and an unknown, and drops a successful retry', () => {
+        const runIds = ['first', 'second', 'third', 'fourth', 'fifth', 'different', 'unknown'];
+        const sources = runIds.map((runId): WorkPieceSource => ({
+            ref: { kind: 'assignment', runId, name: runId }, title: runId,
+            classification: { state: 'started' }, workerRunId: runId,
+        }));
+        const managedRuns = runIds.map((id, index) => ({
+            run: createWorkflowRunSummaryFixture({
+                id, state: 'failed', workflowCustodyState: 'settled',
+                errorCode: index < 5 ? 'workspace_unavailable' : index === 5 ? 'invalid_input' : null,
+            }), title: id, word: 'Failed',
+        }));
+        const input = { ...workInput('lead', sources), managedRuns };
+        const before = projectWork(input);
+        expect(before.pieces.map(({ group }) => group)).toEqual(runIds.map(() => 'failed'));
+        const sharedKey = before.pieces[0]?.cause?.key;
+        expect(sharedKey).toBeTruthy();
+        expect(before.pieces.slice(0, 5).map(piece => piece.cause?.key)).toEqual(runIds.slice(0, 5).map(() => sharedKey));
+        expect(before.pieces[5]?.cause?.key).toBeTruthy();
+        expect(before.pieces[5]?.cause?.key).not.toBe(sharedKey);
+        expect(before.pieces[6]?.cause).toBeUndefined();
+
+        expect(groupPiecesByFailure(before.pieces).map(({ pieces }) => pieces)).toEqual([before.pieces.slice(0, 5)]);
+
+        const after = projectWork({ ...input, managedRuns: managedRuns.map((source, index) => index === 0
+            ? { ...source, run: { ...source.run, state: 'succeeded' } } : source) }, before);
+        expect(after.pieces[0]?.cause).toBeUndefined();
+        expect(groupPiecesByFailure(after.pieces).map(({ pieces }) => pieces)).toEqual([after.pieces.slice(1, 5)]);
+    });
+
+    it('uses the listed Execution Run error code even when its diagnostic message differs', () => {
+        const runIds = ['first', 'second', 'unknown'];
+        const subagents = deriveExecutionRunSubagents({ messages: [], activeExecutionRuns: runIds.map((runId, index) => ({
+            runId, status: 'failed', intent: 'agent', runClass: 'bounded',
+            ...(index < 2 ? { error: { code: 'workspace_unavailable', message: runId } } : {}),
+        })) });
+        const { entries } = deriveAgentActivityEntries({ headline: null, local: subagents.map(subagent => toLocalAgentActivityEntry({ subagent })) });
+        const projection = projectWork({
+            ...workInput('lead', runIds.map(runId => ({
+                ref: { kind: 'assignment', runId, name: runId }, title: runId,
+                classification: { state: 'started' }, workerRunId: runId,
+            }))),
+            agentEntries: entries,
+            readExecutionRunFailure: id => subagents.find(subagent => subagent.id === id)?.executionRunFailure,
+        });
+        expect(projection.pieces[2]?.cause).toBeUndefined();
+        expect(groupPiecesByFailure(projection.pieces).map(({ pieces }) => pieces)).toEqual([projection.pieces.slice(0, 2)]);
+    });
+});
 
 describe('pieces in Session Work', () => {
     it('uses exact assignment and occurrence refs, displays a worker on each piece, and counts it once', () => {

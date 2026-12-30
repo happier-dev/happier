@@ -5,6 +5,7 @@ import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/w
 import { buildTriageEntryRouteSegmentV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { retainDeep, retainKeyedRows, retainShallow } from '@/sync/domains/state/structuralSharing';
+import type { WorkFailureCause } from './workFailureCause';
 import { readWorkItemGroupInput } from './workBoardProjection';
 import type { WorkItem, WorkProjection } from './workProjection';
 import type { WorkViewKind } from './workViewPreference';
@@ -59,6 +60,8 @@ export type WorkPiece = Readonly<{
     phase: WorkPiecePhase | null;
     picture: WorkPiecePicture | null;
     attention?: WorkPieceCause;
+    /** Why it failed, where everybody who failed on it reports one known cause. */
+    cause?: WorkFailureCause;
     heldCount?: number;
     /** The first piece it still waits for, and how many more. */
     waitsFor?: Readonly<{ title: string; more: number }>;
@@ -107,6 +110,12 @@ function retainIndex<T>(previous: ReadonlyMap<string, T> | undefined, next: Read
     if (previous?.size !== next.size) return next;
     for (const [key, value] of next) if (previous.get(key) !== value) return next;
     return previous;
+}
+
+function readFailedWorkersCause(workers: readonly WorkItem[]): WorkFailureCause | undefined {
+    const failed = workers.filter(worker => readWorkItemGroupInput(worker).lastAttempt === 'failed');
+    const cause = failed[0]?.cause;
+    return cause && failed.every(worker => worker.cause?.key === cause.key) ? cause : undefined;
 }
 
 /** What everybody on a piece says about it together: a question first, then work, then what came back or waits. */
@@ -162,12 +171,17 @@ export function projectWorkPieces(
             if (worker) (resolvePieceGroup(readWorkItemGroupInput(worker)) === 'working' ? active : others).push(workerKey);
         }
         const workerKeys = [...active, ...others];
+        const workers = workerKeys.map(key => workerByKey.get(key)!);
+        // A started piece stands where whoever took it stands; what its own source says of it counts first.
+        const currentGroup = source.classification.state !== 'started' && (source.classification.state !== undefined || group !== 'waiting') ? group
+            : resolvePieceGroup({ ...readWorkersFacts(workers), ...source.classification }) ?? group;
+        // Why its whole Run failed says nothing about one step of it.
+        const isStep = source.ref.kind === 'workflow_item' || origin?.ref.kind === 'workflow_item';
+        const cause = currentGroup !== 'failed' ? undefined
+            : readFailedWorkersCause(isStep ? workers.filter(worker => worker.kind !== 'workflow_run') : workers);
         rows.push({
-            kind: 'piece', key, ref: source.ref, title: source.title,
-            // A started piece stands where whoever took it stands; what its own source says of it counts first.
-            group: source.classification.state !== 'started' && (source.classification.state !== undefined || group !== 'waiting') ? group
-                : resolvePieceGroup({ ...readWorkersFacts(workerKeys.map(key => workerByKey.get(key)!)), ...source.classification }) ?? group,
-            workerKeys,
+            kind: 'piece', key, ref: source.ref, title: source.title, group: currentGroup, workerKeys,
+            ...(cause ? { cause } : {}),
             ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
@@ -260,4 +274,18 @@ export function filterWorkProjection(projection: WorkProjection, filter: WorkPie
         ...projection, sessions: keep(projection.sessions), workflows: keep(projection.workflows), backgroundRuns: keep(projection.backgroundRuns),
         agents: keep(projection.agents), projectCommands: keep(projection.projectCommands),
     };
+}
+
+export type WorkFailureGroup = Readonly<{ key: string; cause: WorkFailureCause; pieces: readonly WorkPiece[] }>;
+
+/** The pieces that failed for one and the same known cause, from two on. */
+export function groupPiecesByFailure(pieces: readonly WorkPiece[]): readonly WorkFailureGroup[] {
+    const byCause = new Map<string, WorkFailureGroup & { pieces: WorkPiece[] }>();
+    for (const piece of pieces) {
+        if (piece.group !== 'failed' || !piece.cause) continue;
+        const group = byCause.get(piece.cause.key);
+        if (group) group.pieces.push(piece);
+        else byCause.set(piece.cause.key, { key: piece.cause.key, cause: piece.cause, pieces: [piece] });
+    }
+    return [...byCause.values()].filter(group => group.pieces.length > 1);
 }

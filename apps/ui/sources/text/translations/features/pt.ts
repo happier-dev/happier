@@ -19795,6 +19795,11 @@ const pt: typeof en = {
         all: ({ count }: { count: string }) => `Todos os ${count}`,
         allColumns: 'Todas as colunas',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Dois', 'Três', 'Quatro', 'Cinco', 'Seis', 'Sete', 'Oito', 'Nove', 'Dez'][count - 2] ?? count} falharam da mesma forma`,
+        choose: ({ count }: { count: number }) => `Escolher os ${['dois', 'três', 'quatro', 'cinco', 'seis', 'sete', 'oito', 'nove', 'dez'][count - 2] ?? count}`,
+        chosen: 'Escolhidos',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agentes\nterminaram`,
         ofTasks: ({ total }: { total: string }) => `de ${total} tarefas\nestão concluídas`,

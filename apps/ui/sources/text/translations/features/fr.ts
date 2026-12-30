@@ -19838,6 +19838,11 @@ const fr: typeof en = {
         all: ({ count }: { count: string }) => `Les ${count}`,
         allColumns: 'Toutes les colonnes',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Deux', 'Trois', 'Quatre', 'Cinq', 'Six', 'Sept', 'Huit', 'Neuf', 'Dix'][count - 2] ?? count} ont échoué de la même façon`,
+        choose: ({ count }: { count: number }) => `Choisir les ${['deux', 'trois', 'quatre', 'cinq', 'six', 'sept', 'huit', 'neuf', 'dix'][count - 2] ?? count}`,
+        chosen: 'Choisis',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `sur ${total} agents\nont terminé`,
         ofTasks: ({ total }: { total: string }) => `sur ${total} tâches\nsont terminées`,

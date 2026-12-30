@@ -19801,6 +19801,11 @@ const ca: typeof en = {
         all: ({ count }: { count: string }) => `Tots ${count}`,
         allColumns: 'Totes les columnes',
     },
+    failedTogether: {
+        title: ({ count }: { count: number }) => `${['Dos', 'Tres', 'Quatre', 'Cinc', 'Sis', 'Set', 'Vuit', 'Nou', 'Deu'][count - 2] ?? count} han fallat de la mateixa manera`,
+        choose: ({ count }: { count: number }) => `Tria els ${['dos', 'tres', 'quatre', 'cinc', 'sis', 'set', 'vuit', 'nou', 'deu'][count - 2] ?? count}`,
+        chosen: 'Triats',
+    },
     overview: {
         ofAgents: ({ total }: { total: string }) => `de ${total} agents\nhan acabat`,
         ofTasks: ({ total }: { total: string }) => `de ${total} tasques\nestan fetes`,
