@@ -22,7 +22,7 @@ describe('W65-PLUGINS-P6 Design performance cost contracts', () => {
         }) as unknown as typeof Intl.DateTimeFormat;
         vi.stubGlobal('Intl', { ...Intl, DateTimeFormat: DtfSpy });
 
-        const work = { frames: {}, nodes: {} } as unknown as DesignWorkV1;
+        const work = { roots: [], frames: {}, nodes: {} } as unknown as DesignWorkV1;
         const comments: DesignLinkReviewComment[] = Array.from({ length: 80 }, (_, idx) => ({
             id: `c-${idx}`,
             ...(idx > 0 ? { replyTo: 'c-0' } : {}),

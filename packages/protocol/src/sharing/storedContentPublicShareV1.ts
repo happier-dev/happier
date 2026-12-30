@@ -9,7 +9,7 @@ import { ArtifactBlobReadResponseV1Schema } from '../artifacts/artifactBinaryV1.
 import { SessionSystemRecordSchema } from '../sessions/system/records/sessionSystemRecord.js';
 import { SessionSystemRecordContentSchema } from '../sessions/system/records/sessionSystemRecordContent.js';
 import { SessionTranscriptSurfaceItemReferenceInputV1Schema, SessionTranscriptSurfaceItemReferenceReadV1Schema } from '../sessions/messages/transcriptObservationV1.js';
-import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema } from '../discussions/content.js';
+import { DiscussionLocalIdSchema, DiscussionMessageIdSchema, DiscussionTextMessageContentV1Schema, hasCanonicalDiscussionPublicReviewPinsV1 } from '../discussions/content.js';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '../sessions/messages/sessionStoredMessageContent.js';
 import { SessionMessageRoleSchema } from '../sessions/messages/sessionMessageRole.js';
 import { DiscussionReactionFactV1Schema, OpenedDiscussionMessageReactionV1Schema, ReactionFactV1Schema } from '../expressions/reactionsV1.js';
@@ -145,7 +145,8 @@ export async function openPublicShareReviewEmailsV1(input: Readonly<{
 function createPublicReviewContentSchema(author: 'guest' | 'owner') {
   return lazyZodSchema(() => z.discriminatedUnion('t', [
     z.strictObject({ t: z.literal('plain'), v: z.lazy(() => DiscussionTextMessageContentV1Schema).check(z.refine(
-      content => !!content.publicReview && !content.externalSource && content.parts.every(
+      content => !!content.publicReview && hasCanonicalDiscussionPublicReviewPinsV1(content.publicReview)
+        && !content.externalSource && content.parts.every(
         part => part.t === 'text' || (author === 'owner' && part.t === 'expression'),
       ),
     )) }),
@@ -161,7 +162,7 @@ export const PublicShareReviewCommentInputV1Schema = lazyZodSchema(() => z.stric
   content: guestReviewContent,
   replyTo: z.optional(DiscussionMessageIdSchema),
   email: z.optional(PublicShareReviewEmailV1Schema),
-}).check(z.refine(value => !value.replyTo || value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)));
+}).check(z.refine(value => !value.replyTo || value.content.t === 'encrypted' || (!value.content.v.publicReview?.pin && !value.content.v.publicReview?.pins))));
 
 export const PublicShareReviewOwnerCommentTargetV1Schema = lazyZodSchema(() => z.strictObject({
   artifactId: z.string().check(z.minLength(1)),
@@ -172,7 +173,7 @@ export const PublicShareReviewOwnerModerationV1Schema = lazyZodSchema(() => z.ex
 export const PublicShareReviewOwnerReplyV1Schema = lazyZodSchema(() => z.extend(PublicShareReviewOwnerCommentTargetV1Schema, {
   comment: z.strictObject({
     localId: DiscussionLocalIdSchema, content: ownerReviewContent, replyTo: DiscussionMessageIdSchema,
-  }).check(z.refine(value => value.content.t === 'encrypted' || !value.content.v.publicReview?.pin)),
+  }).check(z.refine(value => value.content.t === 'encrypted' || (!value.content.v.publicReview?.pin && !value.content.v.publicReview?.pins))),
 }));
 export const PublicShareReviewMutationResultV1Schema = lazyZodSchema(() => z.strictObject({ success: z.literal(true) }));
 

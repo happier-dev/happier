@@ -12,7 +12,10 @@ export { decodeBase64, encodeBase64 } from '../crypto/base64.js';
 export { openPublicShareDataKeyV1 } from '../crypto/publicShareEncryptedDataKeyEnvelopeV0.js';
 export { openSessionDataKeyBundle, openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '../crypto/sessionDataKeyBundleWebCrypto.js';
 export { sealBoxBundle } from '../crypto/boxBundle.js';
-export { DiscussionTextMessageContentV1Schema, readDiscussionMessageExpressionV1 } from '../discussions/content.js';
+export {
+    DiscussionTextMessageContentV1Schema, buildDiscussionPublicReviewDisplayV1,
+    readDiscussionMessageExpressionV1, readDiscussionPublicReviewPinsV1, type DiscussionPublicReviewPinV1,
+} from '../discussions/content.js';
 export { readRegistryPublishedAssetMemberAddressV1 } from '../registries/communityIndexAssetAddressV1.js';
 export { RegistryAssetMediaTypeV1Schema } from '../registries/registryAssetPackV1.js';
 export { HAPPIER_COMMUNITY_SOURCE_ID } from '../registries/registrySourcesV1.js';

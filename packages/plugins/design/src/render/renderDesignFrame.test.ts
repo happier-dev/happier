@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { createElement, type CSSProperties } from 'react';
+import type { ArtifactReviewAnchorsV1 } from '@happier-dev/plugin-sdk/ui';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
@@ -215,7 +216,7 @@ it('opens each shared frame in its own saved mode until the guest picks an appea
   const root = document.createElement('main');
   document.body.append(root);
   const saved = (frameId: string, modeId?: string) => ({ ...frame(DesignLayerTreeV1Schema.parse({ roots: ['root'], nodes: { root: el('p', []) } })), frameId, ...(modeId ? { modeId } : {}) });
-  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [],
+  const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [], themeModes: [],
     nodes: { day: { kind: 'frame', title: 'Day', children: [] }, night: { kind: 'frame', title: 'Night', children: [] },
       plain: { kind: 'frame', title: 'Plain', children: [] } },
     roots: ['day', 'night', 'plain'],
@@ -288,7 +289,7 @@ it('opens a review pin on a mouse press and leaves background drag available', (
     expect(capture).not.toHaveBeenCalled();
     pointer('pointerup', pin, 20);
     pin.click();
-    expect(selectPin).toHaveBeenCalledWith('discussion');
+    expect(selectPin).toHaveBeenCalledWith('discussion', { frameId: 'desktop', nodeId: 'hero', x: 0.5, y: 0.5 });
     pointer('pointerdown', stage, 20);
     pointer('pointermove', stage, 10);
     expect(capture).toHaveBeenCalledWith(1);
@@ -833,4 +834,39 @@ it('includes required vector credits in SVG-only exports through the HTML branch
   const code = exportDesignCode('svg', { frame: frame(tree), viewport: { width: 48, height: 48 }, tokens: {} }).code;
   expect(code).toContain('<foreignObject');
   expect(code).toContain('<figcaption>Icon Author · CC-BY 4.0</figcaption>');
+});
+
+it('reports album photos in frame order and draws an individual photo using its frame renderer', () => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const root = mountHost();
+  const photoHost = mountHost();
+  const image = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));
+  const tree = DesignLayerTreeV1Schema.parse({ roots: ['photo'], nodes: { photo: el('img', [], { assetId: image.assetId }) } });
+  const work = DesignWorkV1Schema.parse({
+    v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [image.assetId], themeModes: [],
+    nodes: { first: { kind: 'frame', title: 'First', children: [] }, second: { kind: 'frame', title: 'Second', children: [] } },
+    roots: ['second', 'first'],
+    frames: { first: { ...frame(tree), frameId: 'first' }, second: { ...frame(tree), frameId: 'second' } },
+    viewports: [{ id: 'desktop', name: 'Desktop', width: 640, height: 480 }],
+  });
+  const connect = vi.fn<(anchors: ArtifactReviewAnchorsV1) => void>();
+  const dispose = designPreviewBrowser.mount(root, {
+    title: 'Album', header: { kind: DESIGN_PREVIEW_ARTIFACT_KIND_V1 },
+    body: { kind: 'binary', bytes: encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [image], fontFaces: [] }), mime: DESIGN_PACKAGE_MIME_V1 },
+    networkOff: true, signal: new AbortController().signal,
+    review: { connect, observePins: () => () => {}, selectPin: () => {} },
+  });
+  try {
+    const album = connect.mock.calls[0]?.[0].album;
+    expect(album?.map(({ frameId, nodeId, title }) => [frameId, nodeId, title])).toEqual([
+      ['second', 'photo', 'Second'], ['first', 'photo', 'First'],
+    ]);
+    const unmountPhoto = album?.[0]?.mount(photoHost);
+    expect(layer(photoHost.firstElementChild as HTMLElement, 'photo').getAttribute('src')).toMatch(/^data:image\/gif;base64,/);
+    unmountPhoto?.();
+    expect(photoHost.childElementCount).toBe(0);
+  } finally {
+    dispose?.();
+    vi.unstubAllGlobals();
+  }
 });

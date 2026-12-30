@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import * as z from '../zodRuntimePolicy.js';
+import { DiscussionPublicReviewDisplayV1Schema, DiscussionTextMessageContentV1Schema, readDiscussionPublicReviewPinsV1 } from '../discussions/content.js';
+import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '../artifacts/artifactKindV1.js';
 import { defaultArtifactPublicShareCommentModeV1 } from '../artifacts/artifactSharingV1.js';
-import { buildStoredContentPublicShareUrlV1,
+import { PublicShareReviewCommentInputV1Schema, PublicShareReviewOwnerReplyV1Schema, buildStoredContentPublicShareUrlV1,
   CloudDesignPreviewPublicationCreateV1Schema,
   generateStoredContentPublicShareMaterialV1, readStoredContentPublicShareSecretV1,
   StoredContentPublicShareCreateRequestV1Schema, StoredContentPublicShareReadResponseV1Schema } from './storedContentPublicShareV1.js';
@@ -69,5 +72,37 @@ describe('stored-content fragment capabilities', () => {
     expect(defaultArtifactPublicShareCommentModeV1('html')).toBe('open');
     expect(defaultArtifactPublicShareCommentModeV1('workflow-definition.v1')).toBe('open');
     expect(defaultArtifactPublicShareCommentModeV1(DESIGN_WORK_ARTIFACT_KIND_V1)).toBe('off');
+  });
+});
+
+describe('review comment marks', () => {
+  const pins = ['one', 'two', 'three'].map(frameId => ({ frameId, nodeId: 'image', x: 0.5, y: 0.5 }));
+  const comment = (display: { pin: (typeof pins)[number]; pins?: typeof pins }) => ({
+    localId: 'guest-draft',
+    content: { t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'All three' }], publicReview: { name: 'Guest', ...display } } },
+  });
+
+  it('accepts a legacy point or three distinct marks with the first point preserved', () => {
+    expect(PublicShareReviewCommentInputV1Schema.parse(comment({ pin: pins[0]! }))).toEqual(comment({ pin: pins[0]! }));
+    const multi = comment({ pin: pins[0]!, pins });
+    expect(PublicShareReviewCommentInputV1Schema.parse(multi)).toEqual(multi);
+    const legacy = comment({ pin: pins[0]! }).content.v;
+    const previousStrictText = z.safeExtend(DiscussionTextMessageContentV1Schema, {
+      publicReview: z.optional(z.omit(DiscussionPublicReviewDisplayV1Schema, { pins: true })),
+    });
+    expect(previousStrictText.safeParse(multi.content.v).success).toBe(false);
+    expect(createStoredReadSchema(previousStrictText).parse(multi.content.v)).toEqual(legacy);
+    expect(readDiscussionPublicReviewPinsV1(legacy.publicReview)).toEqual([pins[0]]);
+  });
+
+  it('refuses mismatched, repeated, and redundant marks and marked replies', () => {
+    expect(PublicShareReviewCommentInputV1Schema.safeParse(comment({ pin: pins[1]!, pins })).success).toBe(false);
+    expect(PublicShareReviewCommentInputV1Schema.safeParse(comment({
+      pin: pins[0]!, pins: [pins[0]!, { ...pins[0]!, x: 0.2 }],
+    })).success).toBe(false);
+    expect(PublicShareReviewCommentInputV1Schema.safeParse(comment({ pin: pins[0]!, pins: pins.slice(0, 1) })).success).toBe(false);
+    const reply = { ...comment({ pin: pins[0]!, pins }), replyTo: 'parent' };
+    expect(PublicShareReviewCommentInputV1Schema.safeParse(reply).success).toBe(false);
+    expect(PublicShareReviewOwnerReplyV1Schema.safeParse({ artifactId: 'design', comment: reply }).success).toBe(false);
   });
 });

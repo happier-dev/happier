@@ -387,10 +387,10 @@ describe('Happier Cloud Link hosting across real Homes', () => {
 
         const guest = await assertGuestPreview(initialHeadline, publication.bodyVersion);
         const comment = { name: 'Guest reviewer', text: 'Adjust the headline', email: 'reviewer@example.test',
-            pin: { frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 } };
+            pins: [{ frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 }] };
         const posted = await guest.post(comment);
         if (!posted.ok) throw new Error(`Guest comment refused (${posted.failure})`);
-        expect(posted.value.opened).toEqual({ name: comment.name, text: comment.text, pin: comment.pin });
+        expect(posted.value.opened).toEqual({ name: comment.name, text: comment.text, pins: comment.pins });
 
         const privateDraft = await updatePlainPreviewWithImage(source, sourceAuth, preview, 'Private draft '.repeat(2_000));
         expect(privateDraft.bodyVersion).toBeGreaterThan(preview.bodyVersion);
@@ -424,7 +424,7 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         const returningGuest = await assertGuestPreview(revisedHeadline, updated.bodyVersion, revised.binary);
         const comments = await returningGuest.list();
         if (!comments.ok) throw new Error(`Guest comments unavailable (${comments.failure})`);
-        expect(comments.value.comments).toMatchObject([{ id: posted.value.id, mine: true, opened: { text: comment.text, pin: comment.pin } }]);
+        expect(comments.value.comments).toMatchObject([{ id: posted.value.id, mine: true, opened: { text: comment.text, pins: comment.pins } }]);
         const ownerReview = await client.readReview({ artifactId, shareId: publication.publicShare.id });
         expect(ownerReview.comments.map(value => ({ id: value.id, kind: value.content.t, emailPresent: value.email !== undefined })))
             .toEqual([{ id: posted.value.id, kind: 'encrypted', emailPresent: false }]);
@@ -437,7 +437,7 @@ describe('Happier Cloud Link hosting across real Homes', () => {
         try {
             const opened = await openSessionDataKeyBundleV0(decodeBase64(ownerComment.content.c), reviewKey);
             expect(opened).toMatchObject({ status: 'authenticated', value: {
-                parts: [{ t: 'text', text: comment.text }], publicReview: { name: comment.name, pin: comment.pin },
+                parts: [{ t: 'text', text: comment.text }], publicReview: { name: comment.name, pin: comment.pins[0] },
             } });
         } finally {
             reviewKey.fill(0);

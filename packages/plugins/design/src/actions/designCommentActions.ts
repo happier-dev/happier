@@ -7,7 +7,7 @@ import {
     DiscussionCanvasBuildPictureFieldsV1Schema, prepareCanvasDiscussionMutationV1,
 } from '@happier-dev/plugin-sdk/actions';
 import { formatExpressionFallbackV1, projectNativeJsonValueForTransport, readDiscussionMessageExpressionV1,
-    readDiscussionMessagePartsV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
+    readDiscussionMessagePartsV1, readDiscussionPublicReviewPinsV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { classifyAccountActorLabelV1 } from '@happier-dev/plugin-sdk/ui';
 import { ArtifactRevisionV1Schema, CanvasArtifactRefV1Schema,
     type PublicShareReviewOwnerOpenedCommentsV1Schema, type CanvasNodeRefV1 } from '@happier-dev/plugin-sdk/resources';
@@ -15,9 +15,9 @@ import type { ArtifactRevisionV1, CloudDesignPreviewDestinationV1 } from '@happi
 import { DiscussionListResultV1Schema, DiscussionReadResultV1Schema,
     type DiscussionOpenedMessageV1, type DiscussionReadInputV1 } from '@happier-dev/plugin-sdk/actions';
 import { DesignLayerEditV1Schema, type DesignLayerEditV1, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
-import type { DesignCommentAuthor, DesignCommentPart, DesignCommentThread, DesignReactionPerson, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
+import type { DesignCommentAuthor, DesignCommentPart, DesignCommentThread, DesignLinkReviewMark, DesignReactionPerson, DesignProposalReviewItem } from '../ui/editor/designCollaboration.js';
 import { formatDesignTime } from '../ui/designIntlCache.js';
-import { designLayerName } from '../ui/editor/designWorkProjection.js';
+import { designLayerName, readDesignReviewAlbum } from '../ui/editor/designWorkProjection.js';
 import { DESIGN_ACTION_IDS as ids, DESIGN_PLUGIN_ID } from './designActionIds.js';
 import { defineDesignAccountAction } from './designActions.js';
 import { readDesignBuild, selectDesignBuildPicture } from './designBuildActions.js';
@@ -271,6 +271,8 @@ export function projectDesignDiscussionRead(
     };
 }
 
+type OwnerOpenedReviewComment = ReturnType<typeof PublicShareReviewOwnerOpenedCommentsV1Schema.parse>['comments'][number];
+
 /** One owner-opened guest review comment on a preview link (`artifact.public_link.comments.list`); content null = unreadable. */
 export type DesignLinkReviewComment = Readonly<{
     id: string;
@@ -280,10 +282,10 @@ export type DesignLinkReviewComment = Readonly<{
     author: 'guest' | 'owner';
     guestActorId?: string;
     email?: string;
-    reactions?: Readonly<NonNullable<ReturnType<typeof PublicShareReviewOwnerOpenedCommentsV1Schema.parse>['comments'][number]['reactions']>>;
+    reactions?: Readonly<NonNullable<OwnerOpenedReviewComment['reactions']>>;
     content: Readonly<{
         parts: readonly DiscussionMessagePartV1[];
-        publicReview?: Readonly<{ name: string; pin?: Readonly<{ frameId: string; nodeId: string }> }>;
+        publicReview?: NonNullable<OwnerOpenedReviewComment['content']>['publicReview'];
     }> | null;
 }>;
 export type DesignLinkReviewLink = Readonly<{ artifactId: string; shareId: string; cloudDestination?: CloudDesignPreviewDestinationV1 }>;
@@ -297,9 +299,8 @@ export function isDesignLinkReviewParent(value: unknown): value is DesignLinkRev
 const GUEST_RELATION = 'Guest (unverified)';
 
 /**
- * Thread a preview link's guest comments onto the current Work. A pin resolves only while its frame still has the layer;
- * otherwise the thread is kept, unpinned, as an earlier-version thread. Content the host could not open stays as one
- * line instead of failing the list.
+ * Thread a preview link's guest comments onto the current Work. Missing targets stay as anonymous
+ * earlier-version entries, and the surviving marks can still anchor the thread.
  */
 export function projectDesignLinkReview(
     comments: readonly DesignLinkReviewComment[],
@@ -307,6 +308,9 @@ export function projectDesignLinkReview(
     work: DesignWorkV1,
     reactionDiscussionId?: string,
 ): DesignCommentThread[] {
+    const album = comments.some(comment => !comment.replyTo && comment.content?.publicReview)
+        ? readDesignReviewAlbum(work) : undefined;
+    const photos = album && new Map(album.map((photo, order) => [photo.frameId, { photo, order }]));
     const byId = new Map(comments.map(comment => [comment.id, comment]));
     const guestPeople = new Map<string, DesignReactionPerson>();
     for (const comment of comments) {
@@ -338,11 +342,27 @@ export function projectDesignLinkReview(
         else threads.set(root.id, [comment]);
     }
     return [...threads.entries()].map(([rootId, messages]) => {
-        const pin = messages[0]!.content?.publicReview?.pin;
-        const frame = pin && Object.hasOwn(work.frames, pin.frameId) ? work.frames[pin.frameId] : undefined;
-        const pinned = Boolean(pin && frame && Object.hasOwn(frame.layerTree.nodes, pin.nodeId));
-        const frameTitle = pin ? work.nodes[pin.frameId]?.title ?? 'Frame' : '';
         const root = byId.get(rootId)!;
+        const pins = root.replyTo ? [] : readDiscussionPublicReviewPinsV1(root.content?.publicReview);
+        const resolved: { order: number; mark: Exclude<DesignLinkReviewMark, { kind: 'earlier' }> }[] = [];
+        const earlier: DesignLinkReviewMark[] = [];
+        for (const pin of pins) {
+            if (photos) {
+                const entry = photos.get(pin.frameId);
+                if (entry?.photo.nodeId === pin.nodeId) {
+                    resolved.push({ order: entry.order, mark: { kind: 'photo', ...pin, title: entry.photo.title } });
+                    continue;
+                }
+            } else if (Object.hasOwn(work.frames, pin.frameId)
+                && Object.hasOwn(work.frames[pin.frameId]!.layerTree.nodes, pin.nodeId)) {
+                resolved.push({ order: resolved.length, mark: { kind: 'point', ...pin } });
+                continue;
+            }
+            earlier.push({ kind: 'earlier' });
+        }
+        if (photos) resolved.sort((left, right) => left.order - right.order);
+        const pin = resolved[0]?.mark;
+        const marks = [...resolved.map(entry => entry.mark), ...earlier];
         const rootName = root.author === 'guest' ? root.content?.publicReview?.name : undefined;
         const linkReplyRecipients = [{ messageId: rootId, name: rootName ?? 'Guest' }];
         const seenGuests = new Set([root.guestActorId ?? root.id]);
@@ -356,13 +376,13 @@ export function projectDesignLinkReview(
             id: `link:${link.shareId}:${rootId}`,
             frameId: pin?.frameId ?? '',
             nodeId: pin?.nodeId ?? '',
-            where: pinned && frame ? `${frameTitle} › ${designLayerName(frame, pin!.nodeId)}` : frameTitle,
+            where: photos ? resolved.map(({ mark }) => work.nodes[mark.frameId]!.title).join(', ') : pin ? `${work.nodes[pin.frameId]?.title ?? 'Frame'} › ${designLayerName(work.frames[pin.frameId]!, pin.nodeId)}` : '',
             resolved: false,
             source: 'link' as const,
             ...(guestPeople.size ? { people: guestPeople } : {}),
             startedAt: messages[0]!.createdAt,
             ...(reactionDiscussionId ? { reactionDiscussionId } : {}),
-            ...(pinned ? {} : { unpinned: true, ...(pin ? { earlier: true } : {}) }),
+            ...(pin ? {} : { unpinned: true, ...(earlier.length ? { earlier: true } : {}) }),
             parent: { kind: 'link-review', ...link, commentId: rootId } satisfies DesignLinkReviewParent,
             linkReplyRecipients,
             messages: messages.map(message => {
@@ -373,6 +393,7 @@ export function projectDesignLinkReview(
                     || (owner ? 'Unreadable reply' : 'Unreadable guest comment');
                 return {
                     id: message.id, text, ...(parts.length ? { parts } : {}), hidden: message.hidden, ...(message.email ? { email: message.email } : {}),
+                    ...(message.id === rootId && marks.length ? { marks } : {}),
                     ...(message.reactions?.length ? { reactions: message.reactions } : {}),
                     author: { ...designCommentPerson({ name, relation: owner ? 'Owner' : GUEST_RELATION }), agent: false },
                     at: formatDesignTime(message.createdAt),

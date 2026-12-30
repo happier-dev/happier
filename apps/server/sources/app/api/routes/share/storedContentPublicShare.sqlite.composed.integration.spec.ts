@@ -32,7 +32,7 @@ import { frameSessionDataKeyBundleV0, sealAesGcmPayloadWebCrypto } from '@happie
 import { loadPublicShareViewerContent } from './publicShareViewerClient';
 import { bundlePublicShareViewerForVm } from './publicShareViewerVmFixture';
 import { createPublicShareReviewClient } from './publicShareReviewClient';
-import { compilePublishedDesignPreviewHtmlV1, freezePublishedDesignArtifactV1 } from '@happier-dev/plugins-design/published-content';
+import { compilePublishedDesignPreviewHtmlV1, freezePublishedDesignArtifactV1, freezePublishedDesignTemplateV1 } from '@happier-dev/plugins-design/published-content';
 import { writeSessionPublicShare } from '@/app/share/storedContentPublicShare';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { deriveSessionSystemRecordAddressKeys } from '@/app/session/systemRecords/sessionSystemRecordAddressKeys';
@@ -978,7 +978,7 @@ describe("stored-content public share owner (real SQLite)", () => {
                 expect(await listIds()).toEqual([]);
                 expect(await listIds({ publicReviewArtifactId: artifactId })).toEqual([]);
                 const client = guestClient(viewerOrigin, reviewOpen);
-                const posted = await client.post({ name: review.name, text: message.parts[0]!.text, pin: review.pin, email: emailText });
+                const posted = await client.post({ name: review.name, text: message.parts[0]!.text, pins: [review.pin], email: emailText });
                 expect(posted).toMatchObject({ ok: true, value: { opened: { text: message.parts[0]!.text } } });
                 if (!posted.ok) throw new Error('Public reviewer could not post with email before replacement');
                 expect(await listIds()).toEqual([reviewDiscussionId]);
@@ -1099,6 +1099,80 @@ describe("stored-content public share owner (real SQLite)", () => {
         });
     });
 
+    it('keeps an answer about photos when the owner changed them while the guest was writing', async () => {
+        const { ownerId, dataEncryptionKey } = await prepareArtifactOwner('plain', new Uint8Array(32), 225);
+        const artifactId = crypto.randomUUID();
+        const header = { kind: 'design_preview.v1', title: 'Three photographs' };
+        const frameIds = ['first', 'second', 'third'];
+        const photoNode = (frameId: string) => `photo-${frameId}`;
+        const assetId = 'photo';
+        const image = privacyKit.decodeBase64('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==');
+        const work: Parameters<typeof freezePublishedDesignTemplateV1>[0] = {
+            v: 1, kind: 'design_work.v1', roots: frameIds, viewports: [], themeModes: [], assets: [assetId],
+            nodes: Object.fromEntries(frameIds.map(frameId => [frameId, { kind: 'frame', title: frameId, children: [] }])),
+            frames: Object.fromEntries(frameIds.map(frameId => [frameId, {
+                frameId, frameRevision: 1, styles: {}, stylesheet: '', layerTree: {
+                    roots: [photoNode(frameId)],
+                    nodes: { [photoNode(frameId)]: { kind: 'element', namespace: 'html', tag: 'img', children: [], attributes: {}, styles: {}, assetId } },
+                },
+            }])),
+        };
+        const packed = freezePublishedDesignTemplateV1(work, {
+            assets: new Map([[assetId, { assetId, mime: 'image/png', bytes: image }]]), fontFaces: [],
+        });
+        const blobId = crypto.randomUUID();
+        const body = { blobId, mime: 'application/vnd.happier.design-package.v1',
+            sha256: createHash('sha256').update(packed).digest('hex'), sizeBytes: packed.byteLength };
+        const bytes = (value: unknown) => privacyKit.decodeBase64(encodePlainArtifactStoredContent(value));
+        expect(await createArtifact({
+            artifactId, actorUserId: ownerId, kind: tryDeriveArtifactStoredKindV1(header), header: bytes(header), body: bytes({ body }),
+            dataEncryptionKey: privacyKit.decodeBase64(dataEncryptionKey),
+            blob: { blobId, content: { t: 'plain', v: privacyKit.encodeBase64(packed) } },
+        })).toMatchObject({ ok: true });
+
+        await withAuthenticatedTestApp(publicShareRoutes, async app => {
+            const lookupId = crypto.randomUUID();
+            const link = await app.inject({ method: 'POST', url: '/v1/public-shares', headers: { 'x-test-user-id': ownerId },
+                payload: { subject: { kind: 'artifact', id: artifactId }, lookupId, keyDerivation: 'fragment_v1', commentMode: 'open' } });
+            expect(link.statusCode, link.body).toBe(200);
+            const { viewerOrigin, publicShare } = StoredContentPublicShareCreateResponseV1Schema.parse(link.json());
+            const url = `/v1/public-shares/${lookupId}`;
+            const headers = { host: new URL(viewerOrigin).host, 'x-public-share-guest-secret': 'A'.repeat(43) };
+            const opened = await app.inject({ url: `${url}/content`, headers });
+            expect(opened.statusCode, opened.body).toBe(200);
+            expect(opened.json().content.blob).toMatchObject({ blobId });
+            const endpoint = `${url}/comments`;
+            const marks = frameIds.map(frameId => ({ frameId, nodeId: photoNode(frameId), x: 0.25, y: 0.8 }));
+            const content = (photoMarks: typeof marks) => ({
+                t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Contrast' }], publicReview: { name: 'Ada',
+                    pin: photoMarks[0], ...(photoMarks.length > 1 ? { pins: photoMarks } : {}) } },
+            });
+            const send = (photoMarks: typeof marks, options: { localId?: string; replyTo?: string } = {}) => app.inject({
+                method: 'POST', url: endpoint, headers, payload: { localId: crypto.randomUUID(), ...options, content: content(photoMarks) },
+            });
+            // The guest still sees three photos; the owner's new version has none of them.
+            expect(await updateArtifact({ artifactId, actorUserId: ownerId,
+                body: { bytes: bytes({ body: 'A new revision without these photos' }), expectedVersion: 1 }, blob: null,
+            })).toMatchObject({ ok: true, didWrite: true, body: { version: 2 } });
+            const localId = crypto.randomUUID();
+            const accepted = await send(marks, { localId });
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            const { id } = accepted.json().comment;
+            const replayed = await send(marks, { localId });
+            expect(replayed.statusCode, replayed.body).toBe(200);
+            expect(replayed.json().comment.id).toBe(id);
+            const conflict = await send(marks.slice(1), { localId });
+            expect(conflict.statusCode, conflict.body).toBe(409);
+            expect((await send([marks[0]!, { ...marks[0]!, x: 0.9 }])).statusCode).toBe(400);
+            expect((await send(marks, { replyTo: id })).statusCode).toBe(400);
+
+            const reopened = await app.inject({ url: `/v1/public-shares/${publicShare.id}/review-comments?artifactId=${artifactId}`,
+                headers: { 'x-test-user-id': ownerId } });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json().comments).toMatchObject([{ id, content: content(marks) }]);
+        });
+    });
+
     it.each(['plain', 'e2ee'] as const)('keeps a pinned guest review on the same one-use %s link after updating the Design preview', async mode => {
         const key = new Uint8Array(32).fill(21);
         const { ownerId, ...envelope } = await prepareArtifactOwner(mode, key, 224);
@@ -1194,7 +1268,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             };
             const guest = await open('Original headline');
             const draft = { name: 'Ada', text: 'Please update this headline', email: 'ada@example.test',
-                pin: { frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 } };
+                pins: [{ frameId: 'frame', nodeId: 'headline', x: 0.25, y: 0.5 }] };
             const storedComments = () => db.discussionMessage.findMany({
                 where: { discussion: { publicReviewArtifactId: preview } }, select: { id: true },
             });
@@ -1226,7 +1300,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const afterRetry = await guest.list();
             expect(afterRetry.ok && afterRetry.value.comments.map(comment => comment.id)).toEqual([posted.value.id]);
             const commentId = posted.value.id;
-            expect(posted.value).toMatchObject({ mine: true, opened: { name: draft.name, text: draft.text, pin: draft.pin } });
+            expect(posted.value).toMatchObject({ mine: true, opened: { name: draft.name, text: draft.text, pins: draft.pins } });
             expect(await loadPublicShareViewerContent({ location, fetch, guestSecret: () => 'C'.repeat(43) })).toEqual({ status: 'unavailable' });
             // The owner's own review Discussion names its live link, so an answer can go to the guest; a closed one says so.
             const reviewLink = async () => {
@@ -1256,7 +1330,7 @@ describe("stored-content public share owner (real SQLite)", () => {
             const updated = await open('Updated headline');
             expect(await updated.list()).toMatchObject({ ok: true, value: { comments: [
                 { replyTo: commentId, mine: false, opened: { text: 'Updated the headline' } },
-                { id: commentId, mine: true, opened: { text: draft.text, pin: draft.pin } },
+                { id: commentId, mine: true, opened: { text: draft.text, pins: draft.pins } },
             ] } });
             expect(await db.publicSessionShare.count({ where: { artifactId: preview } })).toBe(1);
             expect(await db.publicSessionShare.findUnique({ where: { id: publicShare.id } })).toMatchObject({ useCount: 1 });

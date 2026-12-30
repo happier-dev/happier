@@ -187,10 +187,44 @@ export const DiscussionPublicReviewPinV1Schema = lazyZodSchema(() => z.strictObj
   y: z.number().check(z.minimum(0), z.maximum(1)),
 }));
 
+export type DiscussionPublicReviewPinV1 = z.infer<typeof DiscussionPublicReviewPinV1Schema>;
+
 export const DiscussionPublicReviewDisplayV1Schema = lazyZodSchema(() => z.strictObject({
   name: nfcString().check(z.trim(), z.minLength(1)),
   pin: z.optional(DiscussionPublicReviewPinV1Schema),
+  pins: z.optional(z.array(DiscussionPublicReviewPinV1Schema).check(z.minLength(2))),
 }));
+type DiscussionPublicReviewDisplayV1 = z.infer<typeof DiscussionPublicReviewDisplayV1Schema>;
+
+export function buildDiscussionPublicReviewDisplayV1(
+  name: string, marks: readonly DiscussionPublicReviewPinV1[],
+): DiscussionPublicReviewDisplayV1 {
+  const pin = marks[0];
+  return { name: name.normalize('NFC'), ...(pin ? { pin } : {}), ...(marks.length > 1 ? { pins: [...marks] } : {}) };
+}
+
+/** A legacy point is a one-element list. An opened malformed list never supplies extra targets. */
+export function readDiscussionPublicReviewPinsV1(
+  review?: DiscussionPublicReviewDisplayV1,
+): readonly DiscussionPublicReviewPinV1[] {
+  const pin = review?.pin;
+  if (!review || !pin) return [];
+  if (!review.pins) return [pin];
+  const first = review.pins[0];
+  if (!first || first.frameId !== pin.frameId || first.nodeId !== pin.nodeId || first.x !== pin.x || first.y !== pin.y) return [];
+  const seen = new Set<string>();
+  return review.pins.filter(mark => {
+    const key = JSON.stringify([mark.frameId, mark.nodeId]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+/** Plain public writes reject inconsistent or repeated targets. Encrypted bodies are checked when opened. */
+export function hasCanonicalDiscussionPublicReviewPinsV1(review: DiscussionPublicReviewDisplayV1): boolean {
+  return review.pins === undefined || readDiscussionPublicReviewPinsV1(review).length === review.pins.length;
+}
 
 export const DiscussionTextMessageContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),

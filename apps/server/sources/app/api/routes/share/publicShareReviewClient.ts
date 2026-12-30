@@ -8,7 +8,8 @@ import {
     PublicShareReviewMutationResultV1Schema, PublicShareReviewReactionMutationResponseV1Schema,
     formatExpressionFallbackV1, messageReactionKey, readDiscussionMessageExpressionV1, readRegistryPublishedAssetMemberAddressV1,
     RegistryAssetMediaTypeV1Schema, HAPPIER_COMMUNITY_SOURCE_ID,
-    type MessageReactionV1, type PublicShareReviewOpenV1,
+    buildDiscussionPublicReviewDisplayV1, readDiscussionPublicReviewPinsV1,
+    type DiscussionPublicReviewPinV1, type MessageReactionV1, type PublicShareReviewOpenV1,
 } from '@happier-dev/protocol/sharing/public-viewer';
 
 export const PUBLIC_SHARE_GUEST_SECRET_HEADER = 'x-public-share-guest-secret';
@@ -38,7 +39,7 @@ export function readPublicShareGuestSecret(storage: GuestStorage | null, lookupI
     return secret;
 }
 
-export type PublicShareReviewPin = Readonly<{ frameId: string; nodeId: string; x: number; y: number }>;
+export type PublicShareReviewPin = Readonly<DiscussionPublicReviewPinV1>;
 export type PublicShareGuestCommentReaction = Readonly<{
     key: string;
     reaction: MessageReactionV1;
@@ -68,7 +69,7 @@ export type PublicShareGuestComment = Readonly<{
     /** The guest's reaction identity, which names their reactions elsewhere in the panel. */
     guestActorId?: string;
     /** Null when this device cannot open the comment (wrong key or a damaged body). */
-    opened: Readonly<{ name: string; text: string; pin: PublicShareReviewPin | null; parts?: readonly GuestCommentPart[] }> | null;
+    opened: Readonly<{ name: string; text: string; pins: readonly PublicShareReviewPin[]; parts?: readonly GuestCommentPart[] }> | null;
     reactions: readonly PublicShareGuestCommentReaction[];
 }>;
 export type PublicShareReviewFailure = 'comment_missing' | 'comments_disabled' | 'rate_limited' | 'unavailable' | 'network_error' | 'invalid';
@@ -76,7 +77,7 @@ export type PublicShareReviewResult<T> = Readonly<{ ok: true; value: T }> | Read
 export type PublicShareReviewPage = Readonly<{
     review: PublicShareReviewOpenV1; comments: readonly PublicShareGuestComment[]; nextBeforeSeq: number | null;
 }>;
-export type PublicShareCommentDraft = Readonly<{ text: string; name: string; email?: string; pin?: PublicShareReviewPin | null; replyTo?: string }>;
+export type PublicShareCommentDraft = Readonly<{ text: string; name: string; email?: string; pins?: readonly PublicShareReviewPin[]; replyTo?: string }>;
 
 export type PublicShareReviewClient = Readonly<{
     /** Comments can be sealed and opened on this device (an encrypted link needs its review key). */
@@ -252,16 +253,16 @@ export function createPublicShareReviewClient(input: Readonly<{
             author: row.author ?? (row.mine || row.replyTo === undefined ? 'guest' : undefined),
             ...(row.guestActorId ? { guestActorId: row.guestActorId } : {}),
             opened: display && text ? {
-                name: display.name, text, pin: display.pin ?? null,
+                name: display.name, text, pins: row.replyTo ? [] : readDiscussionPublicReviewPinsV1(display),
                 ...(parts.some(part => typeof part !== 'string') ? { parts } : {}),
             } : null,
             reactions: await openReactions(row.id, row.reactions),
         };
     }
 
-    async function content(text: string, name: string, pin: PublicShareReviewPin | null | undefined) {
+    async function content(text: string, name: string, pins: readonly PublicShareReviewPin[]) {
         const message = { v: 1, parts: [{ t: 'text', text: text.normalize('NFC') }],
-            publicReview: { name: name.normalize('NFC'), ...(pin ? { pin } : {}) } };
+            publicReview: buildDiscussionPublicReviewDisplayV1(name, pins) };
         return key ? { t: 'encrypted' as const, c: encodeBase64(await sealSessionDataKeyBundleV0(message, key)) }
             : { t: 'plain' as const, v: message };
     }
@@ -273,12 +274,12 @@ export function createPublicShareReviewClient(input: Readonly<{
         return await sealPublicShareReviewEmailV1(address, review.email, input.randomBytes);
     }
 
-    async function preparePost(draft: PublicShareCommentDraft) {
+    async function preparePost(draft: PublicShareCommentDraft, pins: readonly PublicShareReviewPin[]) {
         const sealedEmail = draft.replyTo ? undefined : await email(draft.email).catch(() => null);
         if (sealedEmail === null) return null;
         return {
             localId: globalThis.crypto.randomUUID(),
-            content: await content(draft.text, draft.name, draft.replyTo ? null : draft.pin),
+            content: await content(draft.text, draft.name, pins),
             ...(draft.replyTo ? { replyTo: draft.replyTo } : {}),
             ...(sealedEmail ? { email: sealedEmail } : {}),
         };
@@ -304,9 +305,10 @@ export function createPublicShareReviewClient(input: Readonly<{
         },
         async post(draft) {
             if (!readable) return { ok: false, failure: 'invalid' };
-            const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, draft.pin, draft.email?.trim()]);
+            const pins = draft.replyTo ? [] : draft.pins ?? [];
+            const draftKey = JSON.stringify([draft.name, draft.text, draft.replyTo, pins, draft.email?.trim()]);
             const previous = preparedPosts.get(draft.replyTo);
-            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft) };
+            const prepared = previous?.key === draftKey ? previous : { key: draftKey, body: preparePost(draft, pins) };
             preparedPosts.set(draft.replyTo, prepared);
             let releasePrepared = true;
             try {
@@ -329,10 +331,10 @@ export function createPublicShareReviewClient(input: Readonly<{
             if (!readable || !comment.opened) return { ok: false, failure: 'invalid' };
             const text = draftText.normalize('NFC');
             const response = await request('PATCH', `${base}/${encodeURIComponent(comment.id)}`, {},
-                { content: await content(text, comment.opened.name, comment.opened.pin) });
+                { content: await content(text, comment.opened.name, comment.opened.pins) });
             if (!response.ok) return response;
             if (!PublicShareReviewMutationResultV1Schema.safeParse(response.raw).success) return { ok: false, failure: 'invalid' };
-            return { ok: true, value: { ...comment, opened: { name: comment.opened.name, pin: comment.opened.pin, text } } };
+            return { ok: true, value: { ...comment, opened: { name: comment.opened.name, pins: comment.opened.pins, text } } };
         },
         async remove(commentId) {
             const response = await request('DELETE', `${base}/${encodeURIComponent(commentId)}`, {});

@@ -5,7 +5,7 @@ import { readDesignPreviewPhotoDeliveryV1 } from '@happier-dev/plugin-sdk/resour
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
 import { readDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
-import { designFrameViewports, designLayerName, designViewports, frameIdsUnder } from '../ui/editor/designWorkProjection.js';
+import { designFrameViewports, designLayerName, designViewports, frameIdsUnder, readDesignReviewAlbum } from '../ui/editor/designWorkProjection.js';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
 import { designBrowserMedia } from './designBrowserMedia.js';
 import { clampDesignZoom, DESIGN_ZOOM_STEP, designZoomText } from './designCanvasStore.js';
@@ -204,7 +204,8 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
         const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
         const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
-        let viewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
+        const initialViewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
+        let viewportId = initialViewportId;
         let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
         const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;
         // Each frame opens in the mode it was saved with; the guest's own pick then holds for every frame.
@@ -221,7 +222,12 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
             input.page!.headerSlot.replaceChildren(notice);
         }
         const frameMedia = media ? designBrowserMedia(media) : undefined;
-        const renderer = attachDesignFrameRenderer(frameHost, { resolveAsset: frameMedia?.resolveAsset, useLinkedPhotoHotlinks: loadsLinkedPhotos });
+        const rendererOptions = { resolveAsset: frameMedia?.resolveAsset, useLinkedPhotoHotlinks: loadsLinkedPhotos };
+        const renderer = attachDesignFrameRenderer(frameHost, rendererOptions);
+        const frameMode = (id: string) => {
+            const savedModeId = work.frames[id]!.modeId;
+            return resolveDesignFrameModeId(work.themeModes.some(mode => mode.id === savedModeId) ? savedModeId : undefined, chosenModeId, preferredModeId);
+        };
 
         setOptions(framePicker, frameIds.map(id => {
             const locked = viewports.find(viewport => viewport.id === work.frames[id]!.viewportId);
@@ -316,7 +322,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 if (pin.selected) marker.setAttribute('aria-current', 'true');
                 marker.style.left = `${rect.left - box.left + pin.anchor.x * rect.width}px`;
                 marker.style.top = `${rect.top - box.top + pin.anchor.y * rect.height}px`;
-                marker.addEventListener('click', event => { event.stopPropagation(); review.selectPin(pin.id); }, { signal: pinSignal });
+                marker.addEventListener('click', event => { event.stopPropagation(); review.selectPin(pin.id, pin.anchor); }, { signal: pinSignal });
                 return [marker];
             }));
         }
@@ -347,8 +353,7 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
                 viewportId, id => { viewportId = id; draw(); });
             viewportPicker.hidden = available.length === 1;
             viewportDivider.hidden = viewportPicker.hidden || framePicker.hidden;
-            const savedModeId = work.themeModes.some(mode => mode.id === frame.modeId) ? frame.modeId : undefined;
-            const modeId = resolveDesignFrameModeId(savedModeId, chosenModeId, preferredModeId);
+            const modeId = frameMode(frameId);
             drawThemes(modeId);
             const scene = resolveDesignRenderScene(work, { frameId, frameRevision: frame.frameRevision, viewportId, modeId });
             if (!scene.ok) return;
@@ -409,7 +414,34 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         const observer = new ResizeObserver(layout);
         observer.observe(stage);
         const unobserve = review?.observePins(next => { pins = next; placePins(); });
+        const album = review && readDesignReviewAlbum(work);
         review?.connect({
+            ...(album ? { album: album.map(photo => ({
+                ...photo,
+                mount(root: HTMLElement) {
+                    const frame = work.frames[photo.frameId]!;
+                    const available = designFrameViewports(work, photo.frameId, viewports);
+                    const viewport = available.find(item => item.id === initialViewportId) ?? available[0];
+                    if (!viewport) return;
+                    const scene = resolveDesignRenderScene(work, {
+                        frameId: photo.frameId, frameRevision: frame.frameRevision, viewportId: viewport.id, modeId: frameMode(photo.frameId),
+                    });
+                    if (!scene.ok) return;
+                    const host = document.createElement('div');
+                    host.style.cssText = `position:absolute;left:50%;top:50%;width:${scene.viewport.width}px;height:${scene.viewport.height}px`;
+                    root.append(host);
+                    const thumbnail = attachDesignFrameRenderer(host, rendererOptions);
+                    thumbnail.render({ frame, ...scene.viewport, tokens: scene.tokens, fonts: frameMedia?.fonts });
+                    // The photo fills its tile from the middle, whatever shape either has.
+                    const cover = () => {
+                        host.style.transform = `translate(-50%,-50%) scale(${Math.max(root.clientWidth / scene.viewport.width, root.clientHeight / scene.viewport.height)})`;
+                    };
+                    cover();
+                    const resized = new ResizeObserver(cover);
+                    resized.observe(root);
+                    return () => { resized.disconnect(); thumbnail.dispose(); host.remove(); };
+                },
+            })) } : {}),
             setPickingEnabled(enabled) {
                 if (!commentTool) return;
                 commentTool.hidden = !enabled;

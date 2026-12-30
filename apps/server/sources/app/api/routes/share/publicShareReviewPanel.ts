@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { mountPublicShareAlbum, type PublicShareAlbumView } from './publicShareAlbum';
 import type { ArtifactReviewAnchorsV1, ArtifactReviewLayerV1, ArtifactReviewPinV1 } from '@happier-dev/plugin-sdk/ui';
 import { DISCUSSION_QUICK_REACTIONS, type MessageReactionV1, type PublicShareReviewOpenV1 } from '@happier-dev/protocol/sharing/public-viewer';
 import { openPublicShareReactorList, readReactionGlyph, reactorVerificationBadge } from './publicShareReactorList';
@@ -55,7 +56,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let loaded = false;
     let anchors: ArtifactReviewAnchorsV1 | null = null;
     let selected: string | null = null;
-    let picked: Readonly<{ pin: PublicShareReviewPin; label: string }> | null = null;
+    let picked: readonly Readonly<{ pin: PublicShareReviewPin; label: string }>[] = [];
     let rootDraftChanged = false;
     let editing: string | null = null;
     const editDrafts = new Map<string, Readonly<{ text: string }>>();
@@ -68,11 +69,14 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     let notice: string | { earlierPage: string } | null = null;
     let newestReadFailure: PublicShareReviewFailure | null = null;
     const pinListeners = new Set<(pins: readonly ArtifactReviewPinV1[]) => void>();
+    const albumSelectionListeners = new Set<(pins: readonly PublicShareReviewPin[]) => void>();
     let listRenderAbort: AbortController | null = null;
+    let photos: PublicShareAlbumView | null = null;
     const disposePanel = () => {
         listRenderAbort?.abort();
         listRenderAbort = null;
         pinListeners.clear();
+        albumSelectionListeners.clear();
     };
     if (signal.aborted) disposePanel();
     else signal.addEventListener('abort', disposePanel, { once: true });
@@ -133,7 +137,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const context = element('div', { 'data-comments-context': '' });
     context.hidden = true;
     const contextText = element('span');
-    context.append(contextText, button('Remove pin', () => { client.discardPostDraft(); picked = null; render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
+    context.append(contextText, button('Remove pin', () => { client.discardPostDraft(); setPicked([]); render(); }, { 'aria-label': 'Remove pin', 'data-icon': 'close' }));
     const text = element('textarea', { rows: '2', 'aria-label': 'Comment', placeholder: 'Add a comment…' });
     const who = element('div', { 'data-comments-who': '' });
     const nameField = element('label');
@@ -207,9 +211,15 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             return { root, number: index + 1, replies };
         });
     }
+    function setPicked(next: typeof picked) {
+        if (picked.length === 0 && next.length === 0) return;
+        picked = next;
+        const pins = picked.map(entry => entry.pin);
+        for (const listener of albumSelectionListeners) listener(pins);
+    }
     function publishPins(all = threads()) {
-        const pins = all.flatMap(({ root, number }) => root.opened?.pin
-            ? [{ id: root.id, label: String(number), anchor: root.opened.pin, selected: root.id === selected }] : []);
+        const pins = all.flatMap(({ root, number }) => (root.opened?.pins ?? []).map(anchor =>
+            ({ id: root.id, label: String(number), anchor, selected: root.id === selected })));
         for (const listener of pinListeners) listener(pins);
     }
     function closeReactorList() {
@@ -230,7 +240,7 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         comments = [];
         nextBeforeSeq = null;
         selected = null;
-        picked = null;
+        setPicked([]);
         editing = null;
         editDrafts.clear();
         if (replying !== null) discardReply(replying);
@@ -293,16 +303,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!canPost() || writing || !text.value.trim() || !guestName()) return;
         rememberName();
         const submittedText = text.value;
-        const submittedPin = picked;
+        const submittedPins = picked;
         rootDraftChanged = false;
         await act(async () => {
-            const result = await client.post({ text: submittedText.trim(), name: guestName(), email: emailInput.value, pin: submittedPin?.pin ?? null });
+            const result = await client.post({ text: submittedText.trim(), name: guestName(), email: emailInput.value, pins: submittedPins.map(entry => entry.pin) });
             if (!result.ok) { await failWrite(result.failure); return false; }
             showPostedComment(result.value);
             selected = result.value.id;
-            if (!rootDraftChanged && picked === submittedPin) {
+            if (!rootDraftChanged && picked === submittedPins) {
                 text.value = '';
-                picked = null;
+                setPicked([]);
             }
             return true;
         }, true);
@@ -469,8 +479,10 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
             return node;
         }
         node.append(commentBody(comment.opened));
-        if (root && comment.opened?.pin) {
-            const where = anchors?.describe(comment.opened.pin);
+        const firstPin = comment.opened?.pins[0];
+        if (root && firstPin) {
+            const photos = anchors?.album?.filter(photo => comment.opened!.pins.some(pin => pin.frameId === photo.frameId));
+            const where = photos?.length ? photos.map(photo => photo.title).join(', ') : anchors?.describe(firstPin);
             node.append(element('p', { 'data-comment-where': '' }, where ?? (anchors ? 'On an earlier version' : '')));
         }
         const reactions = reactionPills(comment, reactorName);
@@ -645,13 +657,16 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         if (!client.readable) composerSlot.replaceChildren(element('p', { 'data-comments-note': '' }, 'Comments on this link can’t be opened with this key.'));
         else if (review?.commentMode === 'open') {
             if (composer.parentNode !== composerSlot) composerSlot.replaceChildren(composer);
-            context.hidden = !picked;
-            contextText.textContent = picked ? (picked.label.startsWith('On ') ? picked.label : `Pinned to ${picked.label}`) : '';
+            const firstPick = picked[0];
+            context.hidden = !firstPick;
+            contextText.textContent = firstPick ? (firstPick.label.startsWith('On ') ? firstPick.label : `Pinned to ${firstPick.label}`) : '';
             emailField.hidden = review.email.mode === 'hidden';
             encryption.hidden = !input.encrypted;
         } else if (review) composerSlot.replaceChildren(element('p', { 'data-comments-note': '' }, `${modeLine(review)} Ask the owner if you want to add one.`));
         else composerSlot.replaceChildren();
-        anchors?.setPickingEnabled?.(canPost());
+        // In a set of photos the ticks say which ones are meant.
+        anchors?.setPickingEnabled?.(canPost() && !photos);
+        photos?.setTicking(canPost());
         const copy = typeof notice === 'string' ? notice : notice?.earlierPage;
         const retryHint = copy === FAILURE_COPY.network_error || copy === FAILURE_COPY.invalid || copy === FAILURE_COPY.rate_limited;
         const readCopy = newestReadFailure && FAILURE_COPY[newestReadFailure];
@@ -663,8 +678,8 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
         updatePost();
         publishPins(all);
     }
-    function select(comment: PublicShareGuestComment, thread: Element | undefined) {
-        if (comment.opened?.pin) anchors?.reveal(comment.opened.pin);
+    function select(comment: PublicShareGuestComment, thread: Element | undefined, anchor = comment.opened?.pins[0]) {
+        if (anchor) anchors?.reveal(anchor);
         if (selected === comment.id) return;
         list.querySelector('[data-comment-thread][aria-current=true]')?.removeAttribute('aria-current');
         selected = comment.id;
@@ -816,26 +831,56 @@ export function mountPublicShareReviewPanel(panel: HTMLElement, input: Readonly<
     const pick = (pin: PublicShareReviewPin, label: string) => {
         if (!canPost()) return;
         client.discardPostDraft();
-        picked = { pin, label };
+        setPicked([{ pin, label }]);
         setCollapsed(false);
         render();
         text.focus();
     };
-    return {
-        connect(next) { anchors = next; render(); },
+    const toggleAlbumPhoto = (frameId: string) => {
+        const album = anchors?.album;
+        if (!canPost() || !album?.some(photo => photo.frameId === frameId)) return;
+        const selectedFrames = new Set(picked.map(entry => entry.pin.frameId));
+        if (!selectedFrames.delete(frameId)) selectedFrames.add(frameId);
+        client.discardPostDraft();
+        setPicked(album.filter(photo => selectedFrames.has(photo.frameId)).map(photo => ({
+            pin: { frameId: photo.frameId, nodeId: photo.nodeId, x: 0.5, y: 0.5 }, label: photo.title,
+        })));
+        setCollapsed(false);
+        render();
+    };
+    const layer: ArtifactReviewLayerV1 = {
+        connect(next) {
+            anchors = next;
+            if (next.album && !photos) {
+                photos = mountPublicShareAlbum(panel, next.album, layer, next.reveal, signal);
+                text.placeholder = 'Write something about them';
+                text.setAttribute('aria-label', 'Your answer');
+                post.textContent = 'Send';
+            }
+            render();
+        },
         observePins(listener) {
             pinListeners.add(listener);
             publishPins();
             return () => { pinListeners.delete(listener); };
         },
-        selectPin(id) {
+        selectPin(id, anchor) {
             const comment = comments.find(entry => entry.id === id);
             if (!comment) return;
             setCollapsed(false);
             const thread = Array.from(list.children).find(item => item.getAttribute('data-comment-thread') === id);
-            select(comment, thread);
+            select(comment, thread, anchor);
             thread?.scrollIntoView({ block: 'nearest' });
         },
-        ...(client.readable ? { pick } : {}),
+        ...(client.readable ? {
+            pick,
+            toggleAlbumPhoto,
+            observeAlbumSelection(listener) {
+                albumSelectionListeners.add(listener);
+                listener(picked.map(entry => entry.pin));
+                return () => { albumSelectionListeners.delete(listener); };
+            },
+        } : {}),
     };
+    return layer;
 }

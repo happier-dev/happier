@@ -25,6 +25,8 @@ export type ArtifactReviewAnchorV1 = Readonly<{ frameId: string; nodeId: string;
 export type ArtifactReviewPinV1 = Readonly<{ id: string; label: string; anchor: ArtifactReviewAnchorV1; selected: boolean }>;
 /** What the viewer can say about an anchor in the version it shows. */
 export type ArtifactReviewAnchorsV1 = Readonly<{
+    /** Photos in display order, present when the opened Artifact supports photo selection. */
+    album?: readonly Readonly<{ frameId: string; nodeId: string; title: string; mount(root: HTMLElement): (() => void) | undefined }>[];
     /** A readable place ("Pricing · Desktop · Team card"), or null when this version no longer has it. */
     describe(anchor: ArtifactReviewAnchorV1): string | null;
     /** Bring the anchored place into view. */
@@ -38,7 +40,11 @@ export type ArtifactReviewLayerV1 = Readonly<{
     connect(anchors: ArtifactReviewAnchorsV1): void;
     /** Called with the current pins now and on every change; returns its unsubscribe. */
     observePins(listener: (pins: readonly ArtifactReviewPinV1[]) => void): () => void;
-    selectPin(id: string): void;
+    selectPin(id: string, anchor?: ArtifactReviewAnchorV1): void;
+    /** Change a photo selection by the frame id supplied in the opened album. */
+    toggleAlbumPhoto?(frameId: string): void;
+    /** Receive the current draft marks, in album order, and any subsequent changes. */
+    observeAlbumSelection?(listener: (pins: readonly ArtifactReviewAnchorV1[]) => void): () => void;
     /** Report a place picked by the comment tool. The host can control the tool through setPickingEnabled. */
     pick?: (anchor: ArtifactReviewAnchorV1, label: string) => void;
 }>;

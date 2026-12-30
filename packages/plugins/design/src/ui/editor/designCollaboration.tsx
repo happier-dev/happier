@@ -13,7 +13,7 @@ import { Fragment, createContext, useCallback, useContext, useEffect, useId, use
 import { CanvasCommentReplyInputV1Schema, CanvasDiscussionNoteV1Schema, isPluginActionApprovalRequestCreated, type CanvasDiscussionNoteV1, type DiscussionOpenedMessageV1 } from '@happier-dev/plugin-sdk/actions';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { isRecord } from '@happier-dev/plugin-sdk';
-import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
+import type { ArtifactReviewAnchorV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import type { DesignFeedbackDraftDevice } from './designMarkupDrafts.js';
 import { buildComposerExpressionAttachmentV1, DISCUSSION_QUICK_REACTIONS, formatExpressionFallbackV1, pluginJsonValuesEqual, readDiscussionMessageExpressionV1, type DiscussionMessagePartV1 } from '@happier-dev/plugin-sdk/protocol';
 import { HappierPictureComparison, type HappierPictureComparisonColors, type HappierPictureComparisonSide } from '@happier-dev/plugin-ui/components';
@@ -177,9 +177,15 @@ export function designCommentInputText(draft: DesignCommentInput): string {
     return typeof draft === 'string' ? draft : draft.text;
 }
 export type DesignCommentReaction = NonNullable<DiscussionOpenedMessageV1['reactions']>[number] & Readonly<{ mine?: boolean }>;
+export type DesignLinkReviewMark =
+    | (Readonly<{ kind: 'photo'; title: string }> & ArtifactReviewAnchorV1)
+    | (Readonly<{ kind: 'point' }> & ArtifactReviewAnchorV1)
+    | Readonly<{ kind: 'earlier' }>;
 export type DesignCommentMessage = Readonly<{
     id: string; author: DesignCommentAuthor; text: string; parts?: readonly DesignCommentPart[]; at: string;
     reactions?: readonly DesignCommentReaction[];
+    /** The review’s resolved marks and anonymous earlier-version entries. */
+    marks?: readonly DesignLinkReviewMark[];
     /** A preview-link comment the owner moderates: whether guests no longer see it. */
     hidden?: boolean;
     /** The owner-only email a guest left with a preview-link comment. */

@@ -118,7 +118,7 @@ describe('Design collaboration', () => {
         const nodeId = layerIdByName(work, 'pricing-page', 'Start a Team');
         const comments = projectDesignLinkReview([{
             id: 'guest-comment', createdAt: 1, hidden: false, author: 'guest', guestActorId: 'commenter-grant', reactions,
-            content: { parts: [{ t: 'text', text: 'Ready?' }], publicReview: { name: 'Mira Chen', pin: { frameId: 'pricing-page', nodeId } } },
+            content: { parts: [{ t: 'text', text: 'Ready?' }], publicReview: { name: 'Mira Chen', pin: { frameId: 'pricing-page', nodeId, x: 0.5, y: 0.5 } } },
         }], { artifactId: 'work-1', shareId: 'share-1' }, work);
         const editor = await mount({ work, comments, initialSelection: null },
             { viewerAccountId: 'owner-account', openThread: () => undefined });
@@ -815,7 +815,7 @@ describe('Design collaboration', () => {
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const guest = (id: string, name: string) => ({
             id, createdAt: 1, hidden: false, author: 'guest' as const,
-            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId, x: 0.5, y: 0.5 } } },
         });
         const first = guest('first-guest', 'Alex');
         const second = guest('second-guest', 'Bella');
@@ -879,7 +879,7 @@ describe('Design collaboration', () => {
             const layerId = layerIdByName(work, frameId, 'Start a Team');
             const guest = (id: string, name: string) => ({
                 id, createdAt: 1, hidden: false, author: 'guest' as const,
-                content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+                content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId, x: 0.5, y: 0.5 } } },
             });
             const alex = guest('first-guest', 'Alex');
             const bella = guest('second-guest', 'Bella');
@@ -960,7 +960,7 @@ describe('Design collaboration', () => {
         const layerId = layerIdByName(work, frameId, 'Start a Team');
         const guest = (id: string, name: string) => ({
             id, createdAt: 1, hidden: false, author: 'guest' as const,
-            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId } } },
+            content: { parts: [{ t: 'text' as const, text: 'Looks good' }], publicReview: { name, pin: { frameId, nodeId: layerId, x: 0.5, y: 0.5 } } },
         });
         const first = guest('first-guest', 'Alex');
         const second = guest('second-guest', 'Bella');
@@ -1951,7 +1951,7 @@ describe('Design collaboration', () => {
                 author: 'guest',
                 content: {
                     parts: content.content.parts,
-                    publicReview: { name: 'Guest', pin: { frameId: 'pricing-page', nodeId: cta } },
+                    publicReview: { name: 'Guest', pin: { frameId: 'pricing-page', nodeId: cta, x: 0.5, y: 0.5 } },
                 },
             },
         ], { artifactId: 'work-1', shareId: 'share-1' }, work);

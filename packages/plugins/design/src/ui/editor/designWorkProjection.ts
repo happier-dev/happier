@@ -60,6 +60,25 @@ export function frameIdsUnder(
   return out;
 }
 
+export type DesignReviewAlbumPhoto = Readonly<{ frameId: string; nodeId: string; title: string }>;
+
+/** The shared review displays an album only when every frame is a single bound picture. */
+export function readDesignReviewAlbum(work: DesignWorkV1): readonly DesignReviewAlbumPhoto[] | undefined {
+  const frameIds = work.roots.flatMap(id => frameIdsUnder(work, id));
+  if (frameIds.length < 2) return undefined;
+  const photos: DesignReviewAlbumPhoto[] = [];
+  for (const frameId of frameIds) {
+    const { roots, nodes } = work.frames[frameId]!.layerTree;
+    const nodeId = roots[0];
+    if (roots.length !== 1 || nodeId === undefined) return undefined;
+    const layer = nodes[nodeId];
+    if (layer?.kind !== 'element' || layer.namespace !== 'html' || layer.tag !== 'img'
+      || layer.assetId === undefined || layer.children.length !== 0) return undefined;
+    photos.push({ frameId, nodeId, title: work.nodes[frameId]!.title });
+  }
+  return photos;
+}
+
 function breakpointViewport(width: number, id = `bp-${width}`): DesignViewport {
   return {
     id,

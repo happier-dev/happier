@@ -61,7 +61,7 @@ describe('public share guest review client', () => {
             const body = JSON.parse(String(init?.body));
             return json({ comment: { id: 'comment-1', content: body.content, mine: true, createdAt: 1 } });
         });
-        const result = await client(encryptedReview(), fetch).post({ text: 'Show yearly prices', name: 'Ada', email: 'ada@example.test', pin });
+        const result = await client(encryptedReview(), fetch).post({ text: 'Show yearly prices', name: 'Ada', email: 'ada@example.test', pins: [pin] });
         const [url, init] = fetch.mock.calls[0]!;
         expect(String(url)).toBe('https://share.example.test/v1/public-shares/look%20up/comments?consent=true');
         expect(new Headers(init?.headers).get(PUBLIC_SHARE_GUEST_SECRET_HEADER)).toBe(guestSecret);
@@ -74,7 +74,7 @@ describe('public share guest review client', () => {
         const email = openBoxBundle({ bundle: decodeBase64(body.email.c), recipientSecretKeyOrSeed: ownerSeed });
         expect(email && new TextDecoder().decode(email)).toBe('ada@example.test');
         expect(result).toEqual({ ok: true, value: { id: 'comment-1', replyTo: null, mine: true, author: 'guest', createdAt: 1,
-            opened: { name: 'Ada', text: 'Show yearly prices', pin }, reactions: [] } });
+            opened: { name: 'Ada', text: 'Show yearly prices', pins: [pin] }, reactions: [] } });
     });
 
     it.each([['plain', { t: 'plain', v: 'ada@example.test' }], ['hidden', undefined]] as const)(
@@ -86,8 +86,8 @@ describe('public share guest review client', () => {
                 return json({ comment: { id: `c${bodies.length}`, content: body.content, mine: true, createdAt: 1 } });
             });
             const reviews = client({ commentMode: 'open', commentVisibility: 'own_and_replies', sealedDiscussionKey: null, email: { mode } }, fetch, false);
-            await reviews.post({ text: 'Top', name: 'Ada', email: 'ada@example.test', pin });
-            await reviews.post({ text: 'Reply', name: 'Ada', email: 'ada@example.test', pin, replyTo: 'c1' });
+            await reviews.post({ text: 'Top', name: 'Ada', email: 'ada@example.test', pins: [pin] });
+            await reviews.post({ text: 'Reply', name: 'Ada', email: 'ada@example.test', pins: [pin], replyTo: 'c1' });
             expect(bodies[0]!.email).toEqual(email);
             expect(bodies[0]!.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'Top' }], publicReview: { name: 'Ada', pin } } });
             expect(bodies[1]).toMatchObject({ replyTo: 'c1', content: { t: 'plain', v: { publicReview: { name: 'Ada' } } } });
@@ -134,7 +134,7 @@ describe('public share guest review client', () => {
                 content: body.content, mine: true, createdAt: 1 } });
         });
         const reviews = client(encryptedReview(), fetch);
-        const root = { text: 'Root', name: 'Ada', email: 'ada@example.test', pin };
+        const root = { text: 'Root', name: 'Ada', email: 'ada@example.test', pins: [pin] };
         const reply = { text: 'Follow-up', name: 'Ada', replyTo: 'existing' };
         expect(await reviews.post(root)).toEqual({ ok: false, failure: 'network_error' });
         const timeout = await reviews.post(reply);
@@ -177,7 +177,7 @@ describe('public share guest review client', () => {
         const result = await client(review, fetch).list(9);
         expect(String(fetch.mock.calls[0]![0])).toContain('beforeSeq=9');
         expect(result).toMatchObject({ ok: true, value: { nextBeforeSeq: 4, review: { commentVisibility: 'everyone' }, comments: [
-            { id: 'a', replyTo: null, opened: { name: 'Ben', text: 'Looks good', pin: null } },
+            { id: 'a', replyTo: null, opened: { name: 'Ben', text: 'Looks good', pins: [] } },
             { id: 'b', replyTo: 'a', opened: null },
         ] } });
     });
@@ -207,8 +207,8 @@ describe('public share guest review client', () => {
         const result = await client(review, fetch, encrypted).list();
 
         expect(result).toMatchObject({ ok: true, value: { comments: [
-            { id: 'reply-0', opened: { name: 'Owner', text: ':ship-it:', pin: null } },
-            { id: 'reply-1', opened: { name: 'Owner', text: 'Ready :ship-it: now', pin: null } },
+            { id: 'reply-0', opened: { name: 'Owner', text: ':ship-it:', pins: [] } },
+            { id: 'reply-1', opened: { name: 'Owner', text: 'Ready :ship-it: now', pins: [] } },
         ] } });
         expect(fetch).toHaveBeenCalledTimes(1);
     });
@@ -500,12 +500,12 @@ describe('public share guest review client', () => {
             return Response.json({ ...review, comments: [{ id: 'c-md', mine: true, createdAt: 100, content: savedContent }], nextBeforeSeq: null });
         });
         const reviews = client(review, fetch);
-        const posted = await reviews.post({ name: 'Sam', text: 'Check rollback timing.', pin });
+        const posted = await reviews.post({ name: 'Sam', text: 'Check rollback timing.', pins: [pin] });
         expect(posted.ok).toBe(true);
         const listed = await reviews.list();
         expect(listed.ok).toBe(true);
         if (!listed.ok) return;
-        const reopenedPin = listed.value.comments[0]!.opened!.pin;
+        const reopenedPin = listed.value.comments[0]!.opened!.pins[0];
         expect(reopenedPin).toEqual(pin);
         expect(decodeMarkdownTextQuoteAnchor(reopenedPin!)).toEqual(quote);
     });
@@ -529,4 +529,43 @@ describe('public share guest review client', () => {
             failure: 'rate_limited',
         });
     });
+});
+
+it.each(['plain', 'encrypted'] as const)('sends and reopens album marks in a %s review, including retry and edit', async mode => {
+    const encrypted = mode === 'encrypted';
+    const review = encrypted ? encryptedReview() : { commentMode: 'open', commentVisibility: 'own_and_replies',
+        sealedDiscussionKey: null, email: { mode: 'hidden' } };
+    const pins = ['first', 'second', 'third'].map(frameId => ({ ...pin, frameId }));
+    const writes: string[] = [];
+    const stored = new Map<string, { id: string; content: unknown; mine: boolean; createdAt: number }>();
+    const fetch = vi.fn<BrowserFetch>(async (_url, init) => {
+        if (init?.method === 'GET') return json({ ...review, comments: [...stored.values()], nextBeforeSeq: null });
+        const body = JSON.parse(String(init?.body));
+        if (init?.method === 'PATCH') {
+            stored.values().next().value!.content = body.content;
+            return json({ success: true });
+        }
+        writes.push(String(init?.body));
+        const comment = stored.get(body.localId) ?? { id: body.localId, content: body.content, mine: true, createdAt: 1 };
+        stored.set(body.localId, comment);
+        if (writes.length === 1 || writes.length === 3) throw new TypeError('Response lost');
+        return json({ comment });
+    });
+    const first = client(review, fetch, encrypted);
+    const draft = { text: 'Works across all three', name: 'Ada', pins };
+    expect(await first.post(draft)).toMatchObject({ ok: false, failure: 'network_error' });
+    expect(await first.post(draft)).toMatchObject({ ok: true, value: { opened: { pins } } });
+    expect(writes[1]).toBe(writes[0]);
+    expect(stored.size).toBe(1);
+
+    const reopened = client(review, fetch, encrypted);
+    const page = await reopened.list();
+    expect(page).toMatchObject({ ok: true, value: { comments: [{ opened: { pins } }] } });
+    if (!page.ok) throw new Error(page.failure);
+    expect(await reopened.edit(page.value.comments[0]!, 'Edited')).toMatchObject({ ok: true, value: { opened: { pins } } });
+    expect(await reopened.list()).toMatchObject({ ok: true, value: { comments: [{ opened: { text: 'Edited', pins } }] } });
+
+    expect(await first.post(draft)).toMatchObject({ ok: false, failure: 'network_error' });
+    expect(await first.post({ ...draft, pins: pins.slice(0, 2) })).toMatchObject({ ok: true });
+    expect(JSON.parse(writes[3]!).localId).not.toBe(JSON.parse(writes[2]!).localId);
 });

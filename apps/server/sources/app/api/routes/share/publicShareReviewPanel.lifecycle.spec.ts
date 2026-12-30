@@ -640,7 +640,7 @@ it("lists who reacted by the names people signed with, and lets only the guest's
     mine: people.some(person => person.mine), viewerToken: people.some(person => person.mine) ? "my-token" : null, people,
   });
   const comment = (id: string, name: string, extra: Partial<PublicShareGuestComment>): PublicShareGuestComment => ({
-    id, replyTo: null, mine: false, createdAt: 1, opened: { name, text: name, pin: null }, reactions: [], ...extra,
+    id, replyTo: null, mine: false, createdAt: 1, opened: { name, text: name, pins: [] }, reactions: [], ...extra,
   });
   const react = vi.fn<PublicShareReviewClient["react"]>(async () => ({ ok: true, value: [] }));
   const client: PublicShareReviewClient = {
@@ -2425,7 +2425,7 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
       opened: {
         name: `Guest ${idx}`,
         text: `Review comment ${idx} ${"x".repeat(512)}`,
-        pin: { frameId: "text_quote", nodeId: `node-${idx}`, x: 0.1, y: 0.2 },
+        pins: [{ frameId: "text_quote", nodeId: `node-${idx}`, x: 0.1, y: 0.2 }],
       },
     }));
 
@@ -2521,4 +2521,89 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
     controller.abort();
     panel.remove();
   });
+});
+
+it("sends the photos a guest ticked with one answer and clears the ticks", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const posts: unknown[] = [];
+  const comments: unknown[] = [];
+  const fetch = vi.fn<typeof globalThis.fetch>(async (_url, init) => {
+    if (init?.method === "POST") {
+      const body = JSON.parse(String(init.body));
+      posts.push(body);
+      const comment = { id: "guest-photo-comment", mine: true, createdAt: 1, content: body.content };
+      comments.push(comment);
+      return Response.json({ comment });
+    }
+    return Response.json({ ...openReview, nextBeforeSeq: null, comments });
+  });
+  const photos = ["first", "second", "third", "fourth"].map(frameId => ({
+    frameId, nodeId: "image", title: frameId, mount: () => undefined,
+  }));
+  try {
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    layer.connect({ album: photos, describe: point => point.frameId, reveal: () => {} });
+    const tile = (title: string) => panel.querySelector<HTMLButtonElement>(`button[aria-label="${title}"]`)!;
+    const ticked = () => [...panel.querySelectorAll('[aria-pressed=true]')].map(photo => photo.getAttribute('aria-label'));
+    tile("fourth").click();
+    tile("second").click();
+    tile("first").click();
+    tile("third").click();
+    tile("fourth").click();
+    expect(ticked()).toEqual(["first", "second", "third"]);
+    panel.querySelector<HTMLInputElement>("input[autocomplete=name]")!.value = "Ada";
+    panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Your answer"]')!.value = "All three";
+    expect(panel.querySelector("button[data-primary]")!.textContent).toBe("Send");
+    panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
+    await vi.waitFor(() => {
+      expect(posts).toHaveLength(1);
+      expect(ticked()).toEqual([]);
+      expect(panel.querySelector('[data-comment-where]')?.textContent).toBe('first, second, third');
+      expect([...panel.querySelectorAll('[data-album-answers="1"]')]).toHaveLength(3);
+    });
+    expect(posts[0]).toMatchObject({ content: { v: { publicReview: {
+      pin: { frameId: "first" }, pins: [{ frameId: "first" }, { frameId: "second" }, { frameId: "third" }],
+    } } } });
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each([
+  ["who can only look the whole photo they press", "view_only", "second"],
+  ["who can answer the whole photo from its own button", "open", "Show whole photo: second"],
+] as const)("shows a guest %s", async (_case, commentMode, opener) => {
+  const page = document.createElement("div");
+  const viewer = document.createElement("div");
+  viewer.setAttribute("data-artifact-viewer", "");
+  const panel = document.createElement("aside");
+  page.append(viewer, panel);
+  document.body.append(page);
+  const controller = new AbortController();
+  const review = { ...openReview, commentMode };
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ ...review, nextBeforeSeq: null, comments: [] }));
+  const revealed: string[] = [];
+  const setPickingEnabled = vi.fn();
+  try {
+    const layer = mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review,
+      encrypted: false, storage: null, signal: controller.signal });
+    layer.connect({ album: ["first", "second"].map(frameId => ({ frameId, nodeId: "image", title: frameId, mount: () => undefined })),
+      describe: point => point.frameId, reveal: point => { revealed.push(point.frameId); }, setPickingEnabled });
+    expect(setPickingEnabled).toHaveBeenLastCalledWith(false);
+    const button = panel.querySelector<HTMLButtonElement>(`button[aria-label="${opener}"]`)!;
+    expect(button.disabled).toBe(false);
+    expect(panel.querySelectorAll("button[data-album-whole]:not([hidden])")).toHaveLength(commentMode === "open" ? 2 : 0);
+    button.click();
+    expect(panel.querySelector("[aria-pressed=true]")).toBeNull();
+    expect(revealed).toEqual(["second"]);
+    expect(viewer.getAttribute("role")).toBe("dialog");
+    viewer.querySelector<HTMLButtonElement>('button[aria-label="Close"]')!.click();
+    expect(viewer.hasAttribute("role")).toBe(false);
+    expect(document.activeElement).toBe(button);
+  } finally {
+    controller.abort();
+    page.remove();
+  }
 });
