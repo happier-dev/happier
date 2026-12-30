@@ -23,6 +23,8 @@ import {
   type WorkflowWorkspaceCreationIntent,
   type WorkflowWorkspaceDescriptor,
 } from './resolveWorkflowWorkspace';
+import { runWithScmAccountScope } from '@/scm/accountScope';
+import { captureScmComparison, deleteCapturedScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { currentWorkspaceSource, type WorkspaceSource } from '@/workspaces/source/workspaceSource';
 import { createGitWorkflowWorkspaceTestDependencies } from './workflowWorkspace.testkit';
 
@@ -165,6 +167,72 @@ describe('resolveWorkflowWorkspace', () => {
       expect((await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: fork.workspace.checkoutRootPath })).stdout.trim())
         .toBe(producerRevision);
       expect(await readFile(join(fork.workspace.checkoutRootPath, 'producer.txt'), 'utf8')).toBe('producer output\n');
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
+  it('opens the exact experiment comparison in the Project after both Workflow checkouts are removed', async () => {
+    const fixture = await createTemporaryGitProject();
+    const git = createGitWorkflowWorkspaceTestDependencies();
+    const projectWorkspace = { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root };
+    async function build(logicalInvocationRecordId: string, baseRevision: string, content: string) {
+      const result = await resolveWorkflowWorkspace({
+        selection: {
+          kind: 'new_worktree',
+          source: { kind: 'original' },
+          baseRevision: {
+            kind: 'result',
+            producer: { blockId: 'what-counts-now', scope: { kind: 'current' } },
+            path: ['baseRevision'],
+            optional: true,
+          },
+        },
+        defaultSelection: { kind: 'project_checkout' },
+        projectWorkspace,
+        originalCommittedRevision: fixture.revision,
+        runId: 'experiment',
+        logicalInvocationRecordId,
+        deps: { ...git, resolveBaseRevision: async () => baseRevision },
+      });
+      if (!result.ok) throw new Error(`Could not materialize experiment builder: ${result.code}`);
+      const cwd = result.workspace.checkoutRootPath;
+      const path = 'packages/app/index.ts';
+      await writeFile(join(cwd, path), content);
+      await execFileAsync('git', ['add', '--', path], { cwd });
+      await execFileAsync('git', [
+        '-c', 'user.name=Workflow Test', '-c', 'user.email=workflow-test@example.invalid',
+        'commit', '-m', logicalInvocationRecordId,
+      ], { cwd });
+      const revision = (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd })).stdout.trim();
+      return { cwd, revision };
+    }
+
+    try {
+      const base = await build('first-try', fixture.revision, 'export const fixture = 1;\n');
+      const head = await build('second-try', base.revision, 'export const fixture = 2;\n');
+      for (const { cwd, revision } of [head, base]) {
+        await execFileAsync('git', ['worktree', 'remove', cwd], { cwd: fixture.root });
+        await expect(stat(cwd)).rejects.toMatchObject({ code: 'ENOENT' });
+        const refs = await execFileAsync('git', [
+          'for-each-ref', '--format=%(refname)', '--points-at', revision, 'refs/heads',
+        ], { cwd: fixture.root });
+        expect(refs.stdout.trim()).toMatch(/^refs\/heads\//);
+      }
+      await runWithScmAccountScope('experiment-review', () => git.runWithRuntime(async () => {
+        const cwd = fixture.projectDirectory;
+        const source = { kind: 'revisionRange' as const, baseOid: base.revision, headOid: head.revision };
+        const { comparison } = await captureScmComparison({ cwd, source });
+        try {
+          expect(comparison).toMatchObject({
+            source,
+            endpoints: { before: base.revision, after: head.revision },
+            inventory: { files: [expect.objectContaining({ path: 'packages/app/index.ts' })] },
+          });
+        } finally {
+          await deleteCapturedScmComparison({ cwd, comparisonId: comparison.id });
+        }
+      }));
     } finally {
       await rm(fixture.root, { recursive: true, force: true });
     }

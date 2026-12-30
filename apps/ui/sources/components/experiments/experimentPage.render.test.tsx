@@ -58,6 +58,28 @@ describe('the page of one experiment', () => {
         expect(screen.findByTestId('experiment-start-baseline')).not.toBeNull();
     });
 
+    it('opens the Review of a version in its state, and asks for one only where there is none', async () => {
+        const { ExperimentPage } = await import('./ExperimentPage');
+        const { EXPERIMENT_SCENES, EXPERIMENT_REVIEWS } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
+        const asked = vi.fn(); const opened = vi.fn();
+        const page = (scene: string, openId?: string) => renderScreen(<AppPaneProvider><ExperimentPage view={EXPERIMENT_SCENES[scene]!} reviewByTry={EXPERIMENT_REVIEWS[scene]} initialOpenId={openId}
+            steps={null} onBack={() => {}} onReview={asked} onOpenReviewHref={opened} /></AppPaneProvider>);
+        const kept = await page('ended');
+        await kept.pressByTestIdAsync('experiment-review');
+        expect(asked).toHaveBeenCalledTimes(1);
+        const running = await page('reviewing', 'try-1');
+        expect(running.getTextContent()).toContain(t('experiments.reviewState.running'));
+        expect(running.findByTestId('experiment-review')).toBeNull();
+        await running.pressByTestIdAsync('experiment-review-state');
+        expect(opened).toHaveBeenLastCalledWith(expect.stringContaining('review'), 'try-8');
+        const [first, second, third] = EXPERIMENT_SCENES.compared_reviews!.tries;
+        expect((await page('compared_reviews', first!.id)).getTextContent()).toContain(t('experiments.reviewState.completed'));
+        // The best one is sent from the page itself, once.
+        const asking = async (id: string) => (await page('compared_reviews', id)).getTextContent().split(t('experiments.review')).length - 1;
+        expect(await asking(second!.id)).toBe(1);
+        expect(await asking(third!.id)).toBe(2);
+    });
+
     it('offers another round where a limit came first, and none where it is good enough', async () => {
         const { ExperimentPageSpecimen } = await import('@/components/dev/experiments/ExperimentPageSpecimen');
         const text = async (scene: string) => (await renderScreen(<AppPaneProvider><ExperimentPageSpecimen scene={scene} /></AppPaneProvider>)).getTextContent();

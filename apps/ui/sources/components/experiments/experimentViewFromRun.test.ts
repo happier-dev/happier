@@ -377,6 +377,10 @@ describe('experiment Run page evidence', () => {
         await run.trial(samples(speed, 1.81, 1.84));
         const { before, tries } = run.view();
         expect(before).toEqual({ value: 3.4, readings: [3.41, 3.44] });
+        expect(tries.map(({ fullRevision, reviewComparison }) => ({ fullRevision, reviewComparison }))).toEqual([
+            { fullRevision: revisions[1], reviewComparison: { kind: 'revisionRange', baseOid: revisions[0], headOid: revisions[1] } },
+            { fullRevision: revisions[2], reviewComparison: { kind: 'revisionRange', baseOid: revisions[1], headOid: revisions[2] } },
+        ]);
         expect(tries[0]?.readings).toEqual([
             { label: 'before', value: 3.4, values: [3.41, 3.44] },
             { label: 'with', value: 2.4, values: [2.41, 2.44] },
@@ -472,6 +476,10 @@ describe('experiment Run page evidence', () => {
         expect(view).toMatchObject({ title: 'Improve checkout', compared: true, before: { value: 3.4 }, bestId: 'compare-trials:2', confirmed: 'held' });
         expect(view.tries.map(({ name, outcome, value }) => [name, outcome, value])).toEqual([
             ['Tuned', 'worse', 2.4], ['Rebuilt', 'kept', 1.8],
+        ]);
+        expect(view.tries.map(({ reviewComparison }) => reviewComparison)).toEqual([
+            { kind: 'revisionRange', baseOid: revisions[0], headOid: revisions[1] },
+            { kind: 'revisionRange', baseOid: revisions[0], headOid: revisions[2] },
         ]);
         expect(view.tries[1]?.readings.at(-1)).toMatchObject({ label: 'again', values: [1.7] });
     });

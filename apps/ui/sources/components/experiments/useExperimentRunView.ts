@@ -27,8 +27,9 @@ export function useExperimentRunView(input: Readonly<{
     title: string;
     maxTries: number | null;
     spending?: string;
+    originalCommittedRevision?: string | undefined;
 }>): Readonly<{ view: ExperimentView | null; experiment: ExperimentRun | null; failure: unknown }> {
-    const { run, accountLifetime, title, maxTries, spending } = input;
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision } = input;
     const { failure } = useWorkflowRunInvocationHistory(run.id, accountLifetime, { includeContent: true });
     const storeKey = workflowRunStoreKey(run.id, accountLifetime.scope);
     const known = useStorage((state) => state.workflowRunInvocationsByRunId[storeKey], { workflowRunInvocationsByRunId: [storeKey] });
@@ -42,6 +43,6 @@ export function useExperimentRunView(input: Readonly<{
         tryName: (count) => t('experiments.tryNumber', { count }), versionName: (count, revision) => [t('experiments.versionNumber', { count }), revision?.slice(0, 7)].filter(Boolean).join(' · '),
         unanswered: t('experiments.endNotKnown'), brokeName: (name) => t('experiments.brokeName', { name }), unresolvedName: (name) => t('experiments.rounds.unresolvedName', { name }), target: (comparator, value) => `${t(`experiments.comparators.${comparator}`)} ${value}`,
         describeUsage, describeUnmeasured, describeReadingProblem: describeExperimentReadingProblem, nothingToCompare: t('experiments.nothingToCompare'),
-    }), [experiment, maxTries, paused, spending, title]);
+    }, originalCommittedRevision), [experiment, maxTries, originalCommittedRevision, paused, spending, title]);
     return { view, experiment, failure };
 }

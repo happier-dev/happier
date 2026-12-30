@@ -1,6 +1,8 @@
 import { z } from 'zod/mini';
 
 import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
+import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
+import { ScmRevisionRangeV1Schema } from '@happier-dev/protocol/scm/comparison';
 import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentStep } from '@/sync/domains/workflows/experimentRun';
 import type {
@@ -17,6 +19,7 @@ const conditionSchema = z.object({
 });
 const ruleSchema = z.object({
     conditions: z.array(conditionSchema), goodEnough: z.nullable(conditionSchema), aimFor: z.string(), repeats: z.number(), differentBeginning: z.boolean(),
+    baseRevision: z.optional(z.string()),
     previous: z.nullish(z.object({ incumbent: z.optional(z.object({ round: z.optional(z.number()) })) })),
 });
 const buildSchema = z.object({ idea: z.string(), change: z.string(), lesson: z.string() });
@@ -185,7 +188,7 @@ function findAddressedAttempt(run: ExperimentRun, revision: string | undefined, 
 }
 
 /** Words and numbers for the page. Which try is best, and why one wasn't kept, was decided by the experiment's evaluator. */
-export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels): ExperimentView {
+export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels, originalCommittedRevision?: string): ExperimentView {
     const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
     const compared = run.mode === 'compare';
     const conditions = rule?.conditions ?? read(comparedRuleSchema, run.rule)?.conditions ?? run.attempts.map((attempt) => comparedRuleSchema.safeParse(attempt.evaluation?.input).data?.conditions).find((item) => item !== undefined) ?? [];
@@ -200,6 +203,7 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     let evaluatedBefore: number | null = null;
     // Versions side by side are measured against the first of them.
     const today = compared ? run.attempts.find((attempt) => attempt.scope.index === 0) : undefined;
+    const todayRevision = compared ? today?.revision : originalCommittedRevision ?? run.baselineReadings[0]?.source.revision;
     const todayStep = run.baseline ?? today?.measurement;
     const problem = (reading: ExperimentReadingProblem | undefined, step: ExperimentStep | undefined) => reading ? labels.describeReadingProblem(reading)
         : step && (step.lifecycle === 'failed' || step.lifecycle === 'cancelled') ? labels.describeUnmeasured(step) : undefined;
@@ -270,7 +274,14 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
             ...(againValue === null ? [] : [{ label: 'again' as const, value: againValue, values: again }]),
         ];
         const name = build?.idea ?? (compared ? attempt.name ?? labels.versionName(order, attempt.revision) : labels.tryName(order));
-        const shared = { id, order, name, baseId, readings, begunDifferently: admitted?.differentBeginning === true, ...(build ? { change: build.change } : {}) };
+        const fullRevision = ScmCommitOidSchema.safeParse(attempt.revision).data;
+        const reviewComparison = fullRevision === undefined ? undefined : ScmRevisionRangeV1Schema.safeParse({
+            kind: 'revisionRange', baseOid: admitted?.baseRevision ?? todayRevision, headOid: fullRevision,
+        }).data;
+        const shared = { id, order, name, baseId, readings, begunDifferently: admitted?.differentBeginning === true,
+            ...(build ? { change: build.change } : {}),
+            ...(fullRevision ? { fullRevision } : {}), ...(reviewComparison ? { reviewComparison } : {}),
+        };
         // Its result is known before the question about it is asked, and stays so while the next try gets ready.
         const asked = attempt.question?.lifecycle === 'waiting_for_review' || attempt.question?.lifecycle === 'completed';
         if (attempt.question?.lifecycle === 'waiting_for_review') asksAfterId = id;

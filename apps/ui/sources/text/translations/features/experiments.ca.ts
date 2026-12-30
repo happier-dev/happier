@@ -117,6 +117,7 @@ export const experiments: ExperimentsCopy = {
   keep: "Conserva",
   review: "Fes-ho revisar",
   seeChange: "Mostra el canvi",
+  reviewState: { running: "En revisió", completed: "Revisat", partial: "Revisat en part", failed: "La revisió no ha acabat", cancelled: "Revisió aturada" },
   keepAnyway: "Conserva igualment",
   keepThis: "Conserva aquest",
   keepValue: ({ value }) => `Conserva ${value}`,

@@ -117,6 +117,7 @@ export const experiments: ExperimentsCopy = {
   keep: "Garder",
   review: "Le faire relire",
   seeChange: "Voir la modification",
+  reviewState: { running: "Relecture en cours", completed: "Relu", partial: "Relu en partie", failed: "Relecture inachevée", cancelled: "Relecture arrêtée" },
   keepAnyway: "Garder quand même",
   keepThis: "Garder celui-ci",
   keepValue: ({ value }) => `Garder ${value}`,

@@ -114,6 +114,7 @@ export const experiments: ExperimentsCopy = {
   keep: "採用する",
   review: "レビューを依頼",
   seeChange: "変更を見る",
+  reviewState: { running: "レビュー中", completed: "レビュー済み", partial: "一部レビュー済み", failed: "レビューを完了できませんでした", cancelled: "レビューを停止しました" },
   keepAnyway: "それでも採用",
   keepThis: "これを採用",
   keepValue: ({ value }) => `${value}を採用`,

@@ -114,6 +114,7 @@ export const experiments: ExperimentsCopy = {
   keep: "保留",
   review: "交给人审查",
   seeChange: "查看更改",
+  reviewState: { running: "正在审查", completed: "已审查", partial: "已部分审查", failed: "审查未能完成", cancelled: "审查已停止" },
   keepAnyway: "仍然保留",
   keepThis: "保留这个",
   keepValue: ({ value }) => `保留 ${value}`,

@@ -20,6 +20,7 @@ import { writeExperimentKeepInputs } from './experimentKeepInputs';
 import { ExperimentRunMovedNote } from './ExperimentMovedNote';
 import { ExperimentPage } from './ExperimentPage';
 import { useExperimentAnswer } from './useExperimentAnswer';
+import { useExperimentReviews, type ExperimentReviewHref } from './useExperimentReviews';
 import { useExperimentRunView } from './useExperimentRunView';
 
 /**
@@ -32,6 +33,7 @@ export function ExperimentRunPage(props: Readonly<{
     title: string;
     maxTries: number | null;
     spending?: string;
+    originalCommittedRevision?: string | undefined;
     /** The Run's own page, which stands alone when the tries can't be read. */
     steps: React.ReactNode;
     stepsUnderTitle: React.ReactNode;
@@ -48,6 +50,7 @@ export function ExperimentRunPage(props: Readonly<{
     onOpenSession: (sessionId: string) => void;
     /** Opens what a try changed; coming back shows that try again. */
     onOpenCommit: (sessionId: string, revision: string, tryId: string) => void;
+    onOpenReviewHref: (href: ExperimentReviewHref, tryId: string) => void;
     onBack: () => void;
     /** Where the Run was started to work. */
     project?: Readonly<{ machineId: string; directory: string; workspaceRefId?: string }>;
@@ -56,13 +59,16 @@ export function ExperimentRunPage(props: Readonly<{
     onResume?: () => void;
     onStop?: () => void;
 }>) {
-    const { run, accountLifetime, title, maxTries, spending, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
-    const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending });
+    const { run, accountLifetime, title, maxTries, spending, originalCommittedRevision, inputs, onMeasure, onAnotherRound, canAnswer, startStatus, project, onOpenSession, onOpenCommit, onOpenReviewHref, onOpenExperiments, steps, stepsUnderTitle, ...page } = props;
+    const { view, experiment, failure } = useExperimentRunView({ run, accountLifetime, title, maxTries, spending, originalCommittedRevision });
     const question = useExperimentAnswer({ experiment, accountLifetime, canAnswer });
     const workspaceRefs = useWorkspaceRefs();
     // An experiment that an Agent started names only the folder; that folder's Project holds the list it belongs to.
     const workspaceRefId = project && (project.workspaceRefId
         ?? resolveWorkflowProjectWorkspaceRefId({ ...project, serverId: accountLifetime.scope.serverId, workspaceRefs }));
+    const tries = React.useMemo(() => view?.current ? [...view.tries, view.current] : view?.tries ?? [], [view?.current, view?.tries]);
+    const reviewProject = project && workspaceRefId ? { workspaceRefId, directory: project.directory } : undefined;
+    const reviewByTry = useExperimentReviews({ scope: accountLifetime.scope, runId: run.id, tries, project: reviewProject });
     const sessionId = run.origin.originSessionId;
     const field = React.useRef<ExperimentMessageFieldHandle>(null);
     const [sending, setSending] = React.useState(false);
@@ -102,8 +108,13 @@ export function ExperimentRunPage(props: Readonly<{
 
     // Until every try is read there is nothing true to draw. When that fails, the Run's own page says why.
     if (view === null) return failure === null ? <PageLoadingRows testID="experiment-loading" /> : <>{steps}</>;
+    const bestId = view.bestId;
+    const keptComparison = bestId === null ? undefined : reviewByTry.get(bestId)?.comparisonHref;
+    const openKeptReview = bestId !== null && keptComparison !== undefined ? () => onOpenReviewHref(keptComparison, bestId)
+        : !reviewProject && sessionId !== undefined ? () => hand('review', bestId) : undefined;
     return (
         <ExperimentPage key={JSON.stringify([run.id, page.initialOpenId])} {...page} steps={<NavigationTitleChromeProvider showsTitle>{stepsUnderTitle}</NavigationTitleChromeProvider>} view={view} tryEvidence={{ experiment, accountLifetime }} onOpenExperiments={project && workspaceRefId ? () => onOpenExperiments({ workspaceRefId, directory: project.directory }) : undefined}
+            reviewByTry={reviewByTry} onOpenReviewHref={onOpenReviewHref} onReview={openKeptReview}
             onOpenSession={sessionId === undefined ? undefined : () => onOpenSession(sessionId)}
             note={view.moved && runBefore !== null ? <ExperimentRunMovedNote view={view} runId={runBefore} accountLifetime={accountLifetime} /> : undefined}
             question={question} more={onAnotherRound && maxTries !== null && typeof inputs.maxElapsedMs === 'number' ? { tries: maxTries, time: describeExperimentTime(inputs.maxElapsedMs / 3_600_000), onStart: onAnotherRound } : undefined}
@@ -112,7 +123,6 @@ export function ExperimentRunPage(props: Readonly<{
             {...(sessionId === undefined ? { messageField: startStatus } : {
                 messageField: <>{startStatus}<ExperimentMessageField ref={field} runId={run.id} sessionId={sessionId} accountLifetime={accountLifetime}
                     placeholder={view.end === null ? t('experiments.sayNext') : t('experiments.sayAfter')} /></>,
-                onReview: () => hand('review', view.bestId),
                 onKeepAnyway: keepAnyway,
                 onSeeChange: (id: string) => {
                     const revision = view.tries.find((item) => item.id === id)?.revision;

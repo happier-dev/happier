@@ -6,6 +6,9 @@ import { describeExperimentTime } from '@/components/experiments/experimentCopy'
 import type { ExperimentAnswer } from '@/components/experiments/useExperimentAnswer';
 import { ExperimentMovedNote, type ExperimentRoundBefore } from '@/components/experiments/ExperimentMovedNote';
 import { ExperimentPage, type ExperimentPageView } from '@/components/experiments/ExperimentPage';
+import type { ExperimentReviewByTry } from '@/components/experiments/useExperimentReviews';
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { buildProjectRouteHref } from '@/components/projects/detail/projectRouteState';
 import { t } from '@/text';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ExperimentRun } from '@/sync/domains/workflows/experimentRun';
@@ -78,6 +81,9 @@ const SCENES: Readonly<Record<string, ExperimentView>> = {
     get moved_start() { return { ...this.moved!, moved: { value: 2.6, sameAsToday: true } }; },
     moved_unmeasured: { ...base, tries: [], bestId: null, current: null, end: 'failed', moved: { value: null, reason: t('workflows.problem.committedRevisionUnavailable'), sameAsToday: false } },
     get source() { return { ...this.compared!, tries: this.compared!.tries.map((item) => ({ ...item, id: `compare-trials:${item.order}` })), bestId: 'compare-trials:2' }; },
+    get reviewing() { return this.ended; },
+    get reviewed() { return this.ended; },
+    get compared_reviews() { return this.compared; },
     measuring: { ...base, before: { value: null, readings: [] }, tries: [], bestId: null, current: null },
 };
 
@@ -85,6 +91,15 @@ export const EXPERIMENT_SCENES = SCENES;
 
 /** What the round before kept, for the scenes on another computer. */
 const ROUND_BEFORE: Readonly<Record<string, ExperimentRoundBefore>> = { moved: { kept: { value: 1.9 } }, moved_same: { kept: { value: 2.6 } }, moved_start: { kept: null }, moved_unmeasured: { kept: { value: 1.9 } } };
+
+/** The Reviews of the scenes with one: a finished one, one that runs, and versions that nobody reviewed yet. */
+const CHANGES = buildProjectRouteHref({ workspaceRefId: 'shop', serverId: 'home', selection: { kind: 'builtin', page: 'changes' }, activeRootPath: '/shop', defaultRootPath: '/shop' });
+const reviewIn = (state: 'running' | 'completed') => ({ comparisonHref: CHANGES, review: { kind: 'available' as const, reviewId: 'review', roundOrdinal: 1, state, href: reviewViewRoute('review', { serverId: 'home', roundOrdinal: 1 }) } });
+export const EXPERIMENT_REVIEWS: Readonly<Record<string, ExperimentReviewByTry>> = {
+    reviewing: new Map([[code.id, reviewIn('running')]]),
+    reviewed: new Map([[code.id, reviewIn('completed')]]),
+    compared_reviews: new Map(SCENES.compared!.tries.map((item, index) => [item.id, index === 0 ? reviewIn('completed') : { comparisonHref: CHANGES, review: { kind: 'none' as const } }])),
+};
 
 /** `?scene=source`: what it compares was measured by a Run this Account can't open. Asking for it brings the Home's own refusal. */
 const measured = (index: number) => ({ runId: 'cmexperimentsource0000000', invocationRecordId: `measured-${index}`, invocationAttempt: '0' });
@@ -98,7 +113,7 @@ const SOURCE_EXPERIMENT: ExperimentRun = {
     })),
 };
 
-/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|source|moved|moved_same|moved_start|moved_unmeasured`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
+/** Dev-only: the page of one experiment. `?scene=running|asking|unresolved|limit|ended|fell|first|nothing|measuring|compared|compared_reviews|reviewing|reviewed|source|moved|moved_same|moved_start|moved_unmeasured`, `?view=path|list`, `?open=try-3`, `?paused=1`. */
 export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: string; open?: string; paused?: boolean; names?: readonly string[] }>) {
     const scene = SCENES[props.scene ?? 'running'] ?? SCENES.running!;
     const view = React.useMemo((): ExperimentView => {
@@ -114,7 +129,7 @@ export function ExperimentPageSpecimen(props: Readonly<{ scene?: string; view?: 
             messageField={<ExperimentMessageBox value={words} onChangeText={setWords} placeholder={ended ? t('experiments.sayAfter') : t('experiments.sayNext')} agentId="claude" onSend={() => setWords('')} />} onOpenSession={() => {}}
             note={view.moved ? <ExperimentMovedNote view={view} before={ROUND_BEFORE[props.scene ?? ''] ?? null} /> : undefined}
             question={{ onAnswer: setAnswer, answering: answer, problem: null }} more={{ tries: scene.maxTries ?? 12, time: describeExperimentTime(8), onStart: () => {} }}
-            onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
+            reviewByTry={EXPERIMENT_REVIEWS[props.scene ?? '']} onOpenReviewHref={() => {}} onKeep={() => {}} onReview={() => {}} onMeasureAgain={() => {}} onKeepVersion={() => {}} onKeepAnyway={() => {}} onSeeChange={() => {}} onTryDifferently={() => {}} onDontTryAgain={() => {}}
             initialView={props.view === 'list' ? 'list' : 'path' satisfies ExperimentPageView}
             {...(ended ? {} : { onPause: () => {}, onResume: () => {}, onStop: () => {} })} />
     );

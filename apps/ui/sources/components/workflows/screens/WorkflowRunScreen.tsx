@@ -3284,6 +3284,11 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 } : undefined}
                 onOpenSession={(sessionId) => router.push(buildScopedSessionRouteHref({ sessionId, serverId: experiment.scope.serverId }) as never)}
                 project={visibleAcceptedContext?.workspaceTarget?.project}
+                originalCommittedRevision={visibleAcceptedContext?.workspaceTarget?.originalCommittedRevision}
+                onOpenReviewHref={(href, tryId) => {
+                    router.setParams({ try: tryId });
+                    router.push(href as never);
+                }}
                 onOpenExperiments={({ workspaceRefId, directory }) => router.push(buildProjectRouteHref({ workspaceRefId, serverId: experiment.scope.serverId,
                     selection: { kind: 'builtin', page: 'experiments' }, activeRootPath: directory, defaultRootPath: directory }) as never)}
                 onOpenCommit={(sessionId, revision, tryId) => {

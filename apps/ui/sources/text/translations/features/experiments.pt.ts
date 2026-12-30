@@ -117,6 +117,7 @@ export const experiments: ExperimentsCopy = {
   keep: "Manter",
   review: "Pedir revisão",
   seeChange: "Ver a mudança",
+  reviewState: { running: "Em revisão", completed: "Revisto", partial: "Revisto em parte", failed: "A revisão não terminou", cancelled: "Revisão parada" },
   keepAnyway: "Manter mesmo assim",
   keepThis: "Manter esta",
   keepValue: ({ value }) => `Manter ${value}`,

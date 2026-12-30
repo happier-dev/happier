@@ -1,7 +1,7 @@
 import type { ReviewListRequestV1, ReviewListResponseV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { readReviewList } from '@/sync/api/reviews/list';
+import { readReviewList, type ReviewListReadResult } from '@/sync/api/reviews/list';
 import { createScopedSnapshotLoader, type ScopedLoadTarget } from '@/sync/engine/scope/scopedSnapshotLoader';
 import { subscribeAccountCatalogInvalidation } from '@/sync/engine/settings/accountCatalogInvalidation';
 import { homeAccountChangeAffectsArtifactKinds, homeAccountChangeAffectsResourceSpaceMembership, reviewChangeMayAffectSelection } from '@/sync/runtime/orchestration/changesPlanner';
@@ -31,13 +31,29 @@ async function openMyWorkPageTitles(target: Target, page: ReviewListResponseV1, 
     }
 }
 
+/** All of this Run's Reviews belong to one observed snapshot, including earlier pages. */
+async function readObservedReviewList({ scope, input }: Target, signal: AbortSignal): Promise<ReviewListReadResult> {
+    const first = await readReviewList(scope, input, signal);
+    if (!input.originRunId || input.cursor || first.kind === 'failed' || !first.value.cursor || signal.aborted) return first;
+
+    const items = [...first.value.items];
+    let cursor: string | null = first.value.cursor;
+    while (cursor && !signal.aborted) {
+        const next = await readReviewList(scope, { ...input, cursor }, signal);
+        if (next.kind === 'failed') return next;
+        items.push(...next.value.items);
+        cursor = next.value.cursor;
+    }
+    return { kind: 'completed', value: { items, cursor } };
+}
+
 const loader = createScopedSnapshotLoader<Target>({
     subscribeRetainedInvalidation: (target, handlers) => subscribeAccountCatalogInvalidation(target, {
         ...handlers, retire: () => { retireReviewList(target.key); handlers.retire(); },
     }),
     load: async (target, context) => {
         beginReviewListLoad(target.key);
-        const result = await readReviewList(target.scope, target.input, context.signal);
+        const result = await readObservedReviewList(target, context.signal);
         if (context.signal.aborted) return;
         if (result.kind !== 'completed') {
             applyReviewListFailure(target.key, result.failure);

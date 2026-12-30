@@ -18,9 +18,11 @@ import { describeExperimentHeadline } from './experimentCopy';
 import { ExperimentLadder } from './ExperimentLadder';
 import { ExperimentNow } from './ExperimentNow';
 import { ExperimentPath } from './ExperimentPath';
+import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
 import { ExperimentTryDetails, describeExperimentTryHeader } from './ExperimentTryDetails';
 import { ExperimentTryList } from './ExperimentTryList';
 import type { ExperimentAnswering } from './useExperimentAnswer';
+import type { ExperimentReviewByTry, ExperimentReviewHref } from './useExperimentReviews';
 import type { ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 import { listExperimentOpenIds, readExperimentBestValue, resolveExperimentOpenId, type ExperimentEnd, type ExperimentView } from './experimentView';
 
@@ -55,6 +57,8 @@ export function ExperimentPage(props: Readonly<{
     /** Offered at the end: measure the best one again and keep it, or let somebody read it. */
     onKeep?: () => void;
     onReview?: () => void;
+    reviewByTry?: ExperimentReviewByTry;
+    onOpenReviewHref?: (href: ExperimentReviewHref, tryId: string) => void;
     onMeasureAgain?: () => void;
     /** Offered where a limit came before it was good enough: another round with the same agreement. */
     more?: Readonly<{ tries: number; time: string; onStart: () => void }>;
@@ -121,6 +125,16 @@ export function ExperimentPage(props: Readonly<{
     const more = props.more && view.end !== null && MORE_ENDS.has(view.end) && !view.compared && view.confirmed !== 'did_not_hold' && view.before.problem === undefined ? props.more : null;
     // Two ways on share the width of a phone.
     const grow = !beside && more ? styles.grow : undefined;
+    /** A Review that is there stands in place of asking for one. */
+    const readReview = (id: string | null): ExperimentReviewAction | undefined => {
+        const review = id === null ? undefined : props.reviewByTry?.get(id)?.review;
+        return review?.kind === 'available' && props.onOpenReviewHref ? { state: review.state, onPress: () => props.onOpenReviewHref!(review.href, id!) } : undefined;
+    };
+    // The version that held is sent to a Review from the page itself; versions side by side also from their own page.
+    const bestReview = view.confirmed !== 'held' ? undefined : readReview(view.bestId) ?? (props.onReview ? { state: null, onPress: props.onReview } : undefined);
+    const comparison = openId === null || !view.compared ? undefined : props.reviewByTry?.get(openId)?.comparisonHref;
+    const openReview = readReview(openId) ?? (comparison && props.onOpenReviewHref && !(bestReview && openId === view.bestId)
+        ? { state: null, onPress: () => props.onOpenReviewHref!(comparison, openId!) } : undefined);
     const ended = view.end === null ? null : view.before.problem !== undefined
         ? <View style={styles.controls}>
             {props.onMeasureToday ? <RoundButton testID="experiment-measure-today" size="normal" display="secondary" title={t('experiments.measureAgain')} onPress={props.onMeasureToday} /> : null}
@@ -132,7 +146,7 @@ export function ExperimentPage(props: Readonly<{
             {view.bestId !== null && best !== null && !keptAnyway && props.onKeepVersion ? <RoundButton testID="experiment-keep-remaining" size="normal" title={t('experiments.keepValue', { value: view.measure.format(best) })} onPress={() => props.onKeepVersion!(view.bestId!)} /> : null}
         </View>
         : view.bestId === null ? null
-        : view.confirmed === 'held' ? props.onReview ? <RoundButton testID="experiment-review" size="normal" style={grow} title={t('experiments.review')} onPress={props.onReview} /> : null
+        : view.confirmed === 'held' ? bestReview ? <ExperimentReviewButton action={bestReview} size="normal" style={grow} /> : null
         : props.onKeep ? <RoundButton testID="experiment-keep" size="normal" style={grow} title={t('experiments.keep')} onPress={props.onKeep} /> : null;
 
     const ending = ended === null && more === null ? null : (
@@ -155,7 +169,7 @@ export function ExperimentPage(props: Readonly<{
                 <View testID="experiment-page" style={styles.root}>
                     <Stack.Screen options={OWN_BAR} />
                     <PaneHeader title={header.title} subtitle={header.subtitle} navigation={{ onBack: close, includeTopInset: true }} actions={move} />
-                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} />
+                    <ExperimentTryDetails view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} />
                 </View>
             );
         }
@@ -201,7 +215,7 @@ export function ExperimentPage(props: Readonly<{
     return (
         <DetailsPaneHost main={main} mainMinWidthPx={MAIN_MINIMUM_PX} detailsPreferredWidthPx={DETAILS_WIDTH_PX} onCloseDetails={close}
             details={openId === null || header === null || pageView === 'steps' ? null
-                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} /> }} />
+                : { header: { title: header.title, subtitle: header.subtitle, actions: move }, content: <ExperimentTryDetails key={openId} view={view} openId={openId} tryEvidence={props.tryEvidence} onTryDifferently={props.onTryDifferently} onDontTryAgain={props.onDontTryAgain} onKeepVersion={props.onKeepVersion} onKeepAnyway={props.onKeepAnyway} onSeeChange={props.onSeeChange} review={openReview} /> }} />
     );
 }
 

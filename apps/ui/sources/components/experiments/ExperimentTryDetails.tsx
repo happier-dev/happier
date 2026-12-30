@@ -10,6 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 
 import { describeExperimentOutcome, describeExperimentReason } from './experimentCopy';
 import { ExperimentReadingsPlot } from './ExperimentReadingsPlot';
+import { ExperimentReviewButton, type ExperimentReviewAction } from './ExperimentReviewButton';
 import { isExperimentTryRefused, readExperimentBaseValue, type ExperimentMustStay, type ExperimentTry, type ExperimentView } from './experimentView';
 import { useExperimentTryDetail, type ExperimentTryEvidence, type ExperimentTryEvidenceContext } from './useExperimentTryDetail';
 
@@ -34,6 +35,8 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
     onKeepAnyway?: (id: string) => void;
     /** Opens what this version changed in the code. */
     onSeeChange?: (id: string) => void;
+    /** Has this version reviewed, or opens the Review it has. */
+    review?: ExperimentReviewAction | undefined;
 }>) {
     const { view, openId } = props;
     const { theme } = useUnistyles();
@@ -75,10 +78,13 @@ export const ExperimentTryDetails = React.memo(function ExperimentTryDetails(pro
                     <Sources entries={evidence.filter((entry) => 'reading' in entry)} />
                 </View>
             ) : null}
-            {item?.revision && props.onSeeChange ? (
+            {item && ((item.revision && props.onSeeChange) || props.review) ? (
                 <View style={styles.section}>
                     <SectionLabel>{t('experiments.codeTitle')}</SectionLabel>
-                    <View style={styles.see}><RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.id)} /></View>
+                    <View style={styles.see}>
+                        {item.revision && props.onSeeChange ? <RoundButton testID="experiment-see-change" size="small" display="secondary" title={t('experiments.seeChange')} onPress={() => props.onSeeChange!(item.id)} /> : null}
+                        {props.review ? <ExperimentReviewButton action={props.review} size="small" /> : null}
+                    </View>
                 </View>
             ) : null}
             {item?.cost || item?.duration ? (
@@ -195,7 +201,7 @@ function Verdict(props: Readonly<{ item: ExperimentTry; view: ExperimentView }>)
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0 },
     foot: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: theme.space.s8, paddingVertical: theme.space.s12, paddingHorizontal: theme.space.s20, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
-    see: { flexDirection: 'row' },
+    see: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
     leading: { marginLeft: -theme.space.s16 },
     footEnd: { justifyContent: 'flex-end' },
     body: { padding: theme.space.s20, gap: theme.space.s16 },

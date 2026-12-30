@@ -1,3 +1,5 @@
+import type { ScmRevisionRangeV1 } from '@happier-dev/protocol/scm/comparison';
+
 /**
  * What the page of one experiment draws. Every value comes from the Run's own invocations
  * (`projectExperimentRun`); this shape only names what a person reads, so no screen scores a try.
@@ -8,7 +10,13 @@ export type ExperimentReadings = Readonly<{ label: 'before' | 'with' | 'again'; 
 
 export type ExperimentMustStay = Readonly<{ id: string; name: string; state: 'held' | 'broke' | 'unknown'; detail?: string }>;
 
-export type ExperimentTry = Readonly<{
+/** The exact commits that tie a try to a Project comparison and to any Review of it. */
+type ExperimentTryRevision = Readonly<{
+    fullRevision?: string;
+    reviewComparison?: ScmRevisionRangeV1;
+}>;
+
+export type ExperimentTry = ExperimentTryRevision & Readonly<{
     id: string;
     /** Its place among the tries, from 1. */
     order: number;
@@ -37,7 +45,7 @@ export type ExperimentTry = Readonly<{
 
 export type ExperimentStage = 'queued' | 'needs_you' | 'making' | 'measuring' | 'checking' | 'measuring_again';
 
-export type ExperimentCurrentTry = Readonly<{
+export type ExperimentCurrentTry = ExperimentTryRevision & Readonly<{
     id: string;
     order: number;
     name: string;

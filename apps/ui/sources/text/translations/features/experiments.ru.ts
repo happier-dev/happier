@@ -119,6 +119,7 @@ export const experiments: ExperimentsCopy = {
   keep: "Сохранить",
   review: "Отдать на проверку",
   seeChange: "Посмотреть изменение",
+  reviewState: { running: "Проверяется", completed: "Проверено", partial: "Проверено частично", failed: "Проверка не завершена", cancelled: "Проверка остановлена" },
   keepAnyway: "Всё равно сохранить",
   keepThis: "Сохранить эту",
   keepValue: ({ value }) => `Оставить ${value}`,
