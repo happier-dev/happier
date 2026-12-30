@@ -35,7 +35,7 @@ type OpenRequestCounts = Readonly<{
     pendingVersion?: number;
 }>;
 
-type RequestCounts = Pick<RemainingNativeRequestCountsV1, 'permission' | 'userAction' | 'sharedActionConfirmation'>;
+type RequestCounts = { -readonly [Kind in 'permission' | 'userAction' | 'sharedActionConfirmation']: RemainingNativeRequestCountsV1[Kind] };
 
 export type NativeRequestAttentionFacts = Readonly<{
     unansweredNativeRequestHeldByAwayMachine?: boolean;
