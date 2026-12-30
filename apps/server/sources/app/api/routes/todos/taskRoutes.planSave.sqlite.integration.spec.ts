@@ -597,7 +597,7 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('keeps the existing blocker and worker source when revising a started Task moved out of the job', async () => {
+    it.each(['unchanged', 'omitted'] as const)('keeps the blocker and worker source of a started Task when its plan condition is %s', async (condition) => {
         const owner = await signedInAccount('plain');
         await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
             const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
@@ -612,7 +612,8 @@ describe('Saved plan through the Home', () => {
             expect(await person.run('tasks.internal.edit', { taskId: b, fields: { parentId } })).toMatchObject({ status: 'applied' });
             expect(await person.run('tasks.internal.transition', { taskId: b, state: 'started' })).toMatchObject({ status: 'applied' });
             const next = { ...draft, tasks: [
-                draft.tasks[0]!, { id: draft.tasks[1]!.id, title: 'Review' }, { id: 'release', title: 'Release' },
+                draft.tasks[0]!, condition === 'unchanged' ? draft.tasks[1]! : { id: 'first-review', title: 'Review' },
+                { id: 'release', title: 'Release' },
             ] };
             const review = readReview(await person.lookUp({ ...next, compare: true }));
             expect(await person.save({ ...next, revision: { review: review.review, remove: [] } })).toMatchObject({
@@ -625,10 +626,11 @@ describe('Saved plan through the Home', () => {
         }, { authentication: 'real' });
     });
 
-    it('applies the rest of a revision that proposed adding a blocker to a started Task', async () => {
+    it('refuses the whole revision when it adds a blocker to a started Task', async () => {
         const owner = await signedInAccount('plain');
         await withAuthenticatedTestApp(app => { kvRoutes(app); taskRoutes(app); }, async app => {
-            const person = device(await app.listen({ port: 0, host: '127.0.0.1' }), owner);
+            const baseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            const person = device(baseUrl, owner);
             const draft = { ...proposal('first'), milestones: [{ id: 'work', title: 'Build phase' }],
                 tasks: [{ id: 'build', title: 'Build', milestoneId: 'work' }] };
             const saved = await person.save(draft);
@@ -639,16 +641,21 @@ describe('Saved plan through the Home', () => {
                 { id: 'release', title: 'Release' },
                 { ...draft.tasks[0]!, blockedBy: ['release'], baseFromTaskId: 'release' },
             ] };
+            const index = await person.port.read('todo.index');
+            const value = index.value as { undoneOrder: string[] };
+            expect(await person.port.mutate([{ key: 'todo.index', version: index.version,
+                value: { ...value, undoneOrder: [...value.undoneOrder].reverse() } }])).toMatchObject({ success: true });
+            const before = await person.port.list('todo.');
             const review = readReview(await person.lookUp({ ...next, compare: true }));
-            const applied = await person.save({ ...next, revision: { review: review.review, remove: [] } });
-            if (applied.status !== 'plan_applied') throw new Error(JSON.stringify(applied));
-            expect(applied.tasks).toEqual([{ planTaskId: 'release', taskId: expect.any(String) },
-                { planTaskId: 'build', taskId: started }]);
-            const current = (await person.port.read(`todo.${started}`)).value;
-            expect(current).toMatchObject({ state: 'started', parentId: applied.phases![0]!.taskId });
-            expect(current).not.toHaveProperty('blockedBy');
-            expect(current).not.toHaveProperty('planWorker');
-            expect(review).toMatchObject({ dependenciesChanged: [], moved: [started], underWay: [started] });
+            expect(await person.save({ ...next, revision: { review: review.review, remove: [] } })).toEqual({
+                status: 'refused', reason: 'task_blocker_added_after_start',
+            });
+
+            const reopened = device(baseUrl, owner);
+            const after = await reopened.port.list('todo.');
+            expect(after).toEqual(before);
+            expect(await reopened.lookUp(draft)).toEqual(saved);
+            expect(readReview(await reopened.lookUp({ ...next, compare: true }))).toEqual(review);
         }, { authentication: 'real' });
     });
 

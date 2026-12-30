@@ -9807,6 +9807,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             leaveAsIs: '保持原樣',
             saveTooMany: '此計畫步驟過多，無法一次儲存。',
             saveConflict: '這些任務同時在別處被變更。請重試。',
+            saveBegunWaits: '一個將新增條件的任務已經開始。你儲存的任務沒有變更。',
             saveRefused: '無法儲存任務。請重試。',
             decline: '不執行',
             hide: '隱藏計畫',

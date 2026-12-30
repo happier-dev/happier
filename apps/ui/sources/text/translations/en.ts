@@ -11926,6 +11926,7 @@ const enSession = {
     leaveAsIs: 'Leave it as it is',
     saveTooMany: 'This plan has too many steps to save at once.',
     saveConflict: 'Something else changed these tasks at the same time. Try again.',
+    saveBegunWaits: 'Work has begun on a task that would get a new condition. Your saved tasks are as they were.',
     saveRefused: 'The tasks could not be saved. Try again.',
     decline: 'Don’t do this',
     hide: 'Hide the plan',

@@ -16,6 +16,7 @@ export function refusalWords(reason: string): string {
     switch (reason) {
         case 'task_plan_batch_too_large': return t('session.planOutput.saveTooMany');
         case 'task_conflict': return t('session.planOutput.saveConflict');
+        case 'task_blocker_added_after_start': return t('session.planOutput.saveBegunWaits');
         default: return t('session.planOutput.saveRefused');
     }
 }

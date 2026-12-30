@@ -133,6 +133,7 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
   const matched = new Set(draft.parts.map(part => part.id));
   const omitted = saved.parts.filter(part => !matched.has(part.id));
   const changed: TodoItemV1[] = [];
+  const proposedConditions: TodoItemV1[] = [];
   const unchanged: string[] = [];
   const dependenciesChanged: string[] = [];
   const moved: string[] = [];
@@ -154,11 +155,15 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
         dependencies: ownsDependencies ? dependencies : part.previous.dependencies,
         parentId: ownsParent ? desired.parentId : part.previous.parentId,
       });
-      if (changeDependencies || changeParent) {
-        changed.push({ ...current, updatedAt: now,
-          ...(changeDependencies ? { blockedBy: desired.blockedBy, planWorker: desired.planWorker } : {}),
-          ...(changeParent ? { parentId: desired.parentId } : {}),
-        });
+      const next = { ...current, updatedAt: now,
+        ...(changeDependencies ? { blockedBy: desired.blockedBy, planWorker: desired.planWorker } : {}),
+        ...(changeParent ? { parentId: desired.parentId } : {}),
+      };
+      if (changeDependencies || changeParent) changed.push(next);
+      // Preserve underway work, but let the graph writer see newly proposed conditions before accepting the revision.
+      if (hasBegun && desired.blockedBy?.length
+        && dependencySignature({ blockedBy: desired.blockedBy, planWorker: current.planWorker }) !== part.previous.dependencies) {
+        proposedConditions.push({ ...next, blockedBy: [...(current.blockedBy ?? []), ...desired.blockedBy] });
       }
       if (changeDependencies) dependenciesChanged.push(part.id);
       if (changeParent) moved.push(part.id);
@@ -196,7 +201,7 @@ function compareTodoPlan(plan: TodoPlan, rootId: string, owner: string, saved: S
       return row && underWay(row.todo) ? [id] : [];
     }),
   };
-  return { ...draft, omitted, changed, present, comparison, authored };
+  return { ...draft, omitted, changed, proposedConditions, present, comparison, authored };
 }
 
 function recordPart(part: Pick<DraftPart, 'id' | 'signature' | 'todo'>, version: number): SavedPart {
@@ -426,7 +431,7 @@ export async function executeTodoPlanSaveV1({ plan, lookUpOnly, scope, port, res
 
     const writes = [...compared.changed, { ...root.todo, planOrigin: { ...root.todo.planOrigin!, digest: proposal } }];
     const missing = saved.parts.flatMap(({ id }) => rows.has(id) ? [] : [id]);
-    const refusal = await validate(writes, { removed: remove, missing });
+    const refusal = await validate([...writes, ...compared.proposedConditions], { removed: remove, missing });
     if (refusal) return { status: 'refused', ...refusal };
     const writtenIds = new Set(writes.map(todo => todo.id));
     const parts = compared.parts.map(part => {

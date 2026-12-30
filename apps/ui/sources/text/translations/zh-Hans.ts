@@ -10859,6 +10859,7 @@ export const zhHans: TranslationStructure = {
       leaveAsIs: '保持原样',
       saveTooMany: '此计划步骤过多，无法一次保存。',
       saveConflict: '这些任务同时在别处被更改。请重试。',
+      saveBegunWaits: '一个将增加新条件的任务已经开始。你保存的任务没有变化。',
       saveRefused: '无法保存任务。请重试。',
       decline: '不执行',
       hide: '隐藏计划',
