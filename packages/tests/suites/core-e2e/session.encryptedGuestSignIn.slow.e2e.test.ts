@@ -1966,7 +1966,7 @@ it.each([
   const refusesHost = async () => {
     const promptsBefore = (await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected));
     const refused = await runAsGuest(execute => start(execute, hostDocument.subject));
-    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'not_found' });
     expect((await readPrompts()).filter(prompt => prompt.includes(hostDocument.selected))).toEqual(promptsBefore);
   };
   const reviewsSelectedEdition = (document: typeof guestDocument) => runAsGuest(async execute => {

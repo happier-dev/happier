@@ -103,9 +103,11 @@ it.each([
 
 it('copies nothing once the right to share the document was withdrawn, also after a refused first try', async () => {
     let refuseCopy = true;
+    let sourceReadable = true;
     const home = fixture = await createPlainArtifactHomeFixture('https://edition-withdrawn.test', { handleRequest: async (path, init) => {
         if (path === `/v1/artifacts/${sourceId}/revisions/2`) return Response.json({
             bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: 'Edition two' }), createdAt: 2, sizeBytes: 11 });
+        if (!sourceReadable && path === `/v1/artifacts/${sourceId}`) return Response.json({}, { status: 404 });
         return refuseCopy && init?.method === 'POST' && path === '/v1/artifacts'
             ? Response.json({ error: 'artifact_access_forbidden' }, { status: 403 }) : null;
     } });
@@ -119,6 +121,8 @@ it('copies nothing once the right to share the document was withdrawn, also afte
     refuseCopy = false;
     home.boundary.seedAccountGrant(sourceId, accountId, 'view');
     expect(await share.share(intent)).toMatchObject({ kind: 'refused', copied: false, failure: { errorCode: 'artifact_access_forbidden' } });
+    sourceReadable = false;
+    expect(await share.share(intent)).toMatchObject({ kind: 'refused', copied: false, failure: { errorCode: 'not_found' } });
     expect(home.boundary.list().map(row => row.id)).toEqual([sourceId]);
 });
 

@@ -4,7 +4,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 
-import { renderScreen } from '@/dev/testkit';
+import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import { DestinationInstanceHost, type DestinationNavigation } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { InjectedAuthProvider } from '@/auth/context/AuthContext';
+import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
+import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { renderScreenWithHappierUi } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createActionExecutorBoundaryFixture, createUiActionExecutorBoundary } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { SESSION_INPUT_PENDING_CODE } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedSessionSendMessage';
@@ -87,6 +91,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     render?: (serverId: string) => React.ReactElement;
     page?: boolean;
     mime?: string;
+    otherHome?: boolean;
 }>) {
     const provenance = (sessionId: string, bodyVersion: number) => sealArtifactPrivateRevisionMetadata({
         mode: 'plain', artifactId: 'report', bodyVersion,
@@ -96,7 +101,7 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
         },
     });
     const retainedSource = input.returns ? await provenance(input.returns.earlier, 2) : undefined;
-    const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
+    const head: Artifact = { id: 'report', ownerAccountId: 'owner', access: input.otherHome ? 'view' : 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
         header: encodePlainArtifactStoredContent({ ...(input.page ? { kind: 'html', mime: 'text/html' } : { kind: typeof input.v3 === 'string' ? 'markdown' : 'artifact.legacy' }), title: 'Customer update', ...(input.mime ? { mime: input.mime } : {}),
             ...(input.returns ? { returned: { v: 1, at: 3_000, bodyVersion: 3, by: { kind: 'session', id: input.returns.later } } } : {}) }),
@@ -106,9 +111,14 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     store.replaceStoredRow(head);
     const paths: string[] = [];
     const connection = { lost: input.lost === true };
-    const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://kept-version.test', accountId: 'owner', currentAccount: true }],
+    const served = await serveActionHomes({ homes: [{ key: 'owner', serverUrl: 'https://kept-version.test', accountId: input.otherHome ? 'shared-reader' : 'owner', currentAccount: !input.otherHome },
+        ...(input.otherHome ? [{ key: 'other', serverUrl: 'https://refusing-version.test', accountId: 'guest', currentAccount: true }] : [])],
         route: request => {
             paths.push(`${request.method} ${request.path}`);
+            if (request.home === 'other') {
+                if (request.path.startsWith('/v1/artifacts/report')) return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, { method: request.method }) ?? undefined;
+            }
             if (connection.lost && request.path.startsWith('/v1/artifacts/')) throw new TypeError('Failed to fetch');
             if (request.path === '/v1/artifacts/report') return Response.json(head);
             if (request.path === '/v1/artifacts/report/revisions') return Response.json({ retentionCount: 10, revisions: [[2, input.v2]].map(([bodyVersion, body]) => (
@@ -133,15 +143,64 @@ async function openVersion(input: Readonly<{ v2: string | ReturnType<typeof refe
     if (input.held) act(() => getStorage().getState().applyArtifacts([{ ...head, header: { kind: 'html', mime: 'text/html', title: 'Summer sale' },
         title: 'Summer sale', body: undefined, provenance: undefined, isDecrypted: true, storageMode: 'plain' }]));
     const href = artifactViewRoute('report', { serverId, bodyVersion: input.bodyVersion ?? 2 });
-    navigation.params = { id: 'report', ...Object.fromEntries(new URL(href, 'https://app').searchParams) };
+    let address = href;
+    if (input.otherHome) {
+        const push = vi.fn<DestinationNavigation['push']>();
+        const report = await renderScreen(
+            <InjectedAuthProvider credentials={null}>
+                <DestinationInstanceHost tabId="shared-results" ref={{ kind: 'session', params: { id: 'lead', serverId } }}
+                    pathname="/session/lead" focused visible navigation={{ push, replace: () => {}, back: () => {} }}>
+                    <AppSessionTranscriptSourceProvider sessionId="lead" serverId={serverId}>
+                        <WorkerUpdateCard serverId={serverId} update={{ v: 1, workerKind: 'session', workerId: 'worker',
+                            ownerState: 'published', wake: 'published', headline: 'Worker report', canInspect: false,
+                            deliverables: [{ kind: 'artifact', artifactId: 'report', bodyVersion: 2, title: 'Title sent in the report', mime: 'text/markdown' }] }} />
+                    </AppSessionTranscriptSourceProvider>
+                </DestinationInstanceHost>
+            </InjectedAuthProvider>,
+        );
+        await pressTestInstanceAsync(report.findHostByTestId('worker-deliverable:0'));
+        const followed = push.mock.lastCall?.[0];
+        expect(followed).toBe(href);
+        address = String(followed);
+        await report.unmount();
+    }
+    navigation.params = { id: 'report', ...Object.fromEntries(new URL(address, 'https://app').searchParams) };
     const titles: (string | null | undefined)[] = [];
     const publisher = { setTitle: (value: string | null | undefined) => { titles.push(value); }, setPageTitle: () => {} };
     const screen = input.render ? await renderScreenWithHappierUi(input.render(serverId))
         : await renderScreen(<NavigationTitleChromeProvider showsTitle={input.ownTitle !== true} publisher={publisher}><ArtifactDetailScreen /></NavigationTitleChromeProvider>);
-    return { screen, paths, serverId, connection, titles };
+    return { screen, paths, serverId, connection, titles, otherHomeId: served.homes.other?.id };
 }
 
 describe('An Artifact opened at the version its link names', () => {
+    it('reopens the addressed edition on a fresh route mount and hides it on the refusing Home', async () => {
+        const { screen, paths, otherHomeId } = await openVersion({
+            v2: 'Words from the returned edition', v3: 'Words from the current edition',
+            otherHome: true, returns: { earlier: 'private-maker', later: 'later-maker' },
+        });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Words from the returned edition'));
+        expect(screen.getTextContent()).not.toContain('Words from the current edition');
+        await screen.unmount();
+
+        const reopen = () => renderScreen(<ArtifactDetailScreen />);
+        const reloaded = await reopen();
+        await waitForHomeGovernance(() => expect(reloaded.getTextContent()).toContain('Words from the returned edition'));
+        await reloaded.unmount();
+
+        paths.length = 0;
+        navigation.params = { ...navigation.params, serverId: otherHomeId! };
+        const refused = await reopen();
+        await waitForHomeGovernance(() => expect(refused.findByTestId('artifact:notFound')).not.toBeNull());
+        expect(refused.getTextContent()).toContain(t('artifacts.notFound'));
+        expect(refused.getTextContent()).toContain(t('artifacts.notFoundReason'));
+        expect(refused.getTextContent()).toContain(t('artifacts.backToArtifacts'));
+        expect(refused.getTextContent()).not.toMatch(/Customer update|Words from the|private-maker|sessionWork\.cameBack\.kind/);
+        expect(refused.findByTestId('artifact:provenance')).toBeNull();
+        expect(paths).toContain('GET /v1/artifacts/report');
+        expect(paths).not.toContain('GET /v1/artifacts/report/revisions/2');
+        await refused.unmount();
+    });
+
     it('shows and downloads version 2 while version 3 exists, and leads to the latest separately', async () => {
         const { screen, serverId } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.' });
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));

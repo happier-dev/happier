@@ -14,6 +14,7 @@ import { getStorage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 
 import { ResultPicture } from './ResultPicture';
+import { WhatCameBack } from './WhatCameBack';
 
 vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createTextModuleMock());
 
@@ -85,6 +86,55 @@ async function listOf(count: number) {
 }
 
 describe('ResultPicture', () => {
+    it('draws the addressed Home’s retained version and leaves only report facts when that Home refuses', async () => {
+        const reads: string[] = [];
+        const served = await serveActionHomes({ homes: [
+            { key: 'shared', serverUrl: 'https://shared-pictures.test', accountId: 'guest' },
+            { key: 'closed', serverUrl: 'https://closed-pictures.test', accountId: 'other-guest' },
+            { key: 'focused', serverUrl: 'https://focused-pictures.test', accountId: 'focused-owner', currentAccount: true },
+        ], route: request => {
+            if (request.path === '/v1/artifacts/note' || request.path === '/v1/artifacts/note/revisions/2') {
+                reads.push(`${request.home}:${request.accountId}:${request.path}`);
+                if (request.home !== 'shared') return Response.json({ error: 'Artifact not found' }, { status: 404 });
+                if (request.path.endsWith('/revisions/2')) return Response.json({ bodyVersion: 2,
+                    body: encodePlainArtifactStoredContent({ body: 'Words from the shared edition' }), createdAt: 2_000, sizeBytes: 10 });
+                return Response.json({ id: 'note', ownerAccountId: 'shared-owner', access: 'view', publicAudience: 'none', encryptionMode: 'plain',
+                    headerVersion: 3, bodyVersion: 3, seq: 3, createdAt: 1, updatedAt: 3_000,
+                    header: encodePlainArtifactStoredContent({ title: 'Private stored title', mime: 'text/markdown' }),
+                    body: encodePlainArtifactStoredContent({ body: 'Newest words' }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER } satisfies Artifact);
+            }
+            const init = { method: request.method, ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) };
+            return createEmptyAccountBootstrapHttpResponse(request.url.pathname + request.url.search, init) ?? undefined;
+        } });
+        disposeHome = served.dispose;
+        expect(await sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const header = { title: 'Focused Home’s title', mime: 'text/markdown', excerpt: 'Focused Home’s private words' };
+        getStorage().getState().applyArtifacts([{ id: 'note', title: header.title, header, rawHeader: header,
+            bodyVersion: 2, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, isDecrypted: true }]);
+        const reference = { kind: 'artifact', artifactId: 'note', bodyVersion: 2, title: 'Title sent in the report', mime: 'text/markdown' } as const;
+        const items = [{ key: 'note', testID: 'note-result', reference, onOpen: () => true }];
+        const screen = await renderScreen(<View>
+            <WhatCameBack serverId={served.homes.shared!.id} testID="shared-report" items={items} />
+            <WhatCameBack serverId={served.homes.closed!.id} testID="closed-report" items={items} />
+        </View>, { createNodeMock: () => ({}) });
+        expect(screen.getTextContent()).not.toContain('Focused Home’s private words');
+
+        await act(async () => { [...screenOf.values()].forEach(notify => notify(true)); });
+        const shared = () => screen.getTextContent(screen.findByTestId('shared-report')!);
+        const closed = () => screen.getTextContent(screen.findByTestId('closed-report')!);
+        await waitForHomeGovernance(() => {
+            expect(reads).toContain('closed:other-guest:/v1/artifacts/note');
+            expect(shared()).toContain('Words from the shared edition');
+        });
+        expect(reads.sort()).toEqual(['closed:other-guest:/v1/artifacts/note', 'shared:guest:/v1/artifacts/note', 'shared:guest:/v1/artifacts/note/revisions/2']);
+        expect(closed()).toContain('Title sent in the report');
+        expect(closed()).toContain('sessionWork.cameBack.kind.document');
+        expect(closed()).not.toContain('Words from the shared edition');
+        expect(screen.getTextContent()).not.toContain('Newest words');
+        expect(screen.getTextContent()).not.toContain('Private stored title');
+        await screen.unmount();
+    });
+
     it.each([2, 50])('reads only what is on screen, one after another, and never twice (a list of %i)', async count => {
         const { screen, reads, show, drawn, most } = await listOf(count);
         expect(screenOf.size).toBe(count);

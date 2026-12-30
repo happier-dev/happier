@@ -76,7 +76,7 @@ export interface SessionsDomainSlice extends ActiveSessionMachineState, Pick<Ses
      * cache miss. Written only by `deleteSession`. See `SessionsDomain` for the full note.
      */
     /** Session id → the Home whose carrier was retired, or `true` when no Home was addressed. */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: SessionsDomain['deletedSessionIds'];
     sessionListRenderableDelta: SessionListRenderableDelta;
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
     ordinarySessionListMembershipByServerId: Readonly<Record<string, readonly string[] | undefined>>;

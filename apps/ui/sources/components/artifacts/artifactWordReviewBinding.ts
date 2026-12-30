@@ -33,7 +33,7 @@ export function readArtifactWordReviewMarker(marker: unknown, mounted: Pick<Arti
 }
 
 function beforeFailure(code: string | undefined) {
-    return code === 'artifact_revision_unavailable' || code === 'not_found' ? 'earlier_version_gone'
+    return code === 'artifact_revision_unavailable' ? 'earlier_version_gone'
         : code ?? 'office_review_unavailable';
 }
 

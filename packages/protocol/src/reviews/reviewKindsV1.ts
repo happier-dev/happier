@@ -39,7 +39,8 @@ export async function materializeReviewDocumentEditionV1(subject: ReviewDocument
   revision: ArtifactRevisionV1;
   body: ArtifactBodyV1 | null;
 }> | null, options: Readonly<{ serverId?: string; signal?: AbortSignal }> = {}) {
-  if (!artifact || artifact.id !== subject.artifactId
+  if (!artifact) return { ok: false, errorCode: 'not_found', error: 'not_found', effectAttempted: false } as const;
+  if (artifact.id !== subject.artifactId
     || (subject.bodyVersion !== undefined && artifact.revision.bodyVersion !== subject.bodyVersion)) {
     return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'artifact_revision_unavailable', effectAttempted: false } as const;
   }

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as privacyKit from "privacy-kit";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, FeaturesResponseSchema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, FeaturesResponseSchema, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from "@happier-dev/protocol";
 import tweetnacl from "tweetnacl";
 import { createHash } from "node:crypto";
 import { request as requestHttp } from 'node:http';
@@ -50,6 +50,112 @@ describe("Artifact revisions and storage budgets (real SQLite)", () => {
     const headers = (accountId: string) => ({ "x-test-user-id": accountId,
         "x-happier-account-stored-content-protocol": String(CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION) });
     const body = (value: string) => encodePlainArtifactStoredContent({ body: value });
+
+    it.each(['plain', 'e2ee'] as const)('keeps a private returned Artifact outside %s Session grants', async mode => {
+        const createAccount = () => mode === 'e2ee' ? createEnrolledE2eeFixtureAccount() : db.account.create({ data: { encryptionMode: mode } });
+        const owner = await createAccount();
+        const guest = await createAccount();
+        const session = await db.session.create({ data: { accountId: owner.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: mode } });
+        const artifactId = crypto.randomUUID();
+        const url = `/v1/artifacts/${artifactId}`;
+        const returned = { v: 1, at: 1, by: { kind: 'session', id: session.id }, forSessionId: session.id };
+        const { resolveEffectiveSessionAccess } = await import('@/app/session/access/sessionAccess');
+        const { createPresentUserSessionAccessAuthentication } = await import('@/app/session/access/sessionAccessAuthentication.testkit');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            if (mode === 'plain') {
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header: encodePlainArtifactStoredContent({ title: 'Private return', returned }),
+                    body: body('Private picture'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: body('New edition'), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+            } else {
+                const key = tweetnacl.randomBytes(32);
+                const ownerEnvelope = await sealEnrolledRecipientKey(owner.id, key, 'artifact');
+                const seal = async (value: object) => privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(value, key));
+                const header = await seal({ title: 'Private return', returned });
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header, body: await seal({ body: 'Private picture' }),
+                    dataEncryptionKey: ownerEnvelope.encryptedDataKey,
+                    expectedOwnerContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: await seal({ body: 'New edition' }), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+            }
+            const exact = (accountId: string) => app.inject({ url, headers: headers(accountId) });
+            const revision = (accountId: string) => app.inject({ url: `${url}/revisions/1`, headers: headers(accountId) });
+            const batch = (accountId: string, projection?: 'headers') => app.inject({
+                method: 'POST', url: '/v1/artifacts/read', headers: headers(accountId),
+                payload: { artifactIds: [artifactId], ...(projection ? { projection } : {}) },
+            });
+            const list = (accountId: string) => app.inject({ url: '/v1/artifacts', headers: headers(accountId) });
+            expect((await exact(owner.id)).json()).toMatchObject({ id: artifactId, bodyVersion: 2 });
+            expect((await revision(owner.id)).json()).toMatchObject({ bodyVersion: 1 });
+            expect((await batch(owner.id)).json()).toMatchObject({ items: [{ artifactId, ok: true }] });
+            expect((await list(owner.id)).json()).toMatchObject([{ id: artifactId }]);
+            for (const accessLevel of ['view', 'edit', 'admin'] as const) {
+                await db.sessionGrant.upsert({
+                    where: { sessionId_accountId: { sessionId: session.id, accountId: guest.id } },
+                    create: { sessionId: session.id, accountId: guest.id, principalKind: 'account', createdByAccountId: owner.id, accessLevel },
+                    update: { accessLevel },
+                });
+                expect(await inTx(tx => resolveEffectiveSessionAccess(tx, { sessionId: session.id, accountId: guest.id,
+                    authentication: createPresentUserSessionAccessAuthentication() }))).toMatchObject({ level: accessLevel });
+                const inventory = await list(guest.id);
+                expect(inventory.statusCode).toBe(200);
+                expect(inventory.json()).toEqual([]);
+                for (const response of [await exact(guest.id), await revision(guest.id)]) {
+                    expect(response.statusCode).toBe(404);
+                    expect(response.json()).toEqual({ error: 'Artifact not found' });
+                }
+                for (const projection of [undefined, 'headers'] as const) {
+                    const response = await batch(guest.id, projection);
+                    expect(response.statusCode).toBe(200);
+                    expect(response.json()).toEqual({ ...(projection ? { projection } : {}), items: [
+                        { artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false },
+                    ] });
+                }
+            }
+        });
+    });
+
+    it('opens the returned revision after deleting the worker and lead Sessions and their attached Run history', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const [worker, lead] = await Promise.all(['worker', 'lead'].map(tag => db.session.create({
+            data: { accountId: owner.id, tag: crypto.randomUUID() + tag, metadata: '{}', encryptionMode: 'plain' },
+        })));
+        const runId = crypto.randomUUID();
+        const message = await db.sessionMessage.create({ data: {
+            sessionId: worker.id, sidechainId: `${runId}-sidechain`, seq: 1, messageRole: 'agent', content: { t: 'plain', v: { role: 'agent', text: 'Run history' } },
+        } });
+        const { deleteOwnedSession } = await import('@/app/session/delete/deleteOwnedSession');
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const urls = [];
+            for (const by of [{ kind: 'session', id: worker.id }, { kind: 'execution_run', id: runId, sessionId: worker.id }]) {
+                const artifactId = crypto.randomUUID();
+                const url = `/v1/artifacts/${artifactId}`;
+                const header = encodePlainArtifactStoredContent({ title: 'Return', returned: { v: 1, at: 1, by, forSessionId: lead.id } });
+                expect((await app.inject({ method: 'POST', url: '/v1/artifacts', headers: headers(owner.id), payload: {
+                    id: artifactId, header, body: body('Returned edition'), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                } })).statusCode).toBe(200);
+                expect((await app.inject({ method: 'POST', url, headers: headers(owner.id), payload: {
+                    body: body('Later edition'), expectedBodyVersion: 1,
+                } })).statusCode).toBe(200);
+                urls.push({ url, header });
+            }
+            expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).not.toBeNull();
+            for (const session of [worker, lead]) {
+                expect(await deleteOwnedSession({ sessionId: session.id, ownerAccountId: owner.id, reason: 'user_request' })).toEqual({ ok: true });
+                expect(await db.sessionMessage.findUnique({ where: { id: message.id } })).toBeNull();
+                for (const { url, header } of urls) {
+                    expect((await app.inject({ url, headers: headers(owner.id) })).json()).toMatchObject({ header, bodyVersion: 2, body: body('Later edition') });
+                    expect((await app.inject({ url: `${url}/revisions/1`, headers: headers(owner.id) })).json()).toMatchObject({ bodyVersion: 1, body: body('Returned edition') });
+                }
+            }
+        });
+    });
 
     it.each(['plain', 'e2ee'] as const)('keeps durable approval history but settles live-only input out of the %s head and revisions (DBW R17)', async mode => {
         const custody = mode === 'e2ee' ? await createRotatedE2eeAccount() : null;

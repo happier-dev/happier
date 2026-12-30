@@ -46,11 +46,13 @@ export function registerDemoArtifactActions(backend: DemoBackend, story: DemoSto
     backend.registerAction('artifact.get', (input, _context, options) => {
         const { artifactId, revision: requested } = ArtifactActionInputSchemasV1['artifact.get'].parse(input);
         const artifact = byId.get(artifactId);
-        if (requested && (!artifact || artifact.bodyVersion !== requested.bodyVersion
+        if (!artifact) return requested
+            ? { ok: false, errorCode: 'not_found', error: 'not_found' }
+            : { ok: true, result: { artifact: null } };
+        if (requested && (artifact.bodyVersion !== requested.bodyVersion
             || !isArtifactReadHeaderVersionAvailableV1(artifact.headerVersion, requested.headerVersion))) {
             return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'The exact Artifact revision is unavailable.' };
         }
-        if (!artifact) return { ok: true, result: { artifact: null } };
         const view = options?.artifactView;
         if (view?.artifactId === artifactId && requested?.headerVersion === undefined && view.revision?.bodyVersion === requested?.bodyVersion) {
             view.capture(artifact, requested ? { latest: artifact, savedAt: artifact.updatedAt } : undefined);

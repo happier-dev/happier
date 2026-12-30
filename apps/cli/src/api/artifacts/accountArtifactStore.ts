@@ -1590,7 +1590,7 @@ export function createAccountArtifactStore(params: Readonly<{
   };
   const selectArtifactRevision = async (artifactId: string, options?: ReadOptions & Readonly<{
     headerVersion?: number; minimumHeaderVersion?: number;
-  }>): Promise<StoredArtifact | null> => {
+  }>, requireBodyVersion = false): Promise<StoredArtifact | null> => {
     const onlyRetainedBody = options?.retainedBodyOnly === true && options.bodyVersion !== undefined;
     const current = onlyRetainedBody ? null : await readStoredArtifact(artifactId, options);
     const stored = onlyRetainedBody ? readStoredHeaderItem((await fetchStoredHeaders([artifactId], options))[0]!) : current;
@@ -1601,6 +1601,11 @@ export function createAccountArtifactStore(params: Readonly<{
     }
     if (options?.bodyVersion === undefined || current?.bodyVersion === options.bodyVersion) return current;
     const selected = await fetchStoredRevision(artifactId, options.bodyVersion, options);
+    if (!selected && requireBodyVersion) {
+      throw createActionExecuteFailureError({
+        ok: false, errorCode: 'artifact_revision_unavailable', error: `Version ${options.bodyVersion} is no longer kept.`,
+      });
+    }
     return selected && { ...stored, body: selected.body, bodyVersion: selected.bodyVersion, provenance: selected.provenance };
   };
   const resolveCreateSourceId = async (source: string, options?: Parameters<typeof readAccountMode>[0]) => {
@@ -1688,7 +1693,7 @@ export function createAccountArtifactStore(params: Readonly<{
     openBinary?: boolean;
     admitBinary?: (artifact: AccountArtifact) => void;
   }>) => {
-    const stored = await selectArtifactRevision(artifactId, options);
+    const stored = await selectArtifactRevision(artifactId, options, true);
     if (!stored) return null;
     const { artifact, codec } = await withPredecessorHistory(options, async history => {
       const codec = await openStored(stored, undefined, options, undefined, history);

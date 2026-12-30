@@ -168,8 +168,10 @@ export function createCliArtifactActions(params: Readonly<{
               ...(reviewDocumentRead ? { retainedBodyOnly: true } : {}),
               ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}),
             });
+            if (input.revision && !result) {
+              return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
+            }
             const artifact = result ? projectArtifactDocumentV1(result.artifact, result.artifact.bodySavedBy) : null;
-            if (input.revision && !result) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
             if (handoff && artifact) {
               const resource = await params.store.readKeyholdingContent(input.artifactId, { signal,
                 ...(readAuthorization ? { authorizationHeaders: readAuthorization(args.context, args.actionId) } : {}) });
@@ -218,9 +220,7 @@ export function createCliArtifactActions(params: Readonly<{
                   error: "Happier keeps this kind of document for its own use, so it can't be saved as a file." });
               }
             } });
-          if (!opened) return input.bodyVersion !== undefined
-            ? { ok: false, errorCode: 'artifact_revision_unavailable', error: 'The exact Artifact revision is unavailable.' }
-            : { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
+          if (!opened) return { ok: false, errorCode: 'not_found', error: 'No document with this id was found.' };
           const { artifact } = opened;
           const content = await readArtifactExportContentV1({ ...artifact, id: input.artifactId }, signal);
           if (!content.ok) return content;

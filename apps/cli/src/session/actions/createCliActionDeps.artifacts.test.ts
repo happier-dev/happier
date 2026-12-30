@@ -2409,7 +2409,7 @@ describe('Account Artifact Actions through the real CLI host composition', () =>
       expect(refused).toMatchObject({ ok: false, errorCode, ...(sentence ? { error: expect.stringMatching(sentence) } : {}) });
       expect(rows.size).toBe(rowsBefore);
     };
-    await refusedBeforeAsking({ artifactId: '44444444-4444-4444-8444-444444444444', path: 'missing.md' }, 'not_found', /document/);
+    await refusedBeforeAsking({ artifactId: '44444444-4444-4444-8444-444444444444', bodyVersion: 2, path: 'missing.md' }, 'not_found', /document/);
     await refusedBeforeAsking({ artifactId, path: 'gone.pdf', bodyVersion: 1 }, 'artifact_revision_unavailable');
     await expect(readFile(join(root, 'workspace/gone.pdf'))).rejects.toMatchObject({ code: 'ENOENT' });
     await refusedBeforeAsking({ artifactId, path: 'downloads/binary.pdf' }, 'EEXIST', /already exists/);

@@ -20,7 +20,7 @@ import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { findWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
-import { useMachineDisplayNamesById, useSessionDisplayNameSource, useWorkspaceRefsSelector } from '@/sync/store/hooks';
+import { useServerScopedMachineName, useSessionDisplayNameSource, useSessionReferenceTarget, useWorkspaceRefsSelector } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -38,27 +38,27 @@ export function readArtifactProvenanceFallback(artifact: Readonly<{ access?: str
 /** The session and machine names a provenance names, from the store's narrow display projections. */
 function useProvenanceNames(provenance: Provenance | null, returned: ArtifactReturnedV1 | null, serverId: string | null | undefined): Readonly<{ sessionId: string | null; session: string; machine: string | null; named: boolean }> {
     const sessionId = (provenance && 'sessionId' in provenance ? provenance.sessionId : null) ?? (returned ? readReturnedSessionIdV1(returned) ?? null : null);
-    const source = useSessionDisplayNameSource(sessionId ?? '');
+    const source = useSessionDisplayNameSource(sessionId ?? '', serverId);
     const homeId = serverId ?? source?.serverId;
-    useSessionContentDemand(sessionId && homeId ? [{ sessionId, serverId: homeId }] : [],
+    const { deleted } = useSessionReferenceTarget(sessionId ?? '', homeId);
+    useSessionContentDemand(sessionId && homeId && !deleted ? [{ sessionId, serverId: homeId }] : [],
         { tag: 'artifacts.provenanceSession', hydrate: 'unsettled', contentDemand: 'list-display' });
     const isSessionVisible = useSessionRecordingVisibility();
-    const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: source?.serverId });
+    const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: homeId });
     const run = useReturnedRunName(returned);
-    const machineId = provenance?.machineId ?? null;
-    const machineIds = React.useMemo(() => machineId === null ? [] : [machineId], [machineId]);
-    const machines = useMachineDisplayNamesById(machineIds);
+    const machine = useServerScopedMachineName(homeId, identityVisible ? provenance?.machineId : null, { loadHistorical: false });
     return {
-        sessionId,
+        sessionId: deleted ? null : sessionId,
         // An agent's work whose conversation isn't known: a list has nothing to say about it.
-        named: !identityVisible || run !== null || source !== null || !returned || returned.by.kind === 'account',
-        session: !identityVisible || (provenance === null && !source && run === null) ? t('message.provenanceSession')
+        named: deleted || !identityVisible || run !== null || source !== null || !returned || returned.by.kind === 'account',
+        session: deleted ? t('message.sessionReferenceUnavailable')
+            : !identityVisible || (provenance === null && !source && run === null) ? t('message.provenanceSession')
             // An Automation's work is known by the Automation's name, not by the one conversation a step worked in.
             : run ?? (source ? getSessionName(source)
             // What an agent gave back came from its work, not from the file it wrote.
             : returned ? t('artifacts.browser.provenance.agentWork')
                 : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' })),
-        machine: identityVisible && machineId !== null ? machines[machineId] ?? null : null,
+        machine,
     };
 }
 

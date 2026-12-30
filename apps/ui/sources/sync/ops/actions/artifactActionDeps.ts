@@ -566,7 +566,7 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                     view?.capture(artifact, viewRevision);
                     if (!artifact) {
                         capture?.(null);
-                        if (args.revision) throw Object.assign(new Error('The exact Artifact revision is unavailable.'), { code: 'artifact_revision_unavailable' });
+                        if (args.revision) throw Object.assign(new Error('not_found'), { code: 'not_found' });
                         return { artifact: null };
                     }
                     if (artifact.isDecrypted === false && artifact.bodyVersion !== undefined && artifact.access !== undefined) {

@@ -499,14 +499,15 @@ function renderBrowserPageScroller(children: React.ReactNode): React.ReactNode {
  * A phone row's second line: "Prompt", or "Document · Shared with you" — only facts the artifact carries. The fact the
  * list is not sorted by joins after the kind ("Image · 2d", "Document · 3.48 MB"); the sorted-by fact trails the title.
  */
-function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: string | null }>) {
+function ArtifactListFacts(props: Readonly<{ row: ArtifactBrowserRow; fact: string | null; serverId?: string }>) {
     const { row } = props;
     const kindLabel = row.artifact.isDecrypted === false ? null : rowKindFact(row).label;
     const kind = kindLabel === null ? props.fact : props.fact === null ? kindLabel : `${kindLabel} · ${props.fact}`;
     const provenance = readArtifactProvenance(row.artifact);
     const fallback = readArtifactProvenanceFallback(row.artifact);
     const source = provenance === null && fallback === null ? null : (
-        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line" testID={`artifacts:row:${row.key}:provenance`} />
+        <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
+            serverId={row.artifact.sourceServerId ?? props.serverId} testID={`artifacts:row:${row.key}:provenance`} />
     );
     return (
         <View style={stylesheet.listFacts} testID={`artifacts:row:${row.key}:facts`}>
@@ -799,13 +800,13 @@ function useBrowserAnatomy(presentation: 'grid' | 'list', sort: ArtifactBrowserS
         glyph: (row) => <Icon name={row.artifact.isDecrypted === false ? 'lock' : rowKindFact(row).icon} size={glyphPx} color={theme.colors.text.secondary} />,
         title: (row) => (row.artifact.isDecrypted === false ? presentLockedArtifact(row.artifact).title : rowTitle(row)),
         // A phone's one list line says what the row is: its kind, then where it came from (owner 11-11).
-        where: phoneList ? (row) => <ArtifactListFacts row={row}
+        where: phoneList ? (row) => <ArtifactListFacts row={row} serverId={serverId}
             fact={bySize ? formatShortRelativeTime(row.artifact.updatedAt) : formatStoredSize(row)} /> : (row) => {
             const provenance = readArtifactProvenance(row.artifact);
             const fallback = readArtifactProvenanceFallback(row.artifact);
             if (provenance === null && fallback === null) return undefined;
             return <ArtifactProvenanceLabel provenance={provenance} fallback={fallback ?? ''} presentation="line"
-                testID={`artifacts:row:${row.key}:provenance`} />;
+                serverId={row.artifact.sourceServerId ?? serverId} testID={`artifacts:row:${row.key}:provenance`} />;
         },
         // Shared card anatomy composes the held kind, age and provenance as quiet facts; a card's foot adds the size. A phone
         // card's foot stays one line: the kind, then the sorted-by fact (the age is the Collection's own, under date sorts).

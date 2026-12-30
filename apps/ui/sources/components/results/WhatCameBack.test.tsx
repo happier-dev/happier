@@ -3,6 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionFixture, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
@@ -14,7 +15,12 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 
 const HEADER = { title: 'Help article', mime: 'text/markdown', excerpt: 'How the spring sale works' };
 
-afterEach(standardCleanup);
+let scope: Awaited<ReturnType<typeof activateStorageAccountScope>> | undefined;
+afterEach(async () => {
+    await act(async () => { scope?.dispose(); });
+    scope = undefined;
+    await standardCleanup();
+});
 
 describe('WhatCameBack', () => {
     it.each([
@@ -53,6 +59,7 @@ describe('WhatCameBack', () => {
 
     it('names the version a report returned, and draws a small picture from the words this device already holds', async () => {
         const { storage } = await import('@/sync/domains/state/storageStore');
+        scope = await activateStorageAccountScope({ serverId: 'home', accountId: 'owner' });
         const note = { kind: 'artifact', artifactId: 'help', bodyVersion: 2, title: 'Help article', mime: 'text/markdown' } as const;
         const items = [{ key: 'help', testID: 'result', reference: note, onOpen: () => true }];
         const screen = await renderScreen(<WhatCameBack serverId="home" items={items} />);

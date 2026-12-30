@@ -290,7 +290,7 @@ export const designPanelResultActions = {
                         return await openDesignWorkRevision(context, ref, revision, { includeAssets: false });
                     } catch (error) {
                         signal.throwIfAborted();
-                        if (!isPluginError(error) || !['artifact_not_found', 'artifact_encryption_material_unavailable',
+                        if (!isPluginError(error) || !['not_found', 'artifact_not_found', 'artifact_encryption_material_unavailable',
                             'artifact_content_unavailable', 'content_unavailable', 'artifact_revision_unavailable',
                             'design_artifact_approval_required', 'design_content_unavailable', 'design_invalid_snapshot',
                             'design_package_invalid'].includes(error.code)) throw error;

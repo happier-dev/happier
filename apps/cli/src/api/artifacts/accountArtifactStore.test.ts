@@ -3751,11 +3751,13 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const revisions = { revisions: [{ bodyVersion: 3, body: encode({ body: 'intervening' }), createdAt: 2, sizeBytes: 27 },
       { bodyVersion: 2, body: encode({ body: reference }), createdAt: 1, sizeBytes: 45 }], retentionCount: 2 };
     const requests: string[] = [];
+    let readable = true;
     mockGet.mockImplementation(async (url: string, config: { headers: Record<string, string> }) => {
       const path = new URL(url).pathname;
       requests.push(path);
       expect(config.headers.Authorization).toBe('Bearer token');
-      if (path === '/v1/artifacts/shared') return { status: 200, data: stored };
+      if (path === '/v1/artifacts/shared') return readable ? { status: 200, data: stored } : { status: 404 };
+      if (path === '/v1/artifacts/shared/revisions/1') return { status: 404 };
       if (path === `/v1/artifacts/shared/blobs/${blobId}`) return { status: 200, data: { blobId, content } };
       if (path === '/v1/artifacts/shared/revisions' || path === '/v1/artifacts/shared/revisions/2')
         return { status: 200, data: artifactRevisionHttpData(path, revisions) };
@@ -3783,7 +3785,18 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(requests.splice(0)).toEqual(exactReads);
     await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
       revision: { headerVersion: 4, bodyVersion: 2 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/shared']);
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { bodyVersion: 1 } }, context })).resolves.toMatchObject({
+      ok: false, errorCode: 'artifact_revision_unavailable', error: 'Version 1 is no longer kept.',
+    });
+    expect(requests.splice(0)).toEqual(['/v1/artifacts/shared', '/v1/artifacts/shared/revisions/1']);
+    readable = false;
+    opened.mockClear();
+    await expect(execute({ actionId: 'artifact.get', input: { artifactId: 'shared',
+      revision: { bodyVersion: 1 } }, context })).resolves.toMatchObject({ ok: false, errorCode: 'not_found' });
     expect(requests).toEqual(['/v1/artifacts/shared']);
+    expect(opened).not.toHaveBeenCalled();
   });
 
   it.each(['plain', 'e2ee'] as const)('restores retained %s body custody without inferring new caller attribution', async mode => {

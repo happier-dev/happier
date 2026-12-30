@@ -5,6 +5,8 @@ import * as ReactNative from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, flushHookEffects, invokeTestInstanceHandler, pressTestInstanceAsync, renderHook, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { stubBrowserHTMLElementForTests } from '@/dev/testkit/harness/browserRuntimeHarness';
@@ -946,6 +948,38 @@ describe('Artifacts browser recovery', () => {
         expect(screen.getTextContent()).not.toContain('artifacts.browser.provenance.savedByYou');
         expect(screen.getTextContent()).toContain('artifacts.browser.provenance.sharedWithYou');
         expect(screen.findByTestId('artifacts:row:from-session:provenance')).not.toBeNull();
+    });
+
+    it.each([390, 1200])('keeps row provenance on the Artifact Home at width %s', async width => {
+        const viewport = { width, height: 844, scale: 1, fontScale: 1 };
+        vi.spyOn(ReactNative, 'useWindowDimensions').mockReturnValue(viewport);
+        vi.spyOn(ReactNative.Dimensions, 'get').mockReturnValue(viewport);
+        const served = await serveActionHomes({
+            homes: [{ key: 'active', serverUrl: 'https://artifact-provenance.test', accountId: 'account-b' }],
+            route: () => undefined,
+        });
+        disposeHome = served.dispose;
+        const scope = { serverId: served.homes.active!.id, accountId: 'account-b' };
+        getStorage().getState().applySessions([createSessionFixture({ id: 'maker', serverId: scope.serverId,
+            metadata: { name: 'Other Home Session', path: '/repo', host: 'host' } })]);
+        getStorage().getState().applyMachines([createMachineFixture({ id: 'computer',
+            metadata: createMachineMetadataFixture({ displayName: 'Own computer' }) })], true,
+        { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        const file = { machineId: 'computer', rootPath: '/repo', path: 'report.md', sha: 'a'.repeat(64) };
+        const savedBy = { kind: 'person' as const, accountId: 'owner' };
+        const screen = await renderRows([
+            artifactFixture('foreign', { sourceServerId: 'home-a', provenance: { savedBy, source: { ...file, sessionId: 'maker' } } }),
+            artifactFixture('own-file', { sourceServerId: scope.serverId, provenance: { savedBy, source: file } }),
+        ]);
+        const read = (node: ReactTestInstance | string): string => typeof node === 'string' ? node : node.children.map(read).join('');
+        const foreign = screen.findHostByTestId('artifacts:row:foreign:provenance');
+        const own = screen.findHostByTestId('artifacts:row:own-file:provenance');
+        expect(foreign).not.toBeNull();
+        expect(own).not.toBeNull();
+        expect(read(foreign!)).not.toContain('Other Home Session');
+        expect(read(foreign!)).not.toContain('Own computer');
+        expect(read(own!)).toContain('Own computer');
+        await screen.unmount();
     });
 
     it('shows an encrypted item without a key as waiting, offers only Open and never guesses its kind', async () => {

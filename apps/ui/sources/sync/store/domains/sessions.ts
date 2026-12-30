@@ -209,7 +209,7 @@ export function shouldRetireSessionCarrierForServer(
  * unqualified boundary the write side uses.
  */
 export function isSessionRetiredForServer(
-    deletedSessionIds: Readonly<Record<string, string | true>>,
+    deletedSessionIds: Readonly<SessionsDomain['deletedSessionIds']>,
     sessionId: string,
     serverId: string | null | undefined,
 ): boolean {
@@ -218,7 +218,9 @@ export function isSessionRetiredForServer(
     if (tombstone === true) return true;
     const normalizedServerId = normalizeTrimmedString(serverId);
     if (!normalizedServerId) return true;
-    return areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId);
+    return typeof tombstone === 'string'
+        ? areServerProfileIdentifiersEquivalent(tombstone, normalizedServerId)
+        : tombstone.some(home => areServerProfileIdentifiersEquivalent(home, normalizedServerId));
 }
 
 /**
@@ -381,7 +383,7 @@ export type SessionsDomain = ActiveSessionMachineState & {
      * rather than inferring absence. Fresh data for the retired Home through `applySessions`
      * (for example a share granted again) lifts the retirement.
      */
-    deletedSessionIds: Record<string, string | true>;
+    deletedSessionIds: Record<string, string | readonly string[] | true>;
     sessionListRenderableDelta: import('./sessionListIndexFinalization').SessionListRenderableDelta;
     /** Canonical qualified rows. Presence here does not imply ordinary-list membership. */
     sessionListRowsByServerId: Readonly<Record<string, Readonly<Record<string, SessionListRenderableSession>>>>;
@@ -1297,7 +1299,7 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             let mergedOrdinaryMembershipByServerId = state.ordinarySessionListMembershipByServerId;
             const ordinaryMembershipChanges: OrdinarySessionMembershipChange[] = [];
             let ordinaryMembershipDeltaComplete = true;
-            let deletedSessionIds: Record<string, string | true> = state.deletedSessionIds;
+            let deletedSessionIds = state.deletedSessionIds;
             let mergedArchivedMembershipByServerId = state.archivedSessionListMembershipByServerId;
             const inactiveOwnerServerIdsNeedingIndexRebuild = new Set<string>();
             let mergedRenderables: Record<string, SessionListRenderableSession> = activeRows;
@@ -1360,7 +1362,14 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 // Fresh data for the retired Home (for example a share granted again) lifts its retirement.
                 if (isSessionRetiredForServer(deletedSessionIds, incomingSession.id, ownerServerId)) {
                     if (deletedSessionIds === state.deletedSessionIds) deletedSessionIds = { ...deletedSessionIds };
-                    delete deletedSessionIds[incomingSession.id];
+                    const retirement = deletedSessionIds[incomingSession.id];
+                    const otherHomes = ownerServerId && typeof retirement !== 'string' && retirement !== true
+                        ? retirement.filter(home => !areServerProfileIdentifiersEquivalent(home, ownerServerId)) : [];
+                    if (otherHomes.length > 0) {
+                        deletedSessionIds[incomingSession.id] = otherHomes.length === 1 ? otherHomes[0] : otherHomes;
+                    } else {
+                        delete deletedSessionIds[incomingSession.id];
+                    }
                 }
                 const ownerRowsKey = resolveSessionListHomeKey(mergedRowsByServerId, ownerServerId);
                 const ownerRows = ownerRowsKey ? mergedRowsByServerId[ownerRowsKey] : {};
@@ -3282,6 +3291,16 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
             // Fence every list read already in flight for this exact Home (or every
             // Home, when no Home was addressed) before its response can reinsert the row.
             recordSessionRetirement(sessionId, targetServerId);
+            const previousRetirement = state.deletedSessionIds[sessionId];
+            let retirement = previousRetirement;
+            if (!targetServerId) {
+                retirement = true;
+            } else if (!previousRetirement) {
+                retirement = targetServerId;
+            } else if (previousRetirement !== true && !isSessionRetiredForServer(state.deletedSessionIds, sessionId, targetServerId)) {
+                retirement = typeof previousRetirement === 'string'
+                    ? [previousRetirement, targetServerId] : [...previousRetirement, targetServerId];
+            }
             const retireActiveCarrier = shouldRetireSessionCarrierForServer(
                 state.sessions[sessionId]?.serverId,
                 targetServerId,
@@ -3420,20 +3439,9 @@ export function createSessionsDomain<S extends SessionsDomain & SessionsDomainDe
                 ordinarySessionListMembershipByServerId: remainingOrdinaryMembershipByServerId,
                 archivedSessionListMembershipByServerId: remainingArchivedMembershipByServerId,
                 sessionListIndexByServerId: remainingIndexByServerId,
-                // The only durable record that this id is gone rather than merely uncached.
-                // Another Home's deletion cannot tombstone this bare id: its hydrated
-                // carrier remains authoritative even when that carrier's list row is evicted.
-                // The value is the Home this retirement addressed, so a same-id carrier on
-                // another Home is not read as deleted; `true` means no Home was addressed
-                // and every Home's row went, which is what the loops above just did.
-                ...(retireActiveCarrier
-                    ? {
-                        deletedSessionIds: {
-                            ...state.deletedSessionIds,
-                            [sessionId]: targetServerId ?? (true as const),
-                        },
-                    }
-                    : {}),
+                deletedSessionIds: retirement !== previousRetirement
+                    ? { ...state.deletedSessionIds, [sessionId]: retirement }
+                    : state.deletedSessionIds,
                 sessionMessages: remainingSessionMessages,
                 ...(remainingSessionPending !== state.sessionPending ? { sessionPending: remainingSessionPending } : {}),
                 sessionUserMessageHistory: retireActiveCarrier

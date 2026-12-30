@@ -409,5 +409,5 @@ it.each([
     expect(copied?.body).toEqual(binary ? { ...selected!.body as object, blobId: uploadIds[0] } : selected!.body);
     if (binary) expect(openedBytes).toEqual(selected!.bytes);
     expect(await execute('artifact.get', { artifactId: sourceId, revision: { bodyVersion: 2 } }, actionContext(reader)))
-        .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+        .toMatchObject({ ok: false, errorCode: 'not_found' });
 });

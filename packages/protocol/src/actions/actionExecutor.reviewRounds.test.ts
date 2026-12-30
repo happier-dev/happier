@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createActionExecutor } from './actionExecutor.js';
 import { createReviewRecordPortV1, type ReviewArtifactTransportV1 } from '../reviews/reviewArtifactV1.js';
 import { prepareReviewRoundV1 } from '../reviews/prepareReviewRoundV1.js';
+import { materializeReviewDocumentEditionV1 } from '../reviews/reviewKindsV1.js';
 import { ReviewPrepareRoundInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
 import { createInMemoryReviewRecordPortV1 } from '../reviews/reviewArtifactV1.testkit.js';
 import { ReviewCommentActionInputSchemasV1 } from '../reviews/comments/actions.js';
@@ -20,6 +21,12 @@ import { readWorkflowActionFieldTextEncodingV1 } from '../workflows/workflowActi
 import { resolveActionCurrentSessionScopeFailure } from './executor/sessionListAccess.js';
 import { AutomationActionRunEvidenceV1Schema } from '../automations/automationActionOccurrenceV1.js';
 import type { ActionExecutorContext, ActionExecutorDeps } from './executor/types.js';
+
+it('refuses a missing Document from the requester read before materializing a Review edition', async () => {
+  const subject = { artifactId: 'document', bodyVersion: 2 };
+  await expect(materializeReviewDocumentEditionV1(subject, null))
+    .resolves.toMatchObject({ ok: false, errorCode: 'not_found', effectAttempted: false });
+});
 
 const changedFile = { path: 'a.ts', changeKind: 'modified', binary: false, generated: false, lockfile: false,
   evidence: { state: 'available' as const, unifiedDiff: '' }, occurrences: [] };

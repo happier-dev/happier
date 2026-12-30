@@ -133,6 +133,8 @@ it('downloads admitted binary bytes on the answering client through the agent Ac
         .toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
     expect(await execute('artifact.export', { ...input, bodyVersion: 1 }, context))
         .toMatchObject({ ok: false, errorCode: 'artifact_revision_unavailable' });
+    expect(await execute('artifact.export', { ...input, artifactId: 'missing', bodyVersion: 1 }, context))
+        .toMatchObject({ ok: false, errorCode: 'not_found' });
     expect(await execute('artifact.export', { ...input, reference: { ...reference, sha256: '0'.repeat(64) } }, context))
         .toMatchObject({ ok: false });
     expect(downloaded).toHaveLength(3);

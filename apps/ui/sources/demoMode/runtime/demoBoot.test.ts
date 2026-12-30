@@ -487,6 +487,9 @@ it('serves F7 Action reads with their protocol results through the credential-fr
     expect(await read('artifact.get', { artifactId: story.artifacts[0].id })).toMatchObject({
         artifact: { artifactId: story.artifacts[0].id, header: expect.any(Object), body: expect.any(String) },
     });
+    expect(await read('artifact.get', { artifactId: 'missing' })).toEqual({ artifact: null });
+    expect(await executor.execute('artifact.get', { artifactId: 'missing', revision: { bodyVersion: 1 } },
+        { serverId: scope.serverId, surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'not_found' });
     expect(await read('boards.list', {})).toEqual({ boards: [story.board] });
     await read('home.hub.layout.get', {});
     const { environment } = story.deployment.environment;

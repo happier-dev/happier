@@ -22,9 +22,7 @@ export async function exportArtifactToClient(
         ? openedArtifact : await account.readArtifact(args.artifactId, { signal, prepareRecipientKeys: false, revision });
     account.assertCurrent();
     signal?.throwIfAborted();
-    if (!artifact) return revision
-        ? { ok: false, errorCode: 'artifact_revision_unavailable', error: 'The exact Artifact revision is unavailable.' }
-        : { ok: false, errorCode: 'not_found', error: 'not_found' };
+    if (!artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
     if (!artifact.isDecrypted) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
     if (revision && args.reference && !sameStrictJsonValue(args.reference, artifact.body)) {
         return { ok: false, errorCode: 'invalid_parameters', error: 'The file reference does not match the selected Artifact revision.' };

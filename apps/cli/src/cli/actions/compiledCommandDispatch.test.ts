@@ -1,6 +1,9 @@
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { getActionSpec } from '@happier-dev/protocol';
+import { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createCliArtifactActions } from '@/session/actions/artifactActions';
 import { SUPPORTER_PROFILE_PATH_V1 } from '@happier-dev/protocol/plans/supporterV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { createAccountServerActionDeps } from '@/api/accountServerActionDeps';
@@ -965,6 +968,49 @@ it.each(['get', 'update'] as const)('explains a Supporter profile %s refusal and
     process.exitCode = exitCode;
     out.restore();
     error.mockRestore();
+    restore();
+    await home.close();
+  }
+});
+
+it('exits unsuccessfully when an exact Artifact read is refused', async () => {
+  const origin = 'http://artifact-exact-read.test';
+  const home = Fastify();
+  home.get('/v1/artifacts/missing', async (_request, reply) =>
+    reply.code(404).send({ error: 'artifact_not_found' }));
+  const restore = installAxiosFastifyAdapter({ app: home, origin });
+  const credentials = { token: 'fixture', encryption: null, credentialProvenance: 'stored_session' } as const;
+  const store = createAccountArtifactStore({ credentials, getAccountEncryptionMode: async () => 'plain' });
+  const artifactAction = createCliArtifactActions({ store, beforeDelete: async () => {
+    throw new Error('Unexpected delete during Artifact get');
+  }, resolvePublishCaller: async () => null });
+  const executor = createActionExecutor({ artifactAction });
+  const path = ['artifact', 'get'];
+  const command = commandFor(path);
+  const deps = {
+    hasSessionMcpContextFn: () => false,
+    readCredentialsFn: async () => credentials,
+    createExecutorFn: () => ({ ...executor, resolveSessionTarget: async (sessionId: string) => ({ ok: true as const, sessionId }) }),
+  };
+  const exitCode = process.exitCode;
+  const get = async (id: string, version?: number) => {
+    process.exitCode = undefined;
+    const out = captureConsoleJsonOutput();
+    try {
+      await runWithServerHttpBaseUrl(origin, () => runCompiledActionCliCommand({ command, deps, argv: [
+        ...path, '--artifact-id', id, '--json',
+        ...(version === undefined ? [] : ['--revision-json', JSON.stringify({ bodyVersion: version })]),
+      ] }));
+      return { status: process.exitCode ?? 0, output: out.json() };
+    } finally { out.restore(); }
+  };
+  try {
+    expect(await get('missing')).toMatchObject({ status: 0, output: { ok: true, data: { artifact: null } } });
+    expect(await get('missing', 1)).toMatchObject({
+      status: 1, output: { ok: false, error: { code: 'not_found', message: 'No document with this id was found.' } },
+    });
+  } finally {
+    process.exitCode = exitCode;
     restore();
     await home.close();
   }

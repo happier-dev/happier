@@ -129,4 +129,9 @@ it('serves the verified before edition through the mounted Word refs on the reta
     expect(unavailable.launch).toHaveProperty('beforeFailure');
     expect(unavailable.launch.beforeFailure).not.toBe('earlier_version_gone');
     expect(unavailable.launch).not.toHaveProperty('beforeRef');
+
+    homes.answer(serverId, base, { status: 404, body: { error: 'Artifact not found' } });
+    const withdrawn = await mount();
+    expect(withdrawn.launch).toMatchObject({ beforeFailure: 'not_found' });
+    expect(withdrawn.launch).not.toHaveProperty('beforeRef');
 });

@@ -32,7 +32,7 @@ it('opens each distinct same-Home judge candidate in one read wave and preserves
             expect(opened.revision).toEqual(revision);
             reads.push(opened.artifactId);
             if (opened.artifactId === 'first') await held;
-            if (opened.artifactId === 'missing') throw new PluginError({ code: 'artifact_not_found' });
+            if (opened.artifactId === 'missing') throw new PluginError({ code: 'not_found' });
             return { artifact: { artifactId: opened.artifactId, revision, header: { kind: work.kind }, body: JSON.stringify(work) } };
         } } },
     } as unknown as PluginAccountActionContext;

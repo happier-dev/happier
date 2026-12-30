@@ -7,7 +7,7 @@ import { ArtifactPicturePreview, LivePagePreview } from '@/components/artifacts/
 import type { ArtifactPictureEntry } from '@/components/artifacts/useArtifactPicture';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { shadowLevelStyle } from '@/shadowElevation';
-import { useArtifact } from '@/sync/domains/state/storage';
+import { useActiveServerAccountScope, useArtifact } from '@/sync/domains/state/storage';
 
 /** The lab's picture beside a result (`.th`), and the smaller one where the row is narrow (`.ph .ov .th`). */
 export const RESULT_PICTURE_SIZE = { regular: { width: 76, height: 56 }, small: { width: 60, height: 45 } } as const;
@@ -49,7 +49,9 @@ export const ResultPicture = React.memo(function ResultPicture({ icon, entry, li
 });
 
 function EntryPicture({ entry, box, mark }: Readonly<{ entry: ResultPictureEntry; box: Readonly<{ width: number; height: number }>; mark: React.ReactElement }>) {
-    return <ArtifactPicturePreview entry={entry} held={useArtifact(entry.artifactId)} small={box} fallback={mark} />;
+    const activeScope = useActiveServerAccountScope(entry.serverId);
+    const held = useArtifact(activeScope ? entry.artifactId : null);
+    return <ArtifactPicturePreview entry={entry} held={held} small={box} fallback={mark} />;
 }
 
 const styles = StyleSheet.create(theme => ({
