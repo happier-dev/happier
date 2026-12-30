@@ -82,7 +82,7 @@ it.each(['focused', 'secondary'] as const)('refreshes only the mounted settings 
     let afterTurns = 3;
     const repository = createDiscussionRepository({ scope, address, client: httpClient(async path => {
         const discussionId = path.split('/')[3]!;
-        if (path.endsWith('/settings')) {
+        if (path.split('?')[0]!.endsWith('/settings')) {
             settingsReads.push(discussionId);
             return response({ discussionId, settings: { coordination: { autonomousCheckIn: { afterTurns } } } });
         }
@@ -2329,7 +2329,7 @@ describe('Discussion repository', () => {
             if (path.endsWith('/leave')) { left = true; return response({ discussionId: 'discussion-a', access: null, changed: true }); }
             if (left) return response({ error: 'discussion_not_found' }, 404);
             if (path.endsWith('/owner') && init?.method === 'PUT') { ownerAccountId = 'account-b'; return response({ ...roster(), changed: true }); }
-            if (path.endsWith('/participants')) return response({ ...roster(), participants: [] });
+            if (path.split('?')[0]!.endsWith('/participants')) return response({ ...roster(), participants: [] });
             if (path.endsWith('/access/grants')) return response(roster());
             if (path.endsWith('/messages')) return response({ messages: [storedMessage('discussion-a', 1)], hasMoreOlder: false, messageSeq: 1 });
             return response({ discussion: currentSummary() });
@@ -2357,7 +2357,7 @@ describe('Discussion repository', () => {
                 answerPolicy = body.answerPolicy;
                 return response({ ...roster(), changed: true });
             }
-            if (path.endsWith('/participants')) return response({ ...roster(), participants: [{
+            if (path.split('?')[0]!.endsWith('/participants')) return response({ ...roster(), participants: [{
                 participant: { kind: 'session', sessionId: 'agent-session' }, answerPolicy, createdAt: 1,
             }] });
             return response({ discussion: storedSummary('discussion-a') });

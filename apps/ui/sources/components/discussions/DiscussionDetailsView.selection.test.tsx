@@ -493,6 +493,7 @@ vi.mock('@/components/discussions/useDiscussionDraft', () => ({
     ? Object.create(draftState, { text: { value: '' }, mentions: { value: [] } })
     : draftState,
   useDiscussionDraftComposerValue: () => draftState,
+  useDiscussionDraftHasText: () => draftState.text.trim() !== '',
 }));
 vi.mock('@/components/sessions/shell/sessionViewStableSession', () => ({
   useSessionViewShellSession: () => shellSession.current,

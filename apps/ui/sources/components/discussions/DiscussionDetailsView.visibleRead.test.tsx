@@ -100,6 +100,7 @@ vi.mock('@/sync/sync', () => ({ sync: { patchSessionMetadataWithRetry: vi.fn(), 
 vi.mock('@/components/discussions/useDiscussionDraft', () => ({
     useDiscussionDraft: () => draftState,
     useDiscussionDraftComposerValue: () => draftState,
+    useDiscussionDraftHasText: () => draftState.text.trim() !== '',
 }));
 vi.mock('@/components/discussions/DiscussionComposer', () => ({ DiscussionComposer: (props: ComposerProps) => { composerProps.current = props; return null; } }));
 vi.mock('@/components/sessions/transcript/viewport/shell/TranscriptListShell', () => ({
