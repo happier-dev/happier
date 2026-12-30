@@ -1602,9 +1602,12 @@ describe('shared Account workflow run owner', () => {
     const event = { pluginId: 'happier.scm.forge.github', localId: 'automation/pull-request-checks-completed-v1' };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({
       definition: { version: 1, defaults: {}, blocks: [
+        { kind: 'loop', id: 'checks', repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+          items: { kind: 'literal', value: ['first', 'second'] } },
+          body: [{ kind: 'code', id: 'check', code: 'return input[0];', input: [{ kind: 'item', field: 'value' }] }] },
         { kind: 'code', id: 'check-ci', code: 'return input;', input: [
-          { kind: 'trigger_event', event, path: ['checks', 'pullRequestNumber'] },
-          { kind: 'trigger_event', event, path: ['checks', 'headSha'] },
+          { kind: 'result', path: [], producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks',
+            index: { kind: 'trigger_event', event, path: ['checks', 'pullRequestNumber'] } } } },
         ] },
       ] },
       effects: { resolveTargetAvailability: async () => true },
@@ -1612,7 +1615,7 @@ describe('shared Account workflow run owner', () => {
         workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
         origin: { kind: 'direct' }, authorization: { principal: { kind: 'host' } } },
       admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('unexpected_leaf_admission'); },
-        eventOccurrence: { event, payload: { checks: { pullRequestNumber: 42, headSha: 'a'.repeat(40), state: 'failed' } } } },
+        eventOccurrence: { event, payload: { checks: { pullRequestNumber: 1, headSha: 'a'.repeat(40), state: 'failed' } } } },
     });
     if (!accepted.ok) throw new Error(`trigger_fixture_failed:${accepted.error.code}`);
     const original = runSnapshot();
@@ -1687,8 +1690,7 @@ describe('shared Account workflow run owner', () => {
     const detail = WorkflowRunGetResultV1Schema.parse(await owner.execute({ actionId: 'workflow.run.get',
       input: { runId: replayRunId, includeUsage: false, includeTriggerEventValues: true }, context }));
     expect(detail.triggerEventValues).toEqual([
-      { event, path: ['checks', 'pullRequestNumber'], value: 42 },
-      { event, path: ['checks', 'headSha'], value: 'a'.repeat(40) },
+      { event, path: ['checks', 'pullRequestNumber'], value: 1 },
     ]);
   });
 

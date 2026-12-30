@@ -58,15 +58,15 @@ function withLocalIds(steps: Steps): Steps {
     }
     const local = (id: string) => ids.has(id) ? `local:${ids.get(id)}` : id;
     const producer: Parameters<typeof rewriteWorkflowBlockReferences>[1]['producer'] = ref => {
-        const scope = ref.scope.kind === 'item' ? { ...ref.scope, loopBlockId: local(ref.scope.loopBlockId), index: reference(ref.scope.index) }
+        const scope = ref.scope.kind === 'item' ? { ...ref.scope, loopBlockId: local(ref.scope.loopBlockId) }
             : ref.scope.kind === 'previous_iteration' ? { ...ref.scope, loopBlockId: local(ref.scope.loopBlockId) } : ref.scope;
         return { ...ref, blockId: local(ref.blockId), scope };
     };
     const reference: Parameters<typeof rewriteWorkflowBlockReferences>[1]['reference'] = ref => {
         if (ref.kind === 'result' || ref.kind === 'loop_trailing_count') {
-            return { ...ref, producer: producer(ref.producer), path: ref.path.map(part => typeof part === 'string' ? local(part) : part) };
+            return { ...ref, path: ref.path.map(part => typeof part === 'string' ? local(part) : part) };
         }
-        return ref.kind === 'workspace' || ref.kind === 'session' ? { ...ref, producer: producer(ref.producer) } : ref;
+        return ref;
     };
     const child = (block: WorkflowBlock): WorkflowBlock => {
         const next = rewriteWorkflowBlockReferences(block, { reference, producer, inputName: name => name, child });

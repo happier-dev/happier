@@ -483,6 +483,29 @@ export type WorkflowBlockReferenceRewrite = Readonly<{
 const keep = <T,>(value: T): T => value;
 const READ_ONLY_REWRITE = { producer: keep, inputName: keep, child: keep } as const;
 
+/** Map each operand and the operands used to select its producer. */
+export function createWorkflowReferenceMapper(
+  rewrite: Pick<WorkflowBlockReferenceRewrite, 'reference' | 'producer'>,
+): Pick<WorkflowBlockReferenceRewrite, 'reference' | 'producer'> {
+  function producer(ref: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef {
+    if (ref.scope.kind === 'item') {
+      const index = reference(ref.scope.index);
+      if (index !== ref.scope.index) return rewrite.producer({ ...ref, scope: { ...ref.scope, index } });
+    }
+    return rewrite.producer(ref);
+  }
+
+  function reference(ref: WorkflowValueReference): WorkflowValueReference {
+    // Let path rewrites resolve against the original producer before remapping its identity.
+    const mapped = rewrite.reference(ref);
+    if (!('producer' in mapped)) return mapped;
+    const source = producer(mapped.producer);
+    return source === mapped.producer ? mapped : { ...mapped, producer: source };
+  }
+
+  return { reference, producer };
+}
+
 /**
  * The one map of where a block holds typed references (inputs, conditions,
  * Action fields, loop sources, conversation/workspace producers). Copy, the
@@ -490,7 +513,7 @@ const READ_ONLY_REWRITE = { producer: keep, inputName: keep, child: keep } as co
  * new reference-bearing field is added once.
  */
 export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: WorkflowBlockReferenceRewrite): WorkflowBlock {
-  const { reference, producer } = rewrite;
+  const { reference, producer } = createWorkflowReferenceMapper(rewrite);
   const condition = (value: WorkflowCondition): WorkflowCondition => {
     if (isWorkflowSeriesCondition(value)) return { ...value, series: reference(value.series) as typeof value.series };
     switch (value.kind) {
@@ -603,22 +626,20 @@ export function copyWorkflowBlocks(
   const producer = (ref: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => ({ ...ref,
     blockId: ids.get(ref.blockId) ?? ref.blockId,
     scope: ref.scope.kind === 'item'
-      ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId, index: reference(ref.scope.index) }
+      ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId }
       : ref.scope.kind === 'previous_iteration'
         ? { ...ref.scope, loopBlockId: ids.get(ref.scope.loopBlockId) ?? ref.scope.loopBlockId } : ref.scope,
   });
   const result = <T extends WorkflowResultPathReference>(ref: T): T => {
     const path = [...ref.path];
     walkResultPath(ref, (id, index) => { path[index] = ids.get(id) ?? id; });
-    return { ...ref, producer: producer(ref.producer), path };
+    return { ...ref, path };
   };
   const reference = (ref: WorkflowValueReference): WorkflowValueReference => {
     switch (ref.kind) {
       case 'input': return { ...ref, name: inputs.get(ref.name) ?? ref.name };
       case 'result':
       case 'loop_trailing_count': return result(ref);
-      case 'workspace':
-      case 'session': return { ...ref, producer: producer(ref.producer) };
       default: return ref;
     }
   };
@@ -631,7 +652,9 @@ export function copyWorkflowBlocks(
       ? { ...rewritten, id, branches: rewritten.branches.map((branch) => ({ ...branch, id: ids.get(branch.id)! })) }
       : { ...rewritten, id };
   };
-  return { blocks: blocks.map(copy), remapResult: result, remapReference: reference };
+  const mapper = createWorkflowReferenceMapper({ reference, producer });
+  return { blocks: blocks.map(copy),
+    remapResult: ref => mapper.reference(ref) as WorkflowAuthoredResultReference, remapReference: mapper.reference };
 }
 
 /** A place that reads a named result field: a block, or the workflow's final output. */
@@ -784,9 +807,19 @@ export function listWorkflowResultFieldConsumers(
     rewriteWorkflowBlockReferences(block, { ...READ_ONLY_REWRITE, reference: (ref) => { if (reads(ref) !== null) found = true; return ref; } });
     if (found) consumers.push({ blockId: block.id });
   }
-  if (draft.finalOutput !== undefined && reads(draft.finalOutput) !== null) consumers.push({ finalOutput: true });
-  if (draft.observationFingerprint !== undefined && reads(draft.observationFingerprint) !== null) {
-    consumers.push({ observationFingerprint: true });
+  const root = createWorkflowReferenceMapper({ producer: keep, reference: ref => {
+    if (reads(ref) !== null) readsField = true;
+    return ref;
+  } });
+  let readsField = false;
+  if (draft.finalOutput !== undefined) {
+    root.reference(draft.finalOutput);
+    if (readsField) consumers.push({ finalOutput: true });
+  }
+  readsField = false;
+  if (draft.observationFingerprint !== undefined) {
+    root.reference(draft.observationFingerprint);
+    if (readsField) consumers.push({ observationFingerprint: true });
   }
   return consumers;
 }
@@ -821,6 +854,7 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
       ? { ...ref, path: ref.path.map((segment, position) => position === index ? name : segment) } : ref;
   };
   const consumers = listWorkflowResultFieldConsumers(draft, producerBlockId, from);
+  const root = createWorkflowReferenceMapper({ reference: rename, producer: keep });
   let next = updateWorkflowBlock(draft, producerBlockId, (block) => (
     block.kind === 'code' ? { ...block, output: result }
       : (block.kind === 'step' || block.kind === 'wait') ? { ...block, result }
@@ -829,13 +863,11 @@ export function renameWorkflowResultField<TDraft extends WorkflowDefinitionDraft
   for (const consumer of consumers) {
     if ('blockId' in consumer) {
       next = updateWorkflowBlock(next, consumer.blockId, (block) => rewriteWorkflowBlockReferences(block, { ...READ_ONLY_REWRITE, reference: rename }));
-    } else if (next.finalOutput !== undefined) {
-      next = { ...next, finalOutput: rename(next.finalOutput) as WorkflowAuthoredResultReference };
+    } else if ('finalOutput' in consumer && next.finalOutput !== undefined) {
+      next = { ...next, finalOutput: root.reference(next.finalOutput) as WorkflowAuthoredResultReference };
+    } else if ('observationFingerprint' in consumer && next.observationFingerprint !== undefined) {
+      next = { ...next, observationFingerprint: root.reference(next.observationFingerprint) };
     }
-  }
-  if (next.observationFingerprint !== undefined) {
-    const observationFingerprint = rename(next.observationFingerprint);
-    if (observationFingerprint !== next.observationFingerprint) next = { ...next, observationFingerprint };
   }
   return next;
 }
@@ -1426,11 +1458,15 @@ export function setWorkflowInputs<TDraft extends WorkflowDefinitionDraftV1>(
     return { ...draft, inputs };
   }
   const inputName = (name: string) => name === from ? to : name;
+  const reference = (ref: WorkflowValueReference): WorkflowValueReference =>
+    ref.kind === 'input' && ref.name === from ? { ...ref, name: to } : ref;
   const child = (block: WorkflowBlock): WorkflowBlock => rewriteWorkflowBlockReferences(block, {
-    reference: reference => reference.kind === 'input' ? { ...reference, name: inputName(reference.name) } : reference,
-    producer: keep, inputName, child,
+    reference, producer: keep, inputName, child,
   });
+  const root = createWorkflowReferenceMapper({ reference, producer: keep });
   return { ...draft, inputs, blocks: draft.blocks.map(child),
+    ...(draft.observationFingerprint === undefined ? {} : { observationFingerprint: root.reference(draft.observationFingerprint) }),
+    ...(draft.finalOutput === undefined ? {} : { finalOutput: root.reference(draft.finalOutput) as WorkflowAuthoredResultReference }),
     ...(draft.onRunFailure ? { onRunFailure: draft.onRunFailure.map(child) } : {}),
     ...(draft.alwaysAtEnd ? { alwaysAtEnd: draft.alwaysAtEnd.map(child) } : {}) };
 }

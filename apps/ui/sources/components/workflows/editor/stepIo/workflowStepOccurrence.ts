@@ -310,14 +310,12 @@ function visitTestStepReads(draft: WorkflowEditorDraft, blockId: string, visit: 
   const { blocksById } = getWorkflowDraftBlockIndex(draft);
   const visitProducer = (producer: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => {
     visit.producer(producer);
-    if (producer.scope.kind === 'item' && 'producer' in producer.scope.index) visitProducer(producer.scope.index.producer);
     return producer;
   };
   const read = (block: WorkflowBlock): void => {
     rewriteWorkflowBlockReferences(block, {
       reference: (reference) => {
         if (reference.kind === 'result') visit.result(reference);
-        if ('producer' in reference) visitProducer(reference.producer);
         return reference;
       },
       producer: visitProducer,

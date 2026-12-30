@@ -22,6 +22,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import {
     collectWorkflowBlockIds,
     createWorkflowBlockId,
+    createWorkflowReferenceMapper,
     getWorkflowBlockList,
     insertWorkflowBlock,
     moveWorkflowBlockToSlot,
@@ -847,23 +848,19 @@ function writeBranchSelection(
 
 function readsSuiteResult(draft: WorkflowEditorDraft, blocks: readonly WorkflowBlock[], producerId: string): boolean {
     const reads = (ref: { blockId: string }) => ref.blockId === producerId;
-    if (draft.finalOutput && reads(draft.finalOutput.producer)) return true;
-    const observation = draft.observationFingerprint;
-    if (observation && 'producer' in observation && reads(observation.producer)) return true;
-    return blocks.some(block => {
-        let found = false;
-        rewriteWorkflowBlockReferences(block, {
-            child: child => child,
-            inputName: name => name,
-            producer: ref => {
-                if (reads(ref)) found = true;
-                return ref;
-            },
-            reference: ref => {
-                if ('producer' in ref && reads(ref.producer)) found = true;
-                return ref;
-            },
-        });
+    let found = false;
+    const callbacks = {
+        producer: <T extends { blockId: string }>(ref: T): T => {
+            if (reads(ref)) found = true;
+            return ref;
+        },
+        reference: <T>(ref: T): T => ref,
+    };
+    const roots = createWorkflowReferenceMapper(callbacks);
+    if (draft.finalOutput) roots.reference(draft.finalOutput);
+    if (draft.observationFingerprint) roots.reference(draft.observationFingerprint);
+    return found || blocks.some(block => {
+        rewriteWorkflowBlockReferences(block, { ...callbacks, child: child => child, inputName: name => name });
         return found;
     });
 }

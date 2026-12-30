@@ -11,6 +11,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { isAcceptedCommandExitCodeV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
+import { renameWorkflowResultField } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WORKFLOW_STARTER_EXAMPLES_V1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { sealWorkflowTriggerEventValuesV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
@@ -2739,6 +2740,82 @@ describe('PLAN-D1 Daemon Coordinator Composed Wiring (finish(no_work), code step
       state: 'succeeded', observationFingerprint: 'green',
     });
     expect(followUps).toEqual(['follow-up', 'follow-up']);
+  });
+
+  it.each(['original', 'renamed'] as const)('starts and replays a nested Event selector from the %s definition', async (version) => {
+    const event = { pluginId: 'example.events', localId: 'review-requested' };
+    const position = { kind: 'trigger_event', event, path: ['position'] } as const;
+    const workspace = { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' };
+    const selector = { kind: 'result', path: [],
+      producer: { blockId: 'check', scope: { kind: 'item', loopBlockId: 'checks', index: {
+        kind: 'result', path: ['choice'],
+        producer: { blockId: 'read-index', scope: { kind: 'item', loopBlockId: 'indices', index: position } },
+      } } } };
+    const authored = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: { agentTarget },
+      blocks: [
+        { kind: 'loop', id: 'indices',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: [1, 0] } },
+          body: [{ kind: 'step', id: 'read-index', document: { text: 'Read position', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'json', schema: {
+              type: 'object', properties: { choice: { type: 'number' } }, required: ['choice'], additionalProperties: false,
+            } } }] },
+        { kind: 'loop', id: 'checks',
+          repetition: { kind: 'items', execution: 'sequential', failurePolicy: 'fail_stop',
+            items: { kind: 'literal', value: ['blue', 'green'] } },
+          body: [{ kind: 'step', id: 'check', document: { text: 'Read observation', references: [], attachments: [] },
+            input: [{ kind: 'item', field: 'value' }], result: { kind: 'text' } }] },
+        { kind: 'step', id: 'follow-up', document: { text: 'Use new reading', references: [], attachments: [] },
+          input: [selector], result: { kind: 'text' } },
+      ],
+    });
+    const renamed = version === 'renamed' ? renameWorkflowResultField(authored, 'read-index', 'choice', 'position') : authored;
+    const definition = WorkflowDefinitionV1Schema.parse(JSON.parse(JSON.stringify(renamed)));
+    const materialization = {
+      definition,
+      context: { source: { kind: 'inline' as const }, inputs: {}, machineId: workspace.machineId,
+        executionTarget: { kind: 'session' as const }, workspaceTarget: { project: workspace },
+        authorization: { principal: { kind: 'host' as const } } },
+      effects: { resolveTargetAvailability: async () => true },
+    };
+    const accept = async (payload: JsonValue) => {
+      const accepted = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: {
+        kind: 'trigger', workDepth: 0, eventOccurrence: { event, payload },
+        admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }),
+      } });
+      if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+      return WorkflowAcceptedSnapshotV1Schema.parse(JSON.parse(JSON.stringify(accepted.snapshot)));
+    };
+    const followUps: unknown[] = [];
+    const run = (runId: string, snapshot: Awaited<ReturnType<typeof accept>>) => createTestWorkflowCoordinator({
+      store: createInMemoryWorkflowCoordinatorStore(),
+      resolveWorkspace: async () => ({ ok: true, workspace }),
+      executeStep: async ({ step, input, beforeInputAdmission }) => {
+        await beforeInputAdmission();
+        if (step.id === 'read-index') {
+          return { kind: 'completed', resultEncoding: 'typed', result: { [version === 'renamed' ? 'position' : 'choice']: input.values[0]! } };
+        }
+        if (step.id === 'follow-up') followUps.push(input.values[0]);
+        return { kind: 'completed', result: String(input.values[0]) };
+      },
+    }).run({ ...snapshot, runId });
+
+    const original = await accept({ position: 1, unselected: 'outside the reference' });
+    expect(original.triggerEventValues).toEqual([{ event, path: ['position'], value: 1 }]);
+    await expect(run('event-item-first', original)).resolves.toMatchObject({ state: 'succeeded' });
+
+    const replay = await materializeWorkflowAcceptedSnapshotV1({ ...materialization, admission: { kind: 'user' },
+      replay: { snapshot: original } });
+    if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+    await expect(run('event-item-replay', replay.snapshot)).resolves.toMatchObject({ state: 'succeeded' });
+    expect(followUps).toEqual(['blue', 'blue']);
+
+    const absent = await accept({ unselected: 'outside the reference' });
+    await expect(run('event-item-absent', absent)).resolves.toMatchObject({ state: 'failed', reason: 'missing_reference' });
+    expect(followUps).toEqual(['blue', 'blue']);
   });
 
   it.each([true, false])('uses a root-only Event fingerprint for the selected Event (%s)', async (matching) => {

@@ -3,8 +3,8 @@ import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/
 import { rewriteWorkflowBlockReferences } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import type { WorkflowRunExecutionSeedV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { WorkflowInvocationPathV1, WorkflowRunInvocationIndexV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readWorkflowValuePathV1, type WorkflowAuthoredProducerRef, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
+import { readWorkflowValuePathV1, type WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { readWorkflowTriggerEventValueV1, type WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 import { compareWorkflowAuthoredOccurrencesV1, compareWorkflowReplayOccurrenceV1, createWorkflowAuthoredOccurrenceLocatorV1,
   projectWorkflowSeedInvocationBindingV1, resolveWorkflowExecutionSeedTargetV1, resolveWorkflowInvocationStructureV1,
   type WorkflowAuthoredOccurrenceV1, type WorkflowAuthoredOccurrencePositionV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
@@ -101,17 +101,11 @@ function compareCapturedInputs(params: Readonly<{
     };
     requireSame(read(params.previous), read(params.current));
   };
-  const producer = (producer: WorkflowAuthoredProducerRef): WorkflowAuthoredProducerRef => {
-    if (producer.scope.kind === 'item') reference(producer.scope.index);
-    return producer;
-  };
   const reference = (reference: WorkflowValueReference): WorkflowValueReference => {
-    if ('producer' in reference) producer(reference.producer);
     if (reference.kind === 'input') requireInput(reference.name, reference.path);
     if (reference.kind === 'trigger_event') {
-      const read = (events: readonly WorkflowTriggerEventValueV1[] | undefined) => events?.find(entry =>
-        sameAuthoredValue(entry.event, reference.event) && sameAuthoredValue(entry.path, reference.path))?.value;
-      requireSame(read(params.previousEvents), read(params.currentEvents));
+      requireSame(readWorkflowTriggerEventValueV1(params.previousEvents, reference),
+        readWorkflowTriggerEventValueV1(params.currentEvents, reference));
     }
     return reference;
   };
@@ -127,7 +121,7 @@ function compareCapturedInputs(params: Readonly<{
   }
   const keep = <T>(value: T) => value;
   rewriteWorkflowBlockReferences(block, {
-    producer, child: keep,
+    producer: keep, child: keep,
     inputName: name => { requireInput(name); return name; },
     reference,
   });
