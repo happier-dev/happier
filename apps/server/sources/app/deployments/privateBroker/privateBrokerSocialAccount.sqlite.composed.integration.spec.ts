@@ -6,7 +6,6 @@ import { z } from 'zod/mini';
 import { TeamCredentialSourceCandidateListOutputV1Schema, TeamCredentialSourceCandidateV1Schema } from '@happier-dev/protocol/teams/credentials/sourceCandidatesV1';
 
 import { SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
-import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { scheduledPosts, SOCIAL_BROKER_PUBLISH_ACTION_ID } from '@happier-dev/plugins-social/scheduled-posts';
 import { SOCIAL_ACTIONS, SOCIAL_PURPOSE } from '@happier-dev/plugins-social/action-ids';
@@ -37,6 +36,8 @@ import { prepareCurrentE2eePrivateLabelForAccount } from '@/testkit/privateLabel
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/lightSqliteHarness';
 
+import { readScheduledPostHistoryPage } from '../../../../../../packages/plugins/social/src/postRecords';
+import { socialAccountActions } from '../../../../../../packages/plugins/social/src/socialAccountActions';
 import { publishFromAccount } from '../../../../../../packages/plugins/social/src/accountPublications';
 import { createAccountEncryptionCurrentnessFixtureForCredentials } from '../../../../../ui/sources/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
@@ -79,7 +80,11 @@ it.each([false, true])('reopens a partial publication and publishes only the rem
 it('publishes from the installed member App using the exact Team selection and the sharer’s Broker credential', () =>
     exerciseBrokerAccount('e2ee', { teamShare: true }));
 
+it.each(['refused', 'unknown'] as const)('reopens a single-target Action after the second part is %s', outcome =>
+    exerciseBrokerAccount('e2ee', { singleThread: outcome }));
+
 async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
+    singleThread?: 'refused' | 'unknown';
     takeFirstEntry?: boolean; loseSigningDevice?: boolean; reconnect?: boolean; loseThreadResponse?: boolean; interruptGroupReceipt?: boolean; continueImmediateThread?: boolean; loseContinuationReply?: boolean; teamShare?: boolean; typed?: boolean;
 }) {
     const brokerOrigin = 'https://broker.internal.test';
@@ -156,9 +161,12 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                 expect(path).toBe('/2/tweets');
                 expect(new Headers(init?.headers).get('authorization')).toBe('Bearer fresh-access');
                 const body = await new Response(init?.body).json();
-                if (options?.continueImmediateThread) {
+                if (options?.singleThread || options?.continueImmediateThread) {
                     const number = attemptedReplies.push(body);
-                    if (number === 2) return Response.json({ error: 'rate_limited' }, { status: 429 });
+                    if (number === 2) {
+                        if (options?.singleThread === 'unknown') throw new Error('Provider response lost');
+                        return Response.json({ error: 'rate_limited' }, { status: 429 });
+                    }
                     return Response.json({ data: { id: `vendor-post-${number}` } }, { status: 201 });
                 }
                 if (options?.interruptGroupReceipt || options?.loseThreadResponse) {
@@ -639,25 +647,17 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
             expect(await owner.content.open('configuration', undefined, configuration.configurationContent)).toEqual({
                 values: { clientId: 'fixture-client' }, secretRefs: {},
             });
+            const lifetime = scope.captureActiveServerAccountScopeLifetime();
+            if (!lifetime) throw new Error('Expected an active Account');
+            const publish = socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, new AbortController().signal);
             if (options?.loseThreadResponse) {
-                const entry = await owner.readBrokerCredential(ref);
-                if (!entry) throw new Error('Expected the retained connected account');
                 const texts = ['First post', 'Second post', 'Third post'];
                 const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
-                const invocationId = randomUUID();
-                let historyId: string | undefined;
                 const context = {
-                    invocationId, invokedAtMs: Date.now(), signal: new AbortController().signal,
+                    invocationId: randomUUID(), invokedAtMs: Date.now(), signal: new AbortController().signal,
                     services: {
-                        connectedAccounts: {
-                            getBinding: async () => ({ account: ref, secretLocation: 'broker' }),
-                            async runBrokerOperation({ operationId, input }: { operationId: string; input: JsonValue }) {
-                                historyId = operationId;
-                                const result = await app.press(entry, { actionId: SOCIAL_BROKER_PUBLISH_ACTION_ID, operationId, input });
-                                return { kind: 'broker', result };
-                            },
-                        },
-                        actions: { cloudSocialSchedule: socialSchedule },
+                        connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish },
                         storage: { account: { collection: () => history } },
                     },
                 } as unknown as Parameters<typeof publishFromAccount>[1];
@@ -669,16 +669,73 @@ async function exerciseBrokerAccount(mode: 'plain' | 'e2ee', options?: {
                         { id: 'vendor-post-2', url: expect.stringContaining('/status/vendor-post-2') },
                     ],
                 });
-                if (!historyId) throw new Error('Expected the publication history ID');
-                await expect(history.get(historyId, { signal: context.signal }))
-                    .resolves.toMatchObject({ revision: 1, value: { account: ref, outcome } });
+                const page = await history.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'asc' }, { signal: context.signal });
+                expect(page.rows).toHaveLength(1);
+                expect(page.rows[0]).toMatchObject({ revision: 1, value: { account: ref, outcome } });
                 expect(publishedThreadParts).toEqual(texts);
                 expect(replayedPress).toBe(true);
                 return;
             }
-            const lifetime = scope.captureActiveServerAccountScopeLifetime();
-            if (!lifetime) throw new Error('Expected an active Account');
-            const publish = socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, new AbortController().signal);
+            if (options?.singleThread) {
+                const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
+                const signal = new AbortController().signal;
+                const context = {
+                    surface: 'ui', invocationId: randomUUID(), invokedAtMs: Date.now(), signal,
+                    services: {
+                        connectedAccounts: { getBinding: async () => ({ account: ref, secretLocation: 'broker' }) },
+                        actions: { cloudSocialSchedule: publish, execute: async () => {
+                            throw new Error('The Computer cannot open a Broker credential');
+                        } },
+                        storage: { account: { collection: () => history } },
+                    },
+                } as unknown as Parameters<typeof publishFromAccount>[1];
+                const action = socialAccountActions[SOCIAL_ACTIONS.publish];
+                const parts = [{ text: 'Confirmed parent' }, { text: 'Remaining reply' }];
+                const result = await action.run(action.inputSchema.parse({ parts }), context);
+                const status = options.singleThread === 'unknown' ? 'outcome_unknown' : 'partial';
+                expect(result).toMatchObject({ status, failedIndex: 1, posts: [{ id: 'vendor-post-1' }] });
+                const appContext = { ...context, surface: 'ui' as const, signal, invocationId: randomUUID(),
+                    services: { ...context.services,
+                        actions: { ...context.services.actions, cloudSocialSchedule: socialSchedule.createUiCloudSocialScheduleBroker(lifetime.scope, signal) },
+                    },
+                };
+                const reopen = async () => {
+                    const page = await readScheduledPostHistoryPage(undefined, appContext as Parameters<typeof readScheduledPostHistoryPage>[1]);
+                    if (!('rows' in page)) throw new Error('Expected the Account publication history');
+                    return page.rows;
+                };
+                const [previous] = await reopen();
+                expect(previous?.value.outcome).toMatchObject({ status, posts: [{ id: 'vendor-post-1' }] });
+                const input = action.inputSchema.parse({ scheduledPostId: previous!.rowId, startIndex: 1, parts: parts.slice(1) });
+                if (status === 'outcome_unknown') {
+                    await expect(action.run(input, appContext)).rejects.toMatchObject({ code: 'already_settled' });
+                    expect(attemptedReplies).toHaveLength(2);
+                    return;
+                }
+                const outsideAccount = { ...appContext, services: { ...appContext.services,
+                    connectedAccounts: { ...appContext.services.connectedAccounts,
+                        getBinding: async () => ({ account: { ...ref, accountId: 'other-publisher' }, secretLocation: 'broker' }) },
+                } } as typeof appContext;
+                await expect(action.run(input, outsideAccount)).rejects.toMatchObject({ code: 'connected_account_not_authorized' });
+                expect(attemptedReplies).toHaveLength(2);
+                const requests = await Promise.allSettled([
+                    action.run(input, appContext),
+                    action.run(input, { ...appContext, invocationId: randomUUID() }),
+                ]);
+                expect(requests).toContainEqual({ status: 'fulfilled', value: expect.objectContaining({
+                    status: 'published', posts: [expect.objectContaining({ id: 'vendor-post-1' }), expect.objectContaining({ id: 'vendor-post-3' })],
+                }) });
+                expect(await reopen()).toEqual([expect.objectContaining({ rowId: previous!.rowId, value: expect.objectContaining({
+                    outcome: expect.objectContaining({ status: 'published' }),
+                }) })]);
+                await expect(action.run(input, appContext)).rejects.toMatchObject({ code: 'already_settled' });
+                expect(attemptedReplies).toEqual([
+                    { text: 'Confirmed parent' },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                    { text: 'Remaining reply', reply: { in_reply_to_tweet_id: 'vendor-post-1' } },
+                ]);
+                return;
+            }
             if (options?.continueImmediateThread) {
                 const history = createInMemoryAccountCollection({ definition: scheduledPosts, pluginId: SOCIAL_PLUGIN_ID }).collection;
                 const signal = new AbortController().signal;

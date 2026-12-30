@@ -3,7 +3,7 @@ import { isPluginActionApprovalRequestCreated, type ActionContract, type PluginA
 import { sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 import { isActionOutcomeUnknownErrorCodeV1, isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk/protocol';
-import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID, SOCIAL_PURPOSE } from './actionIds.js';
+import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from './actionIds.js';
 import { brokerPublicationReceipt, describeBrokerSocialPart } from './brokerSchedule.js';
 import { readSocialBinding, selectedTeamId } from './accountSelection.js';
 import { exactComposeAccount, publishComposeResult } from './composePublication.js';
@@ -223,12 +223,44 @@ function publishFailure(error: unknown) {
     };
 }
 
+function immediatePublicationSigner(context: Context) {
+    const publish = context.services.actions.cloudSocialSchedule?.publish;
+    if (!publish) throw refusal('broker_signer_unavailable');
+    return publish;
+}
+
+async function pressImmediatePublication(
+    publish: ReturnType<typeof immediatePublicationSigner>, operationId: string,
+    targets: readonly { account: QualifiedConnectedAccountRef; parts: readonly StoredPart[] }[], mediaBodies?: readonly Uint8Array[],
+) {
+    const receipt = brokerPublicationReceipt.safeParse(await publish({
+        operationId,
+        targets: targets.map(({ account, parts }) => ({ account, parts: parts.map(describeBrokerSocialPart) })),
+        ...(mediaBodies?.length ? { mediaBodies } : {}),
+    }));
+    if (!receipt.success || receipt.data.operationId !== operationId || receipt.data.targets.length > targets.length) {
+        throw refusal('outcome_unknown');
+    }
+    return receipt.data.targets;
+}
+
+function saveImmediatePublication(
+    row: Pick<SavedPostValue, 'id' | 'account' | 'parts' | 'contentHash' | 'campaign' | 'keywordListIds' | 'publicToken' | 'attributionSiteId'>,
+    outcome: SavedPostValue['outcome'], operationId: string, context: Context,
+) {
+    const result = asObject(outcome);
+    return collection(context).put({
+        ...row, parts: draftInput(row.parts), scheduledAt: context.invokedAtMs, automationId: null,
+        outcome: result.status === 'partial' || result.status === 'outcome_unknown'
+            ? jsonValue.parse({ ...result, brokerOperationId: operationId }) : outcome,
+    }, { expectedRevision: 'absent', signal: context.signal });
+}
+
 async function publishGroup(targets: readonly { target: ComposeTarget; index: number }[],
     accounts: readonly QualifiedConnectedAccountRef[], metadata: Omit<Extract<PublishInput, { targets: unknown }>, 'targets'>,
     context: Context,
 ) {
-    const publish = context.services.actions.cloudSocialSchedule?.publish;
-    if (!publish) throw refusal('broker_signer_unavailable');
+    const publish = immediatePublicationSigner(context);
     const operationId = pressId(context, 'publish-group');
     const openedBodies = new Map<StoredAttachment, Uint8Array>();
     const prepared = await Promise.all(targets.map(async ({ target, index }) => {
@@ -236,17 +268,9 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
         return { account: accounts[index]!, parts, contentHash, target };
     }));
     const mediaBodies = prepared.flatMap(({ parts }) => parts.flatMap(part => (part.media ?? []).map(media => openedBodies.get(media)!)));
-    const answer = brokerPublicationReceipt.safeParse(await publish({
-        operationId,
-        targets: prepared.map(({ account, parts }) => ({ account, parts: parts.map(describeBrokerSocialPart) })),
-        ...(mediaBodies.length ? { mediaBodies } : {}),
-    }));
-    if (!answer.success || answer.data.operationId !== operationId || answer.data.targets.length > prepared.length) {
-        throw refusal('outcome_unknown');
-    }
-    const { invokedAtMs, signal } = context;
+    const receipts = await pressImmediatePublication(publish, operationId, prepared, mediaBodies);
     return Promise.all(prepared.map(async ({ account, parts, target, contentHash }, index) => {
-        const sent = answer.data.targets[index];
+        const sent = receipts[index];
         if (!sent) return { status: 'failed' as const, cause: { code: 'verified_unsent' } };
         const { outcome: raw } = sent;
         const result = asObject(raw);
@@ -257,13 +281,11 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
         const { campaign, keywordListIds, attributionSiteId } = metadata;
         const { publicToken } = target;
         try {
-            await collection(context).put({
-                id: publicationId(`${operationId}:${index}`), account, parts: draftInput(parts), scheduledAt: invokedAtMs,
-                automationId: null, outcome: targetOutcome.status === 'partial' ? jsonValue.parse({ ...result, brokerOperationId: operationId }) : raw,
-                contentHash,
+            await saveImmediatePublication({
+                id: publicationId(`${operationId}:${index}`), account, parts, contentHash,
                 ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
                 ...(publicToken === undefined ? {} : { publicToken }), ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
-            }, { expectedRevision: 'absent', signal });
+            }, raw, operationId, context);
             return targetOutcome;
         } catch (error) {
             return { ...targetOutcome, historyError: historyError(error) };
@@ -272,6 +294,15 @@ async function publishGroup(targets: readonly { target: ComposeTarget; index: nu
 }
 
 type Immediate = Omit<Extract<PublishInput, { parts: unknown }>, 'scheduledPostId'> & { attributionSiteId?: string };
+
+function readImmediatePublicationOutcome(raw: unknown) {
+    const { publishedAt, ...recorded } = asObject(raw);
+    if (recorded.status === 'failed' && typeof recorded.code === 'string') throw refusal(recorded.code);
+    const outcome = brokerTextPublicationOutcome.safeParse(recorded);
+    const time = timestamp.safeParse(publishedAt);
+    if (!outcome.success || !time.success) throw refusal('outcome_unknown');
+    return { outcome: { ...outcome.data, posts: [...outcome.data.posts] }, publishedAt: time.data };
+}
 
 async function continueImmediatePublication(
     request: Extract<PublishInput, { parts: unknown }>, saved: SavedPost, continuationOperationId: string, context: Context,
@@ -286,41 +317,35 @@ async function continueImmediatePublication(
     if (!receipt.success || receipt.data.operationId !== operationId || receipt.data.targets.length !== 1) {
         throw refusal('outcome_unknown');
     }
-    const { publishedAt, ...recorded } = asObject(receipt.data.targets[0]!.outcome);
-    if (recorded.status === 'failed' && typeof recorded.code === 'string') throw refusal(recorded.code);
-    const outcome = brokerTextPublicationOutcome.safeParse(recorded);
-    if (!outcome.success) throw refusal('outcome_unknown');
+    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.data.targets[0]!.outcome);
     const firstPublishedAt = timestamp.safeParse(asObject(row.outcome).publishedAt);
-    const publication = { ...outcome.data, posts: [...outcome.data.posts] };
-    return recordPublication(publication, firstPublishedAt.success ? firstPublishedAt.data : timestamp.parse(publishedAt),
+    return recordPublication(outcome, firstPublishedAt.success ? firstPublishedAt.data : publishedAt,
         value => collection(context).put({
             ...row,
             outcome: { ...value, brokerOperationId: operationId },
         }, { expectedRevision: saved.revision, signal: context.signal }));
 }
 
-async function publishText(request: Immediate, account: QualifiedConnectedAccountRef, context: Context, index?: number) {
-    const { parts, contentHash, campaign, keywordListIds, publicToken, attributionSiteId } = request;
+async function publishText(request: Immediate, account: QualifiedConnectedAccountRef, context: Context) {
+    const provider = nativeProvider(account.service.localId);
     if (request.startIndex) throw refusal('invalid_input');
-    if (parts.some(part => part.article || part.media?.length)) throw refusal('unsupported_by_provider');
-    const run = context.services.connectedAccounts.runBrokerOperation;
-    if (!run) throw refusal('broker_signer_unavailable');
-    const hash = hashContent(parts);
-    if (contentHash !== undefined && contentHash !== hash) throw refusal('content_hash_mismatch');
-    const { signal, invokedAtMs, invocationId } = context;
-    const operationId = invocationId === undefined ? pressId(context, 'publish')
-        : publicationId(index === undefined ? invocationId : `${invocationId}:${index}`);
-    const broker = await run({ purpose: SOCIAL_PURPOSE, account, operationId,
-        input: { parts: parts.map(({ text }) => ({ text })) } }, { signal });
-    if (broker.kind !== 'broker') throw refusal('broker_signer_unavailable');
-    const outcome = brokerTextPublicationOutcome.parse(broker.result);
-    const recorded = { ...outcome, posts: [...outcome.posts] };
-    return recordPublication(recorded, invokedAtMs, receipt => collection(context).put({
-        id: operationId, account, parts: draftInput(parts), scheduledAt: invokedAtMs, automationId: null, outcome: receipt,
-        ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
-        ...(publicToken === undefined ? {} : { publicToken }), ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
-        ...(contentHash === undefined ? {} : { contentHash: hash }),
-    }, { expectedRevision: 'absent', signal }));
+    if (!provider?.cloudEligible || provider.requiresMedia || provider.requiresArticleTitle
+        || request.parts.some(part => part.article || part.media?.length)) throw refusal('unsupported_by_provider');
+    const publish = immediatePublicationSigner(context);
+    const { parts, contentHash } = await brokerParts(request.parts, undefined, request.contentHash, context);
+    const { invocationId } = context;
+    const operationId = invocationId === undefined ? pressId(context, 'publish') : publicationId(invocationId);
+    const [receipt] = await pressImmediatePublication(publish, operationId, [{ account, parts }]);
+    if (!receipt) throw refusal('verified_unsent');
+    const { outcome, publishedAt } = readImmediatePublicationOutcome(receipt.outcome);
+    const { campaign, keywordListIds, publicToken, attributionSiteId } = request;
+    return recordPublication(outcome, publishedAt, value =>
+        saveImmediatePublication({
+            id: operationId, account, parts,
+            ...(campaign === undefined ? {} : { campaign }), ...(keywordListIds === undefined ? {} : { keywordListIds }),
+            ...(publicToken === undefined ? {} : { publicToken }), ...(attributionSiteId === undefined ? {} : { attributionSiteId }),
+            ...(request.contentHash === undefined ? {} : { contentHash }),
+        }, value, operationId, context));
 }
 
 export async function publishFromAccount(request: PublishInput, context: Context): Promise<JsonValue> {

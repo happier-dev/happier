@@ -17256,9 +17256,13 @@ describe('mounted Design browser Account placement', () => {
             });
             await publishManageMachine(lifetime.scope, machineId);
         }
-        const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: 'mastodon' }, accountId: 'publisher' };
+        const account = { service: { pluginId: SOCIAL_PLUGIN_ID, localId: route === 'Broker' ? 'x' : 'mastodon' }, accountId: 'publisher' };
         const post = { id: 'public-post', url: 'https://publisher.test/@fixture/public-post' };
-        const parts = [{ text: 'Keep the receipt' }];
+        const firstPart = { text: 'Keep the receipt' };
+        const parts = route === 'Broker' ? [firstPart, { text: 'A reply to finish later' }] : [firstPart];
+        const outcome = route === 'Broker'
+            ? { status: 'partial' as const, posts: [post], failedIndex: 1, cause: { code: 'rate_limited' } }
+            : { status: 'published' as const, posts: [post] };
         const sent = Promise.withResolvers<void>();
         const releaseProvider = Promise.withResolvers<void>();
         let sends = 0;
@@ -17312,12 +17316,21 @@ describe('mounted Design browser Account placement', () => {
             actions: { ...socialAccountActions, [SOCIAL_ACTIONS.publish]: { ...publish, run(input, context) {
                 accountWork = publish.run(input, { ...context, services: { ...context.services,
                     storage: { account: { ...context.services.storage.account, collection: bindCollection } },
-                    connectedAccounts: { ...context.services.connectedAccounts, getBinding, async runBrokerOperation(request) {
-                        expect(route).toBe('Broker');
-                        expect(request).toMatchObject({ account, input: { parts } });
-                        await publishAtProvider();
-                        return { kind: 'broker', result: { status: 'published', posts: [post] } };
-                    } },
+                    connectedAccounts: { ...context.services.connectedAccounts, getBinding },
+                    actions: { ...context.services.actions, ...(route === 'Broker' ? {
+                        cloudSocialSchedule: {
+                            async review() { throw new Error('Immediate publication requested a schedule'); },
+                            async withdraw() { throw new Error('Immediate publication withdrew a schedule'); },
+                            async publish(request) {
+                                expect(request.targets).toEqual([{ account, parts }]);
+                                await publishAtProvider();
+                                return { operationId: request.operationId, targets: [{
+                                    entryDigest: 'fixture-entry', reviewedPartsDigest: 'fixture-parts',
+                                    outcome: { ...outcome, publishedAt: context.invokedAtMs },
+                                }] };
+                            },
+                        },
+                    } : {}) },
                 } });
                 return accountWork;
             } } } });
@@ -17374,12 +17387,12 @@ describe('mounted Design browser Account placement', () => {
                 expect(await waiting).toMatchObject({ settled: 'rejected' });
                 releaseProvider.resolve();
                 if (!accountWork) throw new Error('Expected the admitted Account Action to start');
-                await expect(accountWork).resolves.toEqual({ status: 'published', posts: [post] });
+                await expect(accountWork).resolves.toEqual(outcome);
                 expect(sends).toBe(1);
                 expect(execute).toHaveBeenCalledTimes(route === 'Computer' ? 1 : 0);
                 const stored = await collection.query({ index: PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1, order: 'desc' });
                 expect(stored.rows.map(row => row.value)).toEqual([
-                    expect.objectContaining({ account, parts, outcome: expect.objectContaining({ status: 'published', posts: [post] }) }),
+                    expect.objectContaining({ account, parts, outcome: expect.objectContaining(outcome) }),
                 ]);
             } finally { caller.abort(); releaseProvider.resolve(); await carrier.dispose(); }
         } finally {
