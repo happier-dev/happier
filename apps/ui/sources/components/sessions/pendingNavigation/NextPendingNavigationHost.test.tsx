@@ -231,7 +231,7 @@ describe('mounted app-shell Next navigation', () => {
         const replacementWire = { ...wireSession, agentState: JSON.stringify({ requests: {
             ...session.agentState!.requests,
             question: { ...session.agentState!.requests!.question, createdAt: replacementCreatedAt },
-        } }), agentStateVersion: wireSession.agentStateVersion + 1 };
+        } }), agentStateVersion: 2 };
         homes.answer(serverId, 'POST /v2/sessions/read-batch', { select: input => {
             const { sessionIds } = SessionReadBatchRequestV1Schema.parse(input);
             return { body: { results: [replacementWire, otherWireSession].filter(record => sessionIds.includes(record.id)).map(record => ({

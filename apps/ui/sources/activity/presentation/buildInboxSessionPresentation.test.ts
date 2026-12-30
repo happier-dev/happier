@@ -213,11 +213,7 @@ describe('buildInboxSessionPresentation', () => {
                     questionV1: { mode: 'wait', type: 'decision', lasting: false }, currentHandler: { kind: 'person' } },
                 confirm: { tool: 'Happier Action confirmation', kind: 'user_action', source: 'happier_action',
                     createdAt: 950, turnId: 'turn-confirm', arguments: { actionId: 'session.activity.get',
-                        sessionId: 'confirmation', turnId: 'turn-confirm', preview: { summary: 'Read activity' } },
-                    responseTarget: { kind: 'happier_action_confirmation_v1', requestId: 'confirm', actionId: 'session.activity.get',
-                        inputDigestV1: `sha256:${'0'.repeat(64)}`, runtimeAccountId: 'account', sessionId: 'confirmation',
-                        turnId: 'turn-confirm' },
-                },
+                        sessionId: 'confirmation', turnId: 'turn-confirm', preview: { summary: 'Read activity' } } },
             } },
         });
         const current = buildSessionActivityAttention({ session, nowMs: 1_000 });
