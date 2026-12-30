@@ -954,6 +954,8 @@ export function useSessionComposerController({
     const unansweredUserActionRequests = useUnansweredRequests(transcriptSource, pendingRequestLists.userActionRequests);
     const unansweredQuestionRequests = React.useMemo(() => listComposerTrayQuestions(unansweredUserActionRequests, transcriptInteraction),
         [transcriptInteraction, unansweredUserActionRequests]);
+    const unansweredTrayRequests = React.useMemo(() => [...unansweredPermissionRequests, ...unansweredQuestionRequests],
+        [unansweredPermissionRequests, unansweredQuestionRequests]);
     const intentionalRestartSourceEvents = useSessionIntentionalRestartSourceEvents();
     // One derivation of this Session's Home, used for routing and for every
     // capability/feature scope below. `routeServerId` is already the outer view's
@@ -8157,7 +8159,8 @@ export function useSessionComposerController({
                 />
             ) : null}
             <PendingNavigationSettledNotice address={companionAddress} />
-            <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore} />
+            <PendingNavigationPill address={companionAddress} presentation="composer" composerText={composerTextStore}
+                openRequests={unansweredTrayRequests} />
             {sessionWorkSources?.sessionId === sessionId && workSummary && workSummary.needsYou > 0 ? (
                 <SessionWorkerQuestion scopeId={pane?.scopeId ?? null} sources={sessionWorkSources} needsYou={workWorkers.needsYou}
                     leadAsks={unansweredQuestionRequests.length + unansweredPermissionRequests.length > 0} />

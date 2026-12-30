@@ -8,7 +8,7 @@ import { InboxSummaryBoundary, useSharedInboxSummary, useInboxSessionNeedsYou } 
 import { InboxModelBoundary, useInboxModel } from '@/hooks/inbox/useInboxModel';
 import { selectInboxItemsForView } from '@/components/inbox/inboxItems';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { invokeNextPendingRequest, usePendingNavigationLanding, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
+import { hasRequestBesidesSessionAnswers, invokeNextPendingRequest, usePendingNavigationLanding, useSessionPendingAnswerToken } from '@/activity/source/pendingNavigationRuntime';
 import { SessionNavigationPill } from '@/components/navigation/SessionNavigationPill';
 import { KeyHint } from '@/components/ui/keyboard/KeyHint';
 import { TitleText } from '@/components/ui/text/MiddleEllipsisText';
@@ -22,6 +22,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { useOpenApprovalArtifactsForSession } from '@/sync/store/hooks';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import type { SessionPendingRequest } from '@happier-dev/session-core/pending';
 import type { ComposerTextStore } from '@/components/sessions/agentInput/composerTextStore';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 
@@ -30,6 +31,8 @@ export type PendingNavigationPillProps = Readonly<{
     presentation: 'header' | 'composer' | 'phone';
     /** The composer the Next capsule stands on: typing there means you stayed, so the offer leaves. */
     composerText?: ComposerTextStore;
+    /** What this composer still asks: Next is offered only when none of it waits any more. */
+    openRequests?: readonly SessionPendingRequest[];
     /** Tells a bar that sizes itself around the pill whether it shows, before the frame is painted. */
     onShownChange?: (shown: boolean) => void;
 }>;
@@ -80,8 +83,8 @@ function PendingNavigationPillContent(props: PendingNavigationPillProps) {
         onShownChange(true);
         return () => onShownChange(false);
     }, [onShownChange, showsPill]);
-    const offered = props.presentation === 'composer' && (answerToken !== null || landing?.state === 'settled');
-
+    const offered = props.presentation === 'composer' && (answerToken !== null || landing?.state === 'settled')
+        && !(props.address && props.openRequests && hasRequestBesidesSessionAnswers(props.address, props.openRequests));
 
     if (!serverId || !sessionId) return null;
     if (props.presentation === 'composer') {

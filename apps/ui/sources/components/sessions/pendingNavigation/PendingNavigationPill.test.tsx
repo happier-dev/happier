@@ -237,6 +237,15 @@ describe('PendingNavigationPill', () => {
         expect(screen.findByTestId('pending-navigation-composer')).toBeNull();
     });
 
+    it('offers Next only once every request asked in this Session has its answer', async () => {
+        const openRequests = ['question', 'question-2'].map(id => ({ id, tool: 'AskUserQuestion', kind: 'user_action' as const, arguments: {}, createdAt: 1 }));
+        const screen = await renderScreen(<PendingNavigationPill address={address} presentation="composer" openRequests={openRequests} />);
+        await act(async () => { markSessionPendingAnswer(address, 'question'); });
+        expect(screen.findByTestId('pending-navigation-composer')).toBeNull();
+        await act(async () => { markSessionPendingAnswer(address, 'question-2'); });
+        expect(screen.findByTestId('pending-navigation-composer')).not.toBeNull();
+    });
+
     it.each([1440, 390])('names the one waiting session and what it waits on, and Not now dismisses it until the next answer (%ipx)', async width => {
         device.width = width;
         device.height = width === 390 ? 844 : 900;

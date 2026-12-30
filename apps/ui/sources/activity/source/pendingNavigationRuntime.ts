@@ -2,7 +2,7 @@ import * as React from 'react';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { SessionPendingNextOutput } from '@happier-dev/protocol/actions/actionSpecs';
-import { matchesPendingRequestOccurrence, pendingRequestOccurrenceKey, type PendingRequestOccurrence, type PendingRequestOccurrenceFacts } from '@happier-dev/session-core/pending';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, pendingRequestOccurrenceKey, type PendingRequestOccurrence, type PendingRequestOccurrenceFacts, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
 
 export type PendingNavigationResult = SessionPendingNextOutput;
@@ -153,6 +153,14 @@ export function markSessionPendingAnswer(address: SessionAddress, requestId: str
 /** The last accepted answer on this device can precede its Session projection. */
 export function wasLastSessionPendingAnswer(address: SessionAddress, requestId: string, turnId: string, requestCreatedAt?: number): boolean {
     return answered?.occurrence !== undefined && matchesPendingRequestOccurrence({ ...address, requestId, turnId, requestCreatedAt }, answered.occurrence);
+}
+
+/** Whether one of these open requests still waits after the last answer here. After Settle nothing does: the person set them aside. */
+export function hasRequestBesidesSessionAnswers(address: SessionAddress, requests: readonly SessionPendingRequest[]): boolean {
+    const answers = answered && areSessionAddressesEqual(address, answered.address) ? answered : null;
+    if (answers && !answers.occurrence) return false;
+    return requests.some(request => !answers?.occurrences.some(occurrence => matchesPendingRequestOccurrence(occurrence,
+        { ...address, requestId: request.id, ...pendingRequestOccurrenceFacts(request) })));
 }
 
 export function moveOnFromSessionAnswer(address: SessionAddress, surface?: PendingAnswerSurface): void {
