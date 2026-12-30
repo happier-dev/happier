@@ -157,14 +157,15 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
   let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
   try {
     inbox = await mountUiInboxJourney();
-    const notice = () => inbox?.getCurrent()?.openAccountNotices.find(entry => entry.header.source.kind === 'host'
+    const notice = (phase: 'open' | 'recovered') => inbox?.getCurrent()?.accountNotices.find(entry =>
+      entry.header.healthPhase === phase && entry.header.source.kind === 'host'
       && entry.header.source.topic === 'service_health' && entry.header.source.subject.kind === 'environment'
       && entry.header.source.subject.environmentId === deployInput.environmentId);
     await docker.stopCurrentContainers();
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId && service.native?.phase === 'stopped'),
       { context: 'Native stop is observed by the canonical service owner' });
-    await waitFor(() => notice() !== undefined, { context: 'Service failure arrives in mounted Inbox through real sync' });
-    const entry = notice()!;
+    await waitFor(() => notice('open') !== undefined, { context: 'Service failure arrives in mounted Inbox through real sync' });
+    const entry = notice('open')!;
     const model = inbox.getCurrent()!;
     const choice = model.noticeInvestigation.readRecoveryChoices(entry).findIndex(item => item.actionId === 'deployments.restart');
     expect(choice).toBeGreaterThanOrEqual(0);
@@ -175,12 +176,20 @@ it('J7 a stopped native service produces a mounted Inbox notice with working Res
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId
       && service.generation === running!.generation && service.native?.phase === 'running'),
     { context: 'Inbox Restart restores the same native generation' });
-    // Produce another real failure so Dismiss always acts on an open notice.
+    await waitFor(() => {
+      const recovered = notice('recovered');
+      return recovered?.artifact.id === entry.artifact.id && recovered.artifact.headerVersion > entry.artifact.headerVersion;
+    }, { context: 'Service recovery arrives in mounted Inbox through real sync' });
+    const recovered = notice('recovered')!;
+
     await docker.stopCurrentContainers();
     await waitFor(async () => (await services()).some(service => service.serviceId === running!.serviceId && service.native?.phase === 'stopped'),
       { context: 'Second native stop is observed' });
-    await waitFor(() => notice() !== undefined, { context: 'Open service notice is available to dismiss' });
-    const dismissed = notice()!;
+    await waitFor(() => {
+      const reopened = notice('open');
+      return reopened?.artifact.id === recovered.artifact.id && reopened.artifact.headerVersion > recovered.artifact.headerVersion;
+    }, { context: 'Second service failure arrives in mounted Inbox through real sync' });
+    const dismissed = notice('open')!;
     await inbox.getCurrent()!.dismissAccountNotice(dismissed);
     await waitFor(() => inbox?.getCurrent()?.openAccountNotices.some(item => item.artifact.id === dismissed.artifact.id) === false,
       { context: 'Dismiss removes the exact service notice from the mounted Inbox' });
