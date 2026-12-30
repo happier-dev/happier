@@ -1071,7 +1071,9 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         // Since then, measured 105: focus readers that did not exist yet, each drawn once per hide and per show (the
         // review suggestion, header Task links and their provider, the header menu's demand, the pending pill, the
         // composer corner, route hydration, the presented list and the Inbox summary).
-        expect(total, summary).toBeLessThan(110);
+        // Measured 113: the Work list's selection and stop providers below its sources, once each per hide and show;
+        // nothing that reads them draws.
+        expect(total, summary).toBeLessThan(118);
     } finally {
         await screen.unmount();
     }
