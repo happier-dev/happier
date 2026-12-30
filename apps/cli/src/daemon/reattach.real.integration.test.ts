@@ -7,6 +7,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { once } from 'node:events';
 import type { Metadata } from '@/api/types';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
@@ -97,30 +98,78 @@ describe.skipIf(!shouldRunDaemonReattachIntegration())(
       expect(map.get(legacyPidSessionTrackingKey(p.pid))?.processCommandHash).toBe(hashProcessCommand(proc.command));
     });
 
-    it('adopts the surviving built Stack runner with the same marker generation into a successor registry', async () => {
-      const { writeSessionMarker, readSessionMarker, hashProcessCommand } = await import('./sessionRegistry');
+    it.each(['plain', 'e2ee'] as const)('reattaches a surviving built Stack runner and restarts it in %s mode', async (sessionEncryptionMode) => {
+      const { adoptSessionsFromMarkers } = await import('./reattach');
+      const { listSessionMarkers } = await import('./sessionRegistry');
+      const { persistAcceptedSpawnMarker } = await import('./spawn/persistAcceptedSpawnMarker');
+      const { readOrCreateDeviceLocalSecretStorage } = await import('./deviceLocalSecretStorage');
+      const { createSessionRunnerRespawnManager } = await import('./processSupervision/sessionRunnerRespawn');
+      const { resolveRespawnSessionOptionsWithRuntimeSnapshot } = await import('./sessions/runtimeSnapshot/respawn');
       const home = process.env.HAPPIER_HOME_DIR!;
       const entrypoint = join(home, 'source-bundles', 'bundle-fixture', 'apps', 'cli', 'src', 'index.mjs');
       await mkdir(join(entrypoint, '..'), { recursive: true });
       await writeFile(entrypoint, 'setInterval(() => {}, 1000);\n');
-      const child = spawnTestProcess(process.execPath, [entrypoint, 'claude', '--happy-starting-mode', 'remote', '--started-by', 'daemon']);
+      const sessionId = 'built-stack-session';
+      const child = spawnTestProcess(process.execPath, [
+        entrypoint, 'codex', '--happy-starting-mode', 'remote', '--started-by', 'daemon', '--existing-session', sessionId,
+      ]);
       const pid = child.pid!;
       spawned.push(() => { child.kill('SIGTERM'); });
-      const before = await waitForPidInspection(readProcessIdentityByPid, pid);
-      expect(before).not.toBeNull();
-      const processCommandHash = hashProcessCommand(before!.command);
+      const identity = await waitForPidInspection((pid) => readProcessIdentityByPid(pid, { fields: ['argv'] }), pid);
+      if (!identity) throw new Error('Expected the original runner process');
+      const trackingKey = legacyPidSessionTrackingKey(pid);
       const authorityPath = join(home, 'tmp', 'agent-runtime-daemon-service-authorities', 'original.json');
-      await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId: 'built-stack-session', startedBy: 'daemon', cwd: home,
-        processCommand: before!.command, processCommandHash, processStartTimeMs: before!.processStartTimeMs,
-        agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
+      await persistAcceptedSpawnMarker({
+        trackedSession: {
+          trackingKey, pid, happySessionId: sessionId, startedBy: 'daemon',
+          agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+          spawnOptions: {
+            directory: home,
+            backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+            resume: 'codex-thread',
+            sessionEncryptionMode,
+          },
+        },
+        deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(home, 'device-local-key.json') }),
+      });
+
       const sessions = new Map<SessionTrackingKey, TrackedSession>();
-      await reattach({ trackedSessionsByKey: sessions });
-      expect(sessions.get(legacyPidSessionTrackingKey(pid))).toMatchObject({ happySessionId: 'built-stack-session', reattachedFromDiskMarker: true,
-        processCommandHash, processStartTimeMs: before!.processStartTimeMs, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath });
-      expect(await readSessionMarker(legacyPidSessionTrackingKey(pid))).toMatchObject({ pid, happySessionId: 'built-stack-session',
-        processCommandHash, processStartTimeMs: before!.processStartTimeMs });
-      expect(await readProcessIdentityByPid(pid)).toMatchObject({ pid, processStartTimeMs: before!.processStartTimeMs });
-      process.kill(pid, 0);
+      await adoptSessionsFromMarkers({
+        markers: await listSessionMarkers({ requireComplete: true }),
+        happyProcesses: [{ pid, command: identity.command, type: 'daemon-spawned-session' }],
+        trackedSessionsByKey: sessions,
+        processIdentityByPid: new Map([[pid, identity]]),
+      });
+      const tracked = sessions.get(trackingKey);
+      expect(tracked).toMatchObject({
+        happySessionId: sessionId, reattachedFromDiskMarker: true,
+        processStartTimeMs: identity.processStartTimeMs, agentRuntimeDaemonServiceAuthorityFilePath: authorityPath,
+      });
+      if (!tracked) throw new Error('Expected the successor daemon to reattach the runner');
+
+      const runnerExited = once(child, 'exit');
+      child.kill('SIGTERM');
+      await runnerExited;
+      const spawnSession = vi.fn(async () => ({ type: 'success' as const }));
+      const manager = createSessionRunnerRespawnManager({
+        enabled: true, maxRestarts: 2, baseDelayMs: 50, maxDelayMs: 50, jitterMs: 0, random: () => 0,
+        isSessionAlreadyRunning: () => false, spawnSession,
+        resolveRespawnOptions: (options) => resolveRespawnSessionOptionsWithRuntimeSnapshot({
+          ...options, readPersistedSessionMetadata: async () => null,
+        }),
+        logDebug: () => {}, logWarn: () => {},
+      });
+      vi.useFakeTimers();
+      try {
+        expect(manager.handleUnexpectedExit(tracked, { reason: 'process-missing', code: null, signal: null })).toBe('scheduled');
+        await vi.advanceTimersByTimeAsync(50);
+        expect(spawnSession).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ existingSessionId: sessionId, sessionEncryptionMode }),
+          expect.objectContaining({ sessionId, previousPid: pid }),
+        );
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it.each([true, false])('heals an incomplete marker and restores materialized custody only with its captured process generation (%s)', async (withCapturedGeneration) => {

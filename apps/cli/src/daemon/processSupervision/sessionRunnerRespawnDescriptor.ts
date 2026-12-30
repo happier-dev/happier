@@ -1,5 +1,6 @@
 import { ConnectedAccountProviderSessionAdmissionV1Schema } from '@/providers/lifecycle/connectedAccountProviderSessionAdmission';
 import { SessionApprovalProfilePolicyV1Schema } from '@happier-dev/protocol/actions/approvalProfileActionRowV1';
+import { AccountEncryptionModeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 import {
@@ -365,6 +366,7 @@ export const SessionRunnerRespawnDescriptorSchema = lazyZodSchema(() => (<I exte
     existingSessionId: z.optional(z.string()),
     spawnNonce: z.optional(z.string()),
     transcriptStorage: z.optional(z.enum(['persisted', 'direct'])),
+    sessionEncryptionMode: z.optional(AccountEncryptionModeSchema),
     terminal: z.optional(TerminalSpawnOptionsSchema),
     windowsRemoteSessionLaunchMode: z.optional(z.enum(['hidden', 'windows_terminal', 'console'])),
     windowsRemoteSessionConsole: z.optional(z.enum(['hidden', 'visible'])),
@@ -654,6 +656,7 @@ export function buildSessionRunnerRespawnDescriptorV1FromSpawnOptions(
     ...(existingSessionId ? { existingSessionId } : {}),
     ...(spawnNonce ? { spawnNonce } : {}),
     ...(transcriptStorage ? { transcriptStorage } : {}),
+    ...(spawnOptions.sessionEncryptionMode ? { sessionEncryptionMode: spawnOptions.sessionEncryptionMode } : {}),
     ...(spawnOptions.terminal ? { terminal: spawnOptions.terminal } : {}),
     ...(spawnOptions.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: spawnOptions.windowsRemoteSessionLaunchMode } : {}),
     ...(spawnOptions.windowsRemoteSessionConsole ? { windowsRemoteSessionConsole: spawnOptions.windowsRemoteSessionConsole } : {}),
@@ -775,6 +778,7 @@ function buildSpawnSessionOptions(
     ...(typeof descriptor.existingSessionId === 'string' ? { existingSessionId: descriptor.existingSessionId } : {}),
     ...(typeof descriptor.spawnNonce === 'string' ? { spawnNonce: descriptor.spawnNonce } : {}),
     ...(descriptor.transcriptStorage === 'direct' ? { transcriptStorage: 'direct' } : {}),
+    ...(descriptor.sessionEncryptionMode ? { sessionEncryptionMode: descriptor.sessionEncryptionMode } : {}),
     ...(descriptor.terminal ? { terminal: descriptor.terminal } : {}),
     ...(descriptor.windowsRemoteSessionLaunchMode ? { windowsRemoteSessionLaunchMode: descriptor.windowsRemoteSessionLaunchMode } : {}),
     ...(descriptor.windowsRemoteSessionConsole ? { windowsRemoteSessionConsole: descriptor.windowsRemoteSessionConsole } : {}),
