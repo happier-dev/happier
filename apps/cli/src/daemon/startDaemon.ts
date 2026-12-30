@@ -342,6 +342,7 @@ import {
   reconcileConnectedServiceAuthGroupGenerations,
   listSessionGenerationRuntimeTargets,
   listRuntimeTargetAuthGroupScopes,
+  listRuntimeTargetDirectCredentialBindings,
   type ConnectedServiceGenerationRuntimeTarget,
 } from './connectedServices/accountGroups/generation/reconcileConnectedServiceAuthGroupGenerations';
 import { mapCommittedGenerationApplyResult } from './connectedServices/accountGroups/generation/mapCommittedGenerationApplyResult';
@@ -2731,6 +2732,11 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }
           // An exact pool application replaces the target snapshot within the same registration.
           if (!domains.credential) return failures;
+          const currentTarget = connectedServiceRuntimeRegistry.getCurrentTargetForRegistration(initialRegistration);
+          if (!currentTarget || listRuntimeTargetDirectCredentialBindings(currentTarget).length === 0) return failures;
+          if (lastReconciledCredentialEpochByRuntimeTarget.get(currentTarget) === connectedServiceCredentialProjectionEpoch) {
+            return failures;
+          }
           try {
             await reconcileConnectedServiceCredentialsInOrder(async () => {
               signal?.throwIfAborted();

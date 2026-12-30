@@ -173,6 +173,10 @@ function directCredentialKey(input: Readonly<{ serviceId: ConnectedServiceId; pr
   return `${input.serviceId}\0${input.profileId}`;
 }
 
+export function listRuntimeTargetDirectCredentialBindings(target: ConnectedServiceGenerationRuntimeTarget) {
+  return target.activeBindings.filter(binding => binding.groupId === null);
+}
+
 export async function reconcileConnectedServiceDirectCredentialRevisions(params: Readonly<{
   credentialBoundaries: readonly ConnectedServiceProjectedCredential[];
   listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
@@ -211,8 +215,7 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
         }
       }
       if (!params.catchUp?.includes(target)) continue;
-      for (const binding of target.activeBindings) {
-        if (binding.groupId !== null) continue;
+      for (const binding of listRuntimeTargetDirectCredentialBindings(target)) {
         const { serviceId, profileId } = binding;
         const boundary = params.catchUp.resolveCredentialBoundary(serviceId, profileId);
         // Legacy credentials remain usable but have no revision against which to catch up.
