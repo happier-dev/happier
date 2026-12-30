@@ -1,7 +1,7 @@
 // Database release QA runs this file with HAPPIER_SQLITE_TEST_ARTIFACT_DIR pointing to capture inputs for the original OCI and a working Docker installation.
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { createHash, randomUUID } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { tmpdir, userInfo } from 'node:os';
@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { DeploymentImageV1, DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { runDeploymentBackupV1, testDeploymentBackupDestinationV1, verifyDeploymentBackupV1 } from '@happier-dev/deployments';
+import { buildResticRequestV1, RESTIC_RUNTIME_V1, runDeploymentBackupV1, testDeploymentBackupDestinationV1, verifyDeploymentBackupV1 } from '@happier-dev/deployments';
 import { createDeploymentSourceMaterializationPort } from './exactCommitRelease';
 import { createDeploymentExecEnvPortForHost, prepareDeploymentBackupEnvironmentForHost } from '@/deployments/secrets/deploymentExecEnvPort';
 import { prepareEnvironmentSecretBindingsForLaunch } from '@/deployments/secrets/prepareEnvironmentSecretBindingsForLaunch';
@@ -25,6 +25,99 @@ import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/mac
 import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/prepareProjectNativeToolchain';
 import * as adapter from './nativeRestore';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
+
+import { withFiniteComposeFixture } from '@/daemon/local/services/launch/serviceExec.testkit';
+import { readPinnedResticImage } from '@/daemon/local/services/launch/nativeResticCommand';
+import { nativeRestic0191 } from '@/daemon/local/services/launch/nativeResticRegistry.testkit';
+import { createNativeSqliteRestore } from './nativeSqliteRestore';
+
+describe('native SQLite restore command settlement', () => {
+    it('reports an interrupted observation or staging as unstarted and an interrupted safety copy as unknown', async () => {
+        await withFiniteComposeFixture(async ({ project, docker, source, root }) => {
+            await docker.registerRecordedImage('restic', RESTIC_RUNTIME_V1.image, nativeRestic0191);
+            const toolDirectory = join(root, 'tools');
+            const executable = join(toolDirectory, 'docker');
+            const interruption = join(toolDirectory, 'interrupt-sqlite-command');
+            await rename(executable, join(toolDirectory, 'docker-original.cjs'));
+            // Replace only the Docker client boundary. The original fixture still owns container state.
+            await writeFile(executable, `#!${process.execPath}\n` + String.raw`
+const fs = require('node:fs');
+const { join } = require('node:path');
+const { createHash } = require('node:crypto');
+const args = process.argv.slice(2);
+const verb = args.includes('create') ? 'create' : args.includes('start') ? 'start' : '';
+if (verb === 'create' && args.includes('--name')) {
+    const name = args[args.indexOf('--name') + 1];
+    const command = args.at(-1);
+    const id = createHash('sha256').update(name).digest('hex');
+    fs.writeFileSync(join(__dirname, id + '.command'), command);
+    const entrypoint = process.argv.indexOf('--entrypoint');
+    if (entrypoint !== -1 && ['/bin/busybox', '/bin/dd'].includes(process.argv[entrypoint + 1])) process.argv[entrypoint + 1] = '/bin/tar';
+}
+if (verb === 'start' && args.includes('--attach')) {
+    const command = fs.readFileSync(join(__dirname, args.at(-1) + '.command'), 'utf8');
+    if (command.startsWith('of=')) fs.readFileSync(0);
+    if (command === fs.readFileSync(join(__dirname, 'interrupt-sqlite-command'), 'utf8')) {
+        process.kill(process.pid, 'SIGTERM');
+    } else {
+        require('./docker-original.cjs');
+    }
+} else {
+    require('./docker-original.cjs');
+}
+`, { mode: 0o755 });
+            await docker.setOperationStdout(Buffer.from('ok\n'));
+            await writeFile(interruption, '');
+            const render = await project.render();
+            await machineNativeEffectAdmission.run({ operation: { operationId: 'sqlite-fixture', kind: 'deploy' },
+                keys: render.keys, settleNative: project.settleNative }, context => project.activate({ render, context }));
+            await source.commit();
+            const target = { service: 'worker', path: '/data/database.sqlite' };
+            const bytes = Buffer.from('sqlite upload');
+            const upload = { kind: 'upload' as const, transferId: 'upload', filePath: join(root, 'upload.sqlite'),
+                sizeBytes: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex'),
+                readChunk: async ({ offset, length }: { offset: number; length: number }) => bytes.subarray(offset, offset + length) };
+            const runtimeImage = readPinnedResticImage(render.platform);
+            const run = (operationId: string, command: string, phase: 'observe' | 'stage' | 'backup') =>
+                machineNativeEffectAdmission.run({ operation: { operationId, kind: 'restore' }, keys: render.keys,
+                    settleNative: project.settleNative }, async context => {
+                    const sqlite = createNativeSqliteRestore({ project, render, context, runtimeImage, upload }, async () => {
+                        throw new Error('This fixture uses upload staging and interrupts the safety copy before repository access');
+                    });
+                    const destination = phase === 'stage'
+                        ? await sqlite.observe(target, { operationId, environmentId: source.environmentId, revision: 1, writerServices: [] })
+                        : undefined;
+                    await writeFile(interruption, command);
+                    if (phase === 'backup') return sqlite.backup(buildResticRequestV1({
+                        access: { repository: join(root, 'repository'), passwordFilePath: join(root, 'password'),
+                            credentialFiles: [], environmentVariableNames: [] },
+                        environmentId: source.environmentId,
+                        command: { kind: 'backupStdin', sourceId: 'database', filename: 'database.sqlite' },
+                    }), target);
+                    if (destination) return sqlite.stageSource({ kind: 'sqliteStage', destination, operationId, source: upload });
+                    return sqlite.observe(target, { operationId, environmentId: source.environmentId, revision: 1, writerServices: [] });
+                }).finally(async () => {
+                    await writeFile(interruption, '');
+                });
+
+            try {
+                await expect(run('observe-ready', '', 'observe')).resolves.toMatchObject({ hasMeaningfulData: true });
+                await expect(run('stage-ready', '', 'stage')).resolves.toMatchObject({ kind: 'completed', exitCode: 0 });
+            } catch (error) {
+                console.error('Docker fixture failures:', await docker.readFailures());
+                throw error;
+            }
+            await expect(run('observe-interrupted', 'PRAGMA integrity_check;', 'observe'))
+                .rejects.toMatchObject({ code: 'deployment_operation_not_started' });
+            await expect(run('stage-write-interrupted', 'of=/happier/staging/restore.sqlite', 'stage'))
+                .rejects.toMatchObject({ code: 'deployment_operation_not_started' });
+            await expect(run('stage-integrity-interrupted', 'PRAGMA integrity_check;', 'stage'))
+                .rejects.toMatchObject({ code: 'deployment_operation_not_started' });
+            await expect(run('backup-interrupted', "VACUUM INTO '/happier/staging/backup.sqlite';", 'backup'))
+                .rejects.toMatchObject({ code: 'outcome_unknown' });
+        }, { nativeExecutableIo: true, namedVolume: true, sqliteRuntime: true });
+    }, 90_000);
+});
 
 const artifactDirectory = process.env.HAPPIER_SQLITE_TEST_ARTIFACT_DIR;
 const dockerExecutable = process.env.HAPPIER_TEST_NATIVE_DATABASE_DOCKER_COMMAND;
