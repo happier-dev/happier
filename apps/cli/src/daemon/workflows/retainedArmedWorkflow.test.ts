@@ -69,10 +69,14 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     const start = async (change: Partial<WorkflowClaimForCoordination> = {}, from: Partial<typeof attribution> = {}, armedWorkflow = kept) =>
       await runRetainedArmedWorkflow({ claim: { ...claim, ...change }, homeId, home: { token: 'computer', serverId: 'home-profile', serverHttpBaseUrl: origin }, happyHomeDir, installationXWingSeed,
         requester: { credentials: acquired.credentials, attribution: { ...attribution, ...from }, armedWorkflow },
-        run: async (opened, held) => ({ runKey: encodeBase64(opened.restrictedFirstStart?.runDataKey ?? new Uint8Array()), opened, held }) });
+        run: async (opened, held) => {
+          const material = opened.restrictedFirstStart;
+          if (material && !('runDataKey' in material)) throw new Error('Expected the encrypted first start');
+          return { runKey: material && encodeBase64(material.runDataKey), opened, held };
+        } });
 
     const first = await start();
-    if (!('held' in first)) throw new Error('The due schedule did not start');
+    if (!('held' in first) || first.runKey === undefined) throw new Error('The due schedule did not open its Run key');
     expect(first.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(first.held).toMatchObject({ token: 'guest-token', encryption: null, accountXWingPublicKey: guestKey,
       heldWorkflowRun: { runId, birth: { runDataKey: first.runKey, signIns: { ...usable, startEnvironments: expect.any(String) } } } });
@@ -93,7 +97,9 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     const again = await start();
     if (!('held' in again)) throw new Error('The same Run did not open again');
     expect(again.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
-    expect(again.opened.restrictedFirstStart?.recipientKeyEnvelopes).toMatchObject([
+    const reopenedStart = again.opened.restrictedFirstStart;
+    if (!reopenedStart || !('recipientKeyEnvelopes' in reopenedStart)) throw new Error('Expected the encrypted first start');
+    expect(reopenedStart.recipientKeyEnvelopes).toMatchObject([
       { recipientAccountId: 'guest', encryptedDataKey: first.held.heldWorkflowRun?.birth.dataEncryptionKey }]);
     const continued = await start({ acceptedEnvelope: 'accepted' });
     if (!('held' in continued)) throw new Error('The accepted Run did not continue');
@@ -101,10 +107,11 @@ it('starts an encrypted guest\'s due schedule with the Workflow they saved here,
     expect(continued.held.heldWorkflowRun).toEqual(first.held.heldWorkflowRun);
 
     const nextRun = await start({ runId: 'a64b55a0-33b9-4fdd-b878-c46459a57988' });
-    expect('held' in nextRun && nextRun.runKey).not.toBe(first.runKey);
+    if (!('held' in nextRun) || nextRun.runKey === undefined) throw new Error('The next Run did not open its Run key');
+    expect(nextRun.runKey).not.toBe(first.runKey);
     // "Run now" runs the same kept copy, with a key of its own.
     const now = await start({ runId: 'c64b55a0-33b9-4fdd-b878-c46459a57988', automationCause: { kind: 'manual', invokedAt: 2000 } });
-    if (!('held' in now)) throw new Error('Run now did not start');
+    if (!('held' in now) || now.runKey === undefined) throw new Error('Run now did not open its Run key');
     expect(now.opened.restrictedFirstStart).toMatchObject({ definition: material.definition, retainedTriggerId: triggerId });
     expect(now.runKey).not.toBe(first.runKey);
     expect(matchesArmedWorkflowRunKeyV1(contentRoot, { ...holder, runId: now.opened.runId },

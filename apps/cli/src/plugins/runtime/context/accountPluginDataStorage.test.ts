@@ -4624,9 +4624,10 @@ describe('bundled Collection queries in a guest Session', () => {
         const signal = new AbortController().signal;
         const { account, bind, closeApp, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1,
             signal, 'plain', 'ends');
+        const actions = { async execute() { throw new Error('Unexpected request to a deployment'); } };
         const scan = (storage: typeof account) => scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, {
             signal, accountScope: { serverId: 'guest-home', accountId },
-            services: { storage: { account: storage } },
+            services: { storage: { account: storage }, actions },
         });
         await expect(scan(account)).resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-approved-issue' } }] });
         closeApp();
@@ -4638,7 +4639,7 @@ describe('bundled Collection queries in a guest Session', () => {
         const signal = new AbortController().signal;
         const { account, post } = openGuestStorage(telemetry, TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, signal, mode);
         const context = { signal, accountScope: { serverId: 'guest-home', accountId },
-            services: { storage: { account } },
+            services: { storage: { account }, actions: { async execute() { throw new Error('Unexpected request to a deployment'); } } },
         } satisfies Parameters<typeof scanTelemetryExceptions>[1];
         await expect(scanTelemetryExceptions({ v: 1, instance, page: { kind: 'initial', limit: 1 } }, context))
             .resolves.toMatchObject({ kind: 'page', observations: [{ localRef: { entryId: 'guest-issue' } }] });

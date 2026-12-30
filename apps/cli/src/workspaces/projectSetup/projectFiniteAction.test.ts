@@ -1655,7 +1655,7 @@ describe('authenticated finite Project Action owner', () => {
                 .rejects.toMatchObject({ code: 'project_trust_identity_mismatch' });
         }
         const { credentials: _owner, ...ports } = h.runtime;
-        const runtime: ProjectFiniteActionRuntime = { ...ports, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent,
+        const runtime: ProjectFiniteActionRuntime = { ...ports, sessionCustody: undefined, carriedProject: undefined, accountId: 'bob', accountAuthorization: carrier, isCurrent: admitted.isCurrent,
             agentIsolation: { read: () => ({ enabled: true,
                 status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' }, workspaceRoots: [h.root] }) } };
         const ingress: RpcHandlerContext = { ...h.context, callerInputAuthorization: carrier,

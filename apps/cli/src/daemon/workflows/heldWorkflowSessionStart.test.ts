@@ -1149,10 +1149,12 @@ describe('prepareHeldWorkflowSessionStart', () => {
             { ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal })
             .catch((error: unknown) => { if (!restart || !ended.signal.aborted) throw error; });
           if (restart) {
+            const start = claim.restrictedFirstStart;
+            if (!start || !('runDataKey' in start)) throw new Error('Expected the encrypted first start');
             if (!admitted || admitted.content.t !== 'encrypted') throw new Error('The guest did not admit its first input');
             const { sessionId, localId, content } = admitted;
             expect(storage.rows().map(({ index, contentEnvelope }) => openWorkflowProgressStoredEnvelopeV1({
-              mode: 'e2ee', runDataKey: claim.restrictedFirstStart!.runDataKey,
+              mode: 'e2ee', runDataKey: start.runDataKey,
               binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob', runId, recordId: index.id, sequence: index.sequence,
                 parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
               envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope),
@@ -1193,8 +1195,10 @@ describe('prepareHeldWorkflowSessionStart', () => {
             return resumed;
           }
           if (refused) {
+            const start = claim.restrictedFirstStart;
+            if (!start || !('runDataKey' in start)) throw new Error('Expected the encrypted first start');
             const progress = storage.rows().filter(({ index }) => index.lifecycle === 'failed').map(({ index, contentEnvelope }) =>
-              openWorkflowProgressStoredEnvelopeV1({ mode: 'e2ee', runDataKey: claim.restrictedFirstStart!.runDataKey,
+              openWorkflowProgressStoredEnvelopeV1({ mode: 'e2ee', runDataKey: start.runDataKey,
                 binding: { v: 1, purpose: 'invocation_progress', accountId: 'bob', runId, recordId: index.id, sequence: index.sequence,
                   parentRecordId: index.parentRecordId, memberOrdinal: index.memberOrdinal, attempt: index.attempt },
                 envelope: parseWorkflowStoredContentEnvelopeV1(contentEnvelope) }));

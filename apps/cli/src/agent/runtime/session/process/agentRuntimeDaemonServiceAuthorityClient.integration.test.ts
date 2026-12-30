@@ -1977,7 +1977,7 @@ describe('current Agent runtime daemon service authority client', () => {
     });
     const full = createDaemonControlApp({
       getChildren: () => [session], machineId: 'machine', controlToken,
-      stopSession: stop, requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      stopSession: sessionId => stop(sessionId), requestShutdown: () => {}, onHappySessionWebhook: () => {},
       spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
       agentRuntimeDaemonServices: { dispatch },
     });

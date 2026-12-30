@@ -346,8 +346,9 @@ it.each([
         const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
         if (!executionAuthorization) throw new Error('Expected the App’s admitted request');
         if (requesterMode === 'e2ee') expect(envelope.v).toBe(2);
-        const authentication = executionAuthorization.binding.authentication;
-        if (!authentication) throw new Error('Expected an Account caller');
+        const { binding } = executionAuthorization;
+        if (!('authentication' in binding) || !binding.authentication) throw new Error('Expected an Account caller');
+        const { authentication } = binding;
         const reply = daemonResponse = await executeExternalAction({ actionId: id, envelope, executionAuthorization,
             currentMachineId: machineId, currentInstallationId: installationId, currentAccountId: custodian.accountId,
             currentServerId: serverIdentityId, currentServerHttpBaseUrl: serverUrl,
