@@ -958,7 +958,9 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     homes.answer(serverId, `GET /v1/sessions/${session.id}/messages`, { body: { messages: [], hasMore: false } });
     return { sessionId: session.id, serverId };
   };
-  homes.answer(serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { select: input => {
+  let recordHistoryResponseHold: Promise<void> | undefined;
+  homes.answer(serverId, `POST ${SESSION_RECORD_HISTORY_PATH_V1}`, { select: async input => {
+    if (recordHistoryResponseHold) await recordHistoryResponseHold;
     const { associationKey } = SessionRecordHistoryRequestV1Schema.parse(input);
     return { body: { sessions: submitted.flatMap(({ sessionId, route }) =>
       route?.recordPin && deriveSessionRecordAssociationKeyV1({ accountId, record: route.recordPin }) === associationKey
@@ -1032,6 +1034,7 @@ async function mountSeedLifecycle(accountId: string, synced: boolean, showWorkfl
     publishSocialRecord: (record: typeof lifecycleRecord | null) => setSocialRecord(record),
     readCurrentRecord: () => currentUiReader?.readCurrentRecordRef?.(draftScope),
     readHistoryRequests: () => homes.requests.filter(({ path }) => path === SESSION_RECORD_HISTORY_PATH_V1).map(({ input }) => input),
+    holdRecordHistory: (until: Promise<void>) => { recordHistoryResponseHold = until; },
     selectedWorkflows: () => [initialWorkflowSession?.sessionId ?? null, otherWorkflowSession?.sessionId ?? null],
     expectFresh, remoteRecord: (id: string) => remoteRecords.get(canonicalSessionDraftAddressV2(draftTarget(id).address)),
     remoteSessionDraft: (sessionId: string) => remoteRecords.get(canonicalSessionDraftAddressV2({ kind: 'session', sessionId })),
@@ -1676,39 +1679,55 @@ it('refreshes the same Session’s outgoing record target from Recent, Active an
   });
 });
 
-it('keeps a record attachment out of a listed Session that another window has pinned to a different record', async () => {
+it('keeps a record attachment out of a Session pinned to another record across Switcher sections', async () => {
   await withSeedLifecycle('switcher-other-pin', false, async h => {
     await h.open();
     await h.send();
     h.heldStart.resolve(undefined);
     const sessionId = await h.waitForSession(0);
     const owner = createExistingSessionComposerDocumentOwner({ scope: h.scope, ref: { kind: 'session', sessionId } });
-    await act(async () => owner.replaceDocument({ text: 'Tighten this wording', structuredInputMentions: [], composerAttachments: [] }));
+    const text = 'Tighten this wording';
+    const otherAttachment = {
+      v: 1 as const, instanceId: 'earlier-issue', attachment: { pluginId: 'acme.issues', localId: 'issue' },
+      key: 'issue-42', value: { title: 'Review the wording' }, presentation: { label: 'Issue 42', typeLabel: 'Issue' },
+    };
+    await act(async () => owner.replaceDocument({ text, structuredInputMentions: [], composerAttachments: [otherAttachment] }));
     const before = owner.read().document;
-    const otherRecord = { ...lifecycleRecord, id: 'other-design' };
+    const occupiedRoute = { rendererId: 'incumbent-window', recordPin: { ...lifecycleRecord, id: 'other-design' } };
+    const holdHistory = createDeferred<void>();
+    h.holdRecordHistory(holdHistory.promise);
     const release = registerSessionRealtimeTranscriptConsumer(sessionId, h.scope.serverId);
     try {
       const session = storage.getState().sessions[sessionId]!;
       await h.pushSession(createSessionFixture({ ...session, metadataVersion: session.metadataVersion + 1,
-        metadata: { ...session.metadata!, sideChatUiRouteV1: { rendererId: 'incumbent-window', recordPin: otherRecord } },
+        metadata: { ...session.metadata!, sideChatUiRouteV1: occupiedRoute },
       }));
       await h.closeSideChat(sessionId);
       await act(async () => h.publishSocialRecord(lifecycleRecord));
-      await h.open();
-      const node = (id: string) => document.querySelector<HTMLElement>('[data-testid="' + id + '"]');
-      await act(async () => { node('side-chat-window-switcher')!.click(); await vi.dynamicImportSettled(); });
-      const row = await vi.waitFor(() => {
-        const item = node('side-chat-switcher-record-' + sessionId);
-        expect(item).not.toBeNull();
-        return item!;
-      });
-      await act(async () => { row.click(); await vi.dynamicImportSettled(); });
-      await vi.waitFor(() => expect(node('side-chat-switcher-record-' + sessionId)).toBeNull());
-      expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull();
-      expect(owner.read().document).toEqual(before);
-      expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1)
-        .toEqual({ rendererId: 'incumbent-window', recordPin: otherRecord });
-    } finally { release(); }
+      for (const section of ['recent', 'active', 'record'] as const) {
+        if (section === 'record') holdHistory.resolve(undefined);
+        await h.open();
+        const draftWindow = h.editor()!.closest('[data-testid="side-chat-window"]');
+        const switcher = draftWindow?.querySelector<HTMLElement>('[data-testid="side-chat-window-switcher"]');
+        expect(switcher).toBeTruthy();
+        await act(async () => { switcher!.click(); await vi.dynamicImportSettled(); });
+        const row = () => document.querySelector<HTMLElement>(`[data-testid="side-chat-switcher-${section}-${sessionId}"]`);
+        await vi.waitFor(() => expect(row()).not.toBeNull());
+        await act(async () => { row()!.click(); await vi.dynamicImportSettled(); });
+        await vi.waitFor(() => expect(row()).toBeNull());
+        expect(h.container.querySelector(`[aria-label="${t('sideChat.reclaim')}"]`)).not.toBeNull();
+        expect(readSessionOwnerMetadataView(storage.getState().sessions[sessionId]!)?.sideChatUiRouteV1).toEqual(occupiedRoute);
+        const saved = owner.read().document;
+        expect(saved.text).toBe(text);
+        expect(saved.composerAttachments[0]).toEqual(otherAttachment);
+        const submitted = readHappierStructuredInputV1FromMeta(buildComposerSnapshotStructuredInputMetaOverrides({
+          text: saved.text, references: [], attachments: saved.composerAttachments,
+        }));
+        expect.soft(submitted?.composerAttachments?.map(attachment => attachment.instanceId), section)
+          .toEqual([otherAttachment.instanceId]);
+        await act(async () => owner.replaceDocument(before));
+      }
+    } finally { holdHistory.resolve(undefined); release(); }
   });
 });
 

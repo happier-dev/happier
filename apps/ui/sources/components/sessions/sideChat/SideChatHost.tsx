@@ -988,8 +988,8 @@ function OpenSideChatSwitcher(props: Readonly<{
         const execute = await loadFrontDoorActionExecute();
         const result = await openSideChatFromUi(execute, target, { expectedAccountId: scope.accountId }, record);
         if (isSideChatOpenPresented(result) && recordDraft
-            && (!record || (record.kind === recordDraft.record.kind && record.id === recordDraft.record.id
-                && !isSideChatPinnedToOtherRecord(presentation.read(), target.sessionId, record)))) {
+            && (!record || (record.kind === recordDraft.record.kind && record.id === recordDraft.record.id))
+            && !isSideChatPinnedToOtherRecord(presentation.read(), target.sessionId, recordDraft.record)) {
             const [{ readNewSessionDraftProjectionFromRepository }, {
                 isCurrentUiContextAttachment, resolveCurrentUiContextAttachmentSeed,
             }] = await Promise.all([
