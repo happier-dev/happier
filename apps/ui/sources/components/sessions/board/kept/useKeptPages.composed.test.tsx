@@ -260,6 +260,39 @@ describe('Keep in Overview through the owner Action and Artifact', () => {
         expect(JSON.stringify(storedLayout())).toContain('"takenOut":["counts"]');
     });
 
+    it('says that an arrangement was refused when the person closed the panel while it was saving', async () => {
+        const writer = await renderHook(() => page());
+        await act(async () => expect(await writer.getCurrent().keep()).toMatchObject({ ok: true }));
+        await writer.unmount();
+        const releaseWrite = createDeferred<void>();
+        const request = readerRequest();
+        await reopen({ request: async (url, init) => {
+            if (init?.method === 'POST' && decodeURIComponent(new URL(String(url)).pathname) === '/v1/artifacts/' + keptArtifactId()) {
+                await releaseWrite.promise;
+                return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
+            }
+            return request(url, init);
+        } });
+        function Card() {
+            const parts = usePageParts({ serverId, accountId, sessionId, itemId, revision: 'r1', enabled: true });
+            const { bridge } = parts;
+            const [open, setOpen] = React.useState(true);
+            React.useEffect(() => {
+                bridge?.onParts([{ id: 'order', label: 'To order', takenOut: false }, { id: 'shelf', label: 'The shelf', takenOut: false }]);
+            }, [bridge]);
+            return open ? <ArrangePagePanel page={parts} onClose={() => setOpen(false)} testID="arrange" /> : null;
+        }
+        const screen = await renderScreen(<Card />);
+        await screen.pressByTestIdAsync('arrange.down:order');
+        await screen.pressByTestIdAsync('arrange.done');
+        await screen.pressByTestIdAsync('arrange.cancel');
+        expect(screen.findByTestId('arrange.done')).toBeNull();
+        expect(readPresentationNotice()).toBeNull();
+        await act(async () => { releaseWrite.resolve(); });
+        await vi.waitFor(() => expect(readPresentationNotice()).toMatchObject({ severity: 'error', message: t('keptPages.failed') }));
+        retirePresentationNotice('arrange');
+    });
+
     it('retires the optimistic arrangement and its failure on a Home and Account switch', async () => {
         const writer = await renderHook(() => page());
         await act(async () => expect(await writer.getCurrent().keep()).toMatchObject({ ok: true }));

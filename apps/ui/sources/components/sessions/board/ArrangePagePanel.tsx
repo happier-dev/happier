@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import type { HostedHtmlPagePart } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
 import { announceAccessibilityMessage } from '@/components/ui/accessibility/announceAccessibilityMessage';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -35,6 +36,8 @@ export function ArrangePagePanel(props: Readonly<{
     const takenOut = parts.filter(part => part.takenOut);
     const [refused, setRefused] = React.useState(false);
     React.useEffect(() => () => preview(undefined), [preview]);
+    const open = React.useRef(true);
+    React.useEffect(() => { open.current = true; return () => { open.current = false; }; }, []);
 
     const controls = React.useRef(new Map<string, Control>());
     const nextFocus = React.useRef<string | null>(null);
@@ -80,7 +83,9 @@ export function ArrangePagePanel(props: Readonly<{
     const done = async () => {
         const result = await arrange(arrangement);
         if (result.ok) onClose();
-        else setRefused(true);
+        else if (open.current) setRefused(true);
+        // Closed while it was still saving: the refusal is said where the person is now.
+        else publishPresentationNotice({ key: testID, severity: 'error', message: t('keptPages.failed') });
     };
 
     return (

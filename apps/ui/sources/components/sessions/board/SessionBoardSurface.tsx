@@ -948,6 +948,8 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
     const visibleRecovered = props.host === 'mobileCockpit'
         ? filterSessionBoardItemIds({ orderedItemIds: recovered, itemsById: snapshot.itemsById, query: mobileQuery })
         : recovered;
+    // One widget needs no search; a search that is on stays reachable.
+    const searchable = placements.length + recovered.length > 1 || mobileQuery !== '';
     orderedPresentationItemIds.current = visiblePlacementIds;
 
     /**
@@ -1419,7 +1421,7 @@ export function SessionBoardSurface(props: SessionBoardSurfaceProps): React.Reac
                     }}
                 >
                     {/* The sidebar's Open board lives in the pane header, not in a body row. */}
-                    {props.host === 'mobileCockpit' && !boardEmpty ? (
+                    {props.host === 'mobileCockpit' && !boardEmpty && searchable ? (
                         <CompactSearchField
                             testID={`${testID}-search`}
                             placement="page"

@@ -1399,7 +1399,7 @@ describe('SessionBoardSurface', () => {
 
         await act(async () => screen.update(<PaneHarness host="mobileCockpit" snapshot={snapshot({ items, layout: POPULATED })} />));
         expect(screen.findHostByTestId('session-board-empty')).toBeNull();
-        expect(screen.findByTestId('session-board-search')).not.toBeNull();
+        expect(screen.findByTestId('session-board-search')).toBeNull();
     });
 
     it('puts the phone Board\'s Add chooser in the pane header', async () => {
