@@ -242,6 +242,31 @@ describe('radio choice list', () => {
       expect(view.container.querySelector('[data-testid="target:pages"]')?.getAttribute('aria-disabled')).toBe('true');
     });
 
+    it('draws open rows on the surface itself: the mark in front, the radio after the words, and the detail still inside', () => {
+      const view = mountThroughReactNativeWeb(
+        <HappierRadioChoiceList
+          accessibilityLabel="Who to ask"
+          presentation="open"
+          options={[
+            { id: 'a', title: 'Codex', tag: 'Agent', description: 'Reads the question', leading: <span data-testid="mark" />, detail: <span data-testid="more" /> },
+            { id: 'b', title: 'Sam' },
+          ]}
+          value="a"
+          onChange={() => undefined}
+          theme={createSurfaceContext().theme}
+          testIDPrefix="who"
+        />,
+      );
+      onTestFinished(() => view.unmount());
+      const list = view.container.querySelector<HTMLElement>('[role="radiogroup"]')!;
+      expect(getComputedStyle(list).borderTopWidth).not.toBe('1px');
+      const row = view.container.querySelector<HTMLElement>('[data-testid="who:a"]')!;
+      expect(row.getAttribute('aria-checked')).toBe('true');
+      expect(row.firstElementChild!.contains(view.container.querySelector('[data-testid="mark"]'))).toBe(true);
+      expect(row.lastElementChild!.textContent).toBe('');
+      expect(view.container.querySelector('[data-testid="who:a:row"] [data-testid="more"]')).not.toBeNull();
+    });
+
     it('draws a quiet state word at the row\'s end smaller and in muted ink, where a price stays in title ink', () => {
       const view = mountThroughReactNativeWeb(
         <HappierRadioChoiceList

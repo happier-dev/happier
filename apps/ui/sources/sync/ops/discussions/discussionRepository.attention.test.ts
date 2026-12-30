@@ -1,4 +1,7 @@
 import { expect, it, vi } from 'vitest';
+import { admittedInboxDiscussionOccurrences } from '@/components/inbox/inboxItemProjection';
+import { countInboxDiscussionItems } from '@/components/inbox/inboxCounts';
+import { writeAskedAnswer, writeAskedRequest, type AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { createDeferred, flushHookEffects } from '@/dev/testkit';
 import { publishMountedDiscussionChanges } from '@/sync/domains/discussions/discussionChangeWatch';
 import { publishHomeAccountChange, publishHomeAccountChangeWake } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -573,4 +576,178 @@ it('re-reads mounted attention on a primary-Home reconnect only when its last re
         await vi.waitFor(() => expect(repository.getSnapshot().attention.status).toBe('ready'));
         expect(request).toHaveBeenCalledTimes(1);
     } finally { leave(); repository.clear(); }
+});
+
+const twoQuestions: AskedRequest = { questions: [{ question: 'Can we ship?', options: [] }, { question: 'When?', options: [] }], line: '', picked: [], sources: [] };
+
+function askedWaitFixture(kinds: readonly ('request' | 'two questions' | 'mention' | 'update')[]) {
+    const discussionId = 'discussion-a';
+    const rows = kinds.map((kind, index) => {
+        const row = message(index + 1);
+        const mention = { t: 'mention' as const, participant: { kind: 'account' as const, accountId: scope.accountId } };
+        return { ...row, authorAccountId: 'nora', accountActor: null,
+            mentionedAccountIds: kind === 'update' ? [] : [scope.accountId],
+            content: kind === 'update' ? row.content : { v: 1 as const, parts: [mention,
+                ...kind === 'two questions' ? writeAskedRequest(twoQuestions, 'Source') : kind === 'request'
+                    ? writeAskedRequest({ questions: [{ question: 'Can we ship?', options: [] }], line: '', picked: [], sources: [] }, 'Source')
+                    : [{ t: 'text' as const, text: 'Can we ship?' }],
+            ] } };
+    });
+    let cursor = 0;
+    let archivedAt: number | null = null;
+    const pending = () => rows.filter(row => row.seq > cursor && row.authorAccountId !== scope.accountId);
+    const currentSummary = () => ({ ...summary(discussionId, null, rows.length), archivedAt,
+        lastReadSeq: cursor, unreadCount: pending().length,
+        unreadMentionCount: pending().filter(row => row.mentionedAccountIds.includes(scope.accountId)).length });
+    const details = () => ({ kind: 'succeeded' as const, value: { v: 1 as const, serverId: address.serverId, discussion: currentSummary() } });
+    const readState = vi.fn<DiscussionRepositoryClient['readState']>(async (_, next) => {
+        const didChange = next > cursor;
+        cursor = Math.max(cursor, next);
+        return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, cursor: { lastReadSeq: cursor, didChange } } };
+    });
+    const network = client({
+        get: async () => details(),
+        read: async (_, query) => {
+            const page = query?.afterSeq === undefined ? rows.slice(-2) : rows.filter(row =>
+                row.seq > query.afterSeq! && row.seq <= (query.throughSeq ?? rows.length));
+            return { kind: 'succeeded', value: readResult(page, (page[0]?.seq ?? 1) > 1, rows.length) };
+        },
+        attention: async () => {
+            const occurrences = pending().reverse().map(row => ({
+                message: row, type: row.mentionedAccountIds.length ? 'mention' as const : 'update' as const,
+            }));
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, nextCursor: null, incomplete: false,
+                discussions: archivedAt === null && occurrences.length ? [{ discussion: currentSummary(), occurrences }] : [] } };
+        },
+        post: async input => {
+            const reply = { ...message(rows.length + 1, input.localId), accountActor: null, content: input.content,
+                mentionedAccountIds: [], replyTarget: input.replyTarget };
+            rows.push(reply);
+            return { kind: 'succeeded', value: { v: 1, serverId: address.serverId, message: reply, messageSeq: reply.seq } };
+        },
+        archive: async () => { archivedAt = 123; return details(); },
+        readState,
+    });
+    function open(mountAttention = true) {
+        const repository = createDiscussionRepository({ scope, address, client: network });
+        const leave = mountAttention ? repository.mount({ attention: true }) : () => {};
+        return { repository, leave: () => { leave(); repository.clear(); },
+            decisions: () => countInboxDiscussionItems({ scope, entries: repository.getSnapshot().attention.discussions }, 'needs_you'),
+            decisionIds: () => [...admittedInboxDiscussionOccurrences({ scope, entries: repository.getSnapshot().attention.discussions })]
+                .filter(row => row.type === 'decision').map(row => row.message.id) };
+    }
+    return { open, discussionId, cursor: () => cursor, readState };
+}
+
+it('keeps an older asked request after seeing later messages and reloading, until an explicit read clears it', async () => {
+    const fixture = askedWaitFixture(['update', 'request', 'mention', 'update']);
+    const { discussionId } = fixture;
+    const first = fixture.open(false);
+    try {
+        await first.repository.refreshDiscussion(discussionId);
+        await first.repository.setReadState(discussionId, 4);
+        expect(fixture.cursor()).toBe(1);
+        await first.repository.refreshAttention();
+        expect(first.decisions()).toBe(1);
+    } finally { first.leave(); }
+    const reopened = fixture.open();
+    try {
+        await reopened.repository.refreshAttention();
+        expect(reopened.decisions()).toBe(1);
+        await reopened.repository.setReadState(discussionId, 4, undefined, 'explicit');
+        expect(fixture.cursor()).toBe(4);
+        expect(reopened.decisions()).toBe(0);
+    } finally { reopened.leave(); }
+});
+
+it.each([
+    { target: 'message-1', cursor: 1, decisions: ['message-2'] },
+    { target: 'message-2', cursor: 0, decisions: ['message-1'] },
+    { target: undefined, cursor: 2, decisions: [] },
+])('settles only the asked requests answered by a reply quoting $target', async ({ target, cursor, decisions }) => {
+    const fixture = askedWaitFixture(['request', 'request']);
+    const { discussionId } = fixture;
+    const opened = fixture.open();
+    try {
+        await opened.repository.refreshAttention();
+        await opened.repository.refreshDiscussion(discussionId);
+        const draftAddress = { kind: 'discussion' as const, discussionId };
+        const reply = (localId: string, messageId: string | undefined) => opened.repository.post({
+            discussionId, localId,
+            draftSubmission: { scope, address: draftAddress, currentness: { address: draftAddress, mutationIds: {} } },
+            content: { v: 1, parts: [{ t: 'text', text: 'Yes' }] },
+            ...(messageId ? { replyTarget: { kind: 'message' as const, messageId } } : {}) });
+        expect((await reply('answer', target)).kind).toBe('succeeded');
+        expect(opened.decisionIds()).toEqual(decisions);
+        await vi.waitFor(() => expect(fixture.cursor()).toBe(cursor));
+        if (cursor === 0) {
+            expect(fixture.readState).not.toHaveBeenCalled();
+            const otherDevice = fixture.open();
+            try {
+                await otherDevice.repository.refreshAttention();
+                expect(otherDevice.decisionIds()).toEqual(['message-2', 'message-1']);
+                expect((await reply('answer-first', 'message-1')).kind).toBe('succeeded');
+                await vi.waitFor(() => expect(fixture.cursor()).toBe(2));
+                await otherDevice.repository.refreshAttention();
+                expect(otherDevice.decisionIds()).toEqual([]);
+            } finally { otherDevice.leave(); }
+        }
+    } finally { opened.leave(); }
+});
+
+it.each([
+    { seen: false, cursor: 1 },
+    { seen: true, cursor: 3 },
+])('advances to the answered request or the previously seen message (seen=$seen)', async ({ seen, cursor }) => {
+    const fixture = askedWaitFixture(['request', 'update', 'update']);
+    const { discussionId } = fixture;
+    const opened = fixture.open();
+    try {
+        await opened.repository.refreshAttention();
+        await opened.repository.refreshDiscussion(discussionId);
+        if (seen) await opened.repository.setReadState(discussionId, 3);
+        expect(fixture.cursor()).toBe(0);
+        const draftAddress = { kind: 'discussion' as const, discussionId };
+        const outcome = await opened.repository.post({ discussionId, localId: 'answer',
+            draftSubmission: { scope, address: draftAddress, currentness: { address: draftAddress, mutationIds: {} } },
+            content: { v: 1, parts: [{ t: 'text', text: 'Yes' }] },
+            replyTarget: { kind: 'message', messageId: 'message-1' } });
+        expect(outcome.kind).toBe('succeeded');
+        await vi.waitFor(() => expect(fixture.cursor()).toBe(cursor));
+    } finally { opened.leave(); }
+});
+
+it('waits for the last answer when one request asks several questions', async () => {
+    const fixture = askedWaitFixture(['two questions']);
+    const { discussionId } = fixture;
+    const opened = fixture.open();
+    try {
+        await opened.repository.refreshAttention();
+        const answer = (index: number) => opened.repository.reply({ discussionId, localId: `answer-${index}`,
+            content: writeAskedAnswer(twoQuestions, index, { choice: null, text: 'Yes' }), replyTarget: { kind: 'message', messageId: 'message-1' } });
+        expect((await answer(1)).kind).toBe('succeeded');
+        expect(opened.decisionIds()).toEqual(['message-1']);
+        expect(fixture.cursor()).toBe(0);
+        expect((await answer(0)).kind).toBe('succeeded');
+        expect(opened.decisionIds()).toEqual([]);
+        await vi.waitFor(() => expect(fixture.cursor()).toBe(1));
+    } finally { opened.leave(); }
+});
+
+it('removes archived asked requests from attention and still acknowledges ordinary mentions on sight', async () => {
+    const asked = askedWaitFixture(['request']);
+    const opened = asked.open();
+    try {
+        await opened.repository.refreshAttention();
+        expect(opened.repository.getSnapshot().attention.discussions).toHaveLength(1);
+        await opened.repository.archive(asked.discussionId);
+        expect(opened.repository.getSnapshot().attention.discussions).toEqual([]);
+    } finally { opened.leave(); }
+    const ordinary = askedWaitFixture(['mention']);
+    const other = ordinary.open();
+    try {
+        await other.repository.refreshAttention();
+        await other.repository.setReadState(ordinary.discussionId, 1);
+        expect(ordinary.cursor()).toBe(1);
+    } finally { other.leave(); }
 });

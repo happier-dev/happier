@@ -7,6 +7,8 @@ import type { Question } from '@/components/tools/renderers/workflow/askUserQues
 import type { DiscussionClientFailure } from '@/sync/api/discussions/discussionActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
+import type { AskedSource } from './askedRequest';
+
 export type AskSomebodyItem = Readonly<{
     occurrence: PendingRequestOccurrence;
     questions: readonly Question[];
@@ -31,9 +33,11 @@ export type AskConsultationInput = ConsultationRecipient & Readonly<{
     title: string;
     line: string;
     picked: readonly string[];
+    /** The chats a person can open, linked in their message. */
+    sources?: readonly AskedSource[];
 }>;
 
-export type ConsultationChanges = Partial<Pick<AskConsultationInput, 'line' | 'picked' | 'title'>> & (
+export type ConsultationChanges = Partial<Pick<AskConsultationInput, 'line' | 'picked' | 'title' | 'sources'>> & (
     | Readonly<{ adviser?: undefined; share?: boolean }>
     | Readonly<{ adviser: PersonAdviser; share?: boolean }>
     | Readonly<{ adviser: ExecutableAdviser; share?: false }>
@@ -83,6 +87,11 @@ export type QuestionAdviceTarget = Readonly<{ occurrence: PendingRequestOccurren
 export type ConsultationAdvice = Readonly<{
     status: 'asking' | 'sent' | 'working' | 'waitingForComputer' | 'advised' | 'stopped' | 'failed' | 'notConfirmed';
     failure?: ConsultationFailure;
-    advice: readonly Readonly<{ text: string; author: string; at: number; suggestion?: AdviceSuggestion }>[];
+    advice: readonly Readonly<{ text: string; author: string; at: number; suggestion?: AdviceSuggestion;
+        /** "I can't say": said, but no answer. */
+        cannotSay?: true;
+        /** A reply to one of several questions; the others still wait. */
+        answersOne?: true;
+    }>[];
     open: ConsultationRoute | null;
 }>;

@@ -71,10 +71,10 @@ export function useInboxDiscussionSource(serverId: string | null) {
         ? { ...attentionSource, sessionDisplayNames, docDisplayNames } : null, [attentionSource, sessionDisplayNames, docDisplayNames]);
     const coverage = !available || !binding || !attention ? 'unavailable' : attention.status !== 'ready' || attention.incomplete || attention.nextCursor !== null
         ? 'partial' : 'complete';
-    const markOpened = React.useCallback(async (item: InboxItem) => {
+    const markOpened = React.useCallback(async (item: InboxItem, intent?: 'explicit') => {
         if (!repository || !binding?.isCurrent() || !item.discussion || item.source.serverId !== binding.scope.serverId
             || item.discussion.accountId !== binding.accountId) return;
-        const result = await repository.setReadState(item.source.id, item.discussion.seq);
+        const result = await repository.setReadState(item.source.id, item.discussion.seq, undefined, intent);
         if (result.kind !== 'succeeded') throw createActionExecuteFailureError({ ok: false, errorCode: result.errorCode, error: result.errorCode });
     }, [binding, repository]);
     const refresh = React.useCallback(() => repository?.refreshAttention(), [repository]);

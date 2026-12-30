@@ -137,7 +137,7 @@ export type InboxModel = Readonly<{
     retrySessionList?: () => Promise<unknown>;
     retryMachineSignIns?: () => void;
     sessionListHasMore: boolean;
-    markItemOpened: (item: InboxItem, intent?: 'mark_all') => Promise<void>;
+    markItemOpened: (item: InboxItem, intent?: 'mark_all' | 'mark_read') => Promise<void>;
     friendRequests: ReturnType<typeof useInboxFriendRequests>['requests'];
     sessionPresentation: InboxSessionPresentation;
     targetBySessionAddress: ReadonlyMap<string, SessionBulkActionTarget>;
@@ -584,8 +584,8 @@ function useCreateInboxModel(
         if (!result.ok) throw createActionExecuteFailureError(result);
     }, [profileScope]);
     const noticeInvestigation = useAccountNoticeInvestigation();
-    const markItemOpened = React.useCallback(async (item: InboxItem, intent?: 'mark_all') => {
-        if (item.view === 'needs_you' || item.read) return;
+    const markItemOpened = React.useCallback(async (item: InboxItem, intent?: 'mark_all' | 'mark_read') => {
+        if (item.read || (item.view === 'needs_you' && !(intent && item.discussion?.askedRequest))) return;
         try {
             if (item.producer === 'notice') {
                 const entry = accountNotices.find(entry => entry.artifact.id === item.source.id);
@@ -594,7 +594,7 @@ function useCreateInboxModel(
                 // Its Session keeps the failed card until that is dismissed: opening the Session must not take it away.
                 if (intent === 'mark_all' || !item.source.session) dismissFailedReceipt(item.source.id);
             } else if (item.source.kind === 'discussion') {
-                await discussionAttention.markOpened(item);
+                await discussionAttention.markOpened(item, intent ? 'explicit' : undefined);
             } else if (item.source.onceDeliveries?.length && (item.focus.kind === 'execution_run' || item.focus.kind === 'workflow_run' || item.focus.kind === 'automation_run')) {
                 const source = item.focus.kind !== 'execution_run' ? { kind: 'workflow_run' as const, runId: item.focus.id }
                     : item.focus.machineId !== undefined ? { kind: 'execution_run' as const, machineId: item.focus.machineId, runId: item.focus.id }

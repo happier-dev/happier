@@ -16,6 +16,8 @@ export type OpenAskSomebodyInput = Readonly<{
     picked?: readonly string[];
     /** What the person already said; it stands in the window's line, still theirs to change. */
     line?: string;
+    /** Approvals were picked too; the window says why they aren't asked. */
+    approvalsStay?: boolean;
     /** Asks the same questions again, from what was sent before. */
     again?: Consultation;
 }>;
@@ -53,7 +55,7 @@ function show(input: OpenAskSomebodyInput, repeat?: ConsultationDraft): void {
         component: AskSomebodyWindow,
         webPlacement: 'top',
         chrome: { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
-            dimensions: { size: 'md' }, testID: 'ask-somebody' },
+            dimensions: { size: 'md', width: input.items.reduce((sum, item) => sum + item.questions.length, 0) > 1 ? 640 : 560 }, testID: 'ask-somebody' },
         props: { ...input, repeat },
     });
 }

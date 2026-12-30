@@ -2,7 +2,7 @@
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
-import { readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
+import { DiscussionMessageContentV1Schema, readDiscussionMessagePartsV1 } from '@happier-dev/protocol/discussions/content';
 import { buildSessionMessagesPath, SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
@@ -21,6 +21,7 @@ import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussion
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 
 import type { AskConsultationInput, Consultation } from './askSomebodyTypes';
+import { readAskedRequest } from './askedRequest';
 import { createConsultationActions } from './consultationActions';
 import { readConsultationRecord } from './consultationState';
 import { useConsultationAdvice } from './useConsultationAdvice';
@@ -190,14 +191,17 @@ it('lets the recipient read the question while keeping the encrypted source tran
     expect(homes.requestsFor('/v2/sessions/access-grants/set')).toHaveLength(0);
 });
 
-it.each([
-    [1, 'Which city?\n   1. First — First option\n   2. Second'],
-    [2, '1. Which city?\n   1. First — First option\n   2. Second\n\n2. Which train?\n   1. First — First option\n   2. Second'],
-])('writes %i question(s) with numbered choices, and numbers the questions only when there are several', async (count, asked) => {
+it.each([1, 2])('sends %i question(s) so that the person gets them back whole, with the chats they may open', async (count) => {
     const { serverId, scope, input } = await fixture();
     const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
-    expect(await createConsultationActions(scope).ask({ ...input, items: input.items.slice(0, count), line: '', picked: [] })).toMatchObject({ ok: true });
-    expect(thread.messages[0]?.content).toMatchObject({ t: 'plain', v: { parts: [{ t: 'mention' }, { t: 'text', text: ` ${asked}` }] } });
+    const sources = [{ sessionId: 'spring-letters', title: 'Spring letters' }];
+    expect(await createConsultationActions(scope).ask({ ...input, items: input.items.slice(0, count), line: 'You know the trains', picked: [], sources })).toMatchObject({ ok: true });
+    const content = DiscussionMessageContentV1Schema.parse((thread.messages[0]!.content as { v: unknown }).v);
+    const options = [{ label: 'First', description: 'First option' }, { label: 'Second' }];
+    expect(readAskedRequest(content, input.adviser.kind === 'person' ? input.adviser.accountId : '')).toEqual({
+        questions: ['Which city?', 'Which train?'].slice(0, count).map(question => ({ question, options })),
+        line: 'You know the trains', picked: [], sources,
+    });
 });
 
 it('leaves no unhandled error when the question closes while its advice is being read', async () => {

@@ -66,6 +66,9 @@ import type { TranscriptListShellFrame } from '@/components/sessions/transcript/
 import { resolveConversationTranscriptListShellFrame } from '@/components/sessions/transcript/viewport/shell/transcriptListShellCapabilities';
 import { Text, TextInput } from '@/components/ui/text/Text';
 import { DiscussionMessageContent } from './DiscussionMessageContent';
+import { AskedRequestForm } from '@/components/questions/askSomebody/AskedRequestForm';
+import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
+import { discussionAskedReplies, readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
 import { ReplyQuote } from '@/components/ui/text/ReplyQuote';
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
@@ -267,6 +270,7 @@ const styles = StyleSheet.create((theme) => ({
     composerNote: { color: theme.colors.text.secondary, paddingHorizontal: theme.space.s20 },
     outcomeFailed: { color: theme.colors.text.destructive },
     quotedAnswer: { borderLeftWidth: 2, borderLeftColor: theme.colors.border.default, paddingHorizontal: theme.space.s8, gap: theme.space.s2, minWidth: 0 },
+    askedRequest: { gap: theme.space.s8, minWidth: 0 },
     outcomeLine: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', columnGap: theme.space.s8 },
     outcomeText: { flexShrink: 1 },
     // The new page's name field is the header's title, at the title's own step, with no field chrome.
@@ -857,6 +861,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     }, [discussion?.id, openedTitle]);
     const messages = thread?.messages ?? [];
     const messageById = React.useMemo(() => new Map(messages.map(message => [message.id, message])), [messages]);
+    const isAnswered = React.useMemo(() => discussionAskedReplies(messages, props.scope.accountId), [messages, props.scope.accountId]);
     const openQuotedMessage = React.useCallback((messageId: string) => {
         router.push(buildDiscussionRouteHref({ target: { kind: 'discussion', address: { serverId: props.target.address.serverId },
             discussionId: discussionId!, messageId } }) as Href);
@@ -1912,7 +1917,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         const workflowRun = workflow ? workflowRunsById.get(workflow.runId) : undefined;
         const invocation = workflow
             ? workflowInvocations.byInvocationId.get(workflow.runId)?.get(workflow.invocationRecordId) : undefined;
+        const asked = discussion.archivedAt === null && discussion.capabilities.postMessages && isCommittedDisplayMessage(item.message)
+            ? readOpenedAskedRequest(item.message, props.scope.accountId) : null;
         return <DiscussionMessageRow
+            askedRequest={asked && isCommittedDisplayMessage(item.message) && !isAnswered(item.message) ? asked : null}
             workflowRetry={workflowRun && invocation ? <DiscussionWorkflowInvocationRetry messageId={item.message.id}
                 run={workflowRun} invocation={invocation} accountLifetime={props.accountLifetime}
                 canEdit={canEditRun(workflowRun.id)} /> : undefined}
@@ -2329,6 +2337,8 @@ function DiscussionReactorList({ reactions, ...props }: Omit<React.ComponentProp
  */
 const DiscussionMessageRow = React.memo((props: Readonly<{
     message: DiscussionDisplayMessage;
+    /** Somebody asks this person and still waits: the message is the form to answer it. */
+    askedRequest: AskedRequest | null;
     workflowRetry?: React.ReactNode;
     /** P3: the page's Send-to-Session row for a finished agent reply (CL-B owns it); absent where it can't send. */
     renderReplySend?: (message: DiscussionDisplayMessage, placement: Readonly<{ shown: boolean; returned: boolean; sendRequested: boolean }>) => React.ReactNode;
@@ -2594,6 +2604,11 @@ const DiscussionMessageRow = React.memo((props: Readonly<{
                     outdent={phone ? SPEAKER_FACE_PX + theme.space.s10 : 0}
                     onOpen={props.resolveTaskSource?.(returnedTask.entry)?.href ? () => props.onOpenTaskSource(returnedTask.entry) : undefined}
                     onReply={props.onReply ? () => props.onReply!(message.id) : undefined} />
+                : props.askedRequest ? <View style={styles.askedRequest}>
+                    {props.askedRequest.line ? <Text variant="body">{props.askedRequest.line}</Text> : null}
+                    <AskedRequestForm serverId={props.serverId} accountId={props.viewerAccountId} discussionId={message.discussionId} messageId={message.id}
+                        request={props.askedRequest} name={speaker} />
+                </View>
                 : renderContent(message)}
             {committedAttachments ? <DiscussionMessageAttachments reader={props.attachmentReader} messageId={message.id}
                 attachments={attachments} removedAttachments={message.removedAttachments} /> : null}

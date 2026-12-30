@@ -6,7 +6,7 @@ import { isConsultationInFlight } from '@/components/questions/askSomebody/consu
 import { consultationOccurrenceKey, projectConsultation, readConsultationRecord, recordsForQuestion, subscribeToConsultations } from '@/components/questions/askSomebody/consultationState';
 import { QuestionHelpLine } from '@/components/questions/askSomebody/QuestionHelpLine';
 import { useConsultationAdvice } from '@/components/questions/askSomebody/useConsultationAdvice';
-import { fillQuestionFromAdvice } from '@/components/questions/askSomebody/useQuestionHelp';
+import { describeConsultation, fillQuestionFromAdvice } from '@/components/questions/askSomebody/useQuestionHelp';
 import { normalizeAskUserQuestionInput } from '@/components/tools/renderers/workflow/askUserQuestionContent';
 import type { QuestionSetEntry } from '@/components/tools/renderers/workflow/questionSet';
 import { retainQuestionForm } from '@/components/tools/renderers/workflow/useQuestionForm';
@@ -22,7 +22,7 @@ export function readSetScope(entries: readonly QuestionSetEntry[]): ServerAccoun
     return first ? readCurrentServerCredentialAccountScopeLifetime(first.member.address.serverId)?.scope ?? null : null;
 }
 
-const consultationsOf = (scope: ServerAccountScope, entry: QuestionSetEntry) =>
+const consultationsOf = (scope: ServerAccountScope, entry: Pick<QuestionSetEntry, 'member'>) =>
     recordsForQuestion(scope, consultationOccurrenceKey(scope, questionSetOccurrence(scope, entry.member)));
 
 /** What can still be said in one go: open, not answered yet, no secret, and nobody was asked about it. */
@@ -32,7 +32,7 @@ export function askableEntries(scope: ServerAccountScope | null, entries: readon
 }
 
 /** The newest consultation of each question still open in the set, once each. */
-export function useSetConsultationIds(scope: ServerAccountScope | null, entries: readonly QuestionSetEntry[]): readonly string[] {
+export function useSetConsultationIds(scope: ServerAccountScope | null, entries: readonly Pick<QuestionSetEntry, 'member' | 'outcome'>[]): readonly string[] {
     const subscribe = React.useCallback((listener: () => void) => scope ? subscribeToConsultations(scope, listener) : () => {}, [scope]);
     const read = () => scope ? [...new Set(entries.flatMap(entry => {
         if (entry.outcome !== null) return [];
@@ -61,6 +61,6 @@ export function SetAdvice(props: Readonly<{ scope: ServerAccountScope; id: strin
         }
     }, [advice, entries, record, scope]);
     if (!props.shown || !consultation || advice.status === 'advised' || advice.status === 'stopped') return null;
-    return <QuestionHelpLine help={{ id, name: consultation.adviser.name, person: consultation.adviser.kind === 'person', state: advice.status,
+    return <QuestionHelpLine help={{ ...describeConsultation(consultation), state: advice.status,
         failure: advice.failure ? consultationFailureLabel(advice.failure) : undefined }} />;
 }

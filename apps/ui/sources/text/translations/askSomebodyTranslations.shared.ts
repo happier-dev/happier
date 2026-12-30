@@ -12,7 +12,7 @@ export type AskSomebodyCopy = Readonly<{
     title: (params: { count: number }) => string;
     /** The radio group's accessible name. */
     who: string;
-    kinds: Readonly<{ asker: string; agent: string; session: string; bot: string; person: string }>;
+    kinds: Readonly<{ asker: string; agent: string; session: string; bot: string; person: string; yourSession: string; yourBot: string }>;
     /** One line under each choice: what they read. */
     reads: Readonly<{
         asker: (params: { count: number }) => string;
@@ -20,6 +20,8 @@ export type AskSomebodyCopy = Readonly<{
         session: (params: { count: number }) => string;
         bot: (params: { count: number }) => string;
         person: (params: { count: number }) => string;
+        /** With the chats behind the questions opened to them. */
+        personOpen: (params: { count: number; chats: number }) => string;
     }>;
     /** Joined after the reading line. */
     otherAccount: string;
@@ -36,10 +38,14 @@ export type AskSomebodyCopy = Readonly<{
     gets: (params: { name: string }) => string;
     getsQuestions: (params: { count: number }) => string;
     getsLine: string;
-    /** The chats the questions come from; `count` is the number of chats. */
-    source: (params: { count: number }) => string;
+    /** The chats the questions come from; `count` is the number of chats, `title` the only one's name. */
+    source: (params: { count: number; title: string }) => string;
     sourceStays: (params: { count: number }) => string;
     sourceOpen: (params: { name: string; count: number }) => string;
+    canOpen: (params: { count: number }) => string;
+    alreadyOpen: (params: { name: string; count: number }) => string;
+    /** Stands before a chat's link in the person's message. */
+    sourceLink: string;
     looksAt: (params: { name: string }) => string;
     mayAnswer: (params: { name: string }) => string;
     youAnswer: string;
@@ -62,12 +68,36 @@ export type AskSomebodyCopy = Readonly<{
     failed: string;
     leftOutTitle: string;
     leftOut: (params: { name: string; questions: string }) => string;
+    /** What the asked person sees in their own Inbox, and how they answer. */
+    you: Readonly<{
+        asks: (params: { name: string; count: number }) => string;
+        /** Under it, when no line was written along: who sends the answer. */
+        sends: (params: { name: string; count: number }) => string;
+        orWrite: string;
+        answer: string;
+        why: string;
+        more: string;
+        openChat: (params: { title: string }) => string;
+        cannotSay: string;
+        /** The reply that button sends. */
+        cannotSayWords: string;
+        send: (params: { name: string }) => string;
+        sees: (params: { name: string; count: number }) => string;
+        seesOpen: (params: { count: number; chats: number }) => string;
+        sent: string;
+        couldNotSay: string;
+        hasIt: (params: { name: string }) => string;
+    }>;
     help: Readonly<{
         asking: (params: { name: string }) => string;
         looking: (params: { name: string }) => string;
         lookingMayAnswer: (params: { name: string }) => string;
         has: (params: { name: string }) => string;
-        hasMayAnswer: (params: { name: string }) => string;
+        /** The second line: what the person can still do, and what the other one may. */
+        youCan: string;
+        mayAnswer: string;
+        mayOpen: string;
+        mayAnswerAndOpen: string;
         waiting: (params: { name: string }) => string;
         /** Accepted, but the message that tells them is missing. */
         untold: (params: { name: string }) => string;
@@ -76,20 +106,15 @@ export type AskSomebodyCopy = Readonly<{
         sharedSession: (params: { name: string }) => string;
         sharedSessions: (params: { name: string; shared: number; total: number }) => string;
         takingBack: (params: { name: string }) => string;
-        stopped: (params: { name: string }) => string;
         failed: (params: { name: string }) => string;
         notConfirmed: (params: { name: string }) => string;
         noAnswer: (params: { name: string }) => string;
-        stop: string;
         takeBack: string;
         tryAgain: string;
         checkAgain: string;
         askAgain: string;
         askElse: string;
         use: string;
-        open: string;
-        /** The advice stands in the answer as a draft. */
-        filledIn: string;
         kept: string;
     }>;
 }>;

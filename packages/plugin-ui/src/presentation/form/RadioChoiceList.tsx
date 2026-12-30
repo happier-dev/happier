@@ -38,6 +38,17 @@ export const HAPPIER_CHOICE_ROW_METRICS = Object.freeze({
   leadingMarkPx: 16,
 });
 
+/** A choice row without the list's frame (`presentation="open"`): who or what to choose stands on the window itself. */
+export const HAPPIER_OPEN_CHOICE_ROW_METRICS = Object.freeze({
+  minHeightPx: 52,
+  paddingVerticalPx: 7,
+  /** The row's fill reaches this far past the text's edge, so the mark lines up with the window's text. */
+  bleedPx: HAPPIER_SPACE_STEPS.s10,
+  gapPx: HAPPIER_SPACE_STEPS.s2,
+  /** The box of the mark in front: a person's picture or an agent's brand, centred on the whole row. */
+  leadingBoxPx: 28,
+});
+
 /** How far an unavailable choice row recedes (lab `.ch.dis`). */
 const CHOICE_ROW_DISABLED_OPACITY = 0.55;
 
@@ -88,9 +99,10 @@ export type HappierRadioChoiceListProps<T extends string> = Readonly<{
     /**
      * `compact` (default): radio rows inside a summary or a settings section. `rows`: a flow's choice rows — one
      * bordered list with a hairline between rows, each row its mark, title, tag, description and trailing fact; the
-     * chosen row is filled edge to edge with the lightest selection and opens its `detail` inside it.
+     * chosen row is filled edge to edge with the lightest selection and opens its `detail` inside it. `open`: the same
+     * rows without frame or hairlines, a larger mark in front and the radio mark at the row's end.
      */
-    presentation?: 'compact' | 'rows';
+    presentation?: 'compact' | 'rows' | 'open';
     /**
      * Rows presentation only: the flow has moved on inside the chosen option. Only its `detail` is drawn, without
      * rows, border or inset, and it stays mounted across the change, so what a person entered there is kept.
@@ -114,7 +126,7 @@ export type HappierRadioChoiceListProps<T extends string> = Readonly<{
  * shared `HappierRadioMark`.
  */
 export function HappierRadioChoiceList<T extends string>(props: HappierRadioChoiceListProps<T>) {
-  return props.presentation === 'rows' ? <HappierChoiceRows {...props} /> : <HappierCompactRadioChoices {...props} />;
+  return props.presentation === 'rows' || props.presentation === 'open' ? <HappierChoiceRows {...props} /> : <HappierCompactRadioChoices {...props} />;
 }
 
 function HappierCompactRadioChoices<T extends string>(props: HappierRadioChoiceListProps<T>) {
@@ -236,23 +248,32 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
   const singleLine = props.options.every((option) => option.description === undefined || option.description.length === 0);
   const chosenFill = palette.choiceSelected ?? palette.navigationHover;
   const markOffset = firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size);
+  const open = props.presentation === 'open';
+  const listStyle = open ? choiceRowStyles.openList
+    : [choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }];
   if (props.options.length === 0 && props.loadingRows && props.loadingRows.count > 0) {
     const loadingTestID = props.loadingRows.testID;
     return (
-      <View
-        style={[choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
-      >
+      <View style={listStyle}>
         <HappierSkeletonRows
           testID={loadingTestID}
           rowTestID={loadingTestID === undefined ? undefined : (index) => `${loadingTestID}:row:${index}`}
           rows={props.loadingRows.count}
           theme={props.theme}
           accessibilityLabel={props.accessibilityLabel}
-          rowBox={{ minHeight: 0, paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx }}
+          rowBox={open ? { minHeight: HAPPIER_OPEN_CHOICE_ROW_METRICS.minHeightPx, paddingVertical: HAPPIER_OPEN_CHOICE_ROW_METRICS.paddingVerticalPx }
+            : { minHeight: 0, paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx }}
           lineHeights={[HAPPIER_PAGE_TEXT.rowTitle.lineHeight, HAPPIER_PAGE_TEXT.rowDescription.lineHeight]}
-          dividerColor={palette.listRowRule ?? palette.rowDivider}
+          dividerColor={open ? 'transparent' : palette.listRowRule ?? palette.rowDivider}
           dividerPlacement="between"
-          geometry={{
+          geometry={open ? {
+            insetStart: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx,
+            insetEnd: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx,
+            glyphColumn: HAPPIER_OPEN_CHOICE_ROW_METRICS.leadingBoxPx,
+            glyphSize: HAPPIER_OPEN_CHOICE_ROW_METRICS.leadingBoxPx - HAPPIER_SPACE_STEPS.s4,
+            glyphShape: 'round',
+            gap: HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
+          } : {
             insetStart: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
             insetEnd: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
             glyphColumn: HAPPIER_RADIO_MARK_METRICS.size,
@@ -281,7 +302,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
         accessibilityLabel: props.accessibilityLabel,
         'aria-label': props.accessibilityLabel,
       })}
-      style={detailOnly ? null : [choiceRowStyles.list, { borderColor: palette.sheetBorder, borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx }]}
+      style={detailOnly ? null : listStyle}
     >
       {props.options.map((option, index) => {
         const selected = index === chosenIndex;
@@ -297,7 +318,7 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
           <View
             key={option.id}
             testID={testID === undefined ? undefined : `${testID}:row`}
-            style={detailOnly ? null : [
+            style={detailOnly ? null : open ? [choiceRowStyles.openRow, selected ? { backgroundColor: chosenFill } : null] : [
               index > 0 ? { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: ruled ? palette.listRowRule ?? palette.rowDivider : 'transparent' } : null,
               selected ? { backgroundColor: chosenFill } : null,
             ]}
@@ -316,17 +337,19 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
               disabled={disabled}
               onPress={() => props.onChange(option.id)}
               onKeyDown={onKeyDown(index)}
-              style={({ focused }) => [
+              style={({ focused, hovered }) => [
                 choiceRowStyles.option,
                 singleLine ? choiceRowStyles.singleLine : null,
+                open ? choiceRowStyles.openOption : null,
+                open && hovered && !selected && !disabled ? { backgroundColor: palette.navigationHover } : null,
                 disabled ? { opacity: CHOICE_ROW_DISABLED_OPACITY } : null,
                 happierFocusRingStyle({ visible: focused, color: props.theme.colors.focus, placement: 'inset' }),
               ]}
             >
-              <ChoiceRowFace option={option} selected={selected} theme={props.theme} {...(described ? { descriptionId } : {})} />
+              <ChoiceRowFace option={option} selected={selected} theme={props.theme} open={open} {...(described ? { descriptionId } : {})} />
             </HappierPressable>}
             {selected && option.detail !== undefined && option.detail !== null ? (
-              <View style={detailOnly ? null : choiceRowStyles.detail}>{option.detail}</View>
+              <View style={detailOnly ? null : open ? choiceRowStyles.openDetail : choiceRowStyles.detail}>{option.detail}</View>
             ) : null}
           </View>
         );
@@ -336,23 +359,26 @@ function HappierChoiceRows<T extends string>(props: HappierRadioChoiceListProps<
 }
 
 /** What a choice row draws: its mark, title line, description and trailing fact. The row around it owns the control. */
-function ChoiceRowFace({ option, selected, theme, descriptionId }: Readonly<{
+function ChoiceRowFace({ option, selected, theme, descriptionId, open }: Readonly<{
   option: HappierRadioChoiceOption;
   selected: boolean;
   theme: HappierUiTheme;
   descriptionId?: string;
+  open?: boolean;
 }>) {
   const typography = useOptionalHappierUiTypography();
   const titleText = resolveHappierPageTextStyle('rowTitle', typography);
   const bodyText = resolveHappierPageTextStyle('rowDescription', typography);
   const metaText = resolveHappierTypeRoleStyle('meta', theme, typography);
   const metaOffset = firstTitleLineOffset(metaText.lineHeight ?? HAPPIER_PAGE_TEXT.rowTitle.lineHeight);
+  const leads = option.leading !== undefined && option.leading !== null;
   return (
     <>
-      <HappierRadioMark selected={selected} theme={theme} style={{ marginTop: firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size) }} />
+      {open ? leads ? <View style={choiceRowStyles.openLeading} aria-hidden importantForAccessibility="no-hide-descendants">{option.leading}</View> : null
+        : <HappierRadioMark selected={selected} theme={theme} style={{ marginTop: firstTitleLineOffset(HAPPIER_RADIO_MARK_METRICS.size) }} />}
       <View style={choiceRowStyles.text}>
         <View style={choiceRowStyles.titleLine}>
-          {option.leading === undefined || option.leading === null ? null : (
+          {open || !leads ? null : (
             <View style={choiceRowStyles.leading} aria-hidden importantForAccessibility="no-hide-descendants">{option.leading}</View>
           )}
           {/* A long title ("OpenAI-compatible endpoint") wraps beside a tag or end fact on a phone, never clipping. */}
@@ -366,7 +392,7 @@ function ChoiceRowFace({ option, selected, theme, descriptionId }: Readonly<{
           ) : null}
         </View>
         {option.description ? (
-          <HappierText nativeID={descriptionId} style={{ ...bodyText, color: theme.colors.secondaryText, marginTop: HAPPIER_CHOICE_ROW_METRICS.descriptionGapPx }}>
+          <HappierText nativeID={descriptionId} style={{ ...bodyText, color: theme.colors.secondaryText, marginTop: open ? 0 : HAPPIER_CHOICE_ROW_METRICS.descriptionGapPx }}>
             {option.description}
           </HappierText>
         ) : null}
@@ -398,6 +424,7 @@ function ChoiceRowFace({ option, selected, theme, descriptionId }: Readonly<{
           ) : null}
         </HappierText>
       ) : null}
+      {open ? <HappierRadioMark selected={selected} theme={theme} /> : null}
     </>
   );
 }
@@ -441,6 +468,21 @@ const choiceRowStyles = StyleSheet.create({
     gap: HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
     paddingVertical: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
     paddingHorizontal: HAPPIER_CHOICE_ROW_METRICS.paddingHorizontalPx,
+  },
+  openList: { gap: HAPPIER_OPEN_CHOICE_ROW_METRICS.gapPx, marginHorizontal: -HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx },
+  openRow: { borderRadius: HAPPIER_CHOICE_ROW_METRICS.radiusPx },
+  openOption: {
+    alignItems: 'center',
+    minHeight: HAPPIER_OPEN_CHOICE_ROW_METRICS.minHeightPx,
+    paddingVertical: HAPPIER_OPEN_CHOICE_ROW_METRICS.paddingVerticalPx,
+    paddingHorizontal: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx,
+  },
+  openLeading: { width: HAPPIER_OPEN_CHOICE_ROW_METRICS.leadingBoxPx, alignItems: 'center', justifyContent: 'center', flexShrink: 0 },
+  openDetail: {
+    paddingLeft: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx + HAPPIER_OPEN_CHOICE_ROW_METRICS.leadingBoxPx + HAPPIER_CHOICE_ROW_METRICS.columnGapPx,
+    paddingRight: HAPPIER_OPEN_CHOICE_ROW_METRICS.bleedPx,
+    paddingBottom: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
+    gap: HAPPIER_CHOICE_ROW_METRICS.paddingVerticalPx,
   },
   windowed: { borderRadius: 0, borderTopWidth: StyleSheet.hairlineWidth },
   singleLine: { paddingVertical: HAPPIER_CHOICE_ROW_METRICS.singleLinePaddingVerticalPx },

@@ -1,3 +1,4 @@
+import type { AskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import type { InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import type { useManagedMachineDeletionAttention } from '@/activity/source/useManagedMachineDeletionSource';
@@ -200,6 +201,7 @@ export type InboxItem = Readonly<{
         anchor: DiscussionAnchorV1 | null;
         replyTarget?: DiscussionOpenedMessageV1['replyTarget'];
         proposalDisposition?: DiscussionOpenedMessageV1['docEditProposalDispositionV1'];
+        askedRequest?: AskedRequest;
     }>;
 }>;
 export type InboxItemsInput = Readonly<{
@@ -512,7 +514,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
             NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>,
             ReadonlyMap<string, NonNullable<InboxDiscussionSource['entries'][number]['discussion']['participantAccounts']>[number]>
         >();
-        for (const { discussion, message, type, newMessageCount } of admittedInboxDiscussionOccurrences(input.discussions)) {
+        for (const { discussion, message, type, newMessageCount, askedRequest } of admittedInboxDiscussionOccurrences(input.discussions)) {
             const title = (discussion.anchor?.kind === 'doc'
                 ? input.discussions.docDisplayNames?.get(discussion.anchor.doc.ref.artifactId) : null) || discussion.title;
             const producerName = message.producerV1?.kind === 'agent'
@@ -551,6 +553,7 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 }),
                 ...(message.producerV1?.kind === 'agent' ? { producerSession: { serverId: scope.serverId, sessionId: message.producerV1.sessionId } } : {}),
                 discussion: { accountId: scope.accountId, messageRef: message.messageRef, seq: message.seq, newMessageCount, anchor: discussion.anchor,
+                    ...(askedRequest ? { askedRequest } : {}),
                     ...(message.replyTarget ? { replyTarget: message.replyTarget } : {}),
                     ...(message.docEditProposalDispositionV1 ? { proposalDisposition: message.docEditProposalDispositionV1 } : {}) } });
         }
@@ -639,6 +642,7 @@ function sameDiscussion(left: InboxItem['discussion'], right: InboxItem['discuss
     return left.accountId === right.accountId
         && left.seq === right.seq && left.newMessageCount === right.newMessageCount
         && sameDiscussionMessageRef(left.messageRef, right.messageRef)
+        && left.askedRequest === right.askedRequest
         && sameOptionalJsonField(left.anchor, right.anchor)
         && sameOptionalJsonField(left.replyTarget, right.replyTarget)
         && sameOptionalJsonField(left.proposalDisposition, right.proposalDisposition);

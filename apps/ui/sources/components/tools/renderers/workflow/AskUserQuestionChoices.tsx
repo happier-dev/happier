@@ -11,6 +11,7 @@ import { Typography } from '@/constants/Typography';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { ToolFindText } from '../core/ToolFindText';
 
 export type AskUserQuestionChoice = Readonly<{
@@ -39,6 +40,8 @@ type ChoicesProps = Readonly<{
   messageId?: string;
   /** Draws a choice's picture above it; the choices then stand beside each other so they compare. */
   renderPicture?(choiceIndex: number): React.ReactNode;
+  /** One question among several in a window: two choices a line, each with its mark at the end. */
+  paired?: boolean;
   onToggle(choiceIndex: number): void;
   /** Enter on a chosen answer: sends it when the form is complete; false leaves the key to the choice. */
   onSubmitKey(): boolean;
@@ -62,6 +65,8 @@ type ChoiceProps = Readonly<{
   /** Any choice of this question has a picture: this one is a tile in the row of them. */
   tiled: boolean;
   picture?: React.ReactNode;
+  /** Two a line, or one where its words or picture need the width. */
+  paired?: 'half' | 'whole';
   onPress(): void;
   onSubmitKey(): boolean;
   focusRef?: (node: unknown) => void;
@@ -79,6 +84,10 @@ type ChoiceProps = Readonly<{
  */
 export function AskUserQuestionChoices(props: ChoicesProps) {
   const { choices, multiSelect } = props;
+  const phone = useDeviceType() === 'phone';
+  const paired = !props.paired ? undefined : choices.some((choice) => (phone
+    ? choice.picture !== undefined || choice.description !== '' || choice.label.length > 24
+    : choice.label.length > 56 || choice.description.length > 90)) ? 'whole' as const : 'half' as const;
   const tiled = props.renderPicture !== undefined && choices.some((choice) => choice.picture !== undefined);
   const rendered = choices.map((choice, choiceIndex) => (
     <AskUserQuestionChoiceRow
@@ -99,11 +108,13 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       messageId={props.messageId}
       tiled={tiled}
       picture={choice.picture ? props.renderPicture?.(choiceIndex) : undefined}
+      paired={paired}
       onPress={() => props.onToggle(choiceIndex)}
       onSubmitKey={props.onSubmitKey}
       focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
     />
   ));
+  if (paired && multiSelect) return <View style={styles.pairs}>{rendered}</View>;
   if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : styles.group, props.prominent && styles.cards]}>{rendered}</View> : <>{rendered}</>;
   return (
     <HappierItemGroupBehavior
@@ -114,7 +125,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
         <View
           role="radiogroup"
           accessibilityLabel={props.questionLabel}
-          style={[tiled ? styles.tiles : styles.group, props.prominent && styles.cards]}
+          style={paired ? styles.pairs : [tiled ? styles.tiles : styles.group, props.prominent && styles.cards]}
         >
           {projected}
         </View>
@@ -145,7 +156,8 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
     if (key === 'Enter' && props.selected && props.onSubmitKey()) return true;
     return groupItem.onKeyDown(key);
   };
-  const { selected, inTray, tiled, prominent } = props;
+  const { selected, inTray, prominent, paired } = props;
+  const tiled = props.tiled && !paired;
   const dimmed = !props.canInteract && !(props.recorded && selected);
   const control = (
     <HappierPressable
@@ -181,11 +193,13 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
             : styles.optionButtonSelected),
         prominent && !tiled && styles.card,
         prominent && !tiled && selected && styles.cardSelected,
+        paired && styles.pair,
+        paired && selected && styles.pairSelected,
         props.recorded && dimmed && !props.replaced && styles.optionButtonDisabled,
         pressed && props.canInteract && styles.optionButtonPressed,
       ]}
     >
-      {prominent ? null : props.multiSelect ? (
+      {paired ? props.picture ? <View style={styles.pairPicture}>{props.picture}</View> : null : prominent ? null : props.multiSelect ? (
         <View
           style={[
             styles.checkboxOuter,
@@ -214,7 +228,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
             messageId={props.messageId}
             blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-label`}
             text={props.choice.label}
-            style={[styles.optionLabel, prominent && styles.cardLabel, props.replaced && styles.optionLabelReplaced]}
+            style={[styles.optionLabel, paired && styles.pairLabel, prominent && styles.cardLabel, props.replaced && styles.optionLabelReplaced]}
           />
           {props.recommended ? (
             <Text
@@ -234,9 +248,13 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           />
         ) : null}
       </View>
+      {paired ? props.multiSelect
+        ? <View style={[styles.pairMark, styles.pairCheck, selected && styles.pairCheckSelected]}>{selected ? <Icon name="check" size={12} color={theme.colors.surface.base} /> : null}</View>
+        : <View style={[styles.pairMark, selected && styles.pairMarkSelected]} /> : null}
       {prominent ? <View style={styles.cardMark}>{selected ? <Icon name="check-circle" size={18} color={theme.colors.text.primary} /> : null}</View> : null}
     </HappierPressable>
   );
+  if (paired) return <View style={paired === 'half' ? styles.pairHalf : styles.pairWhole}>{control}</View>;
   if (!tiled) return control;
   return (
     <View
@@ -306,6 +324,32 @@ const styles = StyleSheet.create((theme) => ({
     width: 18,
     height: 18,
   },
+  // Lab `.i6-c` (story 6, "Answer together"): a grid of two, each cell keeping half of the 8px between them.
+  pairs: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    margin: -4,
+  },
+  pairHalf: { width: '50%', padding: 4 },
+  pairWhole: { width: '100%', padding: 4 },
+  pair: {
+    flexGrow: 1,
+    alignItems: 'center',
+    gap: 11,
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    borderWidth: 0,
+    backgroundColor: theme.colors.surface.base,
+    boxShadow: `inset 0 0 0 1px ${theme.colors.border.default}`,
+  },
+  pairSelected: { boxShadow: `inset 0 0 0 1.5px ${theme.colors.text.primary}` },
+  pairPicture: { width: 34, height: 44, borderRadius: 6, overflow: 'hidden' },
+  pairLabel: { ...Typography.variant('body', 'medium') },
+  pairMark: { width: 18, height: 18, borderRadius: 9, borderWidth: 1.75, borderColor: theme.colors.text.tertiary },
+  pairMarkSelected: { borderWidth: 5.5, borderColor: theme.colors.text.primary },
+  pairCheck: { borderRadius: 5, alignItems: 'center', justifyContent: 'center' },
+  pairCheckSelected: { borderColor: theme.colors.text.primary, backgroundColor: theme.colors.text.primary },
   optionButtonInTile: {
     borderWidth: 0,
     borderRadius: 0,

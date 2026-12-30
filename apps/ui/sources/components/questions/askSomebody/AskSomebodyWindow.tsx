@@ -16,6 +16,7 @@ import type { SharePrincipalPresentation } from '@/components/sharing/shareSheet
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import type { SelectionListOption } from '@/components/ui/selectionList';
+import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
@@ -30,7 +31,7 @@ import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { SharePrincipalVisual } from '@happier-dev/plugin-ui/components';
 
 import { AskPassagesForm } from './AskPassagesForm';
-import { AskSomebodyForm, type AskCard, type AskPick, type AskSomebodyValue } from './AskSomebodyForm';
+import { AskSomebodyForm, type AskCard, type AskPick, type AskSomebodyValue, type SourceAccess } from './AskSomebodyForm';
 import { consultationFailureLabel, consultationFailureWithSharing } from './consultationFailureLabel';
 import { showLeftOutQuestions } from './showLeftOutQuestions';
 import { consultationOccurrenceKey, type ConsultationDraft } from './consultationState';
@@ -134,17 +135,20 @@ function BoundWindow(props: WindowProps & Readonly<{
             .find((option: SelectionListOption & WhoChoiceFacts) => option.command !== true && option.pick !== false && !option.disabled && option.onSelect);
         const row = (option: (SelectionListOption & WhoChoiceFacts) | undefined, kind: AskPick['kind'], line: string) => option ? [{ option, pick: {
             id: option.id, name: option.label, kind, line: joinHappierFacts(line, option.borrowed ? t('askSomebody.otherAccount') : null), mark: typeof option.icon === 'function' ? option.icon() : option.icon,
-            ...(kind === 'person' && option.subtitle ? { tag: option.subtitle } : {}),
+            tag: tagOf(kind, option.borrowed === true),
         } satisfies AskPick }] : [];
         const others = [
             ...row(ready(['preset']) ?? ready(['role', 'newAgent']), 'agent', t('askSomebody.reads.agent', { count, folder: null })),
-            ...(askerSessionId && askerName ? [{ option: null, pick: { id: ASKER, name: askerName, kind: 'asker' as const,
+            ...(askerSessionId && askerName ? [{ option: null, pick: { id: ASKER, name: askerName, kind: 'asker' as const, tag: tagOf('asker', false),
                 line: t('askSomebody.reads.asker', { count }),
                 mark: <SessionAgentCatalogIdentityIcon agentId={askerAgentId ?? ''} machineId={null} serverId={serverId} size={ICON_SIZE.md} /> } }] : []),
             ...row(ready(['session']), 'session', t('askSomebody.reads.session', { count })),
             ...row(ready(['bot']), 'bot', t('askSomebody.reads.bot', { count })),
         ];
-        return [...others, ...peopleOptions.slice(0, PICKS - others.length).flatMap(option => row(option, 'person', t('askSomebody.reads.person', { count })))];
+        const shown = peopleOptions.slice(0, PICKS - others.length);
+        return [...others, ...shown.flatMap(option => row(option, 'person', t('askSomebody.reads.person', { count })).map(entry =>
+            // Two people of one name are told apart by their handles.
+            option.subtitle && shown.some(other => other !== option && other.label === option.label) ? { ...entry, pick: { ...entry.pick, tag: option.subtitle } } : entry))];
     }, [askerAgentId, askerName, askerSessionId, count, peopleOptions, serverId, source.sections]);
 
     const adviser = React.useMemo<ConsultationAdviser | null>(() => {
@@ -167,7 +171,7 @@ function BoundWindow(props: WindowProps & Readonly<{
             line: joinHappierFacts(t(`askSomebody.reads.${adviser.kind}`, { count, folder: null }), listed?.borrowed ? t('askSomebody.otherAccount') : null),
             mark: chosen.kind === 'person' ? <SharePrincipalVisual host={SHARE_SHEET_HOST} principal={chosen.principal} testID="ask-somebody.person" />
                 : <Icon name="sparkle" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
-            ...(chosen.kind === 'person' && chosen.principal.secondaryLabel ? { tag: chosen.principal.secondaryLabel } : {}),
+            tag: tagOf(adviser.kind, listed?.borrowed === true),
         }];
     }, [adviser, chosen, chosenId, count, offered, source.sections, theme.colors.text.secondary]);
 
@@ -198,15 +202,17 @@ function BoundWindow(props: WindowProps & Readonly<{
 
     const shareCandidateId = adviser?.kind === 'person' && occurrences.every(occurrence => 'sessionId' in occurrence)
         ? adviser.accountId : null;
-    const canShare = useShareSourceOffer(passageLifetime, shareCandidateId, sessionIds);
+    const access = useSourceAccess(passageLifetime, shareCandidateId, sessionIds);
     const ask = React.useCallback(async () => {
         if (!adviser) return;
         setPending(true);
         setFailure(null);
         try {
             const actions = createConsultationActions(scope);
-            const recipient: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: canShare && value.share } : { adviser, share: false };
-            const content = { ...recipient, line: value.line.trim(), picked: value.picked };
+            const recipient: ConsultationRecipient = adviser.kind === 'person' ? { adviser, share: access === 'offer' && value.share } : { adviser, share: false };
+            const opened = adviser.kind === 'person' && (access === 'open' || recipient.share === true);
+            const content = { ...recipient, line: value.line.trim(), picked: value.picked,
+                sources: opened ? sessionIds.map((sessionId, index) => ({ sessionId, title: titles[index] ?? '' })) : [] };
             const result = retryId.current ? await actions.retry(retryId.current)
                 : again ? await actions.askAgain(again.id, content) : await actions.ask({
                 items, ...content, title: cards[0]!.question,
@@ -231,7 +237,11 @@ function BoundWindow(props: WindowProps & Readonly<{
         } finally {
             setPending(false);
         }
-    }, [adviser, again, canShare, cards, items, onClose, scope, serverId, value]);
+    }, [access, adviser, again, cards, items, onClose, scope, serverId, sessionIds, titles, value]);
+
+    // The chosen person's line follows whether the chat is open to them.
+    const shownPicks = React.useMemo(() => picks.map(pick => pick.kind === 'person' && pick.id === chosenId && (access === 'open' || (access === 'offer' && value.share))
+        ? { ...pick, line: t('askSomebody.reads.personOpen', { count, chats: sessionIds.length }) } : pick), [access, chosenId, count, picks, sessionIds.length, value.share]);
 
     const subtitle = count === 1 ? repeat?.title ?? cards[0]?.question : null;
     const togglePassage = (text: string) => {
@@ -254,7 +264,7 @@ function BoundWindow(props: WindowProps & Readonly<{
         }
         setChrome?.({ kind: 'card', header: 'question', screenKey: 'ask', title: t('askSomebody.title', { count }), subtitle, back: undefined,
             footer: <ModalCardFooterActions cancel={{ onPress: onClose, disabled: pending }} status={failure} statusTestID="ask-somebody.failure"
-                note={!adviser ? null : adviser.kind === 'person' ? t('askSomebody.notePerson', { name: adviser.name }) : t('askSomebody.noteTurn')}>
+                lead={!adviser || failure ? null : <FooterNote person={adviser.kind === 'person'} name={adviser.name} />}>
                 <RoundButton testID="ask-somebody.ask" title={adviser ? t('askSomebody.ask', { name: adviser.name }) : t('sideQuestion.ask')}
                     disabled={!adviser || pending} loading={pending} action={ask} />
             </ModalCardFooterActions> });
@@ -265,8 +275,8 @@ function BoundWindow(props: WindowProps & Readonly<{
             // What to say is written on the first screen.
             question={<></>} />
             : screen === 'passages' ? <QuestionContextPassages lifetime={passageLifetime} occurrences={occurrences} picked={value.picked} onToggle={togglePassage} />
-            : <AskSomebodyForm picks={picks} loading={loading} cards={cards} sources={Math.max(1, sessionIds.length)}
-                value={{ ...value, pick: chosenId }} canGive={false} canShare={canShare} disabled={pending}
+            : <AskSomebodyForm picks={shownPicks} loading={loading} cards={cards} sources={titles}
+                value={{ ...value, pick: chosenId }} canGive={false} access={access} approvalsStay={props.approvalsStay} disabled={pending}
                 onChange={({ pick, ...change }) => {
                     if (pick) pressPick(pick);
                     if (Object.keys(change).length > 0) {
@@ -278,12 +288,26 @@ function BoundWindow(props: WindowProps & Readonly<{
     </View>;
 }
 
-type ShareSourcePreview = 'offer' | 'refused' | 'skip';
+function tagOf(kind: AskPick['kind'], borrowed: boolean): string {
+    if (!borrowed && kind === 'session') return t('askSomebody.kinds.yourSession');
+    if (!borrowed && kind === 'bot') return t('askSomebody.kinds.yourBot');
+    return t(`askSomebody.kinds.${kind}`);
+}
 
-function useShareSourceOffer(binding: ServerAccountScopeLifetime | null, accountId: string | null, sessionIds: readonly string[]): boolean {
-    const requests = React.useMemo(() => new Map<string, Promise<ShareSourcePreview>>(), [binding]);
+function FooterNote({ person, name }: Readonly<{ person: boolean; name: string }>) {
+    const { theme } = useUnistyles();
+    return <View testID="ask-somebody.note" style={{ flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 }}>
+        <Icon name={person ? 'bell' : 'user-circle'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+        <Text variant="meta" style={{ color: theme.colors.text.secondary, flexShrink: 1 }}>{person ? t('askSomebody.notePerson', { name }) : t('askSomebody.noteTurn')}</Text>
+    </View>;
+}
+
+type SourcePreview = SourceAccess | 'refused' | 'unknown';
+
+function useSourceAccess(binding: ServerAccountScopeLifetime | null, accountId: string | null, sessionIds: readonly string[]): SourceAccess | null {
+    const requests = React.useMemo(() => new Map<string, Promise<SourcePreview>>(), [binding]);
     const selection = React.useMemo(() => ({ requests, accountId, sessionIds }), [requests, accountId, sessionIds]);
-    const [offer, setOffer] = React.useState<typeof selection | null>(null);
+    const [known, setKnown] = React.useState<Readonly<{ selection: typeof selection; access: SourceAccess }> | null>(null);
     React.useEffect(() => {
         if (!binding || !accountId) return;
         let active = true;
@@ -294,22 +318,26 @@ function useShareSourceOffer(binding: ServerAccountScopeLifetime | null, account
                 preview = inspectSessionAccessCandidates({
                     scope: binding.scope, isCurrent: binding.isCurrent, sessionId,
                     subjects: [{ kind: 'account', accountId }], includeRecipientReadAccess: true,
-                }).then((result): ShareSourcePreview => {
+                }).then((result): SourcePreview => {
                     const candidate = result.candidates.find(({ subject }) => subject.kind === 'account' && subject.accountId === accountId);
-                    if (!candidate || candidate.canReadSession === true) return 'skip';
-                    if (candidate.reason !== null) return 'refused';
-                    return candidate.canReadSession === false ? 'offer' : 'skip';
-                }, (): ShareSourcePreview => 'skip');
+                    if (candidate?.canReadSession === true) return 'open';
+                    if (candidate?.canReadSession !== false) return candidate?.reason ? 'refused' : 'unknown';
+                    return candidate.reason === null ? 'offer' : 'stays';
+                }, (): SourcePreview => 'unknown');
                 requests.set(key, preview);
             }
             return preview;
         });
         void Promise.all(previews).then(results => {
-            if (active && binding.isCurrent() && results.includes('offer') && !results.includes('refused')) setOffer(selection);
+            if (!active || !binding.isCurrent() || results.length === 0) return;
+            // One that can't be opened to them keeps the switch away; one that isn't known says nothing about the others.
+            const access = results.every(result => result === 'open') ? 'open' : results.includes('stays') ? 'stays'
+                : results.includes('offer') && !results.includes('refused') ? 'offer' : null;
+            if (access) setKnown({ selection, access });
         });
         return () => { active = false; };
     }, [accountId, binding, requests, selection, sessionIds]);
-    return offer === selection;
+    return known?.selection === selection ? known.access : null;
 }
 
 function QuestionContextPassages(props: Readonly<{

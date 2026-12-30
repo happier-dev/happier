@@ -55,6 +55,9 @@ export function createInboxItemTriageActions(item: InboxItem | undefined, model:
         return { settle: () => run('settle'), snooze,
             'read.toggle': () => run('toggleRead'), archive: () => run('archive') };
     }
+    if (item.source.kind === 'discussion' && item.discussion?.askedRequest && !item.read) {
+        return { 'read.toggle': async () => { await model.markItemOpened(item, 'mark_read'); return true; } };
+    }
     if (item.source.kind === 'approval_receipt') {
         const dismiss = async () => { model.dismissFailedReceipt(item.source.id); return true; };
         return { settle: dismiss, archive: dismiss };

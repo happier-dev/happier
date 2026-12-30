@@ -1,5 +1,6 @@
 import '@happier-dev/protocol/actions/actionApprovalPolicy';
 import * as React from 'react';
+import { DiscussionMessageContentV1Schema } from '@happier-dev/protocol/discussions/content';
 import { afterEach, expect, it, vi } from 'vitest';
 import { DiscussionCreateRequestV1Schema } from '@happier-dev/protocol/discussions/api';
 import { SetSessionAccessGrantRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
@@ -19,6 +20,7 @@ import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scop
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
+import { readAskedRequest } from './askedRequest';
 import { openAskSomebody } from './openAskSomebody';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ renderCustomModals: true }).module);
@@ -209,7 +211,6 @@ it.each([false, true])('loads a cold passage picker and posts exactly what it sh
     await chooseVisibleAda(screen);
     expect(storage.getState().sessionMessages[sourceId]?.isLoaded).not.toBe(true);
     expect(messageReads(home)).toHaveLength(0);
-    expect(screen.getTextContent()).not.toContain(t('askSomebody.getsLine'));
     await act(async () => screen.changeTextByTestId('ask-somebody.line', line));
     expect(screen.getTextContent()).toContain(t('askSomebody.getsLine'));
     await screen.pressByTestIdAsync('ask-somebody.add-passage');
@@ -237,9 +238,9 @@ it.each([false, true])('loads a cold passage picker and posts exactly what it sh
     const sent = DiscussionCreateRequestV1Schema.parse(posts(home)[0]?.input);
     const target = { kind: 'account', accountId: ada.id };
     expect(sent.participants).toEqual([target]);
-    expect(sent.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [
-        { t: 'mention', participant: target }, { t: 'text', text: ` ${question}\n\n${line}\n\n${picked}` },
-    ] } });
+    expect(readAskedRequest(DiscussionMessageContentV1Schema.parse((sent.firstMessage.content as { v: unknown }).v), ada.id)).toEqual({
+        questions: [{ question, options: [] }], line, picked: [picked], sources: [],
+    });
     if (refused) {
         await vi.waitFor(() => expect(screen.findByTestId('ask-somebody.failure')).not.toBeNull());
         expect(screen.findByTestId('ask-somebody.line')?.props.value).toBe(line);
@@ -452,7 +453,7 @@ it('asks once per selected person and Session and offers sharing only for a know
     // Nothing is said about Sessions that aren't known to be closed to this person.
     expect(screen.getTextContent()).not.toContain(t('askSomebody.sourceStays', { count: 2 }));
     await chooseVisibleAda(screen);
-    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Share the Sessions first'));
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Can open them'));
     expect(screen.findByTestId('ask-somebody.can-open')?.props.value).toBe(false);
     expect(home.http.requestsFor(inspectPath).map(request => request.input)).toEqual(
         [ada, sam].flatMap(person => [sourceId, secondSourceId].map(sessionId => ({

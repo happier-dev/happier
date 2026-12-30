@@ -9,6 +9,7 @@ import { Modal } from '@/modal';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
+import { readAdviserFace } from './AdviserMark';
 import { canAskSomebody } from './canAskSomebody';
 import type { AdviceSuggestion, Consultation, ConsultationAdvice, ConsultationResult } from './askSomebodyTypes';
 import { consultationFailureLabel } from './consultationFailureLabel';
@@ -27,17 +28,19 @@ const noHelp: readonly QuestionHelp[] = [];
 // form still decides whether the person edited the field and whether it can be written.
 const filledDrafts = new WeakMap<QuestionEditor['update'], Map<string, Set<number>>>();
 
-function readReplies(advice: ConsultationAdvice, questions: readonly Question[], first: number, questionCount: number): readonly QuestionReply[] {
+/** Null where a person, who answers one question at a time, hasn't come to this one yet. */
+function readReplies(advice: ConsultationAdvice, questions: readonly Question[], first: number, questionCount: number): readonly (QuestionReply | null)[] {
     if (advice.status !== 'advised' || advice.advice.length === 0) return [];
     return questions.map((question, index) => {
         let said: string | null = null;
         for (const reply of advice.advice) {
             const part = readAdvicePart(reply.text, first + index, questionCount);
-            const suggestion = readAdviceForQuestion(reply.text, first + index, question, questionCount);
+            const suggestion = reply.cannotSay ? null : readAdviceForQuestion(reply.text, first + index, question, questionCount);
             if (suggestion) return { text: part ?? reply.text, suggestion };
             said ??= part;
         }
-        return { text: said ?? advice.advice[0]!.text, suggestion: null };
+        const whole = said ?? advice.advice.find(reply => !reply.answersOne)?.text;
+        return whole === undefined ? null : { text: whole, suggestion: null };
     });
 }
 
@@ -51,17 +54,30 @@ function fillDraft(editor: QuestionEditor, id: string, index: number, draft: Adv
     if (!editor.tryApplyAdviceDraft(index, draft, { replace })) applied.delete(index);
 }
 
-function fillReplies(editor: QuestionEditor, id: string, questions: readonly Question[], replies: readonly QuestionReply[]): void {
-    replies.forEach(({ suggestion }, index) => {
+function fillReplies(editor: QuestionEditor, id: string, questions: readonly Question[], replies: readonly (QuestionReply | null)[]): void {
+    replies.forEach((reply, index) => {
+        const suggestion = reply?.suggestion;
         if (suggestion && !questions[index]?.freeform?.initialValue) fillDraft(editor, id, index, suggestion, false);
     });
+}
+
+/** What was said about each part of one question, and the answer it gives. */
+export function readAdvisedAnswers(record: ConsultationRecord, occurrence: PendingRequestOccurrence, questions: readonly Question[],
+    advice: ConsultationAdvice): readonly (QuestionReply | null)[] {
+    const first = record.positions[consultationOccurrenceKey(record.scope, occurrence)];
+    return first === undefined ? [] : readReplies(advice, questions, first, record.questionCount);
 }
 
 /** Fills the drafts of a question that isn't on the screen, by the same rules as the one that is. */
 export function fillQuestionFromAdvice(editor: QuestionEditor, record: ConsultationRecord, occurrence: PendingRequestOccurrence,
     questions: readonly Question[], advice: ConsultationAdvice): void {
-    const first = record.positions[consultationOccurrenceKey(record.scope, occurrence)];
-    if (first !== undefined) fillReplies(editor, record.id, questions, readReplies(advice, questions, first, record.questionCount));
+    fillReplies(editor, record.id, questions, readAdvisedAnswers(record, occurrence, questions, advice));
+}
+
+/** Who was asked, and whether the chat stands open to them. */
+export function describeConsultation(consultation: Consultation): Pick<QuestionHelp, 'id' | 'name' | 'person' | 'adviser' | 'mayOpen' | 'sourceSharing'> {
+    const { id, adviser, share, sourceSharing } = consultation;
+    return { id, name: adviser.name, person: adviser.kind === 'person', mayOpen: share, sourceSharing, adviser: readAdviserFace(consultation) };
 }
 
 export function useQuestionHelp(input: Readonly<{
@@ -139,8 +155,7 @@ export function useQuestionHelp(input: Readonly<{
         help: latest ? questions.map((_, index) => {
             const reply = replies[index];
             return {
-                id: latest.id, name: latest.adviser.name, person: latest.adviser.kind === 'person',
-                state: advice.status, failure, sourceSharing: latest.sourceSharing,
+                ...describeConsultation(latest), state: replies.length > 0 && !reply ? 'sent' : advice.status, failure,
                 said: reply ? { text: reply.text, draft: !reply.suggestion ? 'none' : filled?.has(index) ? 'filled' : 'offered' } : null,
             };
         }) : noHelp,

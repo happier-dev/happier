@@ -1,4 +1,5 @@
-import type { DiscussionAttentionResultV1 } from '@happier-dev/protocol/discussions/actions';
+import type { DiscussionRepositoryAttentionEntry } from '@/sync/ops/discussions/discussionRepository';
+import { readOpenedAskedRequest } from '@/sync/domains/discussions/discussionAskedRequests';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { inboxItemViewV1, type InboxItemTypeV1, type InboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { PluginSessionInboxRowV1 } from '@happier-dev/protocol/plugins/contributions/ui/sessionInbox';
@@ -26,7 +27,7 @@ export type InboxPluginSessionRow = Readonly<{
 
 export type InboxDiscussionSource = Readonly<{
     scope: ServerAccountScope;
-    entries: DiscussionAttentionResultV1['discussions'];
+    entries: readonly DiscussionRepositoryAttentionEntry[];
     /** Exact-Home names from the existing batched Session title projection. */
     sessionDisplayNames?: ReadonlyMap<string, string | null>;
     /** Names from the scoped canonical Artifact header projection. */
@@ -44,22 +45,32 @@ export const inboxItemView = inboxItemViewV1;
  * older ones too. Mentions and decisions each keep their own.
  */
 export function* admittedInboxDiscussionOccurrences(source: InboxDiscussionSource) {
-    for (const { discussion, occurrences } of source.entries) {
+    for (const { discussion, occurrences, answeredAskedRequestIds } of source.entries) {
         if (discussion.archivedAt !== null || !discussion.keyReadiness) continue;
         let newest: (typeof occurrences)[number] | undefined;
         let newMessageCount = 0;
+        const answeredIds = answeredAskedRequestIds ? new Set(answeredAskedRequestIds) : null;
+        let askedMessageIds: Set<string> | undefined;
         for (const occurrence of occurrences) {
             const { message } = occurrence;
             if (message.content === null || message.discussionId !== discussion.id
                 || message.messageRef.discussion.serverId !== source.scope.serverId
                 || message.messageRef.discussion.discussionId !== discussion.id) continue;
+            const askedRequest = readOpenedAskedRequest(message, source.scope.accountId);
+            if (askedRequest) {
+                if (askedMessageIds?.has(message.id) || message.seq <= (discussion.lastReadSeq ?? 0)
+                    || answeredIds?.has(message.id)) continue;
+                (askedMessageIds ??= new Set()).add(message.id);
+                yield { discussion, message, type: 'decision' as const, newMessageCount: 1, askedRequest };
+                continue;
+            }
             if (occurrence.type !== 'update') {
-                yield { discussion, ...occurrence, newMessageCount: 1 };
+                yield { discussion, ...occurrence, newMessageCount: 1, askedRequest: null };
                 continue;
             }
             if (discussion.lastReadSeq === null || message.seq > discussion.lastReadSeq) newMessageCount += 1;
             if (!newest || message.seq > newest.message.seq) newest = occurrence;
         }
-        if (newest) yield { discussion, ...newest, newMessageCount };
+        if (newest) yield { discussion, ...newest, newMessageCount, askedRequest: null };
     }
 }

@@ -37,7 +37,11 @@ const routeSchema = z.discriminatedUnion('kind', [
 const sealedSchema = z.object({ t: z.literal('enc-v1'), c: string });
 const draftSchema = z.object({
     id: string, title: string, line: string, picked: z.array(string),
-    questions: z.array(z.object({ key: string, lines: z.array(string) })),
+    questions: z.array(z.object({ key: string, lines: z.array(string),
+        /** The same questions in pieces, for a person's form; a draft of an older App has only the lines. */
+        asked: z.optional(z.array(z.object({ question: string, description: z.optional(string),
+            options: z.array(z.object({ label: string, description: z.optional(string) })) }))) })),
+    sources: z.optional(z.array(z.object({ sessionId: string, title: string }))),
 });
 const recordSchema = z.object({
     id: string, scope: scopeSchema, askedAt: z.number(), occurrences: z.array(occurrenceSchema),

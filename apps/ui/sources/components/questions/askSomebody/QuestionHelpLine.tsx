@@ -1,13 +1,15 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 
-import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 
+import { AdviserMark, type AdviserFace } from './AdviserMark';
 import type { Consultation, ConsultationAdvice } from './askSomebodyTypes';
 import { consultationFailureWithSharing } from './consultationFailureLabel';
 
@@ -17,6 +19,10 @@ export type QuestionHelp = Readonly<{
     name: string;
     person: boolean;
     state: ConsultationAdvice['status'];
+    /** Whose face stands on the strip. */
+    adviser?: AdviserFace;
+    /** The chat behind it was opened to them. */
+    mayOpen?: boolean;
     /** They may answer it themselves; the person still can too. */
     mayAnswer?: boolean;
     /** Taking it back waits for the computer, so they still have it. */
@@ -39,71 +45,80 @@ export type QuestionHelpActions = Readonly<{
     onOpen?: (id: string) => void;
 }>;
 
-/** One quiet line under a question: who looks at it, with the one way back, or what they said about it. */
+/** The strip under a question: who looks at it, what they may, with the one way back, or what they said about it. */
 export function QuestionHelpLine({ help, questionIndex = 0, onStop, onTryAgain, onAskAgain, onUse, onOpen }: Readonly<{ help: QuestionHelp; questionIndex?: number }> & QuestionHelpActions) {
     const { theme } = useUnistyles();
-    const { id, name, person, state, said } = help;
+    const { id, name, person, state, said, adviser } = help;
+    const open = onOpen && (() => onOpen(id));
     if (state === 'advised' && said) {
-        return <View testID="question-help.said" accessibilityLiveRegion="polite" style={styles.said}>
-            <Text selectable variant="body"><Text variant="body" emphasis="semiBold">{`${name}: `}</Text>{said.text}</Text>
-            <View style={styles.row}>
-                {said.draft === 'none' ? null : <Text variant="meta" style={[styles.quiet, styles.words]}>
-                    {t(said.draft === 'filled' ? 'askSomebody.help.filledIn' : 'askSomebody.help.kept')}</Text>}
-                {said.draft === 'offered' ? <Link id="use" label={t('askSomebody.help.use')} onPress={onUse && (() => onUse(id, questionIndex))} /> : null}
-                <Link id="open" label={t('askSomebody.help.open')} onPress={onOpen && (() => onOpen(id))} />
-                <Link id="again" label={t('askSomebody.help.askAgain')} onPress={onAskAgain && (() => onAskAgain(id))} />
+        return <View testID="question-help.said" accessibilityLiveRegion="polite" style={[styles.strip, styles.said]}>
+            <Opens onPress={open} label={name} style={styles.mark}><AdviserMark {...adviser} person={person} /></Opens>
+            <View style={styles.words}>
+                <Text selectable variant="body"><Text variant="body" emphasis="semiBold">{`${name}: `}</Text>{said.text}</Text>
+                {said.draft === 'offered' ? <View style={styles.row}>
+                    <Text variant="meta" style={[styles.quiet, styles.words]}>{t('askSomebody.help.kept')}</Text>
+                    <Way id="use" label={t('askSomebody.help.use')} onPress={onUse && (() => onUse(id, questionIndex))} />
+                </View> : null}
             </View>
         </View>;
     }
-    const busy = !help.untold && (state === 'asking' || (!person && (state === 'sent' || state === 'working')));
-    const icon: IconName = help.untold || state === 'failed' || state === 'notConfirmed' ? 'warning-circle' : state === 'stopped' ? 'stop' : state === 'waitingForComputer' || help.takingBack ? 'clock' : 'user-circle';
-    const reason = state === 'failed' || state === 'notConfirmed'
-        ? consultationFailureWithSharing(help.failure, name, help.sourceSharing, state === 'failed') : '';
-    return <View testID={`question-help.${state}`} accessibilityLiveRegion="polite" style={styles.line}>
-        <View style={styles.mark}>{busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} />
-            : <Icon name={icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}</View>
-        <View style={styles.words}>
-            <Text variant="body">{describe(help)}</Text>
-            {reason ? <Text variant="meta" style={styles.quiet}>{reason}</Text> : null}
-        </View>
-        {state === 'failed' || state === 'notConfirmed'
-            ? <Link id="retry" label={t(state === 'failed' ? 'askSomebody.help.tryAgain' : 'askSomebody.help.checkAgain')} onPress={onTryAgain && (() => onTryAgain(id))} />
-            : state === 'stopped' || state === 'advised' ? <Link id="again" label={t('askSomebody.help.askAgain')} onPress={onAskAgain && (() => onAskAgain(id))} />
-                : <>
-                    <Link id="open" label={t('askSomebody.help.open')} onPress={onOpen && (() => onOpen(id))} />
-                    {help.takingBack ? null : <Link id="stop" label={t(person || help.mayAnswer ? 'askSomebody.help.takeBack' : 'askSomebody.help.stop')} onPress={onStop && (() => onStop(id))} />}
-                </>}
+    // Taken back, the question is as it was before anybody was asked.
+    if (state === 'stopped') return null;
+    const lost = state === 'failed' || state === 'notConfirmed';
+    const looking = !help.untold && !help.takingBack && (state === 'sent' || state === 'working');
+    const busy = !help.untold && (state === 'asking' || (!person && looking));
+    const icon: IconName | null = help.untold || lost ? 'warning-circle' : state === 'waitingForComputer' || help.takingBack ? 'clock' : null;
+    const second = lost ? consultationFailureWithSharing(help.failure, name, help.sourceSharing, state === 'failed')
+        : looking ? t(help.mayAnswer ? help.mayOpen ? 'askSomebody.help.mayAnswerAndOpen' : 'askSomebody.help.mayAnswer'
+            : help.mayOpen ? 'askSomebody.help.mayOpen' : 'askSomebody.help.youCan') : '';
+    return <View testID={`question-help.${state}`} accessibilityLiveRegion="polite" style={styles.strip}>
+        <Opens onPress={open} label={[describe(help), second].filter(Boolean).join('. ')} style={styles.opens}>
+            <View style={styles.mark}>{icon ? <Icon name={icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} /> : <AdviserMark {...adviser} person={person} />}</View>
+            <View style={styles.words}>
+                <Text variant="body" emphasis="medium">{describe(help)}</Text>
+                {second ? <Text variant="body" style={styles.quiet}>{second}</Text> : null}
+            </View>
+        </Opens>
+        {busy ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null}
+        {lost ? <Way id="retry" label={t(state === 'failed' ? 'askSomebody.help.tryAgain' : 'askSomebody.help.checkAgain')} onPress={onTryAgain && (() => onTryAgain(id))} />
+            : state === 'advised' ? <Way id="again" label={t('askSomebody.help.askAgain')} onPress={onAskAgain && (() => onAskAgain(id))} />
+                : help.takingBack ? null : <Way id="stop" label={t('askSomebody.help.takeBack')} onPress={onStop && (() => onStop(id))} />}
     </View>;
 }
 
-function describe({ name, person, state, mayAnswer, takingBack, untold }: QuestionHelp): string {
+/** The strip's words lead to where it was asked. */
+function Opens(props: React.PropsWithChildren<Readonly<{ onPress?: () => void; label: string; style: StyleProp<ViewStyle> }>>) {
+    return props.onPress ? <HappierPressable testID="question-help.open" accessibilityRole="button" accessibilityLabel={props.label}
+        accessibilityHint={t('common.open')} hitReach={{ top: 0, bottom: 0 }} onPress={props.onPress} style={props.style}>{props.children}</HappierPressable>
+        : <View style={props.style}>{props.children}</View>;
+}
+
+function describe({ name, person, state, takingBack, untold }: QuestionHelp): string {
     if (untold) return t('askSomebody.help.untold', { name });
     if (takingBack) return t('askSomebody.help.takingBack', { name });
     switch (state) {
         case 'asking': return t('askSomebody.help.asking', { name });
         case 'waitingForComputer': return t('askSomebody.help.waiting', { name });
-        case 'stopped': return t('askSomebody.help.stopped', { name });
         case 'failed': return t('askSomebody.help.failed', { name });
         case 'notConfirmed': return t('askSomebody.help.notConfirmed', { name });
         case 'advised': return t('askSomebody.help.noAnswer', { name });
+        case 'stopped':
         case 'sent':
-        case 'working': return person ? t(mayAnswer ? 'askSomebody.help.hasMayAnswer' : 'askSomebody.help.has', { name })
-            : t(mayAnswer ? 'askSomebody.help.lookingMayAnswer' : 'askSomebody.help.looking', { name });
+        case 'working': return t(person ? 'askSomebody.help.has' : 'askSomebody.help.looking', { name });
     }
 }
 
-function Link(props: Readonly<{ id: string; label: string; onPress?: () => void }>) {
-    return props.onPress ? <View style={styles.link}><TextLinkButton testID={`question-help.${props.id}`} size="meta" tone="strong" label={props.label} onPress={props.onPress} /></View> : null;
+function Way(props: Readonly<{ id: string; label: string; onPress?: () => void }>) {
+    return props.onPress ? <RoundButton testID={`question-help.${props.id}`} size="small" display="ghost" title={props.label} onPress={props.onPress} /> : null;
 }
 
 const styles = StyleSheet.create((theme) => ({
-    line: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10,
+    strip: { flexDirection: 'row', flexWrap: { xs: 'wrap', md: 'nowrap' }, alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s10, paddingLeft: theme.space.s12, paddingRight: theme.space.s10, paddingVertical: theme.space.s8,
         borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
-    said: { gap: theme.space.s6, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10,
-        borderRadius: theme.borderRadius.md, backgroundColor: theme.colors.surface.inset },
-    row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', columnGap: theme.space.s14, rowGap: theme.space.s4 },
-    mark: { width: ICON_SIZE.md, alignItems: 'center' },
-    link: { justifyContent: 'center' },
+    said: { alignItems: 'flex-start', flexWrap: 'nowrap' },
+    opens: { flexGrow: 1, flexShrink: 1, flexBasis: { xs: 200, md: 0 }, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
+    mark: { width: 20, alignItems: 'center' },
     words: { flex: 1, minWidth: 0 },
     quiet: { color: theme.colors.text.secondary },
 }));

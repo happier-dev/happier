@@ -13,6 +13,9 @@ import { hasPublishedQuestionSource, projectPublishedQuestionOccurrences, readPu
 import { admitSessionSideQuestion, stopSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { readPendingNavigationDetailsBySessionId } from '@/sync/ops/sessionPendingNavigationDetails';
 
+import { t } from '@/text';
+
+import { writeAskedRequest } from './askedRequest';
 import type { AskConsultationInput, ConsultationActions, ConsultationAdviser, ConsultationFailure, ConsultationRecipient, ConsultationResult, ConsultationRoute } from './askSomebodyTypes';
 import {
     consultationOccurrenceKey, consultationSourceSessionIds, openConsultationDraft, prepareConsultationDraftSeal, projectConsultation, readConsultationRecord,
@@ -31,9 +34,12 @@ export function isConsultationInFlight(scope: ServerAccountScope, id: string): b
 
 function authorDraft(scope: ServerAccountScope, input: AskConsultationInput): Draft {
     return {
-        title: input.title, line: input.line, picked: [...input.picked],
+        title: input.title, line: input.line, picked: [...input.picked], sources: [...input.sources ?? []],
         questions: input.items.map(item => ({
             key: consultationOccurrenceKey(scope, item.occurrence),
+            asked: item.questions.map(({ question, description, options }) => ({
+                question, description, options: options.map(option => ({ label: option.label, description: option.description })),
+            })),
             lines: item.questions.map(question => [
                 question.question, question.description,
                 ...question.options.map((option, index) => '   ' + (index + 1) + '. ' + option.label
@@ -123,7 +129,10 @@ async function dispatch(record: ConsultationRecord, draft: ConsultationDraft): P
         creationLocalId: id,
         messageLocalId: id + (addressed ? ':question' : ':root'),
         title: draft.title,
-        content: { v: 1, parts: addressed ? [{ t: 'mention', participant: addressed }, { t: 'text', text: ' ' + text }]
+        content: { v: 1, parts: addressed ? [{ t: 'mention', participant: addressed }, ...(adviser.kind === 'person' ? writeAskedRequest({
+            questions: draft.questions.flatMap(item => item.asked ?? item.lines.map(question => ({ question, options: [] }))),
+            line: draft.line, picked: draft.picked, sources: draft.sources ?? [],
+        }, t('askSomebody.sourceLink')) : [{ t: 'text' as const, text: ' ' + text }])]
             : [{ t: 'text', text: draft.title }] },
         ...(borrowedFrom ? { participants: [{ kind: 'account', accountId: borrowedFrom }] }
             : target ? { participants: [target.kind === 'session' ? { ...target, answerPolicy: 'when_mentioned' } : target] } : {}),
@@ -390,7 +399,7 @@ export function createConsultationActions(scope: ServerAccountScope): Consultati
                 ? { adviser, share: changes?.share ?? false } : { adviser, share: false };
             return start(recipient, current.occurrences, {
                 title: changes?.title ?? draft.title, line: changes?.line ?? draft.line,
-                picked: [...(changes?.picked ?? draft.picked)], questions: draft.questions.filter(item => keys.has(item.key)),
+                picked: [...(changes?.picked ?? draft.picked)], sources: [...changes?.sources ?? []], questions: draft.questions.filter(item => keys.has(item.key)),
             });
         },
         async retry(id) {

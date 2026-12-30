@@ -20,6 +20,7 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { buildInboxItems, type InboxItem, type InboxItemsInput } from './inboxItems';
 import { DiscussionOpenedSummaryV1Schema, DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
+import { writeAskedRequest } from '@/components/questions/askSomebody/askedRequest';
 import { DiscussionMessageV1Schema } from '@happier-dev/protocol/discussions/models';
 import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
@@ -894,4 +895,40 @@ describe('one Inbox row projection', () => {
             friendRequests: [], sessionPresentation: { sessionsNeedingAttention: [], readySessions: [] },
             workflowAttention: { runIds: [] }, automationAttention: { runIds: [] } }).approvals).toBe(1);
     });
+});
+
+
+it('counts and projects each structured asked request as its own decision, preserving ordinary and legacy mentions', () => {
+    const scope = { serverId: 'home-b', accountId: 'me' };
+    const discussion = DiscussionOpenedSummaryV1Schema.parse({ id: 'thread', ownerAccountId: 'me', encryptionMode: 'plain',
+        anchor: null, access: 'owner', keyReadiness: true, dataEncryptionKey: null, creationLocalId: null, title: 'Review',
+        latestMessage: { id: 'm4', localId: null, seq: 4, authorAccountId: 'nora', accountActor: null, producerV1: null, createdAt: 4 },
+        messageSeq: 4, lastReadSeq: 0, unreadCount: 4, unreadMentionCount: 4, recentAuthorAccountIds: [], archivedAt: null,
+        capabilities: { postMessages: true, rename: true, archive: true, restore: false, askAgent: true, sendToSession: true, manageAccess: true, leave: false } });
+    const request = { questions: [{ question: 'Can we ship?', options: [] }], line: '', picked: [], sources: [] };
+    const occurrence = (seq: number, parts: ReturnType<typeof writeAskedRequest>) => {
+        const content = { v: 1, parts: [{ t: 'mention', participant: { kind: 'account', accountId: scope.accountId } }, ...parts] };
+        const committed = DiscussionMessageV1Schema.parse({ id: `m${seq}`, discussionId: discussion.id, localId: null, seq,
+            authorAccountId: 'nora', accountActor: null, producerV1: null, content: { t: 'plain', v: content },
+            mentionedAccountIds: [scope.accountId], createdAt: seq });
+        return { type: 'mention' as const, message: DiscussionOpenedMessageV1Schema.parse({ ...committed, content,
+            messageRef: createDiscussionMessageRefV1({ serverId: scope.serverId, discussionId: discussion.id }, committed) }) };
+    };
+    const occurrences = [
+        occurrence(1, writeAskedRequest(request, 'Source')),
+        occurrence(2, writeAskedRequest(request, 'Source')),
+        occurrence(3, [{ t: 'text', text: 'Ordinary mention' }]),
+        occurrence(4, [{ t: 'text', text: '\nCan we ship?' }]),
+    ];
+    const discussions = { scope, entries: [{ discussion, occurrences }] };
+    const rows = buildInboxItems({ ...emptyInput, discussions });
+    const decisions = rows.filter(row => row.view === 'needs_you');
+    expect(decisions.map(row => row.key).sort()).toEqual(['discussion:home-b:thread:m1', 'discussion:home-b:thread:m2']);
+    for (const row of decisions) expect(row).toMatchObject({ type: 'decision', discussion: { askedRequest: request } });
+    expect(rows.filter(row => row.type === 'mention').map(row => row.key).sort()).toEqual(['discussion:home-b:thread:m3', 'discussion:home-b:thread:m4']);
+    expect(countInboxDiscussionItems(discussions, 'needs_you')).toBe(decisions.length);
+    expect(countInboxDiscussionItems(discussions, 'mentions')).toBe(2);
+
+    const refreshedRows = buildInboxItems({ ...emptyInput, discussions });
+    expect(refreshedRows.find(row => row.key === decisions[0]?.key)?.discussion?.askedRequest).toBe(decisions[0]?.discussion?.askedRequest);
 });

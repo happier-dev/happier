@@ -14,6 +14,7 @@ import type { ExecutionRunHeaderReference } from '@/sync/runtime/executionRuns/e
 import { resolveExecutionRunVisibleMessages } from '@/sync/domains/session/subagents/visibleMessages/resolveSessionSubagentVisibleMessages';
 
 import type { Consultation, ConsultationAdvice, ConsultationFailure, ConsultationRoute, QuestionAdviceTarget } from './askSomebodyTypes';
+import { readAskedAnswer } from './askedRequest';
 import { consultationOccurrenceKey, readConsultationRecord, subscribeToConsultations } from './consultationState';
 import { readAdviceForQuestion } from './readAdviceForQuestion';
 
@@ -24,6 +25,11 @@ const noMessages: readonly DiscussionOpenedMessageV1[] = [];
 const noRefs: readonly ExecutionRunHeaderReference[] = [];
 const noSidechains: readonly string[] = [];
 const noopSubscribe = () => () => {};
+
+const describeAskedAnswer = (content: DiscussionOpenedMessageV1['content']) => {
+    const { index, cannotSay } = readAskedAnswer(content);
+    return { ...(cannotSay ? { cannotSay: true as const } : {}), ...(index === null ? {} : { answersOne: true as const }) };
+};
 
 function adviceRows(messages: readonly DiscussionOpenedMessageV1[], route: DiscussionRoute,
     adviser: Consultation['adviser']): readonly AdviceRow[] {
@@ -39,7 +45,8 @@ function adviceRows(messages: readonly DiscussionOpenedMessageV1[], route: Discu
             return [];
         }
         const text = readDiscussionMessagePartsV1(message.content).flatMap(part => part.t === 'text' ? [part.text] : []).join('').trim();
-        return text ? [{ text, author: adviser.name, at: message.createdAt }] : [];
+        return text ? [{ text, author: adviser.name, at: message.createdAt,
+            ...(adviser.kind === 'person' ? describeAskedAnswer(message.content) : {}) }] : [];
     });
 }
 
@@ -133,7 +140,7 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
         if (first !== undefined && record.occurrences.some(item => consultationOccurrenceKey(record.scope, item) === key)) {
             const position = first + target.questionIndex;
             advice = advice.map(row => {
-                const suggestion = readAdviceForQuestion(row.text, position, target.question, record.questionCount);
+                const suggestion = row.cannotSay ? null : readAdviceForQuestion(row.text, position, target.question, record.questionCount);
                 return suggestion ? { ...row, suggestion } : row;
             });
         }

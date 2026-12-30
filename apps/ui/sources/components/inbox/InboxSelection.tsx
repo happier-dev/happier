@@ -1,5 +1,7 @@
 import { SELECTION_BAR_LIST_TYPES } from '@/components/ui/selection/selectionBarListTypes';
 import * as React from 'react';
+import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
 import { createHappierListMultiSelectionStore, type HappierListMultiSelectionStore } from '@happier-dev/plugin-ui/presentation';
 import { SelectionActionBar } from '@/components/ui/selection/SelectionActionBar';
 import { CollectionRowSelectionContext } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
@@ -69,6 +71,18 @@ export function useInboxRowSelection() {
     return useCollectionRowSelection(binding?.store, binding?.key ?? '');
 }
 
+/** While rows are being picked, a row's own controls rest: a press anywhere on the row picks it. */
+export function InboxRowControls({ children, style }: React.PropsWithChildren<{ style?: StyleProp<ViewStyle> }>) {
+    const selection = useInboxRowSelection();
+    const picking = selection.isSelectionMode;
+    return <View style={style}>
+        <View style={picking ? styles.resting : null}>{children}</View>
+        {picking ? <Pressable testID="inbox.row.pick" accessible={false} focusable={false} onPress={event => { selection.selectOnPress(event); }} style={StyleSheet.absoluteFill} /> : null}
+    </View>;
+}
+
+const styles = StyleSheet.create(() => ({ resting: { opacity: 0.45, pointerEvents: 'none' } }));
+
 export function InboxSelectionBar({ store, model, questions, placement }: { store: HappierListMultiSelectionStore; model: InboxModel; questions: readonly InboxQuestion[]; placement?: 'inline' | 'pinned' }) {
     const selectedKeys = React.useSyncExternalStore(store.subscribe, () => store.getSnapshot().selectedKeys, () => store.getSnapshot().selectedKeys);
     const count = selectedKeys.size;
@@ -98,7 +112,8 @@ export function InboxSelectionBar({ store, model, questions, placement }: { stor
     };
     // A verb says for how many of the picked rows it does something, unless that is all of them.
     const labelFor = (label: string, fits: number) => fits === count ? label : t('answerTogether.someOf', { label, fits, total: count });
-    const askSomebody = () => askAboutQuestions(targets.questions.map(({ member }) => member));
+    const askSomebody = () => askAboutQuestions(targets.questions.map(({ member }) => member), undefined,
+        model.items.some(item => item.type === 'approval' && selectedKeys.has(item.key)));
     const later = async () => {
         const write = (remindAt: number | null, signal?: AbortSignal) => writeLaterResult(async () => {
             const results = await Promise.allSettled(targets.later.map(target => target.kind === 'notice'
