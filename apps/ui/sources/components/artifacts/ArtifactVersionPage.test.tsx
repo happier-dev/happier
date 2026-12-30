@@ -32,6 +32,8 @@ import { t } from '@/text';
 
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 
+import { ArtifactDetailsTabView } from './ArtifactDetailsTabView';
+import { createArtifactDetailsTab } from './artifactDetailsTab';
 import { artifactViewRoute } from './artifactViewRoute';
 
 const navigation = vi.hoisted(() => ({ push: vi.fn(), params: {} as Record<string, string>, resetParams: () => {} }));
@@ -165,6 +167,22 @@ describe('An Artifact opened at the version its link names', () => {
         await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Nine customers replied.'));
         expect(screen.getTextContent()).not.toContain('Two customers replied.');
         expect(navigation.push).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it('gives a tab that knew only its address the name it keeps, so it still says it when it is not read again', async () => {
+        const kept: string[] = [];
+        function Pane({ serverId }: Readonly<{ serverId: string }>) {
+            const [tab, setTab] = React.useState(() => createArtifactDetailsTab({ artifactId: 'report', bodyVersion: 2 }));
+            React.useEffect(() => { kept.push(tab.title); }, [tab]);
+            return <NavigationTitleChromeProvider showsTitle={false} publisher={{ setDetailTitle: () => {} }}>
+                <ArtifactDetailsTabView resource={tab.resource} title={tab.title} serverId={serverId} sessionId="maker" onChooseVersion={() => {}} onClose={() => {}}
+                    onNamed={title => setTab(createArtifactDetailsTab(tab.resource, title))} />
+            </NavigationTitleChromeProvider>;
+        }
+        const { screen } = await openVersion({ v2: 'Two customers replied.', v3: 'Nine customers replied.', render: serverId => <Pane serverId={serverId} /> });
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Two customers replied.'));
+        expect(kept).toEqual([t('artifacts.kind'), 'Customer update']);
         await screen.unmount();
     });
 

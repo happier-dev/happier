@@ -1301,7 +1301,8 @@ function resolveStaticInstanceTitle(ref: DestinationRef, { href, destination, pr
     if (ref.kind === 'session' || ref.kind === 'project') return null;
     if (ref.kind === 'sessionDetails') {
         const details = parseSessionPaneUrlState(ref.params)?.details;
-        return details ? createSessionPaneDetailsTab(details)?.title ?? null : null;
+        // An Artifact's address knows only the entry: its tab keeps the name it was given.
+        return details && details.kind !== 'artifact' ? createSessionPaneDetailsTab(details)?.title ?? null : null;
     }
     if (!href) return null;
     const pathname = href.split(/[?#]/, 1)[0]!;
@@ -1399,7 +1400,7 @@ function resolvePublishedOrStaticInstanceTitle(
     }
     // An Artifact route carries no kind: until its row names it (or the census settles it missing) it names nothing,
     // never its parent "Artifacts" (G3b).
-    if (ref.kind === 'artifacts' && ref.params.id) return '';
+    if (ref.kind === 'artifacts' && ref.params.id || ref.kind === 'sessionDetails' && ref.params.details === 'artifact') return '';
     return destination?.title ?? t('common.unavailable');
 }
 

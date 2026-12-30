@@ -411,6 +411,7 @@ export function createSessionDetailsSurfaceRenderers(
                         onChooseVersion={(bodyVersion, title) => input.callbacks.replaceTab?.(input.tab.key,
                             createArtifactDetailsTab({ artifactId: resource.artifactId, bodyVersion }, title),
                             { intent: input.tab.isPreview ? 'preview' : 'pinned' })}
+                        onNamed={title => input.callbacks.replaceTab?.(input.tab.key, createArtifactDetailsTab(resource, title))}
                         onClose={() => input.callbacks.closeTab?.(input.tab.key)}
                     />
                 );

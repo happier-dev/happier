@@ -24,6 +24,8 @@ type ArtifactDetailsTabProps = Readonly<{
     serverId: string | null;
     sessionId: string;
     onChooseVersion: (bodyVersion: number, title: string) => void;
+    /** The strip's tab takes the entry's own name, and keeps it when the App opens again. */
+    onNamed: (title: string) => void;
     onClose: () => void;
 }>;
 
@@ -47,10 +49,12 @@ function OpenedArtifact(props: ArtifactDetailsTabProps & Readonly<{ artifact: De
     const [opened, setOpened] = React.useState<DecryptedArtifact | null>(null);
     const artifact = props.artifact ?? opened;
     const router = useRouter();
-    const title = artifact?.title || props.title;
+    const title = artifact?.title?.trim() || props.title;
     // A tab brought back by its address knows only the entry's id: the strip takes the name the head shows.
-    const nameTab = useNavigationTitleChromePublisher()?.setDetailTitle;
-    React.useEffect(() => { if (artifact) nameTab?.(title); }, [artifact, nameTab, title]);
+    const inStrip = useNavigationTitleChromePublisher()?.setDetailTitle !== undefined;
+    const { onNamed } = props;
+    const unnamed = inStrip && artifact !== null && title !== props.title;
+    React.useEffect(() => { if (unnamed) onNamed(title); }, [unnamed, onNamed, title]);
     const choose = (bodyVersion: number) => props.onChooseVersion(bodyVersion, title);
     return <View style={styles.root}>
         <DetailsTabHeader testID="artifact:tab" title={title}
