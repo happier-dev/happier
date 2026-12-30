@@ -22,7 +22,7 @@ import {
 } from '../presentation/layout/pageMetrics.js';
 import { HAPPIER_SPACE_STEPS } from '../environment/spacing.js';
 import type { HappierScrollEvent } from '../presentation/portableTypes.js';
-import { HappierPinnedQuestionHeaderControls } from '../presentation/layout/ModalHeader.js';
+import { HAPPIER_MODAL_HEADER_METRICS, HappierPinnedQuestionHeaderControls } from '../presentation/layout/ModalHeader.js';
 import { resolveHappierViewportClass } from '../presentation/layout/viewportClass.js';
 import { ModalCardPhoneSheetContext } from './ModalCardFooterActions.js';
 import { ModalHeader, ModalHeaderClose } from './ModalHeader.js';
@@ -109,12 +109,13 @@ function HostedFlowSheetDialog(
   }, [open, reducedMotion, sheet, onExited]);
 
   const close = () => onOpenChange(false);
-  // Once rows pass under the pinned close, it stands on a round of the sheet's own paint (as the app's sheet does).
+  // Once scrolled, the body's viewport starts below the pinned close, as the app's sheet does.
   const [scrolled, setScrolled] = useState(false);
   const onScroll = (event: HappierScrollEvent) => {
     const next = (scrollEventMetric(event.nativeEvent, 'contentOffset', 'y') ?? 0) > 0;
     setScrolled((previous) => (previous === next ? previous : next));
   };
+  const clearedPx = sheet && scrolled ? HAPPIER_MODAL_HEADER_METRICS.question.compact.pinnedRowPx : 0;
   const head = (
     <ModalHeader
       presentation="question"
@@ -187,8 +188,7 @@ function HostedFlowSheetDialog(
           <ModalCardPhoneSheetContext.Provider value={sheet}>
             {/* Pinned first, so the close leads the tab order as the head's close does on a wide card. */}
             {sheet ? (
-              <HappierPinnedQuestionHeaderControls compact close={<ModalHeaderClose onClose={close} />}
-                backingColor={scrolled ? theme.colors.surface : undefined} />
+              <HappierPinnedQuestionHeaderControls compact close={<ModalHeaderClose onClose={close} />} />
             ) : null}
             {sheet ? (
               <View aria-hidden style={{ height: HAPPIER_FLOW_SHEET_PLACEMENT.phoneGrabberZonePx }} />
@@ -196,8 +196,8 @@ function HostedFlowSheetDialog(
               head
             )}
             <HappierScrollArea
-              style={{ flexShrink: 1, minHeight: 0 }}
-              contentContainerStyle={{ paddingBottom: geometry.bodyBottomPx }}
+              style={{ flexShrink: 1, minHeight: 0, marginTop: clearedPx }}
+              contentContainerStyle={{ paddingBottom: geometry.bodyBottomPx, marginTop: -clearedPx }}
               {...(sheet ? { onScroll, scrollEventThrottle: 16 } : null)}
             >
               {/* The head sets its words on the phone gutter itself; the body's fields stand on the same gutter. */}

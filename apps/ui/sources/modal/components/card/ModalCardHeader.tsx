@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierPinnedQuestionHeaderControls } from '@happier-dev/plugin-ui/advanced';
 import { HAPPIER_BALANCED_TEXT_WRAP, HappierModalHeader, type HappierModalHeaderTextRender, type HappierStyleProp } from '@happier-dev/plugin-ui/presentation';
 
-import { useGlassSurfaceColor } from '@/components/ui/glass/useGlassSurfaceColor';
 import { MENU_ROW_METRICS } from '@/components/ui/lists/itemDensityMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -48,8 +47,6 @@ type ModalCardHeaderProps = Readonly<{
      * `controls` is its back (or leading) and close alone, pinned where the head draws them at rest (r5 a-phone-summary).
      */
     part?: 'words' | 'controls';
-    /** `controls` only: the body has scrolled under them, so each stands on a round of the sheet's own paint. */
-    scrolled?: boolean;
 }>;
 
 /** A menu's sheet: its title band, group titles and rows share one text edge (D8). */
@@ -118,7 +115,7 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
         : null;
     if (props.part === 'controls') {
         // Only a head that scrolls pins them, and a scrolling head keeps the phone sheet's corners at any width.
-        return <ModalCardHeaderControls leading={leading} close={close} compact scrolled={props.scrolled === true} />;
+        return <HappierPinnedQuestionHeaderControls leading={leading} close={close} compact />;
     }
     const words = props.part === 'words';
     return (
@@ -146,15 +143,4 @@ export function ModalCardHeader(props: ModalCardHeaderProps) {
             ] as HappierStyleProp}
         />
     );
-}
-
-function ModalCardHeaderControls({ scrolled, ...props }: Readonly<{
-    leading: React.ReactNode;
-    close: React.ReactNode;
-    compact: boolean;
-    scrolled: boolean;
-}>) {
-    const { theme } = useUnistyles();
-    const sheetPaint = useGlassSurfaceColor(theme.colors.edge.floatingFill, 'floating', false);
-    return <HappierPinnedQuestionHeaderControls {...props} backingColor={scrolled ? sheetPaint : undefined} />;
 }

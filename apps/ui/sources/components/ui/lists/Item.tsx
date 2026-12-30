@@ -404,9 +404,10 @@ export interface ItemProps {
      * How much of the row an inline accessory may take. `half` (default) holds it to half the row so a
      * long value never squeezes the label. `row` is for trailing facts and marks that must never be cut
      * (a picker row's free space, CLI glyphs, star and selected check): the accessory takes what it needs
-     * and the label gives way with an ellipsis.
+     * and the label gives way with an ellipsis. `beside-title` is for a wide control that can fold itself (six
+     * choices that become a select): it takes what is left after the title's own line, up to the title floor.
      */
-    accessoryMaxWidth?: 'half' | 'row';
+    accessoryMaxWidth?: 'half' | 'row' | 'beside-title';
     /**
      * The adaptive accessory is a page select field. In a narrow pane column where the label's column
      * and the field's narrowest trigger still fit, the field drops to its content width and stays
@@ -1494,7 +1495,8 @@ function ItemRow(props: ItemProps & Readonly<{
     // label leaves rather than half the row, shows whole whenever it fits, and cuts its middle only past the title
     // floor (QA cut 46: "github.com/mic… /Windows-classic-samples" beside ~250px of free row).
     const middleDetail = detailEllipsizeMode === 'middle' && Boolean(detail) && !wrapDetail;
-    const passiveFactsFloor = ((rightElementPassive && rightElement != null) || middleDetail)
+    const keepsTitleLine = accessoryMaxWidth === 'beside-title' && rightElement != null;
+    const passiveFactsFloor = ((rightElementPassive && rightElement != null) || middleDetail || keepsTitleLine)
         && (typeof title === 'string' || typeof title === 'number');
     const centerContentStyle = React.useMemo(
         () => (passiveFactsFloor && titleFloorStyle !== null ? [styles.centerContent, titleFloorStyle] : styles.centerContent),
@@ -2009,9 +2011,9 @@ function ItemRow(props: ItemProps & Readonly<{
     // The label band (leading mark and name) is the identifier detail's flex sibling: it holds the mark plus the title
     // floor, so the detail takes the rest of the line and gives up its middle only past that floor.
     const middleDetailFloorStyle = React.useMemo(
-        () => (middleDetail && titleFloorPx !== null
+        () => ((middleDetail || keepsTitleLine) && titleFloorPx !== null
             ? { minWidth: (hasLeading ? (iconBoxSize ?? resolvedIconBoxSize) + resolvedIconMarginRight : 0) + titleFloorPx } : null),
-        [hasLeading, iconBoxSize, middleDetail, resolvedIconBoxSize, resolvedIconMarginRight, titleFloorPx],
+        [hasLeading, iconBoxSize, keepsTitleLine, middleDetail, resolvedIconBoxSize, resolvedIconMarginRight, titleFloorPx],
     );
     // A row whose control stands outside its press target draws its rule outside the press target's fill too (beside it,
     // not inside it): the rule then steps in by that fill's own margins, so every row's line starts and ends alike.
@@ -2336,7 +2338,7 @@ function ItemRow(props: ItemProps & Readonly<{
                 // narrow-row and half-row rules decided that), so the box is not held to half the
                 // content width as well: that second cap clipped a 240px field in a ~490px dialog row
                 // past the sheet's trailing inset.
-                !stackContentAccessory && (adaptiveAccessory || fieldMaxWidthPx !== null || accessoryMaxWidth === 'row'
+                !stackContentAccessory && (adaptiveAccessory || fieldMaxWidthPx !== null || accessoryMaxWidth !== 'half'
                     || (middleDetail && !detailBeneath)) ? styles.rightSectionField : null,
                 detailInlineMaxWidthPx !== null ? { maxWidth: detailInlineMaxWidthPx } : null,
                 isMenuRow && !stackContentAccessory ? MENU_ROW_TRAILING : null,
@@ -2800,7 +2802,7 @@ function ItemRow(props: ItemProps & Readonly<{
                             // A stacked page operation sits above the row's bottom padding.
                             stackAccessory ? [styles.rightSectionStacked, pageOperation ? styles.rightSectionStackedOperation : null, containerPadding, styles.splitRightSectionStacked] : null,
                             // The same rule as the row's own right section: measured inline, not halved again.
-                            !stackAccessory && (adaptiveAccessory || accessoryMaxWidth === 'row') ? styles.rightSectionField : null,
+                            !stackAccessory && (adaptiveAccessory || accessoryMaxWidth !== 'half') ? styles.rightSectionField : null,
                             stackAccessory ? null : firstLineBleedTrailingStyle,
                             isMenuRow && !stackAccessory ? MENU_ROW_TRAILING : null,
                             stackedLabelEdgeStyle,

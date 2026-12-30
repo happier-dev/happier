@@ -17,7 +17,8 @@ import { PopoverScrollSourceProvider, usePopoverScrollSourceRef } from '@/compon
 import { PopoverBoundaryProvider, usePopoverBoundary } from '@/components/ui/popover/PopoverBoundary';
 import { ModalCardHeader } from './ModalCardHeader';
 import { ModalCardFlowBackContext, type ModalCardFlowBack } from './ModalCardFooterActions';
-import { SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
+import { HAPPIER_MODAL_HEADER_METRICS } from '@happier-dev/plugin-ui/presentation';
+import { SHEET_GRABBER_ZONE_PX, SheetDragHandlersProvider, SheetDragZone, SheetGrabber, useIsBottomSheet, useSheetDismiss, useSheetDrag } from './sheetDragDismiss';
 import { resolveHappierFlowSheetGeometry } from '@happier-dev/plugin-ui/presentation/pageMetrics';
 import { ModalCardShownHeightContext, type ModalCardShownHeight } from './modalCardShownHeight';
 import { useBottomFooterReport } from './bottomFooterExtent';
@@ -302,13 +303,15 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     // A phone flow sheet whose body the frame scrolls carries its question head in that scroll: a tall head (a connect
     // picture over long names) leaves with the content instead of holding the short screen, and the footer stays pinned.
     // Its back and close stay pinned beside the grabber (mcp-connect r5 a-phone-summary), so the frame tracks the top
-    // edge on every platform to set them on the sheet's paint once rows pass beneath. A wide card keeps its head in place
+    // edge on every platform: once scrolled, the viewport starts below them (`pinnedRowPx`). A wide card keeps its head in place
     // unless it asks to scroll it (`scrollsHead`);
     // content that owns its own scrolling (`bodyScroll: 'none'`) needs the exact viewport under a fixed head, and a
     // form's completion keeps the title's row. The grabber stays the drag handle.
     const headScrolls = (sheet || props.scrollsHead === true) && props.header === 'question' && bodyScroll === 'auto' && props.completion == null;
     const tracksBodyEdges = bodyFaded || headScrolls;
     const bodyFades = useScrollEdgeFades({ enabledEdges: { top: tracksBodyEdges, bottom: bodyFaded } });
+    const clearedTopPx = headScrolls && bodyFades.visibility.top
+        ? HAPPIER_MODAL_HEADER_METRICS.question.compact.pinnedRowPx + (sheet ? 0 : SHEET_GRABBER_ZONE_PX) : 0;
     const bodyMaskStyle = React.useMemo(() => bodyFaded
         ? resolveVerticalScrollEdgeMaskStyle(bodyFades.visibility, { fadeSize: theme.space.s16 }) : null,
     [bodyFaded, bodyFades.visibility, theme.space.s16]);
@@ -493,7 +496,6 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
     const header = (part?: 'words' | 'controls') => (
         <ModalCardHeader
             {...(part ? { part } : {})}
-            {...(part === 'controls' ? { scrolled: bodyFades.visibility.top } : {})}
             compact={props.compact}
             presentation={props.header === 'question' ? 'question' : 'band'}
             top={props.header === 'question' ? props.headerTop : undefined}
@@ -620,11 +622,11 @@ export function ModalCardFrame(props: ModalCardFrameProps) {
                         ref={bodyScrollRef}
                         testID={bodyScroll === 'auto' ? 'modal-card-body-scroll' : boundsContent ? 'modal-card-body-viewport' : undefined}
                         // Raw/overlay bodies keep their parent while publishing scrolling chrome, retaining pending input custody.
-                        style={bodyScroll === 'auto' ? [styles.bodyScrollView, bodyMaskStyle] : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
+                        style={bodyScroll === 'auto' ? [styles.bodyScrollView, bodyMaskStyle, headScrolls ? { marginTop: clearedTopPx } : null] : boundsContent ? styles.bodyBounded : styles.bodyUnscrolled}
                         onLayout={boundsContent ? onBodyLayout : tracksBodyEdges ? bodyFades.onViewportLayout : undefined}
                         {...(tracksBodyEdges ? { onContentSizeChange: bodyFades.onContentSizeChange, onScroll: bodyFades.onScroll,
                             onMomentumScrollEnd: bodyFades.onMomentumScrollEnd, scrollEventThrottle: 16 } : null)}
-                        contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP]
+                        contentContainerStyle={bodyScroll === 'auto' ? [styles.bodyScrollContent, SCROLL_CONTENT_EDGE_CLIP, headScrolls ? { marginTop: -clearedTopPx } : null]
                             : boundsContent ? [styles.bodyBounded, bodyHeight > 0 ? (fixedHeight ? { height: bodyHeight } : { maxHeight: bodyCap }) : null] : undefined}
                         scrollEnabled={bodyScroll === 'auto'}
                         keyboardShouldPersistTaps="handled"

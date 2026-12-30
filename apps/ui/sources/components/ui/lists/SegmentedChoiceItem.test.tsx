@@ -240,6 +240,27 @@ describe('SegmentedChoiceItem', () => {
         expect(await placement('menu')).toBe('inline');
         expect(await placement('item')).toBe('stacked');
     });
+    it('keeps its label on one line beside six choices, which take the room that is left', async () => {
+        const { SegmentedChoiceItem } = await import('./SegmentedChoiceItem');
+        const { act } = await import('react-test-renderer');
+        const { StyleSheet } = await import('react-native');
+        const screen = await renderScreen(<SegmentedChoiceItem title="Wiederholt sich" options={OPTIONS} value="hints" onChange={() => {}} besideWidth={436} />);
+        // The label's own width, measured on one line out of sight: 97 px.
+        const measures = screen.root.findAll(node => String(node.type) === 'Text' && node.props.children === 'Wiederholt sich'
+            && typeof node.props.onLayout === 'function');
+        expect(measures.length).toBeGreaterThan(0);
+        await act(async () => {
+            for (const node of measures) node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 97, height: 20 } } });
+        });
+        const shown = screen.root.findAll(node => String(node.type) === 'Text' && node.props.children === 'Wiederholt sich'
+            && StyleSheet.flatten(node.props.style)?.position !== 'absolute')[0]!;
+        const floors: number[] = [];
+        for (let at = shown.parent; at; at = at.parent) {
+            const minWidth = typeof at.type === 'string' ? StyleSheet.flatten(at.props.style)?.minWidth : undefined;
+            if (typeof minWidth === 'number' && minWidth > 0) floors.push(minWidth);
+        }
+        expect(Math.max(0, ...floors)).toBeGreaterThanOrEqual(97);
+    });
     // R4-2: under the deploy ask a saved draft's Setup is read-only. A flow choice there shows its value at full ink,
     // announces read-only rather than disabled, and takes no press, as a bar or folded into its select.
     it('reads as a value, not a disabled control, in a read-only flow field: no dim, no press, no select', async () => {

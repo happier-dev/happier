@@ -25885,7 +25885,7 @@ const es: WorkflowTriggersCopy = {
         planProposed: 'Cuando el agente propone un plan para revisión.',
     },
     then: {
-        runsIn: 'Se ejecuta en',
+        runsIn: 'Se ejecuta dentro de',
         runsInChoice: {
             newSession: 'Una sesión nueva',
             session: 'Una sesión…',

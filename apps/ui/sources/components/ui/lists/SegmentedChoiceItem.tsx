@@ -44,7 +44,7 @@ export type SegmentedChoiceItemProps<T extends string> = Omit<ItemProps, 'rightE
     accessoryLayout?: ItemProps['accessoryLayout'];
     labelSize?: 'default' | 'field';
     /**
-     * Beside its label, up to this width, for more than four short options that must all be seen. Each takes its own
+     * Beside its label, which keeps its own line, up to this width, for more than four short options that must all be seen. Each takes its own
      * label's width; where they don't fit, the row becomes one select instead of moving beneath.
      */
     besideWidth?: number;
@@ -137,7 +137,7 @@ export function SegmentedChoiceItem<T extends string>(props: SegmentedChoiceItem
             subtitle={subtitle}
             disabled={disabled}
             showChevron={false}
-            {...(besideWidth === undefined ? { accessoryLayout } : { accessoryLayout: 'inline' as const, accessoryMaxWidth: 'row' as const })}
+            {...(besideWidth === undefined ? { accessoryLayout } : { accessoryLayout: 'inline' as const, accessoryMaxWidth: 'beside-title' as const })}
             rightElement={besideWidth === undefined ? bar : <View style={{ width: besideWidth, maxWidth: '100%' }}>{bar}</View>}
         />
     );

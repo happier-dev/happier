@@ -160,17 +160,24 @@ describe('sheet drag to dismiss', () => {
                 config.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: -60 }) === false
                 && config.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: 60 }) === true);
             expect(head).toBeDefined();
-            // No round behind the pinned controls while nothing has scrolled under them.
-            expect(screen.findByTestId('modal-card-header-control-ground')).toBeNull();
+            const place = () => {
+                const scroll = screen.findByTestId('modal-card-body-scroll')!;
+                return [StyleSheet.flatten(scroll.props.style)?.marginTop ?? 0, StyleSheet.flatten(scroll.props.contentContainerStyle)?.marginTop ?? 0];
+            };
+            // At rest the head's words stand beside the pinned controls.
+            expect(place()[0]).toBe(0);
 
             await act(async () => {
                 screen.findByTestId('modal-card-body-scroll')!.props.onScroll({ nativeEvent: {
                     contentOffset: { x: 0, y: 200 }, layoutMeasurement: { width: 390, height: 400 }, contentSize: { width: 390, height: 1200 },
                 } });
             });
-            // Scrolled: a downward drag on the head scrolls back up instead, and the controls stand on the sheet's paint.
+            // Scrolled: a downward drag on the head scrolls back up instead.
             expect(head!.onMoveShouldSetPanResponder?.(event, { ...gesture, dy: 60 })).toBe(false);
-            expect(screen.findAllByTestId('modal-card-header-control-ground').length).toBeGreaterThan(0);
+            // The body's viewport now starts below the controls, and its content has not moved on the screen.
+            const [viewportTop, contentTop] = place();
+            expect(viewportTop).toBeGreaterThanOrEqual(24);
+            expect(viewportTop! + contentTop!).toBe(0);
 
             await act(async () => {
                 screen.findByTestId('modal-card-body-scroll')!.props.onScroll({ nativeEvent: {

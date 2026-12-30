@@ -25931,7 +25931,7 @@ const pt: WorkflowTriggersCopy = {
         pullRequestUnavailable: 'Gatilhos de pull request ainda não podem ser adicionados aqui.',
     },
     then: {
-        runsIn: 'Executa em',
+        runsIn: 'Executa dentro de',
         runsInChoice: {
             newSession: 'Uma nova sessão',
             session: 'Uma sessão…',

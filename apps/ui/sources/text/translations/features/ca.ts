@@ -25963,7 +25963,7 @@ const ca: WorkflowTriggersCopy = {
         pullRequestUnavailable: 'Encara no es poden afegir aquí activadors de pull requests.',
     },
     then: {
-        runsIn: 'S\'executa a',
+        runsIn: 'S\'executa dins de',
         runsInChoice: {
             newSession: 'Una sessió nova',
             session: 'Una sessió…',

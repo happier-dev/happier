@@ -1,6 +1,6 @@
 import { useThemeSurfaceBinding } from '../themeSurfaceBinding.js';
 import type { ReactNode } from 'react';
-import { Platform, StyleSheet, View } from 'react-native';
+import { Platform, View } from 'react-native';
 
 import {
   useOptionalHappierUiTheme,
@@ -70,6 +70,11 @@ export const HAPPIER_MODAL_HEADER_METRICS = Object.freeze({
       closeTopPx: -2,
       closeRightPx: 22,
       backLeftPx: 12,
+      /**
+       * The pinned controls' row under the grabber zone (the 26 px square from `closeTopPx`). Once scrolled, the body's
+       * viewport starts below it and its content moves up by as much, so nothing shifts and nothing lies under a control.
+       */
+      pinnedRowPx: 24,
     }),
   }),
 });
@@ -79,14 +84,9 @@ export function HappierPinnedQuestionHeaderControls(props: Readonly<{
   leading?: ReactNode;
   close: ReactNode;
   compact: boolean;
-  backingColor?: string;
 }>) {
-  const { compact, backingColor } = props;
+  const { compact } = props;
   const metrics = HAPPIER_MODAL_HEADER_METRICS.question;
-  const backing = backingColor === undefined ? null : (
-    <View testID="modal-card-header-control-ground" pointerEvents="none"
-      style={[StyleSheet.absoluteFill, { borderRadius: 999, backgroundColor: backingColor }]} />
-  );
   return (
     <View testID="modal-card-header-controls" pointerEvents="box-none" style={{
       position: 'absolute',
@@ -100,8 +100,8 @@ export function HappierPinnedQuestionHeaderControls(props: Readonly<{
       paddingLeft: compact ? metrics.compact.backLeftPx : metrics.closeInsetPx,
       paddingRight: compact ? metrics.compact.closeRightPx : metrics.closeInsetPx,
     }}>
-      {props.leading ? <View>{backing}{props.leading}</View> : <View pointerEvents="none" />}
-      {props.close ? <View>{backing}{props.close}</View> : null}
+      {props.leading ? <View>{props.leading}</View> : <View pointerEvents="none" />}
+      {props.close ? <View>{props.close}</View> : null}
     </View>
   );
 }
