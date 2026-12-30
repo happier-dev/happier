@@ -8,6 +8,8 @@ import { readPendingQueueV2DeliveryEntryByLocalIdFromServer } from '@/api/sessio
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
+import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { resolveSessionAutoResumeAdmissionV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
 import { resolveUsageLimitContinuationOriginId, usageLimitContinuationAttemptId } from './continuationLocalId';
 import type { TrackedSession } from "@/daemon/types";
@@ -55,6 +57,31 @@ export function readContinuationCustomResumePrompt(
   return settings?.usageLimitRecoverySettingsV1?.customResumePrompt ?? null;
 }
 
+type SignInChange = Readonly<{ serviceIds: ReadonlySet<ConnectedServiceId>; previousBindings: ConnectedServiceBindingsV2 }>;
+
+/**
+ * The Session's latest Turn, when it ended because the account it had until this change needed a sign-in.
+ * Another account, a lent one, another error or anything newer leaves nothing here to go on with.
+ */
+function readTurnEndedBySignIn(
+  session: Awaited<ReturnType<typeof fetchSessionByIdCompat>>,
+  { serviceIds, previousBindings }: SignInChange,
+): string | null {
+  if (!session || session.archivedAt != null || session.latestTurnStatus !== 'failed') return null;
+  const issue = SessionRuntimeIssueV1Schema.safeParse(session.lastRuntimeIssue).data;
+  if (issue?.source !== 'auth_error' || issue.failureCause?.failureReason !== 'authentication_required') return null;
+  // A Turn that names no account ran on the one the Session had.
+  const named = issue.usageLimit?.connectedService;
+  const account = named?.profileId || named?.groupId ? named : null;
+  const interrupted = [...serviceIds].some(serviceId => {
+    const binding = previousBindings.bindingsByServiceId[serviceId];
+    if (binding?.source !== 'connected' || !account) return binding?.source === 'connected';
+    return account.serviceId === serviceId && (binding.selection === 'group'
+      ? account.groupId === binding.groupId : account.profileId === binding.profileId);
+  });
+  return interrupted ? session.latestTurnId ?? null : null;
+}
+
 export function createConnectedServiceContinuationHandler(
   params: Readonly<{
     credentials: Parameters<
@@ -81,6 +108,8 @@ export function createConnectedServiceContinuationHandler(
       sessionId: string;
       attemptId: string;
       endedWait?: SessionUsageLimitRecoveryV1;
+      serviceIds?: ReadonlySet<ConnectedServiceId>;
+      previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>) => Promise<Awaited<ReturnType<ReturnType<typeof createConnectedServiceContinuationMessageDispatcher>['enqueueInterruptedOriginContinuation']>> | void> {
@@ -90,19 +119,26 @@ export function createConnectedServiceContinuationHandler(
       attemptId: string;
       /** The usage-limit wait that identifies the interrupted turn and its saved prompt mode. */
       endedWait?: SessionUsageLimitRecoveryV1;
+      serviceIds?: ReadonlySet<ConnectedServiceId>;
+      previousBindings?: ConnectedServiceBindingsV2;
       action: 'hot_applied' | 'restart_requested';
       switchReason?: ConnectedServiceSessionAuthSwitchReason;
     }>,
   ) => {
-    const { endedWait } = input;
+    const { endedWait, serviceIds, previousBindings } = input;
     const { sessionId } = input;
     const { token } = params.credentials;
-    const interruptedSession = endedWait ? await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId }) : null;
+    // A Turn that a sign-in ended is no longer running, so only the Session's own record still names it.
+    const afterSignIn = !endedWait && !params.interruptedOriginId?.trim() && input.switchReason === 'manual'
+      && serviceIds && previousBindings ? { serviceIds, previousBindings } : null;
+    const interruptedSession = endedWait || afterSignIn
+      ? await fetchSessionByIdCompat({ reason: 'session-control', token, sessionId }) : null;
+    const signInTurnId = afterSignIn ? readTurnEndedBySignIn(interruptedSession, afterSignIn) : null;
     if (endedWait && !interruptedSession) throw new Error('continued_turn_session_unavailable');
     const interruptedOriginId = endedWait && interruptedSession
       ? resolveUsageLimitContinuationOriginId(interruptedSession.latestTurnId,
         readLatestUsageLimitFailureIssue(interruptedSession)?.agentTurnId, endedWait.issueFingerprint)
-      : params.interruptedOriginId?.trim();
+      : signInTurnId ?? params.interruptedOriginId?.trim();
     if (!interruptedOriginId) return;
     const continuationMessageDispatcher = createConnectedServiceContinuationMessageDispatcher({
       credentials: params.credentials,
@@ -127,7 +163,7 @@ export function createConnectedServiceContinuationHandler(
       sessionId,
       attemptId: endedWait ? usageLimitContinuationAttemptId(endedWait) : input.attemptId,
       interruptedOriginId,
-      interruption: endedWait ? 'provider_failed_turn' : params.resolveInterruption({
+      interruption: endedWait || signInTurnId ? 'provider_failed_turn' : params.resolveInterruption({
         sessionId: input.sessionId,
         action: input.action,
         switchReason: input.switchReason,
@@ -145,6 +181,10 @@ export function createConnectedServiceContinuationHandler(
         return Boolean(current && isPendingUsageLimitRecoveryStatus(current.status)
           && hasSameUsageLimitRecoveryIdentity(current, endedWait));
       } } : {}),
+      ...(afterSignIn && signInTurnId ? {
+        isCurrent: ({ rawSession, metadata }) => readTurnEndedBySignIn(rawSession, afterSignIn) === signInTurnId
+          && resolveSessionAutoResumeAdmissionV1({ metadata, machineAvailable: true, authorityAvailable: true }) === 'eligible',
+      } : {}),
     });
   };
 }

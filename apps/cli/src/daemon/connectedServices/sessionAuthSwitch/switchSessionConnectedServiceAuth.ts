@@ -611,10 +611,12 @@ export type SessionConnectedServiceRuntimeAuthSelectionMaterializerInput = Reado
 }>;
 
 export type SwitchContinuationRecoveryInput = Readonly<{
-  /** Null for a stopped Session, whose switch ended `endedWait`. */
+  /** Null for a stopped Session. */
   tracked: TrackedSession | null;
   /** The usage-limit wait for the old account that this switch ended. */
   endedWait?: SessionUsageLimitRecoveryV1;
+  /** What the Session used until this change. */
+  previousBindings?: ConnectedServiceBindingsV2;
   sessionId: string;
   attemptId: string;
   normalizedBindings: ConnectedServiceBindingsV2;
@@ -1144,6 +1146,7 @@ async function runContinuationRecovery(input: SwitchContinuationRecoveryInput & 
       sessionId: input.sessionId,
       attemptId: input.attemptId,
       ...(input.endedWait ? { endedWait: input.endedWait } : {}),
+      ...(input.previousBindings ? { previousBindings: input.previousBindings } : {}),
       normalizedBindings: input.normalizedBindings,
       serviceIds: input.serviceIds,
       action: input.action,
@@ -1980,19 +1983,16 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       nextByServiceId,
     }));
 
-    // The person asked this Session to go on after the limit. With another account nothing is left to
-    // wait for: the work continues now, or the message that is already queued starts the Session instead.
-    let continuationV1: SessionConnectedServiceAuthSwitchContinuationV1 | undefined;
-    if (endedWait) {
-      const serviceIds = new Set(changedServiceIds);
-      continuationV1 = await runContinuationRecovery({
-        continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
-        tracked: null, endedWait, sessionId: input.request.sessionId,
-        attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action: 'restart_requested', serviceIds,
-          normalizedBindings: normalized.normalized }),
-        normalizedBindings: normalized.normalized, serviceIds, action: 'restart_requested',
-      });
-    }
+    // Nothing is left to wait for once the account can work: what a limit or the account's missing
+    // sign-in stopped goes on now, or the message that is already queued starts the Session instead.
+    const serviceIds = new Set(changedServiceIds);
+    const continuationV1 = await runContinuationRecovery({
+      continueAfterRuntimeAuthSwitch: input.continueAfterRuntimeAuthSwitch, reason: switchReason, warnings,
+      tracked: null, ...(endedWait ? { endedWait } : {}), sessionId: input.request.sessionId,
+      attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action: 'restart_requested', serviceIds,
+        normalizedBindings: normalized.normalized }),
+      previousBindings, normalizedBindings: normalized.normalized, serviceIds, action: 'restart_requested',
+    });
 
     return {
       ok: true,
@@ -2403,7 +2403,7 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     attemptId: buildConnectedServiceSwitchContinuationAttemptId({ action, serviceIds: changedServiceIdSet,
       normalizedBindings: normalized.normalized,
       expectedGroupGenerationByServiceId: input.request.expectedGroupGenerationByServiceId }),
-    normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
+    previousBindings, normalizedBindings: normalized.normalized, serviceIds: changedServiceIdSet, action,
     ...(runtimeAuthSelectionsByServiceId.size === 0 ? {} : { runtimeAuthSelectionsByServiceId }),
   });
 

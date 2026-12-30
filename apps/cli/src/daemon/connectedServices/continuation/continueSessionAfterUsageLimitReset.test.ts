@@ -19,7 +19,7 @@ import { configuration } from '@/configuration';
 import { installDaemonMachineAdmissionTransport } from '@/daemon/machineAdmissionTransport';
 import type { CliActionMachineAdmissionTransport } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
-import type { SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
+import type { ConnectedServiceBindingsV2, SessionRuntimeIssueV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { answerLatestTurnInputsRead, createTurnFailureMarkerFixture, createTurnInputFixture } from '@/testkit/backends/latestTurnInputs';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -951,6 +951,90 @@ describe('continueSessionAfterUsageLimitReset', () => {
       await switched(recovery).catch(() => undefined);
     }
     expect(prompts()).toEqual([]);
+  });
+
+  describe.each([true, false])('after the sign-in that ended its Turn (still running: %s)', active => {
+    const selection = (binding: Readonly<Record<string, string>>) => ({ v: 2, bindingsByServiceId: {
+      [serviceId]: { source: 'connected', ...binding },
+    } }) as ConnectedServiceBindingsV2;
+    const ownAccount = selection({ selection: 'profile', profileId: 'account-1' });
+    const signedOut = (groupId: string | null = null, profileId: string | null = 'account-1'): SessionRuntimeIssueV1 => ({
+      ...issue, code: 'provider_endpoint_auth_required', source: 'auth_error',
+      usageLimit: { ...issue.usageLimit!, resetAtMs: null, connectedService: { serviceId, profileId, groupId } },
+      failureCause: { phase: 'authentication', failureReason: 'authentication_required', httpStatus: 401 },
+    });
+    const signInAgain = async (overrides: Partial<RawSessionRecord> = {}, previousBindings = ownAccount,
+      { switchReason = 'manual' as 'manual' | 'automatic_runtime_failure', service = serviceId, resumePromptMode = 'standard' as 'standard' | 'off' } = {}) => {
+      http.post.mockClear();
+      const metadata = { ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined };
+      fixture({ active, lastRuntimeIssue: signedOut(), metadata: JSON.stringify(metadata), ...overrides });
+      await createConnectedServiceContinuationHandler({ credentials, interruptedOriginId: null, resumePromptMode,
+        resolveInterruption: input => resolveConnectedServiceContinuationInterruptionForSwitch({ ...input, interruptedSessionId: sessionId }),
+      })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
+      return http.post.mock.calls.map(([, body]) => body);
+    };
+    const pool = selection({ selection: 'group', groupId: 'pool-1' });
+
+    it('goes on once, with the account itself and with the pool it came from', async () => {
+      const [sent, ...more] = await signInAgain();
+      expect(more).toEqual([]);
+      expect(sent).toMatchObject({ requestedAction: { v: 1, kind: 'send_now' },
+        // Home adds nothing when a newer message already waits there.
+        deliveryMode: 'continuation_if_no_queued_user_input',
+        content: { v: { content: { text: 'Continue where you left off' } } } });
+      // A second press, another tab, or a computer that restarted in between offers the same message.
+      expect((await signInAgain()).map(body => body.localId)).toEqual([sent.localId]);
+      expect(await signInAgain({ lastRuntimeIssue: signedOut('pool-1') }, pool)).toHaveLength(1);
+      // An Agent whose Turn names no account: it ran on the one the Session had.
+      for (const unnamed of [{ ...signedOut(), usageLimit: undefined }, signedOut(null, null)]) {
+        expect(await signInAgain({ lastRuntimeIssue: unnamed })).toHaveLength(1);
+      }
+    });
+
+    it('goes on again when the same account is refused in a later Turn', async () => {
+      const [first] = await signInAgain();
+      const [second, ...more] = await signInAgain({ latestTurnId: 'later-failed-turn' });
+      expect(more).toEqual([]);
+      expect(second.localId).not.toBe(first.localId);
+      expect((await signInAgain({ latestTurnId: 'later-failed-turn' })).map(body => body.localId)).toEqual([second.localId]);
+    });
+
+    it('leaves the start to a message that already waits, with Continue switched on', async () => {
+      const waiting = ['my-own-message'];
+      http.post.mockImplementation(async (_url: string, body: { localId: string; deliveryMode?: string }) => {
+        // Home's own rule for a continuation while a person's message waits.
+        const suppressed = body.deliveryMode === 'continuation_if_no_queued_user_input' && waiting.length > 0;
+        if (!suppressed) waiting.push(body.localId);
+        return { status: 200, data: { didWrite: !suppressed, terminal: false, ...(suppressed ? { suppressed: true } : {}) } };
+      });
+      await signInAgain();
+      expect(waiting).toEqual(['my-own-message']);
+      waiting.pop();
+      const [sent] = await signInAgain();
+      expect(waiting).toEqual([sent.localId]);
+    });
+
+    it('only lets waiting messages go when the person switched the Continue message off', async () => {
+      expect((await signInAgain({}, ownAccount, { resumePromptMode: 'off' })).map(body => body.deliveryMode)).toEqual(['queued_user_input_only']);
+    });
+
+    it('starts nothing that this very sign-in did not interrupt', async () => {
+      const stopped = JSON.stringify({ ...fixture().metadata, sessionUsageLimitRecoveryV1: undefined,
+        sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'stop', requestedAtMs: 120 } });
+      for (const changed of [
+        { metadata: stopped }, { archivedAt: 1 }, { lastRuntimeIssue: issue }, { lastRuntimeIssue: null },
+        { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'cancelled' as const }, { latestTurnStatus: 'in_progress' as const },
+      ]) expect(await signInAgain(changed), JSON.stringify(changed)).toEqual([]);
+      // The refusal of another account, a lent one (named or not), another service, and no act of the person.
+      expect(await signInAgain({}, selection({ selection: 'profile', profileId: 'account-2' }))).toEqual([]);
+      expect(await signInAgain({ lastRuntimeIssue: signedOut('pool-2') }, pool)).toEqual([]);
+      const lent: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
+        [serviceId]: { source: 'team_resource', resourceId: 'lent', deliveryMode: 'brokered' } } };
+      expect(await signInAgain({ lastRuntimeIssue: signedOut(null, null) }, lent)).toEqual([]);
+      expect(await signInAgain({ lastRuntimeIssue: { ...signedOut(), usageLimit: undefined } }, lent)).toEqual([]);
+      expect(await signInAgain({}, ownAccount, { service: 'happier.agent.codex/openai-codex' })).toEqual([]);
+      expect(await signInAgain({}, ownAccount, { switchReason: 'automatic_runtime_failure' })).toEqual([]);
+    });
   });
 
   it('uses the same Pending identity for a reset and a concurrent manual switch', async () => {

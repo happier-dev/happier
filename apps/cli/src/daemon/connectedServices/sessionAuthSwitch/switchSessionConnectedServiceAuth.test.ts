@@ -1775,7 +1775,8 @@ describe('switchSessionConnectedServiceAuth', () => {
     };
     const applied = { stopped: [], 'running, applied in place': ['apply'], 'running, restarted': ['restart'] }[state];
     expect(await switchWaiting(waiting)).toEqual(['persist', ...applied, `continue sess_waiting ${waiting.issueFingerprint} off`]);
-    expect((await switchWaiting(null)).filter(step => step.includes(waiting.issueFingerprint))).toEqual([]);
+    // Without a wait the same question is asked: a missing sign-in may have stopped the work.
+    expect(await switchWaiting(null)).toEqual(['persist', ...applied, 'continue sess_waiting undefined undefined']);
     expect(await switchWaiting(waiting, false, true)).toEqual(['persist', ...applied]);
     expect(await switchWaiting(waiting, true)).toEqual([]);
   });
