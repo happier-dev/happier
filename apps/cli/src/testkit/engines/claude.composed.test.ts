@@ -17,6 +17,7 @@ import { applyReducedMessages } from '@happier-dev/session-core/transcript/order
 import recording from './recordings/claude.json';
 import { describeEngine } from './engineContract';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { configuration } from '@/configuration';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { PLAN_HOLD_AGENT_GUIDANCE } from '@/agent/permissions/happierActionPermission';
@@ -1388,21 +1389,30 @@ it.each([false, true])('keeps the Bash output tail after Steer now (oversized: %
   }
 }));
 
-it.each(['claude-opus-5-5', 'default'])('resumes through the SDK with model %s after an oversized history row', model =>
+it.each([
+  { model: 'claude-opus-5-5', reset: false, launched: 'claude-opus-5-5' },
+  { model: 'default', reset: false, launched: null },
+  { model: 'default', reset: true, launched: 'sonnet' },
+])('resumes through the SDK with $model (explicit reset: $reset) after an oversized history row', ({ model, reset, launched }) =>
   withClaudeEngine(async engine => {
     const sessionId = randomUUID();
     const configDir = engine.cwd;
     await writeClaudeOversizedResumeHistory(configDir, engine.cwd, sessionId);
+    if (reset) await writeFile(join(configDir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
     const session = await openSession({ ...engine, env: { ...engine.env, CLAUDE_CONFIG_DIR: configDir }, model },
       'Continue from the previous answer.', createTestMetadata({
         path: engine.cwd, flavor: 'claude', claudeSessionId: sessionId,
+        ...(reset ? { modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
+          agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: engine.agentId }),
+          providerConnectionId: null,
+          modelId: 'default',
+        } } } : {}),
       }));
     try {
       await vi.waitFor(() => expect(engine.vendor.readSdkLaunchArgs()).toContain('--resume'));
       const args = engine.vendor.readSdkLaunchArgs();
       expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual(['--resume', sessionId]);
-      if (model === 'default') expect(args).not.toContain('--model');
-      else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', model]);
+      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(launched);
     } finally {
       await session.dispose();
     }

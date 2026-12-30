@@ -184,6 +184,7 @@ import { isClaudePrimaryNativeActivity } from '../../nativeActivity.js';
 import { buildClaudeHookSettingsOverlay } from '../../../hooks/settings.js';
 import { projectClaudeNativeCommandDescriptors, readClaudeNativeCommands, readClaudeNativeSlashCommands, retainClaudeNativeCommandAliases } from '../../../transcripts/nativeCommands.js';
 import { resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { resolveClaudeOwnModelDefault } from '../../ownModelAfterProvider.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { buildClaudeEffortCliArgs } from '../../reasoningEffort.js';
 import { CLAUDE_ASK_FIRST_MODE_ID } from '../../../permissionModes.js';
@@ -976,8 +977,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
     executionRunId?: string;
     abortSignal?: AbortSignal;
     initialModelId?: string | null;
-    /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
-    ownModelAfterProvider?: string | null;
+    initialModelOverride?: string | null;
+    initialResetToDefault?: boolean;
     supportsEffort?: boolean;
     supportsSystemPromptSnapshotOff?: boolean;
     startupInstructions?: string;
@@ -1112,7 +1113,8 @@ export function createClaudeAgentSdkTurnOperations(
     let synchronizedNativePermissionMode: ClaudeProviderPermissionMode | null = livePermissionModeFor(currentPermission);
     let permissionModeUpdate = Promise.resolve();
     let currentWorkspaceWrites = params.workspaceWrites ?? 'allow';
-    let currentModelId: string | null = readString(params.initialModelId);
+    let currentModelId = readString(params.initialModelId) ?? params.initialModelOverride ?? null;
+    let currentModelSelection = params.initialResetToDefault ? 'default' : readString(params.initialModelId);
     let currentProviderModel = params.providerModel;
     let currentFallbackModel: string | null = null;
     const supportsEffort = params.supportsEffort !== false;
@@ -3500,7 +3502,7 @@ export function createClaudeAgentSdkTurnOperations(
                             ...(terminalStartupInstructions?.args ?? []),
                             ...(params.supportsSystemPromptSnapshotOff === true ? ['--system-prompt-snapshot', 'off'] : []),
                             ...buildClaudePluginDirArgs({ hookPluginDir, skills: currentSkills }),
-                            ...(currentModelId || params.ownModelAfterProvider ? ['--model', currentModelId || params.ownModelAfterProvider!] : []),
+                            ...(currentModelId ? ['--model', currentModelId] : []),
                             ...buildClaudeEffortCliArgs({ modelId: currentModelId, effort: currentEffort,
                                 ...(currentProviderModel ? { providerModel: currentProviderModel } : {}) }),
                             ...buildClaudePermissionModeArgs(resolveClaudePermissionModeFromRuntimeMode(currentPermission), {
@@ -4113,7 +4115,17 @@ export function createClaudeAgentSdkTurnOperations(
             }
 
             const ultracodeWasActive = currentUltracode && isClaudeUltracodeSupportedModelId(currentModelId, currentProviderModel);
-            const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
+            const selection = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
+            const resetToDefault = !effectiveProviderModel && update.modelId === 'default';
+            const nextModelSelection = resetToDefault ? 'default' : selection;
+            let modelId = selection;
+            if (nextModelSelection === currentModelSelection) {
+                modelId = currentModelId;
+            } else if (resetToDefault && (activeQuery || readLiveRetainedQuery() || readCurrentResumeProviderSessionId())) {
+                modelId = await resolveClaudeOwnModelDefault({
+                    directory: params.directory, launchEnv: params.launchEnv, settingSources: params.settingSources,
+                });
+            }
             const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
             const effort = readEffortFromRuntimeConfigUpdate(update);
             const ultracode = readUltracodeFromRuntimeConfigUpdate(update);
@@ -4133,13 +4145,17 @@ export function createClaudeAgentSdkTurnOperations(
                     return { status: 'failed' as const, reason: 'claude_live_settings_refused',
                         failureCause: projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn') };
                 }
-                if (changesModel) currentModelId = modelId;
+                if (modelId !== undefined) {
+                    currentModelId = modelId;
+                    currentModelSelection = nextModelSelection ?? null;
+                }
                 if (changesEffort) currentEffort = effort;
                 return { status: 'applied' as const, timing: 'current_window' as const };
             }
             if (modelId !== undefined) {
                 launchSettingsChanged ||= currentModelId !== modelId;
                 currentModelId = modelId;
+                currentModelSelection = nextModelSelection ?? null;
             }
 
             if (fallbackModel !== undefined) {

@@ -2328,12 +2328,13 @@ its unavailable result. Unbound native launches retain OpenCode's own default
 selection.
 
 A Session that goes from a Provider's model to the Agent's own default reopens
-its native conversation without the Provider. OpenCode, Kilo and Claude keep the
-conversation's last model, so their owners replace it while no model is chosen:
-OpenCode and Kilo recognize the private `happier_<id>` provider key and select the
-model a new conversation gets, and Claude launches with the person's `model`
-setting or `default` when the last answer came from a model without a Claude
-name. A Claude model name offered by a Provider is kept. An Agent without any own
+its native conversation without the Provider. OpenCode and Kilo recognize the private
+`happier_<id>` provider key and select the model a new conversation gets. Claude also
+keeps the conversation's last model by default. An explicit choice of **Use my agent's
+own default** takes precedence over that history, including when the last answer came
+from a Claude model. Happier passes the configured default selector to Claude on resume.
+With no explicit choice, the existing fallback still replaces an unrecognized Provider
+model when the person's own connection would otherwise inherit it. An Agent without any own
 model refuses with `agent_own_model_unavailable`, which keeps the Session on its
 Provider. Codex continues in a fork; Pi and Grok select their own model
 themselves. An Agent that declares `conversationStaysWithProvider` (FX) can't open such

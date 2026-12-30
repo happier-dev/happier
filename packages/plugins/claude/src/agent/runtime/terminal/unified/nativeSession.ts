@@ -41,8 +41,8 @@ import {
   isClaudeUltracodeSupportedModelId,
   resolveClaudeEffortForModel,
 } from '../../reasoningEffort.js';
-import { resolveClaudeOwnModelAfterProvider } from '../../ownModelAfterProvider.js';
-import { readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
+import { resolveClaudeResumeModelOverride } from '../../ownModelAfterProvider.js';
+import { explicitlySelectedClaudeDefault, readClaudeRuntimeConfigModelUpdate } from '../../shared/runtimeHelpers.js';
 import { readClaudeTerminalRuntimeSelection } from './selection.js';
 import { CLAUDE_CODE_MODE_ENV, resolveClaudeCodeModeEligibility } from '../../codeModeEligibility.js';
 
@@ -170,6 +170,7 @@ export async function openClaudeNativeUnifiedTerminalSession(
     ?? readClaudeRuntimeConfigModelUpdate(input.request.configuration?.model.value)
     ?? null;
   const providerModel = input.request.providerBinding?.model;
+  const initialResetToDefault = !providerModel && explicitlySelectedClaudeDefault(input.request.configuration?.model);
   const requestedEffort = input.request.configuration?.options.reasoning_effort?.value;
   const initialEffort = input.supportsEffort === true ? resolveClaudeEffortForModel({
     modelId: initialModelId,
@@ -204,9 +205,10 @@ export async function openClaudeNativeUnifiedTerminalSession(
     ...(input.request.startupInstructions
       ? { startupInstructions: input.request.startupInstructions.instructions } : {}),
     initialModelId,
-    ownModelAfterProvider: await resolveClaudeOwnModelAfterProvider({
+    initialModelOverride: await resolveClaudeResumeModelOverride({
       providerSessionId: input.request.kind === 'resume' ? input.request.providerSessionId : null,
-      selectedModelId: initialModelId, launchEnv, signal: input.context.signal,
+      selectedModelId: initialModelId, resetToDefault: initialResetToDefault, directory: input.request.cwd,
+      settingSources: launchSettings.settingSources, launchEnv, signal: input.context.signal,
     }),
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),

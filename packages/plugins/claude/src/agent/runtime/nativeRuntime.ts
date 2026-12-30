@@ -50,8 +50,8 @@ import type {
 } from './effectiveModelEvidence.js';
 import { createClaudeAgentSdkTurnOperations } from './remote/sdk/session.js';
 import { forkClaudeSdkSessionAtMessage } from './remote/sdk/forkAtMessage.js';
-import { resolveClaudeOwnModelAfterProvider } from './ownModelAfterProvider.js';
-import { readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
+import { resolveClaudeResumeModelOverride } from './ownModelAfterProvider.js';
+import { explicitlySelectedClaudeDefault, readClaudeRuntimeConfigModelUpdate } from './shared/runtimeHelpers.js';
 import { projectClaudeImageInputRefusal } from './providerOperations.js';
 import type {
   ClaudeRuntimePromptSendMeta,
@@ -1404,7 +1404,11 @@ export function createClaudeNativeSessionRuntimeFromOperations(
         ...(!permissionChanged || configuration.permissionIntent.value === null
           ? {}
           : { permissionMode: configuration.permissionIntent.value }),
-        ...(repeatsModel || modelChanged || providerModelDescriptorChanged ? { modelId: configuration.model.value } : {}),
+        ...(repeatsModel || modelChanged || providerModelDescriptorChanged ? {
+          modelId: effectiveProviderBinding || explicitlySelectedClaudeDefault(configuration.model)
+            ? configuration.model.value
+            : readClaudeRuntimeConfigModelUpdate(configuration.model.value),
+        } : {}),
         ...(nextProviderBinding && (repeatsModel || providerModelDescriptorChanged || effectiveConfigOption)
           ? { providerBinding: nextProviderBinding }
           : {}),
@@ -1854,10 +1858,12 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
       initialProviderSessionId: input.request.kind === 'resume' ? input.request.checkpointId : null,
       publishSdkMessages: true,
     };
-  const ownModelAfterProvider = await resolveClaudeOwnModelAfterProvider({
+  const initialResetToDefault = !providerModel && explicitlySelectedClaudeDefault(request.configuration?.model);
+  const initialModelOverride = await resolveClaudeResumeModelOverride({
     providerSessionId: ('materializedForkChildProviderSessionId' in scopeOptions
       ? scopeOptions.materializedForkChildProviderSessionId : scopeOptions.initialProviderSessionId) ?? null,
-    selectedModelId: initialModelId, launchEnv: launchSettings.launchEnv, signal: context.signal,
+    selectedModelId: initialModelId, resetToDefault: initialResetToDefault, directory: request.cwd,
+    settingSources: launchSettings.settingSources, launchEnv: launchSettings.launchEnv, signal: context.signal,
   });
   return createClaudeAgentSdkTurnOperations({
     ...scopeOptions,
@@ -1880,7 +1886,8 @@ async function openClaudeNativeAgentSdkConversation(input: ClaudeNativeSdkOpenIn
     supportsEffort: input.supportsEffort === true,
     supportsSystemPromptSnapshotOff: input.supportsSystemPromptSnapshotOff === true,
     initialModelId,
-    ownModelAfterProvider,
+    initialModelOverride,
+    initialResetToDefault,
     ...(initialEffort ? { initialEffort } : {}),
     ...(initialUltracode ? { initialUltracode: true } : {}),
     ...(providerModel ? { providerModel } : {}),

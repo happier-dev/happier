@@ -22,6 +22,7 @@ import {
 } from '@happier-dev/plugin-sdk/connected-accounts';
 import { readSessionWorkStateV1FromMetadata, SessionStoredMessageContentSchema } from '@happier-dev/protocol';
 import { normalizePendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { SessionMessagesPageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { readSessionAgentActivityHeadlineFromMetadata } from '@happier-dev/protocol/sessions/work/agentActivity/agentActivityHeadlineV1';
 import { SessionWorkflowActivityHeadlineV1Schema } from '@happier-dev/protocol/sessions/work/workflow/sessionWorkflowActivityHeadlineV1';
@@ -2100,22 +2101,31 @@ it.each(workflowResumeEngines)('reconciles a saved workflow on $name resume', ({
   } finally { clock.mockRestore(); }
 }));
 
-it.each(['claude-opus-5-5', 'default'])('resumes through the Unified Terminal with model %s after an oversized history row', model =>
+it.each([
+  { model: 'claude-opus-5-5', reset: false, launched: 'claude-opus-5-5' },
+  { model: 'default', reset: false, launched: null },
+  { model: 'default', reset: true, launched: 'sonnet' },
+])('resumes through the Unified Terminal with $model (explicit reset: $reset) after an oversized history row', ({ model, reset, launched }) =>
   withTerminal(async engine => {
     const sessionId = randomUUID();
     const configDir = join(engine.cwd, '.claude');
     await writeClaudeOversizedResumeHistory(configDir, engine.cwd, sessionId);
+    if (reset) await writeFile(join(configDir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
     const session = await openSession({ ...engine, model },
       'Continue from the previous answer.', createTestMetadata({
         path: engine.cwd, flavor: 'claude', claudeSessionId: sessionId,
+        ...(reset ? { modelSelectionIntentV1: { v: 1, updatedAt: 1, selection: {
+          agentTargetKey: buildBackendTargetKeyV2({ kind: 'backend', backendId: engine.agentId }),
+          providerConnectionId: null,
+          modelId: 'default',
+        } } } : {}),
       }));
     try {
       const createHost = vi.mocked(engine.sessionOwners!.terminalHost!.createOrAttachHost);
       await vi.waitFor(() => expect(createHost).toHaveBeenCalled());
       const args = createHost.mock.calls[0]?.[0].launch?.args ?? [];
       expect(args.slice(args.indexOf('--resume'), args.indexOf('--resume') + 2)).toEqual(['--resume', sessionId]);
-      if (model === 'default') expect(args).not.toContain('--model');
-      else expect(args.slice(args.indexOf('--model'), args.indexOf('--model') + 2)).toEqual(['--model', model]);
+      expect(args.includes('--model') ? args[args.indexOf('--model') + 1] : null).toBe(launched);
     } finally {
       await session.dispose();
     }
@@ -2235,7 +2245,7 @@ it.each(['launched', 'pending'] as const)('does not claim Default was applied wi
           status: 'applied', timing: 'before_next_prompt',
         });
       }
-      await expect(session.updateConfiguration({ modelId: 'default' })).resolves.toMatchObject({
+      await expect(session.updateConfiguration({ modelId: 'default', modelSelectionSource: 'explicit' })).resolves.toMatchObject({
         status: 'failed',
         diagnostic: { code: 'model_default_reset_not_controllable' },
       });

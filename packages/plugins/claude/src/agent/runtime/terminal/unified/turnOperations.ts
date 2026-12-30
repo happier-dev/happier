@@ -41,6 +41,7 @@ import { createClaudeRuntimeActivityPublisher } from '../../shared/runtimeActivi
 import { resolveClaudeUnifiedTerminalResponseLocations } from '@happier-dev/plugin-sdk/settings';
 import { readClaudeNativeCommands, type ClaudeNativeCommand } from '../../../transcripts/nativeCommands.js';
 import { buildClaudeSettingSourcesArgs, resolveClaudeSessionLaunchSettingsOverlayArgs, type ClaudeProviderSettingsEnv } from '../../launchSettings.js';
+import { resolveClaudeOwnModelDefault } from '../../ownModelAfterProvider.js';
 import { buildClaudePluginDirArgs } from '../../pluginDirArgs.js';
 import { randomUUID } from 'node:crypto';
 import { resolveClaudeTerminalHostDisposeIntent } from './terminalHostDisposeIntent.js';
@@ -444,8 +445,7 @@ export type ClaudeUnifiedTerminalTurnOperationsParams = Readonly<{
   startupInstructions?: string;
   providerModel?: AgentSessionProviderBinding['model'];
   initialModelId?: string | null;
-  /** Named at the launch while no model is chosen; see `resolveClaudeOwnModelAfterProvider`. */
-  ownModelAfterProvider?: string | null;
+  initialModelOverride?: string | null;
   initialEffort?: string | null;
   initialUltracode?: boolean;
   permissionMode: string | null;
@@ -1240,7 +1240,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
       publishUsageObservation({ source: 'claude-statusline-context', contextSnapshot });
     },
   });
-  let launchModelId: string | null = readNonEmptyString(params.initialModelId);
+  let launchModelId = readNonEmptyString(params.initialModelId) ?? params.initialModelOverride ?? null;
   let launchFallbackModelId: string | null = null;
   let launchEffort: string | null = params.supportsEffort === false
     ? null
@@ -2259,7 +2259,7 @@ export function createClaudeUnifiedTerminalTurnOperations(
           ...(startupInstructionsFile?.args ?? []),
           ...mcpConfigForSpawn.args,
           ...buildClaudePluginDirArgs({ hookPluginDir: resolvedHookPluginDir, skills: params.skills }),
-          ...(launchModelId || params.ownModelAfterProvider ? ['--model', launchModelId || params.ownModelAfterProvider!] : []),
+          ...(launchModelId ? ['--model', launchModelId] : []),
           ...(launchFallbackModelId ? ['--fallback-model', launchFallbackModelId] : []),
           ...buildClaudeEffortCliArgs({
             modelId: launchModelId,
@@ -4109,9 +4109,8 @@ export function createClaudeUnifiedTerminalTurnOperations(
         sawRecognizedDirective = true;
         if (hasPendingControls) return null;
         if (requested === null) {
-          // "default" = no override; converged only when none was launched (verified truth
-          // cannot prove what "default" resolves to).
-          if (launchModelId !== null) return null;
+          // A resumed window can be on the last answer's model even without a launch flag.
+          if (launchModelId !== null || (value === 'default' && requestedResumeProviderSessionId)) return null;
           awaitsNativeEvidence = true;
         } else if (requested !== (observedModelId ?? launchModelId)) {
           return null;
@@ -4756,7 +4755,12 @@ export function createClaudeUnifiedTerminalTurnOperations(
       }
       const modelId = readClaudeRuntimeConfigModelUpdate(update.modelId, effectiveProviderModel);
       if (modelId !== undefined) {
-        launchModelId = modelId;
+        const resetToDefault = !effectiveProviderModel && update.modelId === 'default';
+        launchModelId = resetToDefault && requestedResumeProviderSessionId
+          ? await resolveClaudeOwnModelDefault({
+            directory: params.directory, launchEnv: params.launchEnv, settingSources: params.settingSources,
+          })
+          : modelId;
       }
       const fallbackModel = readClaudeRuntimeConfigModelUpdate(update.fallbackModel, effectiveProviderModel);
       if (fallbackModel !== undefined) {

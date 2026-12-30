@@ -1999,12 +1999,14 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
   });
 
   it('applies model and effort settings to an already-running Claude query', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-live-model-'));
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
     });
     const operations = createClaudeAgentSdkProviderOperations({
-      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      ctx, directory: configDir, launchEnv: { CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default',
       happierSessionId: 'live-settings', initialModelId: 'opus',
     });
     try {
@@ -2012,22 +2014,27 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       await expect(operations.sendProviderTurnPrompt('first prompt')).resolves.toEqual({ kind: 'accepted' });
       await exec.emit({ type: 'system', subtype: 'init', session_id: 'live-settings-native' });
       const update = operations.updateProviderConfiguration({
-        modelId: 'sonnet', configOption: { id: 'reasoning_effort', value: 'high' },
+        modelId: 'default', configOption: { id: 'reasoning_effort', value: 'high' },
       });
       await acknowledgeSdkFlagSettings(exec, { model: 'sonnet', effortLevel: 'high' });
       await expect(update).resolves.toEqual({ status: 'applied', timing: 'current_window' });
       expect(operations.isTurnInFlight()).toBe(true);
       expect(exec.spawnClient).toHaveBeenCalledTimes(1);
-    } finally { await operations.disposeProviderSession(); }
+    } finally {
+      await operations.disposeProviderSession();
+      await rm(configDir, { recursive: true, force: true });
+    }
   });
 
   it('keeps one Claude process for consecutive successful turns of a Session', async () => {
+    const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-relaunch-model-'));
+    await writeFile(join(configDir, 'settings.json'), JSON.stringify({ model: 'sonnet' }));
     const exec = createSdkExecFixture();
     const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, {
       exec: exec.service, sessionHooks: createSessionHooksFixture().service,
     });
     const operations = createClaudeAgentSdkProviderOperations({
-      ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default',
+      ctx, directory: configDir, launchEnv: { CLAUDE_CONFIG_DIR: configDir }, permissionMode: 'default',
       happierSessionId: 'happy-long-lived-process', initialModelId: 'claude-opus-4-8',
     });
     const success = { type: 'result', subtype: 'success', is_error: false, session_id: 'native-long-lived',
@@ -2046,13 +2053,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         .toEqual(['turn one', 'turn two', 'turn three']);
 
       // A launch setting the live process cannot take restarts it once, resuming the same conversation.
-      await expect(operations.updateProviderConfiguration({ modelId: 'claude-sonnet-4-6' }))
+      await expect(operations.updateProviderConfiguration({ modelId: 'default' }))
         .resolves.toEqual({ status: 'applied', timing: 'before_next_prompt' });
       operations.beginProviderTurn();
       await expect(operations.sendProviderTurnPrompt('after model change')).resolves.toEqual({ kind: 'accepted' });
       expect(exec.spawnClient).toHaveBeenCalledTimes(2);
       expect(exec.spawnClient.mock.calls[1]?.[0].launch.args).toEqual(expect.arrayContaining([
-        '--resume', 'native-long-lived', '--model', 'claude-sonnet-4-6',
+        '--resume', 'native-long-lived', '--model', 'sonnet',
       ]));
       await exec.processes[1].emit(success);
       await operations.waitForProviderTurnCompletion({ timeoutMs: 1_000 });
@@ -2065,6 +2072,7 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       expect(exec.spawnClient.mock.calls[2]?.[0].launch.args).toEqual(expect.arrayContaining(['--resume', 'native-long-lived']));
     } finally {
       await operations.disposeProviderSession();
+      await rm(configDir, { recursive: true, force: true });
     }
   });
 
