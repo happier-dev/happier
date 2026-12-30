@@ -26,7 +26,7 @@ export async function prepareDeploymentPagePublication(
     const versions = serving.versions.filter(version => version.value.kind === 'page');
     if (!versions.length && !input.pageFiles?.length) return { files: [] as PageFile[], retained: [] as string[] };
     const homeUrl = resolveConfiguredPublicServerUrl(process.env);
-    if (!homeUrl) return deploymentFailure('deployment_invalid');
+    if (!homeUrl) return deploymentFailure('public_origin_unavailable');
     const scope = { homeUrl, environmentId: input.environmentId };
     const submitted = new Map((input.pageFiles ?? []).map(page => [page.versionId, page.draft]));
     if (submitted.size !== (input.pageFiles?.length ?? 0)) return deploymentFailure('deployment_invalid');

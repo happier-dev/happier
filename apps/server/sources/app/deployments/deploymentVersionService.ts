@@ -50,7 +50,7 @@ import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnv
     type DeploymentAuthentication, type DeploymentFailure, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { DeploymentWriteEffect, prepareDeploymentPagePublication, storeDeploymentPageFiles } from './deploymentPagePublication';
-import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
+import { readDeploymentDomainAnalyticsOrigins, type readDeploymentVersionPublications } from './deploymentReadService';
 import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
@@ -789,17 +789,6 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         return { environmentId, mayChange: false as const, ...(keys ? { askable: keys } : {}) };
     });
     return { items: [...items, ...closed] } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
-}
-
-export async function readDeploymentVersionPublications(environmentId: string, origin: string | undefined) {
-    const rows = await db.deploymentVersion.findMany({
-        where: { environmentId, environment: { deletedAt: null } },
-        select: { key: true, revision: true, serving: true, lastAskedOnDay: true }, orderBy: { key: 'asc' },
-    });
-    return rows.flatMap(row => {
-        const serving = DeploymentVersionServingV1Schema.safeParse(row.serving);
-        return serving.success && (!origin || serving.data.allowedOrigins.includes(origin)) ? [{ ...row, serving: serving.data }] : [];
-    });
 }
 
 export async function answerDeploymentVersions(environmentId: string,

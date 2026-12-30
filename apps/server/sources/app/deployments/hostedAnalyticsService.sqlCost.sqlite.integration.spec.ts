@@ -475,6 +475,9 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 preflightOrmCount: warmPreflight.summary?.ormCount,
                 ingestBlobOpens,
                 ingestTxCount: warmIngest.summary?.txCount,
+                ingestVersionReads: warmIngest.summary?.sqlFingerprints
+                    ?.filter(statement => statement.table === 'DeploymentVersion' && statement.verb === 'SELECT')
+                    .reduce((count, statement) => count + statement.count, 0),
                 ingestClaimDeletes: warmIngest.summary?.sqlFingerprints
                     ?.filter(statement => statement.table === 'SimpleCache' && statement.verb === 'DELETE')
                     .reduce((count, statement) => count + statement.count, 0),
@@ -485,6 +488,7 @@ describe('Hosted analytics SQL transaction and cross-replica lock cost contracts
                 ingestBlobOpens: 0,
                 // Public admission read snapshot + single atomic write transaction (claims, usage, batch quiescence).
                 ingestTxCount: 2,
+                ingestVersionReads: 0,
                 ingestClaimDeletes: 1,
             });
         } finally {

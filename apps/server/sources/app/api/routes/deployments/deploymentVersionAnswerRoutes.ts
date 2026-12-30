@@ -14,7 +14,9 @@ import type { onRequestHookHandler } from 'fastify';
 import { log } from '@/utils/logging/log';
 import type { Fastify } from '@/app/api/types';
 import { AccountRouteAuthenticationForbiddenResponseSchema } from '@/app/api/utils/enableAuthentication';
-import { answerDeploymentVersions, readDeploymentVersionPublications, rememberDeploymentVersionAudienceGroups } from '@/app/deployments/deploymentVersionService';
+import { answerDeploymentVersions, rememberDeploymentVersionAudienceGroups } from '@/app/deployments/deploymentVersionService';
+import { readDeploymentVersionPublications } from '@/app/deployments/deploymentReadService';
+import { db } from '@/storage/db';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { readTeamOperationAuthenticationFromRequest } from '@/app/teams/actorContext';
 import { inReadSnapshot, inTx } from '@/storage/inTx';
@@ -49,7 +51,7 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
         const { environmentId } = request.params;
         const url = new URL(request.body.url);
         if (url.username || url.password) return reply.code(403).send(denied);
-        const rows = await readDeploymentVersionPublications(environmentId, url.origin);
+        const rows = await readDeploymentVersionPublications(db, environmentId, url.origin);
         if (rows.length === 0) {
             return reply.code(403).send(denied);
         }
@@ -72,7 +74,7 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
         const origin = request.headers.origin;
         const { environmentId } = request.params;
         const denied = deploymentFailure('deployment_access_denied');
-        if (!origin || !(await readDeploymentVersionPublications(environmentId, origin)).length) {
+        if (!origin || !(await readDeploymentVersionPublications(db, environmentId, origin)).length) {
             return reply.code(403).send(denied);
         }
         reply.header('access-control-allow-origin', origin);
@@ -84,7 +86,7 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
 
     app.options(DEPLOYMENT_VERSION_ANSWER_HTTP_PATH_V1, publicOptions, async (request, reply) => {
         const origin = request.headers.origin;
-        if (!origin || !(await readDeploymentVersionPublications(request.params.environmentId, origin)).length) {
+        if (!origin || !(await readDeploymentVersionPublications(db, request.params.environmentId, origin)).length) {
             return reply.code(403).send();
         }
         return reply.header('access-control-allow-origin', origin).header('access-control-allow-methods', 'POST')
@@ -124,7 +126,7 @@ export function registerDeploymentVersionAnswerRoutes(app: Fastify) {
         const browser = trusted.success ? null : DeploymentVersionBrowserAnswerInputV1Schema.safeParse(body);
         const parsed = browser ?? trusted;
         if (!parsed.success) return reply.code(400).send(deploymentFailure('deployment_invalid'));
-        const rows = await readDeploymentVersionPublications(environmentId, origin);
+        const rows = await readDeploymentVersionPublications(db, environmentId, origin);
         if (origin && rows.length === 0) return reply.code(403).send(deploymentFailure('deployment_access_denied'));
         if (origin) reply.header('access-control-allow-origin', origin);
         const proof = browser?.success ? browser.data.teamProof : undefined;

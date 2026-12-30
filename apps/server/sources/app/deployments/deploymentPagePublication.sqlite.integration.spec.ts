@@ -255,6 +255,15 @@ describe('Deployment page publication', () => {
             const forbidden = await publish(draft, 1, outsiderToken);
             expect(forbidden.statusCode).toBe(403);
             expect(forbidden.body).not.toContain(preview.address);
+            delete process.env.HAPPIER_PUBLIC_SERVER_URL;
+            try {
+                const withoutPublicAddress = await publish(draft, 1);
+                expect.soft(withoutPublicAddress.statusCode).toBe(400);
+                expect.soft(withoutPublicAddress.json()).toMatchObject({ error: 'public_origin_unavailable' });
+                expect.soft((await answer(false)).json()).toEqual({ versions: [] });
+            } finally {
+                process.env.HAPPIER_PUBLIC_SERVER_URL = homeUrl;
+            }
             const withoutStorage = await publish(draft, 1);
             expect.soft(withoutStorage.statusCode, withoutStorage.body).toBe(503);
             expect.soft(withoutStorage.json()).toEqual({ error: 'private_storage_unavailable', reason: 'backend_unavailable' });

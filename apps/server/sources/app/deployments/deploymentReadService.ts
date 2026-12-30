@@ -1,3 +1,4 @@
+import { DeploymentVersionServingV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { openArtifactStoredContentBytes } from '@/app/artifacts/artifactStoredContent';
 import { readDeploymentDomainArtifactV1, readDeploymentDomainAddressV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
@@ -267,6 +268,17 @@ function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
         if (oldest !== undefined) plainDomainOriginCache.delete(oldest);
     }
     plainDomainOriginCache.set(cacheKey, origin);
+}
+
+export async function readDeploymentVersionPublications(tx: Pick<Tx, 'deploymentVersion'>, environmentId: string, origin: string | undefined) {
+    const rows = await tx.deploymentVersion.findMany({
+        where: { environmentId, environment: { deletedAt: null } },
+        select: { key: true, revision: true, serving: true, lastAskedOnDay: true }, orderBy: { key: 'asc' },
+    });
+    return rows.flatMap(row => {
+        const serving = DeploymentVersionServingV1Schema.safeParse(row.serving);
+        return serving.success && (!origin || serving.data.allowedOrigins.includes(origin)) ? [{ ...row, serving: serving.data }] : [];
+    });
 }
 
 /** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */

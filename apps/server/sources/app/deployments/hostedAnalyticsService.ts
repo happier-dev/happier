@@ -26,7 +26,7 @@ import { updateRowsFromValuesInTx } from '@/storage/updateRowsFromValues';
 import { log } from '@/utils/logging/log';
 import type { DeploymentAuthentication } from './deploymentAdmission';
 import { lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
-import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
+import { readDeploymentDomainAnalyticsOrigins, readDeploymentVersionPublications } from './deploymentReadService';
 import { readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 import {
     createHostedAnalyticsPartitionReads,
@@ -485,7 +485,7 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             if (input.origin !== undefined) {
                 const { origins } = await readDeploymentDomainAnalyticsOrigins(tx, [environment.id]);
                 const allowed = origins.get(environment.id);
-                if (!allowed?.has(input.origin)) {
+                if (!allowed?.has(input.origin) && (await readDeploymentVersionPublications(tx, environment.id, input.origin)).length === 0) {
                     return { admitted: false as const, response: refuse(403, allowed?.size
                         ? 'origin_not_allowed' : 'analytics_origins_unverified') };
                 }

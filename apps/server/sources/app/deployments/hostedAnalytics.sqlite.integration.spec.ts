@@ -9,7 +9,7 @@ import { io as connectSocket } from 'socket.io-client';
 import tweetnacl from 'tweetnacl';
 import { request as httpRequest } from 'node:http';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentEnvironmentListHttpResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { ArtifactHttpLockedListItemV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import {
@@ -29,7 +29,9 @@ import { computeDeploymentTransitionRequestDigestV1, DEPLOYMENT_VERSION_LIST_ACT
     signMachineInstallationProof, type DeploymentTransitionInputV1 } from '@happier-dev/protocol';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { decideDeploymentVersionV1, DeploymentVersionListResultV1Schema, DeploymentVersionServingV1Schema, DeploymentVersionTestV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { prepareDeploymentPageFiles } from '@happier-dev/protocol/deployments/deploymentPageFilesV1';
 import { db } from '@/storage/db';
+import { initFilesLocalFromEnv, loadFiles } from '@/storage/blob/files';
 import { projectDeploymentVersionReadRow } from '../../../../ui/sources/components/projects/deployments/versions/deploymentVersionReadRow';
 import { ANALYTICS_INGEST_LIMITS_V1 as limits } from '@happier-dev/plugins-telemetry/analytics';
 import { inTx } from '@/storage/inTx';
@@ -2069,6 +2071,273 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(writes).toEqual([[expect.objectContaining({ name: '$pageview', path: '/pricing' })]]);
         } finally {
             window.happierAnalytics?.dispose();
+        }
+    });
+
+    async function encryptedBrowserFixture() {
+        const keys = tweetnacl.box.keyPair();
+        const owner = await db.account.create({ data: {
+            encryptionMode: 'e2ee', plan: 'pro', ...createSignedAccountContentBinding(keys.publicKey),
+        } });
+        const f = await fixture(true, owner.id);
+        const domain = await db.deploymentDomain.findFirstOrThrow({ where: { environmentId: f.environmentId } });
+        const dataKey = tweetnacl.randomBytes(32);
+        await db.artifact.update({ where: { id: domain.contentArtifactId! }, data: {
+            headerVersion: domain.contentHeaderVersion!, bodyVersion: domain.contentBodyVersion!,
+            header: await sealSessionDataKeyBundleV0({ kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title: 'Verified site' }, dataKey),
+            body: await sealSessionDataKeyBundleV0({ body: JSON.stringify({ hostname: new URL(origin).hostname }) }, dataKey),
+            dataEncryptionKey: sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+                recipientPublicKey: keys.publicKey, randomBytes: tweetnacl.randomBytes }),
+        } });
+        await db.deploymentDomain.update({ where: { id: domain.id }, data: {
+            capturedPlacements: { ...(domain.capturedPlacements as object), publicHttpsVerified: true },
+        } });
+        return { environment: f, domainId: domain.id };
+    }
+
+    const browserServing = {
+        versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+            { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+        originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+        allowedOrigins: [origin],
+    };
+
+    it('admits browser events from a published origin only in its encrypted Environment', async () => {
+        await start();
+        await registerDeploymentRoutes(app);
+        const { environment: f, domainId } = await encryptedBrowserFixture();
+        const other = await fixture(false, f.ownerId);
+        await db.deploymentEnvironment.update({ where: { id: other.environmentId }, data: { projectSourceId: f.sourceId } });
+
+        const preflight = (target: Fixture, from: string) => app.inject({
+            method: 'OPTIONS', url: `${endpoint}?key=${target.key}`,
+            headers: { origin: from, 'access-control-request-method': 'POST' },
+        });
+        async function expectRefused(target: Fixture, from: string, code: string) {
+            for (const response of [await preflight(target, from), await ingest(target, { origin: from })]) {
+                expect(response.statusCode).toBe(403);
+                expect(response.headers['access-control-allow-origin']).toBeUndefined();
+                expect(response.json()).toMatchObject({ code });
+            }
+        }
+        await expectRefused(f, origin, 'analytics_origins_unverified');
+
+        const path = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const key = 'counted-browser';
+        const write = (leaf: string, payload: object) => app.inject({
+            method: 'POST', url: `${path}/${leaf}`, headers: { authorization: `Bearer ${f.token}` },
+            payload: { serverId, environmentId: f.environmentId, key, ...payload },
+        });
+        const saved = await write('save', { expectedRevision: null, serving: browserServing, originDomains: [{ origin, domainId }] });
+        expect(saved.statusCode, saved.body).toBe(200);
+
+        await expectRefused(other, origin, 'analytics_origins_unverified');
+        const ready = await preflight(f, origin);
+        expect(ready.statusCode, ready.body).toBe(204);
+        expect(ready.headers['access-control-allow-origin']).toBe(origin);
+        const accepted = await ingest(f, { origin });
+        expect(accepted.statusCode, accepted.body).toBe(200);
+        expect(accepted.headers['access-control-allow-origin']).toBe(origin);
+        expect(writes).toEqual([[expect.objectContaining({ name: 'purchase',
+            partition: hostedAnalyticsPartition(f.sourceId, f.environmentId) })]]);
+        await expectRefused(f, 'https://other.example.test', 'analytics_origins_unverified');
+
+        const cleared = await write('save', { expectedRevision: 1, serving: { ...browserServing, allowedOrigins: [] } });
+        expect(cleared.statusCode, cleared.body).toBe(200);
+        await expectRefused(f, origin, 'analytics_origins_unverified');
+    });
+
+    it.runIf(!!process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE)('counts both browsers and a goal on an encrypted Environment', async () => {
+        vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+        vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+        const config = JSON.parse(env.HAPPIER_PLANS__CONFIG);
+        config.plans[0].limits.hostedAnalyticsEventsPerMonth = 256;
+        vi.stubEnv('HAPPIER_PLANS__CONFIG', JSON.stringify(config));
+        const home = 'https://home.example.test';
+        vi.stubEnv('HAPPIER_PUBLIC_SERVER_URL', home);
+        initFilesLocalFromEnv();
+        await loadFiles();
+        await start();
+        await registerDeploymentRoutes(app);
+        const { environment: f, domainId } = await encryptedBrowserFixture();
+        const key = 'counted-browser';
+        const path = `/v1/deployments/environments/${f.environmentId}/versions`;
+        const headers = { authorization: `Bearer ${f.token}` };
+        const write = (leaf: string, input: object) => app.inject({
+            method: 'POST', url: `${path}/${leaf}`, headers,
+            payload: { serverId, environmentId: f.environmentId, key, ...input },
+        });
+        const pageFiles = ['a', 'b'].map(versionId => ({ versionId, draft: {
+            revision: {
+                v: 1 as const, paths: ['/'],
+                edits: [{ id: 'heading', kind: 'text' as const, text: versionId,
+                    target: { kind: 'id' as const, id: 'heading', matchCount: 1 } }],
+                events: [{ id: 'buy', kind: 'press' as const, name: 'purchase',
+                    targets: [{ kind: 'id' as const, id: 'purchase', matchCount: 1 }] }],
+            },
+            files: [],
+        } }));
+        const versions = pageFiles.map(({ versionId, draft }) => ({
+            id: versionId,
+            value: { kind: 'page', address: prepareDeploymentPageFiles({ homeUrl: home, environmentId: f.environmentId, draft }).address },
+        }));
+        const saved = await write('save', { expectedRevision: null, serving: { ...browserServing, versions },
+            pageFiles, originDomains: [{ origin, domainId }] });
+        expect(saved.statusCode, saved.body).toBe(200);
+        const enrollmentEndsAt = Date.now() + 60_000;
+        const resultOnMs = enrollmentEndsAt + 60_000;
+        const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+            shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+            newVisitorsUntilMs: enrollmentEndsAt, resultOnMs,
+            counted: { kind: 'hosted', decision: 'manual', comparison: {
+                versions: ['a', 'b'].map(version => ({ version, share: 5000, needed: 50 })),
+                goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 120_000,
+                    step: { event: 'purchase' } },
+                furtherGoals: [], limits: [],
+            } },
+        });
+        expect(started.statusCode, started.body).toBe(200);
+
+        const endpointUrl = `${home}${path}/answer`;
+        const scriptUrl = `${home}/v1/hosted/analytics/script.js`;
+        const visitors = new Map<string, string>();
+        // Pick identities through the real allocator, then give each browser just its own ID.
+        for (let i = 0; i < 128 && visitors.size < 2; i++) {
+            const visitorId = `browser-${i}`;
+            const answer = await app.inject({ method: 'POST', url: `${path}/answer`, headers: { origin },
+                payload: { path: '/', consent: 'allowed', visitorId, pins: [] } });
+            expect(answer.statusCode, answer.body).toBe(200);
+            const assignment = answer.json().versions[0].assignment;
+            visitors.set(assignment.versionId, visitorId);
+        }
+        expect([...visitors.keys()].sort()).toEqual(['a', 'b']);
+
+        const { chromium } = await import('playwright');
+        const browser = await chromium.launch({ executablePath: process.env.HAPPIER_TEST_CHROMIUM_EXECUTABLE, chromiumSandbox: true });
+        let goalPage: import('playwright').Page | undefined;
+        try {
+            for (const [version, visitorId] of visitors) {
+                // Use a normal visitor UA because analytics intentionally excludes headless bots.
+                const page = await browser.newPage({
+                    userAgent: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36',
+                });
+                const batches: { status: number; body: string }[] = [];
+                await page.route(`${origin}/`, route => route.fulfill({ contentType: 'text/html', body: `
+                    <h1 id="heading"></h1><button id="purchase">Buy</button>
+                    <script>localStorage.setItem(${JSON.stringify(`happier-versions:${endpointUrl}`)}, JSON.stringify({ visitorId: ${JSON.stringify(visitorId)} }));</script>
+                    <script defer src="${scriptUrl}" data-key="${f.key}"
+                        data-versions-url="${endpointUrl}" data-versions-consent="allowed"></script>`,
+                }));
+                await page.route(`${home}/**`, async route => {
+                    const request = route.request();
+                    const url = new URL(request.url());
+                    const method = request.method();
+                    if (method !== 'GET' && method !== 'OPTIONS' && method !== 'POST') throw new Error(`Unexpected ${method}`);
+                    const response = await app.inject({ method, url: url.pathname + url.search,
+                        headers: await request.allHeaders(), payload: request.postData() ?? undefined });
+                    if (url.pathname === endpoint) batches.push({ status: response.statusCode, body: response.body });
+                    const headers = Object.fromEntries(Object.entries(response.headers)
+                        .flatMap(([name, value]) => typeof value === 'string' ? [[name, value]] : []));
+                    await route.fulfill({ status: response.statusCode, headers, body: response.rawPayload });
+                });
+                await page.goto(origin);
+                // The visitor bundle only persists a pin after consuming the answer.
+                await page.waitForFunction(({ endpointUrl, version }) => {
+                    const { localStorage } = globalThis as typeof globalThis & { localStorage: { getItem(key: string): string | null } };
+                    return JSON.parse(localStorage.getItem(`happier-versions:${endpointUrl}`) ?? '{}')
+                        .pins?.some((pin: { versionId: string }) => pin.versionId === version);
+                }, { endpointUrl, version });
+                await expect.poll(() => page.locator('#heading').textContent()).toBe(version);
+                await page.evaluate(() => (globalThis as typeof globalThis & {
+                    happierAnalytics: { flush(): Promise<void> };
+                }).happierAnalytics.flush());
+                expect(batches, JSON.stringify(batches)).toEqual(expect.arrayContaining([
+                    expect.objectContaining({ status: 200, body: expect.stringMatching(/"accepted":[1-9]/u) }),
+                ]));
+                if (version === 'b') goalPage = page;
+            }
+            if (!goalPage) throw new Error('Expected the second version in a browser');
+            // Let an admitted visitor finish after new enrollment is closed.
+            const goalAt = enrollmentEndsAt + 1;
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(goalAt);
+                await goalPage.clock.setFixedTime(goalAt);
+                await goalPage.locator('#purchase').click();
+                await goalPage.evaluate(() => (globalThis as typeof globalThis & {
+                    happierAnalytics: { flush(): Promise<void> };
+                }).happierAnalytics.flush());
+            } finally {
+                vi.useRealTimers();
+            }
+        } finally {
+            await browser.close();
+        }
+
+        const stored = [...rows.values()].filter(row => row.partition === hostedAnalyticsPartition(f.sourceId, f.environmentId));
+        function context(row: Row): { version?: string; outcome?: string; visitorId?: string;
+            testId?: string; round?: number; allocationRevision?: number } {
+            return JSON.parse(row.version_context || '[]')[0] ?? {};
+        }
+        expect(stored.filter(row => row.name === '$version' && context(row).outcome === 'assigned')
+            .map(row => context(row).version).sort()).toEqual(['a', 'b']);
+        expect(stored.filter(row => row.name === '$version' && context(row).outcome === 'shown')
+            .map(row => context(row).version).sort()).toEqual(['a', 'b']);
+        const purchases = stored.filter(row => row.name === 'purchase');
+        expect(purchases).toHaveLength(1);
+        expect(purchases[0]?.at).toBeGreaterThanOrEqual(enrollmentEndsAt);
+        expect(context(purchases[0]!)).toMatchObject({ version: 'b', visitorId: visitors.get('b') });
+
+        onAnalyticsRead = async (_signal, request) => {
+            const partition = request.searchParams.get('param_partition');
+            const since = Number(request.searchParams.get('param_since'));
+            const until = Number(request.searchParams.get('param_until'));
+            const testId = request.searchParams.get('param_comparison0');
+            const round = Number(request.searchParams.get('param_comparison1'));
+            const allocationRevision = Number(request.searchParams.get('param_comparison2'));
+            const events = [...rows.values()].filter(row => {
+                const value = context(row);
+                return row.partition === partition && row.at >= since && row.at < until
+                    && value.testId === testId && value.round === round && value.allocationRevision === allocationRevision;
+            });
+            return new Response(events.filter(row => row.name === '$version' && context(row).outcome === 'assigned')
+                .map(assignment => {
+                    const { version, visitorId } = context(assignment);
+                    const goal = Number(events.some(row => row.name === 'purchase' && row.at >= assignment.at
+                        && context(row).visitorId === visitorId && context(row).version === version));
+                    const displayed = Number(events.some(row => row.name === '$version' && row.at >= assignment.at
+                        && context(row).outcome === 'shown' && context(row).visitorId === visitorId && context(row).version === version));
+                    return JSON.stringify({ at: Math.floor(assignment.at / 86_400_000) * 86_400_000,
+                        version, assigned: 1, displayed, couldntShow: 0, waiting: 0,
+                        n0: 1, sum0: goal, sq0: goal, missing0: 0 });
+                }).join('\n'));
+        };
+        const { runAutomationScheduleWorkerPass } = await import('../automations/automationScheduleWorker');
+        const { claimNextCloudAutomationRun, startCloudAutomationRun } = await import('../automations/automationCloudClaimService');
+        const { executeHostedDeploymentVersionClose } = await import('./deploymentVersionCloseService');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        try {
+            vi.setSystemTime(resultOnMs);
+            clickhouseNowSeconds = Math.floor(resultOnMs / 1000);
+            expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });
+            const workerId = 'encrypted-browser-reading';
+            const claim = await claimNextCloudAutomationRun({ workerId });
+            if (claim?.jobKind !== 'deployment_version_effect') throw new Error('Expected the scheduled result reading');
+            expect(await startCloudAutomationRun({ workerId, runId: claim.runId, attempt: claim.attempt })).toBe(true);
+            await executeHostedDeploymentVersionClose(claim, { workerId, signal: new AbortController().signal });
+            expect(await db.automationRun.findUnique({ where: { id: claim.runId },
+                select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null });
+            const request = bindHomeDomainActionHttpRequestV1(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                serverId, projectSourceId: f.sourceId, includeCountedDetails: true,
+            });
+            const list = await app.inject({ method: 'POST', url: request.path, headers, payload: request.body as object });
+            expect(list.statusCode, list.body).toBe(200);
+            const read = DeploymentVersionListResultV1Schema.parse(list.json()).items[0];
+            expect(read).toMatchObject({ countedResults: [{ result: { versions: [
+                { version: 'a', assigned: 1, displayed: 1 }, { version: 'b', assigned: 1, displayed: 1 },
+            ], goals: [{ id: 'goal', versions: [{ version: 'a', n: 1, value: 0 }, { version: 'b', n: 1, value: 1 }] }] } }] });
+        } finally {
+            vi.useRealTimers();
         }
     });
 
