@@ -6103,7 +6103,7 @@ describe("workflowRunService (integration)", () => {
     it.each(["paused", "review-held", "publication-off", "offline"] as const)(
         "routes QA publication through Home Stop (%s)", async scenario => {
         const [{ createProductionWorkflowRunCoordinator }, { createGitWorkflowWorkspaceTestDependencies },
-            { createWorkflowPullRequestPublisher, workflowPullRequestActionExecution }, { createWorkflowPullRequestPublicationTestkit },
+            { createWorkflowPullRequestPublisher, workflowRunFollowUpActionExecution }, { createWorkflowPullRequestPublicationTestkit },
             { buildWorkflowActionContext }, { projectCliAccountCallerContext },
             { normalizeGithubWebhookDelivery }, { GITHUB_AUTOMATION_EVENT_LOCAL_IDS },
             { GITHUB_PULL_REQUEST_RESPONSE, GITHUB_REPOSITORY_RESPONSE }, { CONFIGURED_ACCOUNT, pullRequestBody },
@@ -6225,7 +6225,7 @@ describe("workflowRunService (integration)", () => {
                 serverId: "server-1", webappUrl: "https://app.example.test", prepare: kit.prepare,
                 note: (_runId, code) => { throw new Error(code); },
                 buildContext: async publication => projectCliAccountCallerContext({
-                    ...buildWorkflowActionContext(workflowPullRequestActionExecution(publication), {
+                    ...buildWorkflowActionContext(workflowRunFollowUpActionExecution(publication), {
                         serverId: "server-1", accountId: seeded.accountId, machineId: seeded.machineId, installationId,
                     }), serverId: "server-1", serverIdentityId: "srv_qa-home", executionRunTargetMachineId: seeded.machineId,
                 }, seeded.accountId),
