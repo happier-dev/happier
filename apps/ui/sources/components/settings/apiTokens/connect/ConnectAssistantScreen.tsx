@@ -229,6 +229,8 @@ const styles = StyleSheet.create((theme) => ({
         marginBottom: -theme.space.s12,
     },
     bandContent: {
+        // The label and field stand on the page title's own text edge.
+        paddingHorizontal: theme.space.s4,
         paddingBottom: theme.space.s12,
         borderBottomWidth: StyleSheet.hairlineWidth,
     },
@@ -236,7 +238,7 @@ const styles = StyleSheet.create((theme) => ({
         flexDirection: 'row',
         flexWrap: 'wrap',
         columnGap: theme.space.s4,
-        marginTop: theme.space.s16,
+        paddingHorizontal: theme.space.s4,
     },
     footnoteText: {
         ...Typography.variant('meta'),
