@@ -744,12 +744,17 @@ function readProtocolStringConstraint(options: ProtocolStringOptions): (value: s
       throw new TypeError('Protocol string pattern must be a valid ECMAScript pattern source');
     }
   }
+  const hasLengthBounds = options.minLength !== undefined || options.maxLength !== undefined;
   return (value: string): boolean => {
     if (options.format === 'byte' && readPaddedBase64DecodedLength(value) === null) return false;
-    const length = options.format === 'byte' ? value.length : codePointLength(value);
-    return !((options.minLength !== undefined && length < options.minLength)
-      || (options.maxLength !== undefined && length > options.maxLength)
-      || (pattern !== undefined && !pattern.test(value)));
+    if (hasLengthBounds) {
+      const length = options.format === 'byte' ? value.length : codePointLength(value);
+      if ((options.minLength !== undefined && length < options.minLength)
+        || (options.maxLength !== undefined && length > options.maxLength)) {
+        return false;
+      }
+    }
+    return pattern === undefined || pattern.test(value);
   };
 }
 

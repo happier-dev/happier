@@ -65,3 +65,29 @@ it('projects provisioner nativeCause and role schemas as structured-cloneable pl
     expect(structuredClone(schema.jsonSchema)).toEqual(schema.jsonSchema);
   }
 });
+
+it('skips code-point iteration for unbounded protocol strings while preserving byte, pattern, and bounded checks', () => {
+  const unbounded = defineProtocolString();
+  const patterned = defineProtocolString({ pattern: '^[a-z]+$' });
+  const byteFormat = defineProtocolString({ format: 'byte' });
+  const maxOne = defineProtocolString({ maxLength: 1 });
+  const minTwo = defineProtocolString({ minLength: 2 });
+
+  const iterSpy = vi.spyOn(String.prototype, Symbol.iterator);
+  try {
+    expect(unbounded.parse('a'.repeat(1_024))).toHaveLength(1_024);
+    expect(patterned.parse('hello')).toBe('hello');
+    expect(patterned.safeParse('123').success).toBe(false);
+    expect(byteFormat.parse('AQID')).toBe('AQID');
+    expect(byteFormat.safeParse('not-base64!').success).toBe(false);
+    expect(iterSpy).not.toHaveBeenCalled();
+
+    // Bounded string schemas still count Unicode code points (astral surrogate pairs count as 1).
+    expect(maxOne.safeParse('😀').success).toBe(true);
+    expect(maxOne.safeParse('😀a').success).toBe(false);
+    expect(minTwo.safeParse('😀').success).toBe(false);
+    expect(minTwo.safeParse('😀😀').success).toBe(true);
+  } finally {
+    iterSpy.mockRestore();
+  }
+});
