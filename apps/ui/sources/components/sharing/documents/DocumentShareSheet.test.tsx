@@ -39,7 +39,7 @@ import { isWorkflowPublicationHeaderV1 } from '@happier-dev/protocol/artifacts/a
 import { ArtifactSignedInLinkCreateRequestV1Schema } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { REVIEW_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
-import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationUpdateV1Schema,
+import { CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1, CloudDesignPreviewPublicationCreateV1Schema, CloudDesignPreviewPublicationUpdateV1Schema,
     StoredContentPublicShareCreateRequestV1Schema, type CloudDesignPreviewPublicationV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { projectBotTemplateArtifactHeaderV1 } from '@happier-dev/protocol/bots/templates/botTemplateV1';
 import { useDocumentPublicLinkController } from './useDocumentPublicLinkController';
@@ -69,6 +69,10 @@ import { resolveSelectedAccountServiceEndpoint, setAccountServiceEndpoint, setSe
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { useRouter } from 'expo-router';
 import { storage } from '@/sync/domains/state/storage';
+import { makeSignedAccountResourceRecipient } from '@/dev/testkit/harness/accountResourceRecipient';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    type PrivateLabelRecipientCensusResponseV1 } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
 import { createAccountServiceDesignPreviewPublicationClient } from '@/sync/api/accountDirectory/accountServiceDesignPreviewPublicationClient';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -174,7 +178,8 @@ const host = vi.hoisted(() => ({
     cloudUnreachable: false,
     /** What the community's own server says it offers; null while it does not answer. */
     cloudFeatures: null as object | null,
-    cloudCreateResponse: null as (() => Response) | null,
+    cloudCreateResponse: null as ((body: unknown) => Response) | null,
+    cloudRecipientCensus: null as PrivateLabelRecipientCensusResponseV1 | null,
     previewAssociationRows: [] as PluginCollectionRowV1[],
     previewAssociationReads: null as number | null,
     previewAssociationWrites: [] as unknown[],
@@ -307,13 +312,17 @@ async function serveHome(): Promise<void> {
                     ? Response.json({ v: 1, issuerSubjectId: CLOUD_ACCOUNT })
                     : Response.json({ error: 'directory_link_not_found' }, { status: 404 });
             }
+            if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
+                && request.path + request.url.search === ACCOUNT_DIRECTORY_PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && host.cloudRecipientCensus) {
+                return Response.json(host.cloudRecipientCensus);
+            }
             if (request.home === 'focused' && request.path === '/v1/features' && host.cloudFeatures) return Response.json(host.cloudFeatures);
             if (request.home === 'focused' && request.path.startsWith(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1)) {
                 host.cloudRequests.push({ path: request.path + request.url.search, method: request.method, accountId: request.accountId });
                 if (host.cloudUnreachable) throw new TypeError('Cloud test transport unreachable');
                 if (request.accountId === CLOUD_ACCOUNT && request.method === 'POST'
                     && request.path === CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1) {
-                    return host.cloudCreateResponse?.() ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
+                    return host.cloudCreateResponse?.(request.body) ?? Response.json({ error: 'public_share_isolation_unavailable' }, { status: 503 });
                 }
                 const publications = [host.cloudPublication, host.secondCloudPublication].filter(row => row !== null);
                 const artifactId = request.path.slice(CLOUD_DESIGN_PREVIEW_PUBLICATIONS_PATH_V1.length + 1);
@@ -1199,6 +1208,7 @@ describe('DocumentShareSheet', () => {
         host.cloudRequests = [];
         host.cloudUnreachable = false;
         host.cloudCreateResponse = null;
+        host.cloudRecipientCensus = null;
         modal.alert.mockClear();
         confirmAction.mockClear();
         showModal.mockClear();
@@ -2952,6 +2962,112 @@ describe('DocumentShareSheet', () => {
             })));
         } finally {
             await hook.unmount();
+            await disconnect();
+        }
+    });
+
+    it.each([
+        { reason: 'a lost confirmed reply', retry: false },
+        { reason: 'a retry conflict', retry: true },
+    ])('shows the committed Cloud publication after $reason in the open Share card', async ({ retry }) => {
+        vi.useRealTimers();
+        const disconnect = await connectCloudAccount();
+        const recoverySecret = new Uint8Array(32).fill(23);
+        const { projection } = await makeSignedAccountResourceRecipient({
+            homeId: CLOUD_IDENTITY, accountId: CLOUD_ACCOUNT, recoverySecret,
+        });
+        host.cloudRecipientCensus = {
+            contentEncryptionMode: 'e2ee',
+            recipients: [{ account: { kind: 'account', accountId: CLOUD_ACCOUNT,
+                firstName: null, lastName: null, username: null, avatarUrl: null },
+                readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
+                envelopeStatus: 'missing', ...projection }],
+        };
+        const target = { endpoint: CLOUD_ENDPOINT, serverIdentityId: CLOUD_IDENTITY };
+        const credentials = await accountDirectoryAuthCredentials.get(target);
+        if (!credentials) throw new Error('Expected the Cloud account credential');
+        const owner = await createEncryptionFromAuthCredentials({
+            ...credentials, secret: encodeBase64(recoverySecret, 'base64url'),
+        });
+        await accountDirectoryAuthCredentials.set(target, credentials, { retainedContentKey: {
+            publicKey: encodeBase64(owner.contentDataKey, 'base64'),
+            machineKey: encodeBase64(owner.getContentPrivateKey(), 'base64'),
+            contentRoot: encodeBase64(deriveAccountContentRootV2(recoverySecret), 'base64'),
+        } });
+        const features = createRootLayoutFeaturesResponse();
+        for (const id of ['sharing.public', 'happierCloud.hostLinks'] as const) {
+            expect(tryWriteServerEnabledBitInPlace(features, id, true)).toBe(true);
+        }
+        await act(async () => primeServerFeaturesSnapshot({ serverId: host.serverId, snapshot: { status: 'ready', features } }));
+        const preview = { header: { kind: 'design_preview.v1', title: 'Garden', unsplashPhotoDelivery: 'embedded' }, body: 'Frozen Garden' };
+        host.workflowPublications.set(CLOUD_PREVIEW_ID, { ...storedArtifact(CLOUD_PREVIEW_ID, preview), access: 'owner',
+            ...projectArtifactStoredKind(deriveArtifactStoredKindV1(preview.header)) });
+        let lookupId: string | undefined;
+        let postCount = 0;
+        host.cloudCreateResponse = body => {
+            const request = CloudDesignPreviewPublicationCreateV1Schema.parse(body);
+            postCount += 1;
+            if (host.cloudPublication) {
+                return request.lookupId === lookupId
+                    ? Response.json(host.cloudPublication)
+                    : Response.json({ error: 'conflict' }, { status: 409 });
+            }
+            lookupId = request.lookupId;
+            host.cloudPublication = {
+                publicShare: { id: postCount === 1 ? 'committed-cloud-share' : 'replacement-cloud-share',
+                    subject: { kind: 'artifact', id: request.artifactId }, expiresAt: request.expiresAt ?? null,
+                    maxUses: null, useCount: 0, isConsentRequired: false, keyDerivation: 'fragment_v1',
+                    commentMode: 'off', createdAt: 1, updatedAt: 1 },
+                viewerOrigin: CLOUD_ENDPOINT, headerVersion: 1, bodyVersion: 1,
+                header: request.header, body: request.body, dataEncryptionKey: request.dataEncryptionKey,
+                sealedDiscussionKey: null, discussionDataEncryptionKey: null,
+            };
+            if (postCount > 1) return Response.json(host.cloudPublication);
+            // The retry scenario also loses the first opportunity to read the committed publication.
+            host.cloudUnreachable = retry;
+            return new Response(new ReadableStream({
+                start(controller) { controller.enqueue(new TextEncoder().encode('{"publicShare":')); },
+                pull(controller) { controller.error(new TypeError('Connection closed while reading the response')); },
+            }));
+        };
+        const scope = { serverId: host.serverId, accountId: 'owner' };
+        const cloud = { key: CLOUD_ACCOUNT, destination: CLOUD_DESTINATION };
+        function CloudLink() {
+            const link = useDocumentPublicLinkController({ scope, artifactId: CLOUD_PREVIEW_ID, cloud, enabled: true, canManage: true });
+            return <DocumentPublicLinkSection key={link.publication?.id ?? 'off'} link={link} idPrefix="" kind="design_preview.v1" />;
+        }
+        const screen = await renderScreen(<CloudLink />);
+        const create = 'session-public-link-options-create';
+        const turnOff = 'session-public-link-turn-off';
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId(create)).not.toBeNull());
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => expect(host.cloudPublication?.publicShare.id).toBe('committed-cloud-share'));
+            if (retry) {
+                await waitForHomeGovernance(() => expect(diagnosticCodes(screen, 'session-public-link-mutation-error'))
+                    .toContain('cloud_link_destination_outcome_unknown'));
+                expect(screen.findByTestId(turnOff)).toBeNull();
+                host.cloudUnreachable = false;
+                await screen.pressByTestIdAsync(create);
+            }
+            await waitForHomeGovernance(() => expect(screen.findByTestId(turnOff)).not.toBeNull());
+            expect(postCount).toBe(retry ? 2 : 1);
+            expect(screen.findByTestId(create)).toBeNull();
+            expect(screen.findByTestId('session-public-link-copy')).toBeNull();
+            expect(screen.getTextContent()).toContain(t('session.collaboration.pane.linkHidden'));
+            await screen.pressByTestIdAsync(turnOff);
+            await answerNativeReview();
+            await waitForHomeGovernance(() => {
+                expect(host.cloudPublication).toBeNull();
+                expect(screen.findByTestId(create)).not.toBeNull();
+            });
+            await screen.pressByTestIdAsync(create);
+            await waitForHomeGovernance(() => {
+                expect(host.cloudPublication?.publicShare.id).toBe('replacement-cloud-share');
+                expect(screen.findByTestId('session-public-link-copy')).not.toBeNull();
+            });
+        } finally {
+            await screen.unmount();
             await disconnect();
         }
     });

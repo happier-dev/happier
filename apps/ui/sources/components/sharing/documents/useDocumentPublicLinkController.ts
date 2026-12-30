@@ -317,7 +317,13 @@ export function useDocumentPublicLinkController(input: Readonly<{
             ? { artifactId: target, audience }
             : { artifactId: target, ...settings, ...(cloudDestination ? { cloudDestination } : {}),
                 ...(subject?.designSourceArtifactId ? { designSourceArtifactId: subject.designSourceArtifactId } : {}) },
-        { confirmed: true });
+        { confirmed: true }).catch(async (error: unknown) => {
+            const code = parseActionExecuteFailure(error)?.errorCode;
+            if (cloudDestination && current() && (code === 'cloud_link_destination_outcome_unknown' || code === 'conflict')) {
+                await refreshRef.current();
+            }
+            throw error;
+        });
         if (value === null || !isCurrent()) return null;
         const { publicShare, publishedVersion, frozen } = ArtifactActionOutputSchemasV1['artifact.public_link.create'].parse(value);
         if (issued.current?.shareId === publicShare.id) {
