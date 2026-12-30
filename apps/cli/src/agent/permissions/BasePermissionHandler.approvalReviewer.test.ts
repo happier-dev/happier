@@ -11,7 +11,7 @@ import { join, resolve } from 'node:path';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { createSessionClientExecutionRunService } from '@/api/session/client/executionRuns/createSessionClientExecutionRunService';
-import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/v1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { buildClaudePermissionChoices } from '../../../../../packages/plugins/claude/src/agent/permissions/permissionChoices';
 
 const { callSessionRpc } = vi.hoisted(() => ({ callSessionRpc: vi.fn() }));

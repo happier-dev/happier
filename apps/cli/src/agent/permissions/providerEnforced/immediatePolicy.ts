@@ -205,7 +205,7 @@ export function resolveImmediateToolPermission(input: Readonly<{
     return native({ decision: 'denied', rationale: READ_ONLY_PLAN_EXIT_ANSWER });
   }
   const planning = facts.sessionModeKind === 'plan';
-  const refusePlanEffect = () => ({ ...denyWithReasonCode('permission_exceeds_ceiling', PLAN_HOLD_AGENT_GUIDANCE),
+  const refusePlanEffect = (): PermissionResult => ({ ...denyWithReasonCode('permission_exceeds_ceiling', PLAN_HOLD_AGENT_GUIDANCE),
     storedRefusalReason: PLAN_WRITE_REFUSED_REASON_V1 });
   const selectedTool = context?.mcpToolPolicy?.selectedTool;
   const { mcpTool, mcpContext } = facts;

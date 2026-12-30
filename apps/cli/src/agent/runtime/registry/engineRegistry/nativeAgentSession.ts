@@ -4090,7 +4090,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     const continuation = appliesNativePlanOnNextTurn ? runnerSession.prepareSessionPlanContinuation?.() : undefined;
                     if (appliesNativePlanOnNextTurn && !continuation) return false;
                     const outcome = await operations.updateSessionRuntimeConfig({ modeId });
-                    if ((outcome.status !== 'applied' && outcome.status !== 'deferred') || signal.aborted || !identity.isCurrent()) return false;
+                    if (outcome?.status !== 'applied' || signal.aborted || !identity.isCurrent()) return false;
                     return continuation ?? true;
                 },
             });

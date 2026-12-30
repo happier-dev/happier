@@ -46,7 +46,7 @@ export type ExitPlanApproval = Readonly<{
     start: (send: SendAnswer) => Promise<boolean>;
     /** Saving the Tasks the plan proposes. Absent when it proposes none. */
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
-    taskCount: number;
+    taskTitles: readonly string[];
     startHeld: boolean;
     taskStartApproved: boolean;
     retryTaskLinks?: () => void;
@@ -97,6 +97,7 @@ export function useExitPlanApproval(
         turnId: request.turnId, requestCreatedAt: request.createdAt,
     };
     const offerKey = pendingRequestOccurrenceKey(occurrence);
+    const taskTitles = React.useMemo(() => (tasks ?? NO_TASKS).map(task => task.title), [tasks]);
     const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence);
     const { start, state } = usePlanStart(offerKey);
     const currentRequestId = source.useAgentStateSelection(agentState => {
@@ -134,7 +135,7 @@ export function useExitPlanApproval(
     return {
         start: async send => invalidTasks ? rejectInvalidTasks() : answer(send, true),
         taskSave: tasks ? taskSave : null,
-        taskCount: tasks?.length ?? 0,
+        taskTitles,
         taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),
         retryTaskLinks: taskLinks.retry,
         startHeld: tasks !== null && planTasksHoldStart(taskSave.state),

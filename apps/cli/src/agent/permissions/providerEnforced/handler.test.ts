@@ -1324,6 +1324,10 @@ describe('ProviderEnforcedPermissionHandler always-auto-approve matching', () =>
           storedRefusalReason: permissionMode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
         });
         expect(session.agentState.requests[toolCallId]).toBeFalsy();
+        expect(session.agentState.completedRequests[toolCallId]).toMatchObject({
+          status: 'denied',
+          reason: permissionMode === 'plan' ? 'plan_write_refused' : 'read_only_write_refused',
+        });
       }
     }
   });

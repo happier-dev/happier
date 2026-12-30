@@ -3,6 +3,7 @@ import { Text } from 'react-native';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { clearPendingNavigationState, usePendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import type { SessionTranscriptActions } from '@/components/sessions/transcript/source/types';
 import { InternalTaskListOutputSchema, InternalTaskReadOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { executeInternalTaskAction } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import { PENDING_INPUT_PROTOCOL_VERSION_V5 } from '@happier-dev/protocol/clientCompatibility/primitives';
@@ -108,7 +109,7 @@ async function renderPlan(options: { graph?: unknown; receiveReferences?: boolea
         ...TodoItemV1StoredSchema.parse(JSON.parse(Buffer.from(row.value, 'base64').toString('utf8')).v), version: row.version,
     }));
 
-    const respondToPermission = vi.fn(async (_params: { reason?: string }): Promise<'waiting' | void> => {});
+    const respondToPermission = vi.fn<SessionTranscriptActions['respondToPermission']>(async () => {});
     const input = { plan: 'Prepare the project, then verify the result.', checks: [{ name: 'Review complete', measure: 'All checks green' }], ...(options.graph === undefined ? {} : { tasks: options.graph }), ...(options.milestones ? { milestones: options.milestones } : {}), ...(options.watchOut ? { watchOut: options.watchOut } : {}) };
     const request = { tool: 'ExitPlanMode', arguments: input, createdAt: 1, turnId: 'original-turn',
         ...(options.offered ? { kind: 'permission' as const, nativeChoices: { requirementId: 'plan-offer', source: 'native-test', choices: [
@@ -605,7 +606,7 @@ it.each(['native', 'Run'])('%s Start releases the first Take after the second Ta
     await plan.screen.pressByTestIdAsync('plan-card-start');
 
     await waitForHomeGovernance(() => expect(
-        /session\.planOutput\.(?:saveConflict|taskTaken)/.test(collectHostText(plan.screen.tree)) || plan.pending.enqueued.size,
+        /session\.planOutput\.(?:saveConflict|taskTaken)/.test(plan.screen.getTextContent()) || plan.pending.enqueued.size,
     ).toBeTruthy());
     const leadStarts = surface === 'Run' ? plan.pending.enqueued.size : plan.respondToPermission.mock.calls.length;
     expect({

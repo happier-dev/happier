@@ -880,7 +880,7 @@ const PermissionFooterBody = React.memo(({
             <View style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 <Text accessibilityLiveRegion="polite">{t('session.planOutput.overtaken')}</Text>
                 {planApproval.taskSave?.state.kind === 'saved' ? <OfferedPlanTasks save={planApproval.taskSave}
-                    count={planApproval.taskSave.state.count} fromEarlierPlan /> : null}
+                    titles={planApproval.taskTitles} fromEarlierPlan /> : null}
                 {address && replacement ? <RoundButton size="small" title={t('session.planOutput.openCurrent')}
                     onPress={() => setPendingNavigationLanding(address, replacement)} /> : null}
             </View>
@@ -999,7 +999,7 @@ const PermissionFooterBody = React.memo(({
             <View onLayout={onDecisionsLayout} style={[styles.container, embedded ? styles.containerEmbedded : styles.containerStandalone]}>
                 {sleepingComputerNode}
                 {planApproval?.taskSave && planApproval.taskSave.state.kind !== 'unsaved'
-                    ? <OfferedPlanTasks save={planApproval.taskSave} count={planApproval.taskCount} /> : null}
+                    ? <OfferedPlanTasks save={planApproval.taskSave} titles={planApproval.taskTitles} /> : null}
                 <View style={answerUnconfirmed ? styles.buttonContainerWithheld : null}>
                     {catalogConsent ?? <PermissionFooterOfferedChoices {...choicesProps} />}
                 </View>

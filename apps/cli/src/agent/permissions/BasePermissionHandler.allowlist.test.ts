@@ -9,6 +9,7 @@ import { createAcpNativePermissionChoices } from '@/agent/acp/permissions/permis
 import type { NativePermissionChoiceAnswerV1, NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { BasePermissionHandler, type PermissionResult } from './BasePermissionHandler';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { SessionPermissionRemoteRespondInputV1Schema, SessionPermissionRemoteRespondOutputV1Schema } from '@happier-dev/protocol/sessions/permissions/v1';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSeparateProcessChannelsIngress } from '@/session/actions/sessionPermissionRemote.channels.testkit';
@@ -5733,8 +5734,11 @@ describe('remote native offered permission admission', () => {
       signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
       capabilities: { readPermissionMode: () => handler.getPermissionMode(), permissionHandler: handler } });
     const actionId = 'session.permission.remote.respond';
+    const contributionId = 'provider/observation-ingest-v1';
     const actions = createPluginInvocationActionsService({
-      seed: { plugin: { id: pluginId, version: '1.0.0' }, contribution: { id: 'provider/observation-ingest-v1' },
+      seed: { plugin: { id: pluginId, version: '1.0.0' }, contribution: {
+        id: contributionId, qualifiedId: buildQualifiedPluginContributionKey({ pluginId, localId: contributionId }),
+      },
         occurrenceId: 'chat-plan-ingress', sourceCustody: { kind: 'development', registeredRootId: 'chat-plan-fixture' },
         resolveCurrentPluginMaterializationRef: materialization.resolveCurrentPluginMaterializationRef,
         resolveCurrentPluginExecutionOrigin: async () => ({ serverIdentityId: 'srv_permission_process', materializationRef: materialization.materialization }),
@@ -5783,7 +5787,9 @@ describe('remote native offered permission admission', () => {
           throw new Error(`Chat failed to apply ${decision}: ${JSON.stringify({ lastAction, lastResult })}`, { cause: error });
         }
         await expect(pending).resolves.toMatchObject({ decision: outcome, nativeChoice: { requirementId: id, choiceId: decision } });
-        const call = executions.mock.calls.findLast(([action]) => action === actionId);
+        // Vitest types calls as the last overload, but records both Action forms.
+        const observedCalls: ReadonlyArray<readonly unknown[]> = executions.mock.calls;
+        const call = observedCalls.findLast(([action]) => action === actionId);
         const replay = SessionPermissionRemoteRespondInputV1Schema.parse(call?.[1]);
         expect(SessionPermissionRemoteRespondOutputV1Schema.parse(await actions.execute(actionId, replay))).toMatchObject({
           status: 'alreadyApplied', requestId: id, decision,

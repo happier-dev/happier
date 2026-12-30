@@ -55,6 +55,7 @@ export type RunnerMcpSessionWithContext<TSession> = TSession & {
   getCurrentResolvedRoles?: () => ResolvedRolesSnapshotV1;
   readRoleSources?: RoleSourceReader;
   getCurrentWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
+  applySessionPlanConfinement?: RunnerMcpSessionContextAccessors['applySessionPlanConfinement'];
   prepareSessionPlanContinuation?: RunnerMcpSessionContextAccessors['prepareSessionPlanContinuation'];
 
   prepareWorkspaceWritesPolicy?: WorkspaceWritesPolicyPreparation;
