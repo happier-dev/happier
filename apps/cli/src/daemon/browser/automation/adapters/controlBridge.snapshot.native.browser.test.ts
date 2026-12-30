@@ -897,8 +897,8 @@ it.skipIf(!executable)('reads the requested document on the first snapshot while
             expect(rejectedBack).toMatchObject({ status: 'failed', completion: 'known', error: { code: 'adapter_unavailable' } });
 
             expect(await open('never', 'never')).toMatchObject({ status: 'dispatched' });
-            expect(await click('never', '#save', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
-            expect(await snapshot('never', 250)).toMatchObject({ status: 'failed', errorCode: 'runtime_unavailable' });
+            expect(await click('never', '#save', 250)).toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
+            expect(await snapshot('never', 250)).toMatchObject({ status: 'timed_out', errorCode: 'timed_out' });
         } finally {
             service.dispose();
             try {

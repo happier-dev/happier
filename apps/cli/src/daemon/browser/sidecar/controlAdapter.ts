@@ -270,7 +270,7 @@ type AwaitInitialDocument = (view: Readonly<{
     browserSessionId: string;
     viewId: string;
     navigationGeneration: number;
-}> & BrowserSidecarCdpCommandScope) => Promise<InitialDocumentResult | 'user_canceled'>;
+}> & BrowserSidecarCdpCommandScope) => Promise<InitialDocumentResult | 'user_canceled' | 'timed_out'>;
 
 function dispatched(command: Readonly<{ commandId: string }>): Extract<BrowserCommandDispatchResultV1, { status: 'dispatched' }> {
     return {
@@ -380,7 +380,8 @@ export function createBrowserSidecarCdpControlAdapter(
         if (!view.pendingDocument) return 'committed';
         const result = await waitForDocument(view.pendingDocument, request);
         if (result === 'committed' && view.state.navigationGeneration !== request.navigationGeneration) return 'stale_navigation';
-        return result === 'beforeunload' || result === 'deadline' ? 'runtime_unavailable' : result;
+        if (result === 'deadline') return 'timed_out';
+        return result === 'beforeunload' ? 'runtime_unavailable' : result;
     };
 
     async function waitForDocument({ readers }: PendingDocument, request: BrowserSidecarCdpCommandScope):
