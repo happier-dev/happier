@@ -1,4 +1,4 @@
-import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionDraftV1, DeploymentVersionHistoryKindV1, DeploymentVersionPageEventV1, DeploymentVersionRuleV1, DeploymentVersionStepHistoryKindV1, DeploymentVersionStepsInputV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import type { PreparedTestStart } from './testStartComparison';
 import type { DeploymentVersionAudienceView, DeploymentVersionDraftView, DeploymentVersionValueView } from '@happier-dev/deployments';
@@ -20,6 +20,7 @@ export type DeploymentVersionHistoryView = Readonly<{
     atMs: number;
     byName: string | null;
     kind: DeploymentVersionHistoryKindV1;
+    stepKind?: DeploymentVersionStepHistoryKindV1;
     audience: DeploymentVersionAudienceView | null;
 }>;
 
@@ -47,6 +48,11 @@ export type DeploymentVersionDraft = Readonly<{
     choices: readonly Readonly<{ id: string; name: string | null; sentence: string | null; value: DeploymentVersionValueView }>[];
 }>;
 
+export type DeploymentVersionAudienceChange = Readonly<{ steps?: DeploymentVersionStepsInputV1 }> & (
+    | Readonly<{ audience: DeploymentVersionAudienceView; rules?: never }>
+    | Readonly<{ rules: readonly DeploymentVersionRuleV1[]; audience?: never }>
+);
+
 export type DeploymentVersionActions = Readonly<{
     save(input: Readonly<{ environmentId: string; expectedRevision: number | null; draft: DeploymentVersionDraft;
         allowedOrigins?: readonly string[]; originDomains?: readonly Readonly<{ origin: string; domainId: string }>[] }>): Promise<DeploymentVersionEffectResult>;
@@ -64,5 +70,5 @@ export type DeploymentVersionActions = Readonly<{
     /** Asks whoever can change it in an Environment that is closed to this person. */
     ask(input: Readonly<{ environmentId: string; key: string }>): Promise<DeploymentVersionEffectResult>;
     keepOnPurpose(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; keep: boolean }>): Promise<DeploymentVersionEffectResult>;
-    setAudience(input: Readonly<{ environmentId: string; key: string; expectedRevision: number; audience: DeploymentVersionAudienceView }>): Promise<DeploymentVersionEffectResult>;
+    setAudience(input: Readonly<{ environmentId: string; key: string; expectedRevision: number }> & DeploymentVersionAudienceChange): Promise<DeploymentVersionEffectResult>;
 }>;

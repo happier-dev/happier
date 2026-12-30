@@ -48,32 +48,40 @@ export async function copyDeploymentVersionsInTx(tx: Tx, input: Readonly<{
     return pageFilesKeptFromSource;
 }
 
+export function activeDeploymentVersionTest(test: DeploymentVersionServingV1['test']) {
+    return test?.state === 'running' || test?.state === 'finished' ? test : null;
+}
+
 export function turnOffDeploymentVersionServing(
     serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
 ): DeploymentVersionServingV1 {
-    const { test } = serving;
-    const active = test?.state === 'running' || test?.state === 'finished' ? test : null;
+    const active = activeDeploymentVersionTest(serving.test);
     const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId
         ? { ...rule, off: true } : rule);
-    if (!active) return { ...serving, rules };
+    return stopDeploymentVersionTest({ ...serving, rules }, nowMs);
+}
+
+export function stopDeploymentVersionTest(serving: DeploymentVersionServingV1, nowMs: number): DeploymentVersionServingV1 {
+    const active = activeDeploymentVersionTest(serving.test);
+    if (!active) return serving;
     const { enrollmentPaused: _previousPause, ...stopped } = active;
-    return { ...serving, rules, test: { ...stopped, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } };
+    return { ...serving, test: { ...stopped, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } };
 }
 
 /** Removing the runtime turns off every audience and ends its running test. */
 export async function endDeploymentVersionsInTx(tx: Tx, environmentId: string, actorAccountId: string, now: Date): Promise<void> {
     const rows = await tx.deploymentVersion.findMany({
-        where: { environmentId }, select: { id: true, key: true, revision: true, serving: true, countedPlan: true },
+        where: { environmentId }, select: { id: true, key: true, revision: true, serving: true, countedPlan: true, steps: true },
     });
     for (const row of rows) {
         const parsed = DeploymentVersionServingV1Schema.safeParse(row.serving);
         if (!parsed.success) continue;
         const serving = turnOffDeploymentVersionServing(parsed.data, now.getTime(), 'all');
         const test = parsed.data.test;
-        if (serving.test === test && parsed.data.rules.every(rule => rule.off)) continue;
+        if (row.steps === null && serving.test === test && parsed.data.rules.every(rule => rule.off)) continue;
         const revision = row.revision + 1;
         const write = await tx.deploymentVersion.updateMany({ where: { id: row.id, revision: row.revision },
-            data: { serving, revision, lastAskedOnDay: null, countedPlan: prismaRuntime.DbNull } });
+            data: { serving, revision, lastAskedOnDay: null, countedPlan: prismaRuntime.DbNull, steps: prismaRuntime.DbNull } });
         if (write.count !== 1) throw new TransactionReplayRequiredError('deployment-version-revision-changed');
         if (row.countedPlan !== null && test) {
             await cancelHostedDeploymentVersionCloseInTx(tx, { environmentId, key: row.key,

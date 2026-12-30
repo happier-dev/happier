@@ -823,11 +823,16 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
             const input = { ...home, projectSourceId: scope.projectSourceId };
             const actionOptions = { signal: options.signal };
             const askable = { ...input, includeAskable: true };
-            // Strict older Homes may support Ask state without counted details.
+            // Strict older Homes may support only some of these read options.
             const retryOlderHome = (error: unknown) => {
                 if (failureFromError(error).failure.code !== 'deployment_invalid') throw error;
             };
-            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...askable, includeCountedDetails: true }, actionOptions)
+            const counted = { ...askable, includeCountedDetails: true };
+            const response = await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { ...counted, includeSteps: true }, actionOptions)
+                .catch((error: unknown) => {
+                    retryOlderHome(error);
+                    return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, counted, actionOptions);
+                })
                 .catch((error: unknown) => {
                     retryOlderHome(error);
                     return execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, askable, actionOptions);
@@ -863,7 +868,7 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     }
                 }
                 if (row.serving) {
-                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure));
+                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft, privateContentFailure, parsed.data.supportsSteps));
                 } else if (draft) {
                     const { key, environmentId, environmentName, production, revision, changedAtMs } = row;
                     drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft,

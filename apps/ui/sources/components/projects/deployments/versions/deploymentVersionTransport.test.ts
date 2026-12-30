@@ -13,6 +13,10 @@ import {
 } from '@happier-dev/protocol';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import {
+    DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1, DeploymentVersionHistoryInputV1Schema, DeploymentVersionHistoryResultV1Schema,
+    DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema, DeploymentVersionSetAudienceInputV1Schema,
+} from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { PROJECT_SOURCES_READ_BATCH_PATH_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
@@ -568,6 +572,130 @@ describe('the Deployment Changes Home read', () => {
                     failure: { errorCode: 'deployment_access_denied' } }));
             expect(reopened.getCurrent().read.items[0]?.environments[0]).toMatchObject({ revision: 3, test: { state: 'stopped' } });
         } finally { await reopened.unmount(); }
+    });
+
+    it.each(['current', 'older'] as const)('moves the audience line through the %s Home', async generation => {
+        const accountId = 'rollout-writer';
+        const projectSourceId = 'rollout-project';
+        const environmentId = 'rollout-environment';
+        const key = 'offers';
+        const serverIdentityId = `srv_${'7'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Steps Home', serverUrl: 'https://deployment-steps.test',
+            serverIdentityId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        const pathFor = (path: string) => path.replace(':environmentId', environmentId);
+        const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId,
+            owner: { kind: 'account', accountId } });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, { body: { ok: true, environment, targetLinks: [] } });
+        const rule = (percent: number) => ({ id: 'release:share', versionId: 'release', kind: 'share' as const, off: false, percent });
+        const team = { id: 'release-team', versionId: 'release', kind: 'team' as const, off: false };
+        const plan = { ruleId: rule(10).id, versionId: 'release', percents: [10, 50, 100] };
+        const view = { ...plan, advance: 'manual' as const, hold: null };
+        let row: { rules: DeploymentVersionServingV1['rules']; steps?: typeof view & {
+            activeIndex: number; restore: { kind: 'off' } | { kind: 'share'; versionId: string; percent: number };
+        } } = { rules: [team] };
+        let revision = 1;
+        const serving = {
+            originalVersionId: 'original', versions: [
+                { id: 'original', value: { kind: 'text', text: 'Original' } },
+                { id: 'release', value: { kind: 'text', text: 'Release' } },
+            ], allowedOrigins: [], test: null,
+        } satisfies Omit<DeploymentVersionServingV1, 'rules'>;
+        const refused = { status: 400, body: { ok: false, error: 'deployment_invalid' } };
+        const readPath = DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1;
+        const historyPath = pathFor(DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1);
+        const writePath = pathFor(deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1));
+        homes.answer(serverId, readPath, { select: input => {
+            const parsed = DeploymentVersionListInputV1Schema.parse(input);
+            if (generation === 'older' && parsed.includeSteps) return refused;
+            return { body: DeploymentVersionListResultV1Schema.parse({
+                ...(parsed.includeSteps ? { supportsSteps: true } : {}),
+                items: [{ environmentId, environmentName: 'Preview', production: false, key, revision,
+                    serving: { ...serving, rules: row.rules }, content: null, changedAtMs: revision, lastAskedOnDay: null,
+                    mayChange: true, ...(parsed.includeSteps && row.steps ? { steps: row.steps } : {}) }],
+            }) };
+        } });
+        homes.answer(serverId, historyPath, { select: input => {
+            const parsed = DeploymentVersionHistoryInputV1Schema.parse(input);
+            if (generation === 'older' && parsed.includeSteps) return refused;
+            return { body: DeploymentVersionHistoryResultV1Schema.parse({
+                items: [{ id: 'history', atMs: 1, byName: null, kind: 'audience', audience: null,
+                    ...(parsed.includeSteps ? { stepKind: 'stepRestored' } : {}) }],
+            }) };
+        } });
+        let expected: { rules: typeof row.rules; steps?: typeof plan };
+        let next: typeof row;
+        homes.answer(serverId, writePath, { select: input => {
+            const parsed = DeploymentVersionSetAudienceInputV1Schema.parse(input);
+            expect(parsed.expectedRevision).toBe(revision);
+            expect(parsed.rules).toEqual(expected.rules);
+            expect(parsed.steps).toEqual(expected.steps);
+            row = next;
+            revision++;
+            return { body: { environmentId, key, revision } };
+        } });
+        await homes.setActionPolicy(serverId, [DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1], 'ui', 'allowed');
+        const { useDeploymentVersionHistory } = await import('./useDeploymentVersions');
+        const demand = { mounted: true, visible: true, focused: true };
+        const page = await renderHook(() => ({
+            read: useDeploymentChanges(lifetime, { projectSourceId }, demand),
+            history: useDeploymentVersionHistory(lifetime, { environmentId, key, revision }),
+            actions: useDeploymentVersionActions(lifetime, projectSourceId),
+        }));
+        try {
+            const version = () => page.getCurrent().read.items[0]?.environments[0];
+            await vi.waitFor(() => {
+                expect(version()?.revision).toBe(1);
+                expect(page.getCurrent().history.status).not.toBe('loading');
+            });
+            expect({
+                list: homes.requestsFor(readPath)[0]?.input,
+                history: homes.requestsFor(historyPath)[0]?.input,
+            }).toMatchObject({ list: { includeSteps: true }, history: { includeSteps: true } });
+            expect(page.getCurrent().history).toMatchObject({ status: 'ready', code: null });
+            const { planDeploymentVersionAudienceMove, readDeploymentVersionStepControls } = await import('./deploymentVersionAudienceRules');
+            const address = () => ({ environmentId, key, expectedRevision: revision });
+            const change = async (command: ReturnType<typeof planDeploymentVersionAudienceMove>, request: typeof expected, reopened: typeof row) => {
+                expected = request;
+                next = reopened;
+                await act(async () => expect(await page.getCurrent().actions.setAudience({ ...address(), ...command })).toMatchObject({ status: 'done' }));
+                expect(version()?.revision).toBe(revision);
+            };
+            const move = (share: number) => planDeploymentVersionAudienceMove(version()!, { ...version()!.audience, us: true, share });
+            if (generation === 'older') {
+                expect(version()?.supportsSteps).toBeUndefined();
+                expect(page.getCurrent().history.items[0]?.stepKind).toBeUndefined();
+                expect(homes.requestsFor(readPath)[1]?.input).toMatchObject({ includeCountedDetails: true, includeAskable: true });
+                expect(homes.requestsFor(readPath)[1]?.input).not.toHaveProperty('includeSteps');
+                expect(homes.requestsFor(historyPath)[1]?.input).not.toHaveProperty('includeSteps');
+                const rules = [team, rule(10)];
+                await change(move(10), { rules }, { rules });
+                return;
+            }
+
+            expect(version()?.supportsSteps).toBe(true);
+            expect(page.getCurrent().history.items[0]?.stepKind).toBe('stepRestored');
+            const ten = { rules: [team, rule(10)], steps: { ...view, activeIndex: 0, restore: { kind: 'off' as const } } };
+            const fifty = { rules: [team, rule(50)], steps: { ...view, activeIndex: 1,
+                restore: { kind: 'share' as const, versionId: 'release', percent: 10 } } };
+            await change(move(10), { rules: ten.rules, steps: plan }, ten);
+            expect(version()?.steps).toEqual(ten.steps);
+            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: 50, restore: { rules: [team] }, hold: null });
+            await change(move(50), { rules: fifty.rules, steps: plan }, fifty);
+            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: 100, restore: { rules: ten.rules }, hold: null });
+            await change(readDeploymentVersionStepControls(version()!).restore!, { rules: ten.rules }, ten);
+            const nobodyOnTheBroadRule = { rules: [team] };
+            await change(readDeploymentVersionStepControls(version()!).restore!, nobodyOnTheBroadRule, nobodyOnTheBroadRule);
+            const between = { rules: [team, rule(30)] };
+            await change(move(30), between, between);
+            expect(version()?.steps).toBeUndefined();
+            const all = { rules: [team, rule(100)], steps: { ...view, activeIndex: 2,
+                restore: { kind: 'share' as const, versionId: 'release', percent: 30 } } };
+            await change(move(100), { rules: all.rules, steps: plan }, all);
+            expect(readDeploymentVersionStepControls(version()!)).toEqual({ next: null, restore: between, hold: null });
+        } finally { await page.unmount(); }
     });
 
     it.each(['sent and lost', 'never sent'] as const)('settles an audience change when its answer was %s', async scenario => {

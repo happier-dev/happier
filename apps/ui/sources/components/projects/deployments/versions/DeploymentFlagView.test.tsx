@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createVisitorChange, createVisitorVersion, createVisitorVersionActions, VISITOR_VERSIONS_NOW } from '@/dev/testkit/fixtures/visitorVersionsFixtures';
 
-import type { DeploymentVersionAudienceView } from './deploymentVersionViews';
+import type { DeploymentVersionActions, DeploymentVersionAudienceView } from './deploymentVersionViews';
 import type { VersionVisitor } from './FlagWhy';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -33,11 +33,11 @@ it('says who sees the flag now, and after a lost answer never that nothing has c
 });
 
 it('lets only us see it first, keeps us and the named at every share, and says who gets it before it counts', async () => {
-    const given: DeploymentVersionAudienceView[] = [];
+    const given: Parameters<DeploymentVersionActions['setAudience']>[0][] = [];
     const page = (audience: DeploymentVersionAudienceView, revision: number) => {
         const version = createVisitorVersion({ audience, revision });
         return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
-            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input.audience); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
     };
     const nobody = { us: false, people: [], groups: [], share: 0 }, trade = { id: 'trade', name: 'Trade customers' };
     const screen = await renderScreen(page(nobody, 1));
@@ -56,7 +56,11 @@ it('lets only us see it first, keeps us and the named at every share, and says w
     expect(text('visitor-flag.sentence')).toBe(t('visitorVersions.pullUsChosen'));
     expect(text('visitor-flag.apply')).toBe(t('visitorVersions.giveUsAnd', { name: trade.name }));
     await screen.pressByTestIdAsync('visitor-flag.apply');
-    expect(given).toEqual([{ ...nobody, us: true }, { ...nobody, us: true, share: 10 }, { us: true, people: [], groups: [trade], share: 0 }]);
+    expect(given).toMatchObject([
+        { audience: { ...nobody, us: true } },
+        { steps: { percents: [10, 50, 100] }, rules: expect.arrayContaining([expect.objectContaining({ kind: 'share', percent: 10 })]) },
+        { audience: { us: true, people: [], groups: [trade], share: 0 } },
+    ]);
 });
 
 it('shows us on the side we get, takes us out again, and offers the look as a visitor while only some get it', async () => {
@@ -66,7 +70,7 @@ it('shows us on the side we get, takes us out again, and offers the look as a vi
         const version = createVisitorVersion({ audience, revision });
         return <DeploymentFlagView change={createVisitorChange({ environments: [version] })} environmentId={version.environmentId} nowMs={VISITOR_VERSIONS_NOW} onOpenPage={() => {}}
             us={{ people: [{ id: 'account-nora', name: 'Nora', avatarUrl: null }], more: null }} pageChange={{ entries: [], onLook: look }}
-            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { given.push(input.audience); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
+            actions={{ ...createVisitorVersionActions(), setAudience: async (input) => { if (input.audience) given.push(input.audience); return { status: 'done' }; } }} onBack={() => {}} onSelectEnvironment={() => {}} onOpenTest={() => {}} onOpenApproval={() => {}} />;
     };
     const nobody = { us: false, people: [], groups: [], share: 0 };
     const screen = await renderScreen(page(nobody, 1));

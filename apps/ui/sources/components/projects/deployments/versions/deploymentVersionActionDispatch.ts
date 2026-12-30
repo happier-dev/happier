@@ -4,7 +4,7 @@ import {
     DeploymentVersionDraftV1Schema, DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema,
     DeploymentVersionWriteResultV1Schema, type DeploymentVersionDraftV1,
 } from '@happier-dev/protocol';
-import { DeploymentVersionAskResultV1Schema, deploymentVersionStartAllocationRevisionV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { DeploymentVersionAskResultV1Schema, deploymentVersionStartAllocationRevisionV1, type DeploymentVersionRuleV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { DeploymentVersionWriteActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -184,16 +184,23 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
             if (row?.revision !== expectedRevision || !row.serving) return refusal('deployment_content_unavailable');
             return write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId, key, expectedRevision, keepOnPurpose: keep });
         },
-        async setAudience({ audience, environmentId, key, expectedRevision }) {
+        async setAudience({ audience, rules: exactRules, steps, environmentId, key, expectedRevision }) {
             if (!lifetime?.isCurrent() || !context || !projectSourceId) return refusal('action_account_scope_changed');
             const row = current(environmentId, key);
             if (row && row.revision > expectedRevision) return refusal('deployment_conflict');
             const serving = row?.revision === expectedRevision ? row.serving : undefined;
             if (!serving) return refusal('deployment_content_unavailable');
-            const versionId = servedChangeId(serving);
-            if (versionId === null) return refusal('invalid_parameters');
-            const rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
-            return write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { environmentId, key, expectedRevision, rules });
+            let rules: readonly DeploymentVersionRuleV1[];
+            if (audience) {
+                const versionId = servedChangeId(serving);
+                if (versionId === null) return refusal('invalid_parameters');
+                rules = projectDeploymentVersionAudienceRules(serving.rules, versionId, audience);
+            } else {
+                rules = exactRules;
+            }
+            return write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
+                environmentId, key, expectedRevision, rules, ...(row?.supportsSteps && steps ? { steps } : {}),
+            });
         },
     };
 }

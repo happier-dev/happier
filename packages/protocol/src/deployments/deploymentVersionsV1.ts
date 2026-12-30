@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { CanvasArtifactRefV1Schema, CanvasDesignIdV1Schema } from '../artifacts/artifactCollaborationV1.js';
 import { ArtifactRevisionV1Schema } from '../artifacts/artifactRevisionV1.js';
 import { DeploymentPageEditPayloadV1Schema, DeploymentPageEventRulePayloadV1Schema,
@@ -243,7 +244,30 @@ export const DeploymentVersionPauseInputV1Schema = z.object({ ...writeFields, en
 export const DeploymentVersionStopInputV1Schema = z.object({ ...writeFields, allocationRevision: revision.optional() }).strict();
 export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, versionId: identifier }).strict();
 export const DeploymentVersionTurnOffInputV1Schema = z.object(writeFields).strict();
-export const DeploymentVersionSetAudienceInputV1Schema = z.object({ ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema) }).strict();
+const stepPercents = z.array(percent).min(1)
+    .refine(items => items.every((value, index) => index === 0 || value > items[index - 1]!), 'Expected strictly increasing percents');
+const versionStepFields = { ruleId: identifier, versionId: identifier, percents: stepPercents };
+const versionStepsInput = z.strictObject({ ...versionStepFields, advance: z.enum(['manual', 'automatic']).optional() });
+export type DeploymentVersionStepsInputV1 = z.infer<typeof versionStepsInput>;
+
+const versionStepAudience = z.union([
+    z.strictObject({ kind: z.literal('share'), versionId: identifier, percent }),
+    z.strictObject({ kind: z.literal('everyone'), versionId: identifier }),
+    z.strictObject({ kind: z.literal('off'), versionId: identifier, percent: percent.optional() }),
+    z.strictObject({ kind: z.literal('off') }),
+]);
+export type DeploymentVersionStepAudienceV1 = z.infer<typeof versionStepAudience>;
+export const DeploymentVersionStoredStepsV1Schema = z.strictObject({
+    ...versionStepFields, previous: z.array(versionStepAudience),
+});
+export type DeploymentVersionStoredStepsV1 = z.infer<typeof DeploymentVersionStoredStepsV1Schema>;
+export const DeploymentVersionStepsViewV1Schema = z.strictObject({
+    ...versionStepFields, advance: z.literal('manual'), activeIndex: z.number().int().nonnegative().nullable(),
+    restore: versionStepAudience.nullable(), hold: z.literal(DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1).nullable(),
+});
+export const DeploymentVersionSetAudienceInputV1Schema = z.strictObject({
+    ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema), steps: versionStepsInput.optional(),
+});
 export const DeploymentVersionWriteResultV1Schema = z.object({
     environmentId: identifier, key: storedText, revision,
     testId: identifier.optional(), round: revision.optional(), allocationRevision: revision.optional(),
@@ -255,7 +279,7 @@ export const DeploymentVersionAskInputV1Schema = z.object({ serverId: identifier
 export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['asked', 'alreadyAsked']) }).strict();
 export const DeploymentVersionListInputV1Schema = z.object({
     serverId: identifier, projectSourceId: identifier, includeAskable: z.literal(true).optional(),
-    includeCountedDetails: z.literal(true).optional(),
+    includeCountedDetails: z.literal(true).optional(), includeSteps: z.literal(true).optional(),
 }).strict();
 
 export const DeploymentVersionAudienceViewV1Schema = z.object({
@@ -324,6 +348,7 @@ export const DeploymentVersionReadableItemV1Schema = z.object({
     changedByName: z.string().nullable().optional(), keptOnPurpose: z.boolean().optional(),
     audience: DeploymentVersionAudienceViewV1Schema.optional(), offFor: DeploymentVersionAudienceViewV1Schema.nullable().optional(),
     countedPlan: DeploymentVersionHostedCountedPlanV1Schema.optional(),
+    steps: DeploymentVersionStepsViewV1Schema.optional(),
     countedResults: DeploymentVersionCountedResultsV1Schema.optional(),
     countedClosePending: z.literal(true).optional(),
     countedCloseUnavailable: z.literal(true).optional(),
@@ -338,6 +363,7 @@ export const DeploymentVersionUnreadableItemV1Schema = z.object({
 export type DeploymentVersionUnreadableItemV1 = z.infer<typeof DeploymentVersionUnreadableItemV1Schema>;
 
 export const DeploymentVersionListResultV1Schema = z.object({
+    supportsSteps: z.literal(true).optional(),
     items: z.array(z.discriminatedUnion('mayChange', [DeploymentVersionReadableItemV1Schema, DeploymentVersionUnreadableItemV1Schema])),
 }).strict();
 
@@ -482,12 +508,19 @@ export const DeploymentVersionNoticePreferencesResultV1Schema = z.strictObject({
 });
 
 export const DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/history';
-export const DeploymentVersionHistoryInputV1Schema = z.object({ serverId: identifier, key: storedText }).strict();
-export const DeploymentVersionHistoryKindV1Schema = z.enum(['created', 'started', 'paused', 'resumed', 'stopped', 'audience', 'turnedOff', 'kept', 'value', 'other']);
+export const DeploymentVersionHistoryInputV1Schema = z.strictObject({
+    serverId: identifier, key: storedText, includeSteps: z.literal(true).optional(),
+});
+export const DeploymentVersionStepHistoryKindV1Schema = z.enum(['stepAdvanced', 'stepRestored', 'stepsEnded']);
+export type DeploymentVersionStepHistoryKindV1 = z.infer<typeof DeploymentVersionStepHistoryKindV1Schema>;
+export const DeploymentVersionHistoryKindV1Schema = z.enum([
+    'created', 'started', 'paused', 'resumed', 'stopped', 'audience', 'turnedOff', 'kept', 'value', 'other',
+]);
 export type DeploymentVersionHistoryKindV1 = z.infer<typeof DeploymentVersionHistoryKindV1Schema>;
 export const DeploymentVersionHistoryResultV1Schema = z.object({
     items: z.array(z.object({ id: identifier, atMs: time, byName: z.string().nullable(),
-        kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable() }).strict()),
+        kind: DeploymentVersionHistoryKindV1Schema, audience: DeploymentVersionAudienceViewV1Schema.nullable(),
+        stepKind: DeploymentVersionStepHistoryKindV1Schema.optional() }).strict()),
 }).strict();
 
 export const DEPLOYMENT_VERSION_ONLY_US_OPEN_HTTP_PATH_V1 = '/v1/deployments/environments/:environmentId/versions/only-us/open';

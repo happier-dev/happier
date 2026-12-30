@@ -42,6 +42,7 @@ function usePrivateVersionRead<T>(
     serializedInput: string,
     schema: z.ZodType<T>,
     revision?: number,
+    fallbackInput?: string,
 ): ReadState<T> & { retry(): void } {
     const [attempt, retry] = React.useReducer((previous: number) => previous + 1, 0);
     type Result = {
@@ -67,13 +68,21 @@ function usePrivateVersionRead<T>(
                     ? { ...state, data: previous.state.data } : state,
             }));
         };
-        void requestPrivateVersion(lifetime, path, JSON.parse(serializedInput), schema, 'read', controller.signal).then(response => {
+        const read = async () => {
+            const response = await requestPrivateVersion(lifetime, path, JSON.parse(serializedInput), schema, 'read', controller.signal);
+            if (!response.ok && fallbackInput !== undefined && !controller.signal.aborted
+                && homeDomainFailureCode(response.failure) === 'deployment_invalid') {
+                return requestPrivateVersion(lifetime, path, JSON.parse(fallbackInput), schema, 'read', controller.signal);
+            }
+            return response;
+        };
+        void read().then(response => {
             if (response.ok) return settle({ status: 'ready', data: response.value, code: null });
             const code = homeDomainFailureCode(response.failure);
             settle({ status: code === 'deployment_access_denied' ? 'denied' : 'unavailable', data: null, code });
         });
         return () => { controller.abort(); retirement.dispose(); };
-    }, [lifetime, path, serializedInput, schema, revision, attempt]);
+    }, [lifetime, path, serializedInput, schema, revision, attempt, fallbackInput]);
     const previous = result?.lifetime === lifetime && result.path === path && result.serializedInput === serializedInput ? result : undefined;
     const state = !lifetime?.isCurrent() || !path ? unavailable
         : previous && previous.revision === revision && previous.attempt === attempt ? previous.state
@@ -105,7 +114,7 @@ export function useDeploymentVersionHistory(
     { environmentId, key, revision }: Readonly<{ environmentId: string | null; key: string; revision: number }>,
 ): { status: ReadState<never>['status']; code: string | null; items: DeploymentVersionHistoryView[]; retry(): void } {
     const state = usePrivateVersionRead(lifetime, environmentId, DEPLOYMENT_VERSION_HISTORY_HTTP_PATH_V1,
-        JSON.stringify({ key }), DeploymentVersionHistoryResultV1Schema, revision);
+        JSON.stringify({ key, includeSteps: true }), DeploymentVersionHistoryResultV1Schema, revision, JSON.stringify({ key }));
     return { status: state.status, code: state.code, items: state.data?.items ?? NO_HISTORY, retry: state.retry };
 }
 

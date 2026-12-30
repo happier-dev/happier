@@ -1,6 +1,6 @@
 import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
 import type { DeploymentArtifactReadFailureV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
-import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionUnreadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import type { DeploymentVersionCountedCloseRefusalV1, DeploymentVersionCountedResultV1, DeploymentVersionDraftV1, DeploymentVersionPageEventV1, DeploymentVersionReadableItemV1, DeploymentVersionUnreadableItemV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { VersionComparisonInputV1 } from '@happier-dev/plugin-sdk/database';
 
 /** What the Insights pages of tests and flags read. Filled by the version store from the Home's row and its private half. */
@@ -86,6 +86,8 @@ export type DeploymentVersionView = Readonly<DeploymentVersionPrivateFields & {
     serving: DeploymentVersionServingV1;
     /** Those whose rule is on. */
     audience: DeploymentVersionAudienceView;
+    supportsSteps?: true;
+    steps?: DeploymentVersionReadableItemV1['steps'];
     /** Those whose rule is off while its version stays saved; null when there is none. */
     offFor: DeploymentVersionAudienceView | null;
     test: DeploymentVersionTestView | null;

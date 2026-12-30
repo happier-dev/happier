@@ -477,6 +477,180 @@ describe('Deployment wording versions through the Home', () => {
         }, { authentication: 'real' });
     });
 
+    it.each(['manual', 'descending', 'skip to everybody'] as const)('saves manual rollout steps (%s)', async journey => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const requester = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await db.team.create({ data: { name: 'Steps Team' } });
+            await db.teamMembership.createMany({ data: [
+                { teamId: team.id, accountId: owner.id, role: 'owner' },
+                { teamId: team.id, accountId: requester.id, role: 'member' },
+            ] });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID(), name: 'Steps Site', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const environment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const production = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const agentToken = await createAccountTokenForTests(requester.id, { kind: 'terminal', authority: 'account_automation' });
+            const request = (url: string, payload: object, bearer = ownerToken) => app.inject({
+                method: 'POST', url, headers: { authorization: `Bearer ${bearer}` }, payload,
+            });
+            const write = (id: DeploymentVersionWriteActionIdV1, input: object, bearer = ownerToken, environmentId = environment.id) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, environmentId, key, ...input });
+                return request(bound.path, bound.body as object, bearer);
+            };
+            const changed = async (result: ReturnType<typeof write>) => {
+                const response = await result;
+                expect(response.statusCode, response.body).toBe(200);
+                return DeploymentVersionWriteResultV1Schema.parse(response.json()).revision;
+            };
+            const reopen = async (includeSteps = true) => {
+                const response = await request('/v1/deployments/versions/list', {
+                    serverId, projectSourceId: source.source.id, ...(includeSteps ? { includeSteps: true } : {}),
+                });
+                expect(response.statusCode, response.body).toBe(200);
+                const result = DeploymentVersionListResultV1Schema.parse(response.json());
+                if (includeSteps) expect(result).toHaveProperty('supportsSteps', true);
+                const item = result.items.find(item => item.environmentId === environment.id);
+                expect(item?.mayChange).toBe(true);
+                return item;
+            };
+            const rule = (percent: number, versionId = 'new', off = false) => ({ id: 'rollout', kind: 'share', off, percent, versionId });
+            const originalRule = rule(30, 'old');
+            const serving = {
+                versions: ['old', 'new'].map(id => ({ id, value: { kind: 'text', text: id } })),
+                originalVersionId: 'old', rules: [originalRule], allowedOrigins: [],
+            };
+            const steps = { ruleId: 'rollout', versionId: 'new', percents: [10, 50, 100] };
+            const fallback = { id: 'old', kind: 'everyone' as const, off: false, versionId: 'old' };
+            const audience = (expectedRevision: number, next: ReturnType<typeof rule> | typeof fallback | null, plan?: object, bearer?: string) =>
+                write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, {
+                    expectedRevision, rules: [...(next ? [next] : []), ...(journey === 'manual' ? [] : [fallback])], ...(plan ? { steps: plan } : {}) }, bearer);
+            const start = (expectedRevision: number) => write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, {
+                expectedRevision, ruleId: 'rollout', shares: [{ versionId: 'old', percent: 50 }, { versionId: 'new', percent: 50 }],
+                newVisitorsUntilMs: null, resultOnMs: null,
+            });
+            const held = async (expectedRevision: number) => {
+                const blocked = await audience(expectedRevision, rule(50));
+                expect(blocked.statusCode, blocked.body).toBe(409);
+                expect(blocked.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+                expect(await reopen()).toHaveProperty('steps.hold', 'deployment_version_test_running');
+            };
+
+            let revision = await changed(write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                expectedRevision: null, serving: journey === 'manual' ? serving : { ...serving, rules: [fallback] },
+            }));
+            if (journey !== 'manual') {
+                revision = await changed(audience(revision, rule(10), steps));
+                expect(await reopen()).toMatchObject({ serving: { rules: [rule(10), fallback] }, steps: {
+                    activeIndex: 0, restore: { kind: 'off' },
+                } });
+                if (journey === 'descending') {
+                    revision = await changed(audience(revision, rule(50), steps));
+                    revision = await changed(audience(revision, rule(10), steps));
+                    expect(await reopen()).toMatchObject({ serving: { rules: [rule(10), fallback] }, steps: {
+                        activeIndex: 0, restore: { kind: 'off' },
+                    } });
+                    await changed(audience(revision, null));
+                    expect(await reopen()).toMatchObject({ serving: { rules: [fallback] } });
+                } else {
+                    const everyone = { id: 'rollout', kind: 'everyone' as const, off: false, versionId: 'new' };
+                    for (const fullAudience of [everyone, rule(100)]) {
+                        revision = await changed(audience(revision, fullAudience, steps));
+                        expect(await reopen()).toMatchObject({ serving: { rules: [fullAudience, fallback] }, steps: {
+                            activeIndex: 2, restore: { kind: 'share', percent: 10, versionId: 'new' },
+                        } });
+                        revision = await changed(audience(revision, rule(10)));
+                        expect(await reopen()).toMatchObject({ steps: { activeIndex: 0, restore: { kind: 'off' } } });
+                    }
+                    revision = await changed(audience(revision, everyone, steps));
+                    await changed(audience(revision, rule(50), steps));
+                    expect(await reopen()).toMatchObject({ steps: { activeIndex: 1, restore: { kind: 'share', percent: 10 } } });
+                    const history = await request(`/v1/deployments/environments/${environment.id}/versions/history`, {
+                        serverId, key, includeSteps: true,
+                    });
+                    expect(history.statusCode, history.body).toBe(200);
+                    expect(history.json().items[0]).toMatchObject({ kind: 'audience' });
+                    expect(history.json().items[0]).not.toHaveProperty('stepKind');
+                }
+                return;
+            }
+            await changed(write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving }, ownerToken, production.id));
+            const denied = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+                { expectedRevision: 1, rules: [originalRule], steps }, agentToken, production.id);
+            expect(denied.statusCode, denied.body).toBe(403);
+            expect(denied.json()).toMatchObject({ error: 'deployment_access_denied' });
+
+            for (const invalid of [{ ...steps, percents: [] }, { ...steps, percents: [10, 10] },
+                { ...steps, percents: [101] }, { ...steps, advance: 'automatic' }]) {
+                expect((await request(`/v1/deployments/environments/${environment.id}/versions/set-audience`, {
+                    serverId, environmentId: environment.id, key, expectedRevision: revision, rules: [originalRule], steps: invalid,
+                })).statusCode).toBe(400);
+            }
+            revision = await changed(audience(revision, originalRule, steps, agentToken));
+            expect(await reopen()).toMatchObject({ steps: { ...steps, advance: 'manual', activeIndex: null, restore: null, hold: null } });
+            expect(await reopen(false)).not.toHaveProperty('steps');
+            revision = await changed(write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: revision, keepOnPurpose: true }));
+            expect(await reopen()).toMatchObject({ steps: { ...steps, activeIndex: null } });
+
+            revision = await changed(audience(revision, rule(10)));
+            expect(await reopen()).toHaveProperty('steps.restore', { kind: 'share', versionId: 'old', percent: 30 });
+            revision = await changed(audience(revision, originalRule));
+            expect(await reopen()).toMatchObject({ serving: { rules: [originalRule] } });
+            expect(await reopen()).toMatchObject({ steps: { activeIndex: null, restore: null } });
+
+            revision = await changed(audience(revision, rule(10), steps));
+            const stale = await audience(revision - 1, rule(50));
+            expect(stale.statusCode, stale.body).toBe(409);
+            revision = await changed(audience(revision, rule(50)));
+            expect(await reopen()).toMatchObject({ serving: { rules: [rule(50)] }, steps: {
+                activeIndex: 1, restore: { kind: 'share', versionId: 'new', percent: 10 },
+            } });
+            const publicAnswer = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                payload: { path: '/', consent: 'refused', pins: [] } });
+            expect(publicAnswer.statusCode, publicAnswer.body).toBe(200);
+            expect(DeploymentVersionAnswerV1Schema.parse(publicAnswer.json()).versions).toHaveLength(1);
+            expect(publicAnswer.body).not.toContain('steps');
+
+            revision = await changed(audience(revision, rule(10)));
+            expect(await reopen()).toMatchObject({ serving: { rules: [rule(10)] } });
+            revision = await changed(audience(revision, rule(10), steps));
+            revision = await changed(audience(revision, rule(20)));
+            expect(await reopen()).not.toHaveProperty('steps');
+
+            const off = rule(20, 'old', true);
+            revision = await changed(audience(revision, off));
+            revision = await changed(audience(revision, off, steps));
+            revision = await changed(audience(revision, rule(10)));
+            expect(await reopen()).toHaveProperty('steps.restore', { kind: 'off', percent: 20, versionId: 'old' });
+            revision = await changed(start(revision));
+            await held(revision);
+            revision = await changed(audience(revision, off));
+            expect(await reopen()).toMatchObject({ serving: { rules: [off], test: { state: 'stopped' } } });
+
+            for (const action of [DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1]) {
+                revision = await changed(audience(revision, rule(10), steps));
+                revision = await changed(start(revision));
+                await held(revision);
+                revision = await changed(write(action, { expectedRevision: revision }));
+                expect(await reopen()).not.toHaveProperty('steps');
+            }
+            const legacyHistory = await request(`/v1/deployments/environments/${environment.id}/versions/history`, { serverId, key });
+            expect(legacyHistory.statusCode, legacyHistory.body).toBe(200);
+            expect(legacyHistory.json().items).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'audience' })]));
+            expect(legacyHistory.body).not.toContain('stepKind');
+            const history = await request(`/v1/deployments/environments/${environment.id}/versions/history`, { serverId, key, includeSteps: true });
+            expect(history.statusCode, history.body).toBe(200);
+            expect(history.json().items.map((item: { stepKind?: string }) => item.stepKind))
+                .toEqual(expect.arrayContaining(['stepAdvanced', 'stepRestored', 'stepsEnded']));
+            expect(await db.deploymentVersionHistory.count({ where: { actorAccountId: requester.id } })).toBe(1);
+        }, { authentication: 'real' });
+    });
+
     it('protects the tested audience, serves the original at the result date, and refuses Stop after Keep', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const actor = await db.account.create({ data: { encryptionMode: 'plain' } });

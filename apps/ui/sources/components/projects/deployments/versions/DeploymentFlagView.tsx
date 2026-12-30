@@ -23,6 +23,7 @@ import { formatMoment } from '@/utils/datetime/formatMoment';
 import { Crowd } from './Crowd';
 import { CrowdFaces, type FlagUs } from './CrowdFaces';
 import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionAudienceView, DeploymentVersionHistoryView, DeploymentVersionView } from './deploymentVersionViews';
+import { planDeploymentVersionAudienceMove } from './deploymentVersionAudienceRules';
 import { audienceAt, FLAG_PLACES, flagPlaceEffect, flagPlaceName, flagPlaceShare, flagPosition, hasNames, type FlagPlace } from './flagPlaces';
 import { FlagAbout, type FlagCodeLine, type FlagPageChange } from './FlagAbout';
 import { FlagFaces } from './FlagFaces';
@@ -155,7 +156,7 @@ export const DeploymentFlagView = React.memo(function DeploymentFlagView({ chang
     };
     const apply = (place: FlagPlace) => void run('audience', () => place === 'nobody'
         ? actions.turnOff({ environmentId: version.environmentId, key, expectedRevision: revision })
-        : actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, audience: audienceAt(place, audience) }));
+        : actions.setAudience({ environmentId: version.environmentId, key, expectedRevision: revision, ...planDeploymentVersionAudienceMove(version, audienceAt(place, audience)) }));
     const production = change.environments.find((candidate) => candidate.production && candidate.environmentId !== version.environmentId);
     const copyToProduction = async (to: DeploymentVersionView) => {
         const confirmed = await Modal.confirm(t('visitorVersions.copyToProduction'), changeTitle(change), {

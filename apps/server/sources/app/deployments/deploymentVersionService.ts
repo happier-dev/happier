@@ -34,9 +34,13 @@ import { readDeploymentEnvironmentArtifactV1 } from '@happier-dev/deployments';
 import { deploymentEnvironmentPrincipalSelect } from './deploymentEnvironmentDeployers';
 import {
     DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1, DeploymentVersionHistoryKindV1Schema, DeploymentVersionAudienceViewV1Schema, projectDeploymentVersionAudiencesV1,
+    DeploymentVersionStoredStepsV1Schema, DeploymentVersionStepHistoryKindV1Schema,
     type DeploymentVersionDecisionAudienceV1, type DeploymentVersionHistoryKindV1,
+    type DeploymentVersionHistoryInputV1Schema, type DeploymentVersionStepHistoryKindV1, type DeploymentVersionStoredStepsV1,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
-import { turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
+import { activeDeploymentVersionTest, stopDeploymentVersionTest, turnOffDeploymentVersionServing } from './deploymentVersionLifecycle';
+import { changeDeploymentVersionSteps, projectDeploymentVersionSteps,
+    retainsDeploymentVersionSteps } from './deploymentVersionSteps';
 import { publishDeploymentChangesInTx } from './deploymentPublication';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { createArtifactTx } from '@/app/artifacts/artifactWriteService';
@@ -154,16 +158,19 @@ async function prepareContentInTx(tx: Tx, actor: string, admission: DeploymentSo
 
 function changeOrdinaryServing(
     current: DeploymentVersionServingV1 | null, publication: Omit<DeploymentVersionServingV1, 'test'>,
+    restore?: { ruleId: string; nowMs: number },
 ) {
     const test = current?.test ?? null;
-    const running = test?.state === 'running' || test?.state === 'finished';
+    const running = activeDeploymentVersionTest(test);
+    const otherRules = (rules: DeploymentVersionServingV1['rules']) => rules.filter(rule => rule.id !== restore?.ruleId);
+    const restoresAlone = restore && current && sameStrictJsonValue(otherRules(current.rules), otherRules(publication.rules));
     if (running && current) {
-        const protectedVersions = new Set([current.originalVersionId, ...test.shares.map(share => share.versionId)]);
-        const testedRule = current.rules.find(rule => rule.id === test.ruleId);
+        const protectedVersions = new Set([current.originalVersionId, ...running.shares.map(share => share.versionId)]);
+        const testedRule = current.rules.find(rule => rule.id === running.ruleId);
         if (testedRule && !testedRule.off) protectedVersions.add(testedRule.versionId);
         const proposedValues = new Map(publication.versions.map(version => [version.id, version.value]));
         if (current.originalVersionId !== publication.originalVersionId ||
-            !sameStrictJsonValue(current.rules, publication.rules) ||
+            (!restoresAlone && !sameStrictJsonValue(current.rules, publication.rules)) ||
             current.versions.some(({ id, value }) => protectedVersions.has(id) && !sameStrictJsonValue(value, proposedValues.get(id)))) {
             return { ...deploymentFailure('deployment_conflict'), errorCode: 'deployment_conflict' as const,
                 details: { reason: DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } };
@@ -178,6 +185,11 @@ function changeOrdinaryServing(
             : rules,
         test,
     };
+    if (restore && restoresAlone && running?.ruleId === restore.ruleId) {
+        const restored = stopDeploymentVersionTest(proposed, restore.nowMs);
+        // A return to an absent rule ends the test and removes its serving reference.
+        return deploymentVersionTargetsExistV1(restored) ? restored : { ...restored, test: null };
+    }
     if (deploymentVersionTargetsExistV1(proposed)) return proposed;
     if (test && !running && deploymentVersionTargetsExistV1({ ...proposed, test: null })) return { ...proposed, test: null };
     return deploymentFailure('deployment_invalid');
@@ -265,7 +277,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     if (!loaded.ok || loaded.row.deletedAt || !canDeployDeploymentEnvironment(loaded.admission, loaded.row)) return deploymentFailure('deployment_access_denied');
     if (!publishesPage) await lockDeploymentEnvironmentInTx(tx, environmentId);
     const where = { environmentId, key };
-    const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true, countedPlan: true, countedResults: true } });
+    const previous = await tx.deploymentVersion.findUnique({ where: { environmentId_key: where }, select: { id: true, revision: true, serving: true, countedPlan: true, countedResults: true, steps: true } });
     const retained = DeploymentVersionServingV1Schema.safeParse(previous?.serving);
     const current = retained.success ? retained.data : undefined;
     const previousTest = current?.test;
@@ -308,6 +320,10 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     };
     let countedResults: DeploymentVersionCountedResultV1[] | undefined;
     let serving: DeploymentVersionServingV1 | null;
+    const storedSteps = previous?.steps == null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(previous.steps);
+    let steps: DeploymentVersionStoredStepsV1 | null | undefined;
+    let stepHistory: DeploymentVersionStepHistoryKindV1 | undefined;
+    let restoredRuleId: string | undefined;
     let preparedContent: PreparedVersionContent | undefined;
     let publicationAccountIds: readonly string[] | undefined;
     if (change.kind === 'save') {
@@ -335,8 +351,14 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     } else {
         if (!retained.success) return deploymentFailure('deployment_content_unavailable');
         const lastRound = Math.max(retained.data.test?.round ?? 0, history.at(-1)?.result.round ?? 0);
+        if (change.kind === 'setAudience') {
+            const stepChange = changeDeploymentVersionSteps(retained.data, change.input.rules, storedSteps, change.input.steps);
+            if (!stepChange) return deploymentFailure('deployment_invalid');
+            ({ steps, kind: stepHistory, restoredRuleId } = stepChange);
+        }
         const updated = change.kind === 'setAudience'
-            ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules })
+            ? changeOrdinaryServing(retained.data, { ...retained.data, rules: change.input.rules },
+                restoredRuleId === undefined ? undefined : { ruleId: restoredRuleId, nowMs })
             : change.kind === 'start' && running && !reweights && (active || running.endsAtMs !== undefined)
                 ? moveVersionDates(change.input, retained.data, running, active, nowMs)
                 : applyChange(change, retained.data, nowMs, lastRound, running, reweights);
@@ -344,6 +366,13 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         if ('error' in updated) return updated;
         if (!deploymentVersionTargetsExistV1(updated)) return deploymentFailure('deployment_invalid');
         serving = updated;
+    }
+    if (storedSteps && current && serving && change.kind !== 'setAudience') {
+        if (change.kind === 'stop' || change.kind === 'turnOff') steps = null;
+        else if (!retainsDeploymentVersionSteps(storedSteps, current, serving)) {
+            steps = null;
+            if (change.kind === 'save') stepHistory = 'stepsEnded';
+        }
     }
     const revision = (previous?.revision ?? 0) + 1;
     let countedPlan: HostedCountedPlan | typeof prismaRuntime.DbNull | undefined;
@@ -436,7 +465,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     if (active && previousTest && !reweights && !pendingReading) {
         const schedule = { ...where, allocationRevision: previousTest.allocationRevision };
         if (!test || test.state !== 'running') {
-            if (previousTest.state === 'running' && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff')) {
+            if (previousTest.state === 'running' && (change.kind === 'stop' || change.kind === 'keep' || change.kind === 'turnOff' || restoredRuleId === previousTest.ruleId)) {
                 const { comparison, reading } = readPartialRound(active.comparison);
                 if (reading.kind === 'finished') {
                     // Stopping at enrollment start produces a zero-count result with no valid query window to reopen.
@@ -456,7 +485,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
         }
     }
     const publishes = change.kind !== 'save' || !!change.input.serving;
-    const data = { ...(serving ? { serving } : {}), revision, countedPlan, countedResults, ...preparedContent?.content,
+    const data = { ...(serving ? { serving } : {}), revision, countedPlan, countedResults, steps: steps === null ? prismaRuntime.DbNull : steps, ...preparedContent?.content,
         ...(publishes ? { lastAskedOnDay: null } : {}),
         keptOnPurpose: change.kind === 'save' ? change.input.keepOnPurpose : undefined };
     let versionId: string;
@@ -473,7 +502,7 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
     }
     if (publishes && serving) {
         await writeVersionHistoryInTx(tx, { environmentId, versionId, revision, actor, nowMs, serving,
-            kind: historyKind(change.kind, current, serving) });
+            kind: stepHistory ?? historyKind(change.kind, current, serving) });
     }
     await publishDeploymentChangesInTx(tx, loaded.admission, environmentId, loaded.row.revision,
         undefined, false, preparedContent?.publicationAccountIds ?? publicationAccountIds);
@@ -482,9 +511,10 @@ export async function changeDeploymentVersionInTx(tx: Tx, actor: string, authent
 
 async function writeVersionHistoryInTx(tx: Tx, { environmentId, versionId, revision, actor, nowMs, serving, kind }: {
     environmentId: string; versionId: string; revision: number; actor: string;
-    nowMs: number; serving: DeploymentVersionServingV1; kind: DeploymentVersionHistoryKindV1;
+    nowMs: number; serving: DeploymentVersionServingV1; kind: DeploymentVersionHistoryKindV1 | DeploymentVersionStepHistoryKindV1;
 }) {
     const audience = kind === 'created' || kind === 'audience' || kind === 'started' || kind === 'kept'
+        || DeploymentVersionStepHistoryKindV1Schema.safeParse(kind).success
         ? projectDeploymentVersionAudiencesV1(serving, serving.rules.some(rule => rule.kind === 'group')
             ? new Map((await readDeploymentVersionAudienceChoices(tx, environmentId)).map(group => [group.id, group.name]))
             : new Map()).audience
@@ -509,16 +539,18 @@ function historyKind(kind: DeploymentVersionChange['kind'], current: DeploymentV
 
 const actorLabelSelect = { name: true, username: true } as const;
 
-export async function readDeploymentVersionHistoryInTx(tx: Tx, environmentId: string, input: { key: string }) {
+export async function readDeploymentVersionHistoryInTx(tx: Tx, environmentId: string, input: z.infer<typeof DeploymentVersionHistoryInputV1Schema>) {
     const rows = await tx.deploymentVersionHistory.findMany({
         where: { version: { environmentId, key: input.key } }, include: { actor: { select: actorLabelSelect } },
         orderBy: { revision: 'desc' },
     });
     return { items: rows.map(row => {
-        const kind = DeploymentVersionHistoryKindV1Schema.safeParse(row.kind);
+        const stepKind = DeploymentVersionStepHistoryKindV1Schema.safeParse(row.kind).data;
+        const kind = DeploymentVersionHistoryKindV1Schema.safeParse(stepKind ? 'audience' : row.kind);
         const audience = DeploymentVersionAudienceViewV1Schema.safeParse(row.audience);
         return { id: row.id, atMs: row.createdAt.getTime(), byName: row.actor ? resolveAccountDisplayLabelV1(row.actor) : null,
-            kind: kind.success ? kind.data : 'other' as const, audience: audience.success ? audience.data : null };
+            kind: kind.success ? kind.data : 'other' as const, audience: audience.success ? audience.data : null,
+            ...(input.includeSteps && stepKind ? { stepKind } : {}) };
     }) };
 }
 
@@ -632,7 +664,7 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     await lockDeploymentEnvironmentInTx(tx, environmentId);
     const row = await tx.deploymentVersion.findFirst({
         where: { environmentId, key, environment: { deletedAt: null } },
-        select: { id: true, revision: true, serving: true, countedResults: true, countedPlan: true,
+        select: { id: true, revision: true, serving: true, countedResults: true, countedPlan: true, steps: true,
             environment: { select: { projectSourceId: true } } },
     });
     const plan = row && planForHostedVersionClose(row, address);
@@ -681,10 +713,13 @@ export async function prepareAdmittedDeploymentVersionCloseInTx(tx: Tx, address:
     const revision = row.revision + 1;
     const history = row.countedResults === null ? [] : DeploymentVersionCountedResultsV1Schema.parse(row.countedResults);
     const settledReading = settledCountedReading(reading, comparison.goal, comparison);
+    const steps = row.steps === null ? undefined : DeploymentVersionStoredStepsV1Schema.parse(row.steps);
+    const clearsSteps = steps && !retainsDeploymentVersionSteps(steps, serving, next);
     return { accountIds, apply: async () => {
         const applied = await updateDeploymentVersionInTx(tx, row, {
             revision, serving: next, countedPlan: prismaRuntime.DbNull, countedResults: [...history, settledReading],
             ...(choice.kind === 'keep' ? { lastAskedOnDay: null } : {}),
+            ...(clearsSteps ? { steps: prismaRuntime.DbNull } : {}),
         });
         if (!applied) return;
         if (choice.kind === 'keep') {
@@ -764,6 +799,8 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         };
         const published = serving.data;
         const visibleTest = published?.test && projectDeploymentVersionTest(published.test);
+        const steps = input.includeSteps && published && row.steps !== null
+            ? projectDeploymentVersionSteps(DeploymentVersionStoredStepsV1Schema.parse(row.steps), published) : undefined;
         return {
             ...address, mayChange: true as const, revision: row.revision,
             serving: published ? { ...published, test: visibleTest ?? null } : null,
@@ -771,6 +808,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
                 ? { artifactId: contentArtifactId, headerVersion: contentHeaderVersion, bodyVersion: contentBodyVersion } : null,
             changedAtMs: row.updatedAt.getTime(), lastAskedOnDay: row.lastAskedOnDay,
             ...(countedPlan ? { countedPlan } : {}),
+            ...(steps ? { steps } : {}),
             ...(countedResults ? { countedResults: input.includeCountedDetails
                 ? countedResults : countedResults.map(({ operands: _operands, ...result }) => result) } : {}),
             ...closes.get(row.id),
@@ -788,7 +826,7 @@ export async function listDeploymentVersionsInTx(tx: Tx, actor: string, authenti
         const keys = askable?.get(environmentId);
         return { environmentId, mayChange: false as const, ...(keys ? { askable: keys } : {}) };
     });
-    return { items: [...items, ...closed] } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
+    return { items: [...items, ...closed], ...(input.includeSteps ? { supportsSteps: true } : {}) } satisfies z.infer<typeof DeploymentVersionListResultV1Schema>;
 }
 
 export async function answerDeploymentVersions(environmentId: string,

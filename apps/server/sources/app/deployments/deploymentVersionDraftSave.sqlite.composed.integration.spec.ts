@@ -13,6 +13,7 @@ import { ArtifactHttpReadV1Schema, ArtifactOwedRecipientCensusPageV1Schema, Arti
     ARTIFACT_ACCESS_GRANTS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { describeApprovalActionFields } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeExternalActionRequestEnvelopeDigestV1, projectSessionActionOriginContextV1 } from '@happier-dev/protocol/actions';
 import { verifyExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -22,7 +23,7 @@ import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
-import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1, type DeploymentVersionServingV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { createHostApprovalOriginCurrentness } from '../../../../cli/src/session/actions/approvals/hostOriginCurrentness';
@@ -227,45 +228,52 @@ describe('Prepare deployment wording', () => {
                     const stale = teamScope && mode === 'plain';
                     const input = { ...scope, environmentId: selected.id, key: sessionKey, expectedRevision: stale ? 7 : null,
                         serving, draft: draft('Session welcome') };
-                    const authentication = { kind: 'account', tokenEpoch: account.tokenEpoch } as const;
-                    const requestId = randomUUID();
-                    const keys = projectInstalledAccountEncryption({ token, encryption });
-                    const envelope = keys ? sealExternalActionRequestV2({
-                        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
-                        binding: { serverIdentityId: serverId, accountId: account.id, authentication,
-                            actionId: DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, requestId, target },
-                        material: keys.material, randomBytes: tweetnacl.randomBytes, input,
-                    }) : { v: 1 as const, requestId, target, input };
-                    const caller = { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 };
-                    const origin = { v: 1 as const, caller, sourceTurnId: 'draft-turn', callerPermissionMode: 'default' as const,
-                        requestId: envelope.requestId };
                     const installationId = machine.installationId;
-                    const minted = await auth.mintExternalActionExecutionAuthorization({
-                        serverIdentityId: serverId, accountId: account.id, authentication,
-                        actionId: DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, machineId: machine.id, target, requestId: envelope.requestId,
-                        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                        sessionActionOrigin: origin, sessionActionSource: { machineId: machine.id, installationId },
-                        ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
-                    }, { input, resolveCurrentSessionMachine: async () => machine.id });
-                    expect(minted.binding).toMatchObject({ accountId: account.id, custodianAccountId: installed.id, environmentId: selected.id });
-                    const requester = await projectRequesterAccountActionAuthorization({ authorization: minted, serverIdentityId: serverId,
-                        bootstrap: { credentials: { token, encryption }, serverHttpBaseUrl, isCurrent: async () => true,
-                            attribution: { serverId, accountId: account.id, machineId: machine.id, installationId },
-                            getBoundSessionId: () => session.id,
-                            readAccountSettings: async () => settingsProvider.getAccountSettings() },
-                    });
-                    if (!requester) throw new Error('Missing retained requester custody');
-                    const signed = await projectExternalActionRequesterHttpAuthorization({ authorization: requester,
-                        serverId, serverIdentityId: serverId, serverHttpBaseUrl, target, installationId, privateKey: signing.secretKey });
-                    if (!signed?.requesterHttpProjection) throw new Error('Missing signed requester HTTP custody');
-                    const invoke = (value: typeof input) => localExecutor({ token, encryption }, session.id)
-                        .execute(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, value, {
-                            ...projectSessionActionOriginContextV1(origin), surface: 'agent', authority: 'account_automation',
-                            actionCaller: caller, actionRequestId: envelope.requestId, runtimeAccountId: account.id,
-                            defaultSessionMachineId: machine.id, approvalProfileId: null,
-                            externalActionExecutionAuthorization: signed, externalActionTarget: target, originalActionEnvelope: envelope,
+                    const keys = projectInstalledAccountEncryption({ token, encryption });
+                    const authorize = async <T extends { environmentId: string }>(
+                        actionId: typeof DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+                        input: T,
+                    ) => {
+                        const authentication = { kind: 'account', tokenEpoch: account.tokenEpoch } as const;
+                        const requestId = randomUUID();
+                        const envelope = keys ? sealExternalActionRequestV2({
+                            writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                            projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+                            binding: { serverIdentityId: serverId, accountId: account.id, authentication,
+                                actionId: actionId, requestId, target },
+                            material: keys.material, randomBytes: tweetnacl.randomBytes, input,
+                        }) : { v: 1 as const, requestId, target, input };
+                        const caller = { kind: 'session' as const, sessionId: session.id, starterDepth: 0, turnDepth: 0 };
+                        const origin = { v: 1 as const, caller, sourceTurnId: 'draft-turn', callerPermissionMode: 'default' as const,
+                            requestId: envelope.requestId };
+                        const minted = await auth.mintExternalActionExecutionAuthorization({
+                            serverIdentityId: serverId, accountId: account.id, authentication,
+                            actionId: actionId, machineId: machine.id, target, requestId: envelope.requestId,
+                            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                            sessionActionOrigin: origin, sessionActionSource: { machineId: machine.id, installationId },
+                            ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}),
+                        }, { input, resolveCurrentSessionMachine: async () => machine.id });
+                        expect(minted.binding).toMatchObject({ accountId: account.id, custodianAccountId: installed.id, environmentId: input.environmentId });
+                        const requester = await projectRequesterAccountActionAuthorization({ authorization: minted, serverIdentityId: serverId,
+                            bootstrap: { credentials: { token, encryption }, serverHttpBaseUrl, isCurrent: async () => true,
+                                attribution: { serverId, accountId: account.id, machineId: machine.id, installationId },
+                                getBoundSessionId: () => session.id,
+                                readAccountSettings: async () => settingsProvider.getAccountSettings() },
                         });
+                        if (!requester) throw new Error('Missing retained requester custody');
+                        const signed = await projectExternalActionRequesterHttpAuthorization({ authorization: requester,
+                            serverId, serverIdentityId: serverId, serverHttpBaseUrl, target, installationId, privateKey: signing.secretKey });
+                        if (!signed?.requesterHttpProjection) throw new Error('Missing signed requester HTTP custody');
+                        const invoke = (value: T) => localExecutor({ token, encryption }, session.id)
+                            .execute(actionId, value, {
+                                ...projectSessionActionOriginContextV1(origin), surface: 'agent', authority: 'account_automation',
+                                actionCaller: caller, actionRequestId: envelope.requestId, runtimeAccountId: account.id,
+                                defaultSessionMachineId: machine.id, approvalProfileId: null,
+                                externalActionExecutionAuthorization: signed, externalActionTarget: target, originalActionEnvelope: envelope,
+                            });
+                        return { invoke, minted };
+                    };
+                    const { invoke, minted } = await authorize(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, input);
                     const another = await db.deploymentEnvironment.create({ data: { projectSourceId: source.source.id,
                         createdByAccountId: account.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                         contentArtifactId: environmentArtifactId, contentHeaderVersion: environmentContent.headerVersion,
@@ -383,6 +391,64 @@ describe('Prepare deployment wording', () => {
                                     headers: { authorization: `Bearer ${token}` } })).statusCode).toBe(404);
                             }
                         }
+                        if (guest && !teamScope) {
+                            const production = await db.deploymentEnvironment.create({ data: {
+                                projectSourceId: source.source.id, createdByAccountId: account.id, protection: 'production',
+                                purpose: 'standard', deployerMode: 'managers', contentArtifactId: environmentArtifactId,
+                                contentHeaderVersion: environmentContent.headerVersion, contentBodyVersion: environmentContent.bodyVersion,
+                            } });
+                            const location = { ...scope, environmentId: production.id, key: 'rollout-steps' };
+                            const release = { id: 'release', value: { kind: 'text' as const, text: 'New welcome' } };
+                            const original = { id: serving.originalVersionId, versionId: serving.originalVersionId, kind: 'everyone' as const, off: false };
+                            const published = await cli.execute(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { ...location,
+                                expectedRevision: null, serving: { ...serving, versions: [...serving.versions, release], rules: [original] },
+                            }, cliContext);
+                            expect(published, JSON.stringify(published)).toMatchObject({ ok: true, result: { revision: 1 } });
+
+                            const actionId = DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1;
+                            const rule = { id: 'rollout', versionId: release.id, kind: 'share' as const, off: false, percent: 50 };
+                            const operands = { ...location, expectedRevision: 1, rules: [rule, original],
+                                steps: { ruleId: rule.id, versionId: release.id, percents: [10, 50, 100] } };
+                            const rollout = await authorize(actionId, operands);
+                            expect(rollout.minted.binding).toMatchObject({
+                                accountId: account.id, custodianAccountId: installed.id, environmentId: production.id,
+                            });
+                            const refused = bindHomeDomainActionHttpRequestV1(actionId, operands);
+                            expect((await app.inject({ method: 'POST', url: refused.path, payload: refused.body as object,
+                                headers: { authorization: `Bearer ${installedToken}` },
+                            })).statusCode).toBe(403);
+                            const pending = await rollout.invoke(operands);
+                            expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                            if (!pending.ok || !pending.result || typeof pending.result !== 'object'
+                                || !('artifactId' in pending.result) || typeof pending.result.artifactId !== 'string')
+                                throw new Error('Expected the rollout approval');
+                            const artifactId = pending.result.artifactId;
+                            const review = await createCliApprovalsArtifactStore({ credentials: { token, encryption },
+                                serverId, serverIdentityId: serverId, serverHttpBaseUrl }).approvalsGet({ artifactId, serverId });
+                            expect(review).toMatchObject({ actionId, actionArgs: operands });
+                            expect(describeApprovalActionFields({ actionId, actionArgs: review?.actionArgs, preview: review?.preview }).rows)
+                                .toEqual(expect.arrayContaining([
+                                    expect.objectContaining({ path: 'rules' }), expect.objectContaining({ path: 'steps' }),
+                                ]));
+                            const where = { environmentId_key: { environmentId: production.id, key: location.key } };
+                            expect(await db.deploymentVersion.findUniqueOrThrow({ where })).toMatchObject({ revision: 1, steps: null });
+                            const replayed = await deciding.execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, { artifactId, decision: 'approve' },
+                                { ...cliContext, surface: 'ui', actionCaller: { kind: 'host' }, defaultSessionMachineId: machine.id });
+                            expect(replayed, JSON.stringify({ replayed, statuses })).toMatchObject({
+                                ok: true, result: { status: 'executed', execution: { ok: true } },
+                            });
+                            const listed = await cli.execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, {
+                                serverId, projectSourceId: source.source.id, includeSteps: true,
+                            }, cliContext);
+                            if (!listed.ok) throw new Error(listed.errorCode);
+                            expect(DeploymentVersionListResultV1Schema.parse(listed.result).items).toEqual(expect.arrayContaining([
+                                expect.objectContaining({ key: location.key, environmentId: production.id, revision: 2,
+                                    serving: expect.objectContaining({ rules: [rule, original] }),
+                                    steps: expect.objectContaining({ activeIndex: 1, restore: { kind: 'off' } }),
+                                    latestPublication: expect.objectContaining({ accountId: account.id }),
+                                }),
+                            ]));
+                        }
                         installationBoundary.current = null;
                     }
                 }
@@ -424,7 +490,7 @@ describe('Prepare deployment wording', () => {
                 expect(acknowledged, JSON.stringify({ acknowledged, statuses })).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
                 expect(await db.artifact.count({ where: { accountId: account.id } })).toBe(countBefore + 2);
                 await assertCurrent(2, forApproval);
-                const saveRequests = () => requests.filter(request => request.path.endsWith('/versions/save'));
+                const saveRequests = () => requests.filter(request => request.path === `/v1/deployments/environments/${environment.id}/versions/save`);
                 if (mode === 'plain') {
                     expect(saveRequests().map(request => request.body)).toEqual([expect.objectContaining({ draft: first }), expect.objectContaining({ content: { artifactId: expect.any(String), headerVersion: 1, bodyVersion: 1 } })]);
                     return;
