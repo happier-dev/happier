@@ -6,6 +6,7 @@ import { ProjectDefinitionInspectOutputSchema } from '@happier-dev/protocol/acti
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DeploymentDataPreviewParentV1ProtocolSchema } from '@happier-dev/protocol/plugins/contributions/deploymentTargets';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
 import { WorkspaceRefV1WriteSchema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -152,10 +153,12 @@ it('compares the current recording to its exact committed file', async () => {
     const version = (file: Buffer) => ({ success: true, contentBase64: file.toString('base64'), sizeBytes: file.length,
         sha256: createHash('sha256').update(file).digest('hex') });
     let workingReadable = true;
+    let repository = true;
     let committed: ReturnType<typeof version> | { success: false; errorCode: string } = version(bytes);
     rpc.machine.mockImplementation(async ({ method, payload }: Readonly<{ method: string; payload: unknown }>) => {
         if (method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: bytes.length, modifiedMs: 1 };
-        if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: { repo: { rootPath: '/' } } };
+        if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return repository ? { success: true, snapshot: { repo: { rootPath: '/' } } }
+            : { success: false, error: 'Not a repository', errorCode: SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY };
         if (method === RPC_METHODS.SCM_FILE_READ) {
             expect(payload).toMatchObject({ cwd: PLACE.directory, path: `repo/${path}`, selector: { side: 'before', area: 'included' } });
             return committed;
@@ -177,6 +180,9 @@ it('compares the current recording to its exact committed file', async () => {
     expect(await sources.readRecordingCommit(path, signal())).toBe(false);
     committed = { success: false, errorCode: 'blob_unavailable' };
     await expect(sources.readRecordingCommit(path, signal())).rejects.toMatchObject({ code: 'blob_unavailable' });
+    repository = false;
+    expect(await sources.readRecordingCommit(path, signal())).toBeNull();
+    repository = true;
     committed = version(bytes);
     workingReadable = false;
     await expect(sources.readRecordingCommit(path, signal())).rejects.toMatchObject({ code: 'permission_denied' });

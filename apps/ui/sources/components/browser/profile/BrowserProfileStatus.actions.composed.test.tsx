@@ -225,3 +225,84 @@ it.each(['open', 'none', 'select', 'delete', 'unavailable', 'refused', 'closed',
         }
     } finally { releaseSelection(); disposeLoader(); }
 });
+
+it.each(['busy profile', 'offline machine', 'sheet dismissal', 'finished import'] as const)('handles %s during suite sign-in import', async scenario => {
+    vi.stubGlobal('crypto', globalThis.crypto ?? webcrypto);
+    const serverUrl = 'https://suite-sign-ins.test';
+    const serverIdentityId = 'srv_suite_sign_ins';
+    const serverId = await homes.addHome({ name: 'Suite Home', serverUrl, serverIdentityId, accountId: 'owner', currentAccount: true });
+    await network.addHome(serverUrl, 'owner', { serverIdentityId });
+    network.resetRequests();
+    const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId: 'owner' };
+    const refusal = {
+        code: 'profile_policy_denied',
+        message: 'This browser profile is already open in another Session.',
+    };
+    const offline = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } };
+    let opened: { browserSessionId: string; viewId: string } | undefined;
+    homes.answer(serverId, '/v1/actions/browser.view.open', { select: async body => {
+        const { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/specs/browser');
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        expect(request.target).toEqual({ kind: 'machine', machineId: 'suite-machine' });
+        const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(request.input);
+        expect(command).toMatchObject({ kind: 'openView', engineOverride: 'managed', profileId: 'work' });
+        opened = { browserSessionId: command.browserSessionId, viewId: command.viewId };
+        const dispatch = scenario === 'busy profile'
+            ? { status: 'failed', error: refusal }
+            : { status: 'dispatched', events: [] };
+        return { body: { v: 1, actionId: 'browser.view.open', requestId: request.requestId, execution:
+            scenario === 'offline machine' ? offline : { ok: true, result: {
+                v: 1, commandId: command.commandId, adapterKind: 'chromiumSidecar', ...dispatch,
+            } } } };
+    } });
+    homes.answer(serverId, '/v1/actions/browser.view.close', { select: async body => {
+        const { BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS } = await import('@happier-dev/protocol/actions/specs/browser');
+        const request = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        expect(request.target).toEqual({ kind: 'machine', machineId: 'suite-machine' });
+        const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.close'].parse(request.input);
+        expect(command).toMatchObject({ kind: 'closeView', ...opened });
+        return { body: { v: 1, actionId: 'browser.view.close', requestId: request.requestId, execution: {
+            ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar', events: [] },
+        } } };
+    } });
+    network.setHttpResponder(async (input, init) => new URL(String(input)).pathname.startsWith('/v1/machines/')
+        ? null : homes.request(input, init));
+    const features = FeaturesResponseSchema.parse({ features: {
+        browser: { enabled: true, internal: { enabled: true }, viewTargets: { enabled: true } },
+    } });
+    homes.answer(serverId, '/v1/features', { body: features });
+    homes.answer(serverId, '/v1/features/authenticated', { body: features });
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    const disposeLoader = await installRealActionExecutorModuleLoader();
+    const sheet = vi.spyOn(Modal, 'show').mockImplementation(() => 'sheet-id');
+    try {
+        const { importSuiteSignIns } = await import('./importSuiteSignIns');
+        const result = importSuiteSignIns({
+            scope, machineId: 'suite-machine', platform: 'web',
+            target: { kind: 'externalUrl', targetId: 'service', url: 'https://example.test' },
+            profile: { profileId: 'work', profileName: 'Work' },
+        });
+        if (scenario === 'sheet dismissal' || scenario === 'finished import') {
+            await waitForHomeGovernance(() => expect(sheet).toHaveBeenCalledOnce());
+            const config = sheet.mock.calls[0]![0];
+            expect(config.props).toMatchObject({ destination: {
+                ...scope, machineId: 'suite-machine', ...opened, profileId: 'work', profileName: 'Work', site: 'https://example.test',
+            } });
+            expect(homes.requestsFor('/v1/actions/browser.view.close')).toHaveLength(0);
+            if (scenario === 'finished import') (config.props as { onImported?: () => void }).onImported?.();
+            config.onDismissRequest?.('action');
+            await expect(result).resolves.toEqual(scenario === 'finished import' ? { kind: 'selected', profileId: 'work' } : { kind: 'closed' });
+            expect(homes.requestsFor('/v1/actions/browser.view.close')).toHaveLength(1);
+        } else {
+            await expect(result).resolves.toMatchObject({ kind: 'unavailable', failure: scenario === 'offline machine' ? offline : {
+                ok: false, errorCode: refusal.code, error: refusal.message,
+            } });
+            expect(sheet).not.toHaveBeenCalled();
+            expect(homes.requestsFor('/v1/actions/browser.view.close')).toHaveLength(0);
+        }
+        expect(homes.requestsFor('/v1/actions/browser.view.open')).toHaveLength(1);
+    } finally {
+        disposeLoader();
+    }
+});

@@ -160,6 +160,8 @@ export type WorkflowSuiteCopy = Readonly<{
         /** When the answers of a file were recorded. */
         answersFrom: (params: Readonly<{ when: string }>) => string; savedFrom: (params: Readonly<{ count: number; when: string }>) => string;
         notCommitted: string; commit: string;
+        /** Bringing sign-ins into a profile: why it can't, while it runs, and a browser it left behind. */
+        importNoAddress: string; importing: string; importLeftOpen: (params: Readonly<{ reason: string }>) => string;
     }>;
 }>;
 

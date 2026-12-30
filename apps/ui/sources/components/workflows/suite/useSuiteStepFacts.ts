@@ -31,8 +31,8 @@ const literalText = (block: WorkflowBlock, name: string): string | null => {
     return binding?.kind === 'literal' && typeof binding.value === 'string' ? binding.value : null;
 };
 
-/** What the steps are right now, by step: where a service that already runs answers, and how long a saved test is. */
-export function useSuiteStepFacts(state: SuiteStartingState, sources: SuiteStartingStateSources | null, testStepCounts: ReadonlyMap<string, number> | undefined): ReadonlyMap<string, string> {
+/** What the steps are right now, by step: where a service that already runs answers, and how long a saved test is. `readyUrl`: the first such service's address. */
+export function useSuiteStepFacts(state: SuiteStartingState, sources: SuiteStartingStateSources | null, testStepCounts: ReadonlyMap<string, number> | undefined): Readonly<{ facts: ReadonlyMap<string, string>; readyUrl: string | null }> {
     const machineId = sources?.machineId;
     const targetsJson = JSON.stringify([...new Set(state.moments.flatMap(({ block }) => block.kind === 'action' && block.actionId === 'localServices.launcher.start'
         && literalText(block, 'machineId') === machineId ? literalText(block, 'targetId') ?? [] : []))]);
@@ -43,10 +43,12 @@ export function useSuiteStepFacts(state: SuiteStartingState, sources: SuiteStart
             : async (signal: AbortSignal) => new Map(await Promise.all(targetIds.map(async id => [id, await readReadyUrl(id, signal)] as const)));
     }, [readReadyUrl, targetsJson]);
     const ready = useSuiteRead(read).value;
-    return React.useMemo(() => new Map(state.moments.flatMap(({ block }): (readonly [string, string])[] => {
+    const facts = React.useMemo(() => new Map(state.moments.flatMap(({ block }): (readonly [string, string])[] => {
         const steps = testStepCounts?.get(definitionIdOf(block) ?? '');
         if (steps) return [[block.id, t('workflows.examples.stepCount', { count: steps })]];
         const url = ready?.get(literalText(block, 'targetId') ?? '');
         return url && URL.canParse(url) ? [[block.id, t('workflowSuites.start.readyAt', { address: new URL(url).host })]] : [];
     })), [ready, state, testStepCounts]);
+    const readyUrl = [...ready?.values() ?? []].find(url => url !== null && URL.canParse(url)) ?? null;
+    return { facts, readyUrl };
 }

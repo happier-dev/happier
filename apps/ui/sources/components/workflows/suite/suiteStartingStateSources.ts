@@ -1,6 +1,7 @@
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import type { SuiteStartingStateContext } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import type { SuiteSignInImportResult } from '@/components/browser/profile/importSuiteSignIns';
+import type { SuitePage, SuiteStartingStateContext } from '@/sync/domains/workflows/workflowSuiteStartingState';
 
 /** Where the suite runs: the Machine and the project folder its pickers read. */
 export type SuitePlace = Readonly<{ serverId: string; machineId: string; directory: string }>;
@@ -31,13 +32,15 @@ export type SuiteStartingStateSources = Readonly<{
     readServices: SuiteRead<readonly SuiteServiceChoice[]>;
     readServiceReadyUrl: (targetId: string, signal: AbortSignal) => Promise<string | null>;
     readSignIns: SuiteRead<readonly SuiteSignInChoice[]>;
+    /** Opens the app's page with this profile and the sheet that brings sign-ins into it; settles once the sheet is closed. */
+    importSignIns: (input: SuitePage & Readonly<{ profile: SuiteSignInChoice }>) => Promise<SuiteSignInImportResult>;
     readDatabases: SuiteRead<readonly SuiteDatabaseChoice[]>;
     readDatabaseParents: (input: Pick<SuiteDatabaseChoice, 'environmentId' | 'targetLinkId'> & Readonly<{ cursor?: string }>,
         signal: AbortSignal) => Promise<SuiteDatabaseParentPage>;
     /** The text of a file of the project. */
     readFile: (path: string, signal: AbortSignal) => Promise<string>;
-    /** Whether the exact current recording is already in the committed tree. */
-    readRecordingCommit: (path: string, signal: AbortSignal) => Promise<boolean>;
+    /** Whether the exact current recording is already in the committed tree; null in a folder without source control. */
+    readRecordingCommit: (path: string, signal: AbortSignal) => Promise<boolean | null>;
     /** Opens the project's changes with only this file taken for the commit; false when they can't be opened. */
     openRecordingCommit: (path: string) => Promise<boolean>;
     /** Opens a new Session with the test data skill and this request in its composer; false when none could be opened. */

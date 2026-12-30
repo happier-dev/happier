@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `Сохранённых ответов: 1, от ${when}` : `Сохранённых ответов: ${count}, от ${when}`,
         notCommitted: 'Не закоммичено',
         commit: 'Закоммитить…',
+        importNoAddress: 'Ваше приложение должно работать как сервис этого набора',
+        importing: 'Импорт входов…',
+        importLeftOpen: ({ reason }) => `Браузер, открытый для импорта, всё ещё открыт: ${reason}`,
     },
 });

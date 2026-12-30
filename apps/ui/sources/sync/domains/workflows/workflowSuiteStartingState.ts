@@ -5,6 +5,8 @@ import {
 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 as SCRIPT } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { BrowserRequestRulesV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
+import { BrowserPlatformV1Schema, type BrowserPlatformV1 } from '@happier-dev/protocol/browser/view/v1';
 import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import {
@@ -418,6 +420,21 @@ export function addSuiteCommand(draft: WorkflowEditorDraft, moment: SuiteMoment,
         kind: 'action', id: newId(draft, 'command'), actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
         input: { command: literal(command) },
     });
+}
+
+/** The page of the app a suite opens itself. */
+export type SuitePage = Readonly<{ target: BrowserViewTargetV1; platform: BrowserPlatformV1 }>;
+
+/** The first page whose address stands in a step; null for a suite whose tests open the app, or that gets its address from a step. */
+export function readSuitePage(draft: WorkflowEditorDraft): SuitePage | null {
+    for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft))) {
+        const input = asAction(block, OPEN)?.input;
+        const target = BrowserViewTargetV1Schema.safeParse(valueOf(input?.target));
+        if (!target.success) continue;
+        const platform = BrowserPlatformV1Schema.safeParse(valueOf(input?.platform));
+        return { target: target.data, platform: platform.success ? platform.data : 'web' };
+    }
+    return null;
 }
 
 /** The command of a step that runs one; null for every other step, and for one that takes its command from elsewhere. */

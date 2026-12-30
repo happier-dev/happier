@@ -17,9 +17,8 @@ import type {
     ActionId,
 } from '@happier-dev/protocol/actions/actionIds';
 import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/browser/session/surfaceId';
-import { BrowserCommandDispatchResultV1Schema, BrowserOpenViewInProgressV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
-import { readActionOperationTerminalResultV1 } from '@happier-dev/protocol/actions/operations/v1';
-import { observeActionOperation } from '@/sync/domains/actionOperations/observeActionOperationByRequestId';
+import { BrowserCommandDispatchResultV1Schema, BrowserWorkspaceOpenResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { browserViewDispatchFailure, browserViewUnavailable, settleBrowserViewOpen } from './settleBrowserViewOpen';
 import { ActionApprovalRequestCreatedResultSchema, ActionExecuteFailureSchema, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createBrowserRuntimeActionExecutor, type BrowserRuntimeWorkspaceOpeningAdapter } from '@/sync/domains/browser/actions/runtimeActionExecutor';
 import {
@@ -334,8 +333,7 @@ let workspaceOpenSequence = 0;
 export function createOpenBrowserTargetInWorkspace(
     deps: CreateOpenBrowserTargetInWorkspaceDeps,
 ): BrowserWorkspaceTargetOpener {
-    const unavailable = (): ActionExecuteResult => ({ ok: false, errorCode: 'runtime_action_disabled',
-        error: 'runtime_action_disabled:browser:browser_view_unavailable' });
+    const unavailable = browserViewUnavailable;
     const runtimeAdapter: BrowserRuntimeWorkspaceOpeningAdapter = {
         scopeId: deps.scopeId,
         accountLifetime: deps.accountLifetime,
@@ -380,26 +378,12 @@ export function createOpenBrowserTargetInWorkspace(
                     ...(request.engineOverride ? { engineOverride: request.engineOverride } : {}), focus: true,
                 }, context: { ...context, ...(route.sessionId ? { defaultSessionId: route.sessionId } : {}),
                     externalActionTarget: { kind: 'machine', machineId: route.machineId } } });
-                const accepted = BrowserOpenViewInProgressV1Schema.safeParse(opened);
-                if (accepted.success) {
-                    let observationErrorCode: string | undefined;
-                    const operation = await observeActionOperation({ ...deps.accountLifetime!.scope,
-                        machineId: route.machineId, actionId: 'browser.view.open', operationId: accepted.data.operationId,
-                        signal: context.signal, onUnavailable: code => { observationErrorCode = code; } });
-                    if (!current()) return unavailable();
-                    if (!operation && observationErrorCode) {
-                        return { ok: false, errorCode: observationErrorCode, error: observationErrorCode };
-                    }
-                    const terminal = operation && readActionOperationTerminalResultV1(operation);
-                    if (!terminal) return unavailable();
-                    if (!terminal.ok) return terminal;
-                    opened = terminal.result;
-                }
+                opened = await settleBrowserViewOpen(opened, {
+                    scope: deps.accountLifetime!.scope, machineId: route.machineId, signal: context.signal, isCurrent: current,
+                });
                 const dispatched = BrowserCommandDispatchResultV1Schema.safeParse(opened);
                 if (!dispatched.success) return opened;
-                if (dispatched.data.status === 'failed') return { ok: false,
-                    errorCode: dispatched.data.error.code, error: dispatched.data.error.message,
-                    details: { retryable: dispatched.data.error.retryable } };
+                if (dispatched.data.status === 'failed') return browserViewDispatchFailure(dispatched.data.error);
                 if (!current()) return unavailable();
                 const discovery = await listBrowserDaemonViewsViaMachineRpc({ machineId: route.machineId,
                     serverId: deps.accountLifetime!.scope.serverId, accountId: deps.accountLifetime!.scope.accountId,

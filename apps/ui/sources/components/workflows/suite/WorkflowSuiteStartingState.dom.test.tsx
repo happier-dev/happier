@@ -55,6 +55,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     readServices: async () => [],
     readServiceReadyUrl: async () => null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }, { profileId: 'viewer', name: 'Viewer' }],
+    importSignIns: async ({ profile }) => ({ kind: 'selected', profileId: profile.profileId }),
     readDatabases: async () => [],
     readDatabaseParents: async () => ({ linkedParentId: 'main', branches: [], nextCursor: null }),
     readFile: async () => JSON.stringify({ log: { entries: [
@@ -548,11 +549,17 @@ it('says from when saved answers are and whether they are committed, and takes t
     await gone('start-services-sheet');
     expect(committed).toEqual(['.happier/recordings/maps.har']);
 
-    await open(draft, { sources: sources({ readFile: async () => file }) });
-    await press('start-services');
-    await press('start-services-sheet-service:maps-answers');
-    await shown('start-services-sheet-service:maps-saved-kept');
-    expect(find('start-services-sheet-service:maps-saved-commit')).toBeNull();
+    // Committed already, and a folder without source control: nothing to commit, so nothing is said of it.
+    for (const kept of [true, null]) {
+        await open(draft, { sources: sources({ readFile: async () => file, readRecordingCommit: async () => kept }) });
+        await press('start-services');
+        await press('start-services-sheet-service:maps-answers');
+        expect((await shown('start-services-sheet-service:maps-saved-kept')).textContent).not.toContain('Not committed');
+        expect(find('start-services-sheet-service:maps-saved-commit')).toBeNull();
+        await press('start-services-sheet-service:maps-saved-done');
+        await press('start-services-sheet-done');
+        await gone('start-services-sheet');
+    }
 });
 
 it('says where a service answers that already runs, and how long a saved test is', async () => {
@@ -563,4 +570,73 @@ it('says where a service answers that already runs, and how long a saved test is
     await said('start-step-web', 'Ready at localhost:5173');
     expect(find('start-step-mail')?.textContent).toBe('mail');
     expect(find('start-step-login')?.textContent).toContain('4 steps');
+});
+
+it('brings sign-ins into the only saved profile, opens the page of the app for it, and the reopened suite signs in with it', async () => {
+    const asked: Parameters<Sources['importSignIns']>[0][] = [];
+    let settle = () => {};
+    const only = { profileId: 'accountant', name: 'Accountant' };
+    const store = await open(suite(setup(browser), test), { sources: sources({ readSignIns: async () => [only],
+        importSignIns: input => { asked.push(input); return new Promise(resolve => { settle = () => resolve({ kind: 'selected', profileId: input.profile.profileId }); }); } }) });
+    await press('start-sign-in');
+    await choose('import_accountant');
+    await said('start-sign-in-busy', 'Importing');
+    expect(asked).toEqual([{ profile: only, platform: 'web', target: { kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' } }]);
+    expect(readSuiteStartingState(store.get()).signedInAs).toBeNull();
+    await act(async () => settle());
+    await gone('start-sign-in-busy');
+    expect(find('start-sign-in')?.textContent).toContain('Accountant');
+    expect(readSuiteStartingState(await reopen(store.get())).signedInAs).toBe('accountant');
+});
+
+it('asks which profile the sign-ins go into, says that one is in use elsewhere, and leaves the suite as it was', async () => {
+    const draft = suite(setup(browser), test);
+    const asked: string[] = [];
+    const store = await open(draft, { sources: sources({ importSignIns: async ({ profile }) => {
+        asked.push(profile.profileId);
+        const busy = { ok: false, errorCode: 'profile_policy_denied', error: 'This browser profile is already open in another Session.' } as const;
+        return asked.length === 1 ? { kind: 'unavailable', failure: busy } : { kind: 'selected', profileId: profile.profileId };
+    } }) });
+    await press('start-sign-in');
+    await choose('import');
+    await choose('import_viewer');
+    await vi.waitFor(async () => { await act(async () => {}); expect(document.body.textContent).toContain('already open in another Session'); });
+    expect(store.get()).toBe(draft);
+    const retry = [...document.querySelectorAll<HTMLElement>('[role="button"], button')].find(element => element.textContent === 'Retry');
+    await act(async () => retry!.click());
+    await said('start-sign-in', 'Viewer');
+    expect(asked).toEqual(['viewer', 'viewer']);
+});
+
+it('leaves the suite without a sign-in when the import is closed before anything came in', async () => {
+    const draft = suite(setup(browser), test);
+    let settle = () => {};
+    const store = await open(draft, { sources: sources({ readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }],
+        importSignIns: () => new Promise(resolve => { settle = () => resolve({ kind: 'closed' }); }) }) });
+    await press('start-sign-in');
+    await choose('import_accountant');
+    await shown('start-sign-in-busy');
+    await act(async () => settle());
+    await gone('start-sign-in-busy');
+    expect(find('start-sign-in')?.textContent).toContain('Nobody');
+    expect(document.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull();
+    expect(store.get()).toBe(draft);
+});
+
+it('says why sign-ins cannot be brought in yet, and uses the address of a service that runs', async () => {
+    const app: WorkflowBlock = { kind: 'action', id: 'web', name: 'web', actionId: 'localServices.launcher.start', input: { machineId: literal('mac'), workspace, targetId: literal('one') } };
+    const asked: unknown[] = [];
+    const over = (url: string | null) => ({ sources: sources({ readServiceReadyUrl: async () => url, readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }],
+        importSignIns: async input => { asked.push(input.target); return { kind: 'selected', profileId: input.profile.profileId }; } }) });
+    await open(suite(setup(app), test), over(null));
+    await press('start-sign-in');
+    expect((await option('import_accountant')).textContent).toContain('Needs your app running');
+    await choose('import_accountant');
+    expect(asked).toEqual([]);
+    await open(suite(setup(app), test), over('http://localhost:5173/'));
+    await said('start-step-web', 'Ready at');
+    await press('start-sign-in');
+    await choose('import_accountant');
+    await said('start-sign-in', 'Accountant');
+    expect(asked).toMatchObject([{ kind: 'externalUrl', url: 'http://localhost:5173/' }]);
 });

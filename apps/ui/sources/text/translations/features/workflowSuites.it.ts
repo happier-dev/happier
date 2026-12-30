@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `1 risposta salvata, del ${when}` : `${count} risposte salvate, del ${when}`,
         notCommitted: 'Senza commit',
         commit: 'Commit…',
+        importNoAddress: 'La tua app deve essere in esecuzione come servizio di questa suite',
+        importing: 'Importazione degli accessi…',
+        importLeftOpen: ({ reason }) => `Il browser aperto per l’importazione è ancora aperto: ${reason}`,
     },
 });

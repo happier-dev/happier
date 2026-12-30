@@ -136,9 +136,11 @@ async function mountSheet(options: Readonly<{
       options.machines,
     );
   const onClose = vi.fn();
+  const onImported = vi.fn();
   const screen = await renderScreen(
     <BrowserLoginImportSheet
       onClose={onClose}
+      onImported={onImported}
       {...(options.setChrome ? { setChrome: options.setChrome } : {})}
       destination={{
         serverId: scopedServerId,
@@ -156,7 +158,7 @@ async function mountSheet(options: Readonly<{
       screen.findByTestId('browser-login-import:source:chromium:Default'),
     ).toBeTruthy(),
   );
-  return { screen, onClose, scope };
+  return { screen, onClose, onImported, scope };
 }
 
 describe('BrowserLoginImportSheet', () => {
@@ -347,7 +349,7 @@ describe('BrowserLoginImportSheet', () => {
       }
       throw new Error(`unexpected ${call.method}`);
     };
-    const { screen } = await mountSheet();
+    const { screen, onImported } = await mountSheet();
     // Nothing is read from the source until the person names sites and confirms.
     expect(machine.calls.map((call) => call.method)).toEqual([
       RPC_METHODS.DAEMON_BROWSER_PROFILE_LOGIN_SOURCES,
@@ -377,6 +379,7 @@ describe('BrowserLoginImportSheet', () => {
     // A skipped cause's next step is said once, in the section description above the rows.
     const nextStep = t('browserShell.loginImport.nextSteps.partition_unsupported');
     expect(screen.getTextContent().split(nextStep).length - 1).toBe(1);
+    expect(onImported).toHaveBeenCalledOnce();
     // A completed import has nothing to retry.
     expect(screen.findByTestId('browser-login-import:back')).toBeFalsy();
   });
@@ -426,7 +429,7 @@ describe('BrowserLoginImportSheet', () => {
         return held.promise;
       throw new Error(`unexpected ${call.method}`);
     };
-    const { screen, onClose } = await mountSheet();
+    const { screen, onClose, onImported } = await mountSheet();
     screen.changeTextByTestId('browser-login-import:sites.item.0', 'github.com');
     await flushHookEffects();
     await screen.pressByTestIdAsync('browser-login-import:import');
@@ -449,6 +452,7 @@ describe('BrowserLoginImportSheet', () => {
     expect(screen.getTextContent()).toContain(t('browserShell.loginImport.canceledTitle'));
     // Cancel stops the import; it does not close the sheet or read the source.
     expect(onClose).not.toHaveBeenCalled();
+    expect(onImported).not.toHaveBeenCalled();
     expect(
       machine.calls.some(
         (call) =>

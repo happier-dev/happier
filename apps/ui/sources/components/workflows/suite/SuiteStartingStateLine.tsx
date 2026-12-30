@@ -3,6 +3,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
@@ -35,6 +36,8 @@ export function SuiteStartingStateValue(props: Readonly<{
     editable: boolean;
     expanded?: boolean;
     inline?: boolean;
+    /** Work on the value is under way: what it is, in place of the way to change it. */
+    busy?: string | null;
     onPress: () => void;
     testID: string;
 }>): React.ReactElement {
@@ -51,6 +54,7 @@ export function SuiteStartingStateValue(props: Readonly<{
         </>
     );
     const box = [styles.press, phone ? styles.pressPhone : null, inline ? styles.pressInline : null];
+    if (props.busy) return <View testID={props.testID} style={box}>{words}<ActivitySpinner size="small" /><Text testID={`${props.testID}-busy`} variant="body" style={[styles.text, styles.quiet]}>{props.busy}</Text></View>;
     if (!props.editable) return <View testID={props.testID} style={box}>{words}</View>;
     return (
         <HappierPressable testID={props.testID} accessibilityRole="button" {...(props.expanded === undefined ? {} : { expanded: props.expanded })} onPress={props.onPress}

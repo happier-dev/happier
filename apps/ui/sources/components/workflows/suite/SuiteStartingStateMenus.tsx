@@ -16,6 +16,7 @@ import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
 import { describeTestData, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
+import type { SuiteSignInImport } from './useSuiteSignInImport';
 import { useSuiteRead } from './useSuiteRead';
 
 /** The choices with their sentences on one line; the popover's own edges take 16 of it. */
@@ -66,17 +67,27 @@ export function useSuiteSignIns(sources: SuiteStartingStateSources | null, wante
 }
 
 /** The saved profile the suite's browser opens with. */
-export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open, onOpenChange }: MenuProps & Readonly<{
+export function SuiteSignInMenu({ offers, signIns, signInImport, state, target, trigger, open, onOpenChange }: MenuProps & Readonly<{
     /** Without it, the menu only takes out the profile the suite carries. */
     offers: boolean;
     signIns: ReturnType<typeof useSuiteSignIns>;
+    signInImport: SuiteSignInImport;
     open: boolean;
     onOpenChange: (open: boolean) => void;
 }>): React.ReactElement {
+    const { theme } = useUnistyles();
     const machine = target.sources?.machineName;
+    const saved = signIns.value ?? [];
+    // Sign-ins go into the profile the suite opens with; without one, into the only one saved or one the person picks.
+    const into = saved.find(profile => profile.profileId === state.signedInAs) ?? (saved.length === 1 ? saved[0] : undefined);
+    const importItem: DropdownMenuItem = { id: into ? `import:${into.profileId}` : 'import', title: t('browserShell.loginImport.menu'), category: 'import', icon: <Icon name="download" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />,
+        ...(signInImport.start === null ? { disabled: true, subtitle: t('workflowSuites.start.importNoAddress'), subtitleLines: 2 } : into ? {}
+            : { submenu: { inPlace: true, title: t('browserShell.loginImport.intoTitle'), items: saved.map(profile => ({ id: `import:${profile.profileId}`, title: profile.name })) } }) };
     const items: DropdownMenuItem[] = [
         ...(signIns.value ?? []).filter(profile => offers || profile.profileId === state.signedInAs).map(profile => ({ id: `profile:${profile.profileId}`, title: profile.name, category: 'profiles', checked: profile.profileId === state.signedInAs })),
         { id: 'none', title: t('workflowSuites.start.dontSignIn'), category: 'profiles', checked: state.signedInAs === null },
+        // Without a saved profile, or a computer that answers, the note below says what is missing.
+        ...(offers && saved.length > 0 ? [importItem] : []),
     ];
     const nothing = signIns.value?.length ? null : target.sources === null ? t('workflowSuites.start.noPlace') : signIns.error ?? (signIns.value === null ? t('common.loading') : t('workflowSuites.start.noProfiles'));
     return (
@@ -85,6 +96,8 @@ export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open,
             selectedId={state.signedInAs === null ? 'none' : `profile:${state.signedInAs}`} items={items} {...(nothing ? { footerNote: { icon: 'info', text: nothing } as const } : {})}
             onSelect={id => {
                 onOpenChange(false);
+                const imported = saved.find(profile => id === `import:${profile.profileId}`);
+                if (imported) return signInImport.start?.(imported);
                 const profile = id === 'none' ? null : id.slice('profile:'.length);
                 target.onChange(setSuiteSignIn(target.draftStore.get(), profile));
             }} trigger={trigger} />

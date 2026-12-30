@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `1 resposta desada, del ${when}` : `${count} respostes desades, del ${when}`,
         notCommitted: 'Sense confirmar',
         commit: 'Confirma…',
+        importNoAddress: 'La teva app ha d’estar en marxa com a servei d’aquesta suite',
+        importing: 'S’estan important inicis de sessió…',
+        importLeftOpen: ({ reason }) => `El navegador obert per a la importació encara és obert: ${reason}`,
     },
 });

@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `保存した回答 1 件、${when}` : `保存した回答 ${count} 件、${when}`,
         notCommitted: '未コミット',
         commit: 'コミット…',
+        importNoAddress: 'アプリがこのスイートのサービスとして動いている必要があります',
+        importing: 'サインインをインポート中…',
+        importLeftOpen: ({ reason }) => `インポート用に開いたブラウザーがまだ開いています：${reason}`,
     },
 });

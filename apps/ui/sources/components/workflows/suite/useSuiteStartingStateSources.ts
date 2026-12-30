@@ -159,6 +159,10 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             },
             readSignIns: async () => (await readSavedBrowserProfiles(executeValue, machineId)).filter(profile => profile.storageMode === 'user')
                 .map(profile => ({ profileId: profile.profileId, name: browserProfileName(profile) })),
+            importSignIns: async ({ profile, ...page }) => {
+                const { importSuiteSignIns } = await import('@/components/browser/profile/importSuiteSignIns');
+                return importSuiteSignIns({ ...page, scope: binding.scope, machineId, profile: { profileId: profile.profileId, profileName: profile.name } });
+            },
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
             readFile: async (path, signal) => (await readProjectText(path, signal)).text,
             readRecordingCommit: async (path, signal) => {
@@ -167,7 +171,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 const { machineScmStatusSnapshot } = await import('@/sync/ops/scm/machineScm');
                 const status = await machineScmStatusSnapshot(machineId, { cwd: directory, detail: 'facts' },
                     { serverId, accountId: binding.scope.accountId, signal });
-                if (!status.success && status.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return false;
+                if (!status.success && status.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return null;
                 if (!status.success) throw unavailable(status.errorCode ?? SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
                 const root = 'snapshot' in status ? status.snapshot?.repo.rootPath : undefined;
                 if (!root) throw unavailable(SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);

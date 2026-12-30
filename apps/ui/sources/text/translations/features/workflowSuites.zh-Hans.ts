@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `1 条已保存的回答，来自 ${when}` : `${count} 条已保存的回答，来自 ${when}`,
         notCommitted: '未提交',
         commit: '提交…',
+        importNoAddress: '你的应用需要作为此套件的服务运行',
+        importing: '正在导入登录信息…',
+        importLeftOpen: ({ reason }) => `为导入打开的浏览器仍未关闭：${reason}`,
     },
 });

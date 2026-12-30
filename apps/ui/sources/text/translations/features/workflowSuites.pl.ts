@@ -225,5 +225,8 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         savedFrom: ({ count, when }) => count === 1 ? `Zapisane odpowiedzi: 1, z ${when}` : `Zapisane odpowiedzi: ${count}, z ${when}`,
         notCommitted: 'Niezatwierdzone',
         commit: 'Zatwierdź…',
+        importNoAddress: 'Twoja aplikacja musi działać jako usługa tego zestawu',
+        importing: 'Importowanie logowań…',
+        importLeftOpen: ({ reason }) => `Przeglądarka otwarta do importu jest nadal otwarta: ${reason}`,
     },
 });

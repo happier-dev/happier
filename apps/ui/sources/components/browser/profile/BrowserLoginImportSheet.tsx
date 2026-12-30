@@ -56,6 +56,8 @@ export type BrowserLoginImportDestination = Readonly<{
   viewId: string;
   profileId: string;
   profileName: string | null;
+  /** The site the sign-ins are wanted for; the person can change it. */
+  site?: string;
 }>;
 
 type Kind = BrowserProfileLoginsImportV1['kind'];
@@ -77,13 +79,16 @@ type Phase = Readonly<
 
 const execute = createFrontDoorActionExecute();
 
-/** Opens the import sheet over the browser: anchored on wide layouts, a bottom sheet on phones. */
+/** Opens the import sheet over the browser: anchored on wide layouts, a bottom sheet on phones. `onClosed` hears whether anything was imported. */
 export function presentBrowserLoginImportSheet(
   destination: BrowserLoginImportDestination,
-): void {
-  Modal.show({
+  onClosed?: (imported: boolean) => void,
+): string {
+  let imported = false;
+  const closed = onClosed && (() => onClosed(imported));
+  return Modal.show({
     component: BrowserLoginImportSheet,
-    props: { destination },
+    props: { destination, onImported: () => { imported = true; } },
     chrome: {
       ...createAnchoredSheetChrome({
         title: t('browserShell.loginImport.title'),
@@ -92,6 +97,7 @@ export function presentBrowserLoginImportSheet(
       bodyScroll: 'auto',
     },
     closeOnBackdrop: false,
+    ...(closed ? { onDismissRequest: closed, onHostUnmount: closed } : {}),
   });
 }
 
@@ -163,7 +169,7 @@ function recordDetail(record: BrowserLoginImportRecordV1): string {
  */
 export function BrowserLoginImportSheet(
   props: CustomModalInjectedProps &
-    Readonly<{ destination: BrowserLoginImportDestination }>,
+    Readonly<{ destination: BrowserLoginImportDestination; onImported?: () => void }>,
 ) {
   const { destination } = props;
   const { theme } = useUnistyles();
@@ -176,7 +182,7 @@ export function BrowserLoginImportSheet(
   }>({ id: destination.machineId });
   const sourceMachineId = sourceMachine.id;
   const [sourceKey, setSourceKey] = React.useState<string | null>(null);
-  const [sites, setSites] = React.useState<string[]>(['']);
+  const [sites, setSites] = React.useState<string[]>([destination.site ?? '']);
   const [passkeyRefs, setPasskeyRefs] = React.useState<readonly string[]>([]);
   const [phase, setPhase] = React.useState<Phase>({ kind: 'editing' });
   const [read, setRead] = React.useState<SourceRead>({
@@ -332,6 +338,7 @@ export function BrowserLoginImportSheet(
       const parsed = BrowserProfileLoginsImportResultV1Schema.safeParse(response.result);
       result = parsed.success ? parsed.data : { status: 'unavailable', code: 'import_unknown' };
     }
+    if (result.status === 'completed' && result.records.some((record) => record.status === 'imported')) props.onImported?.();
     setPhase({ kind: 'settled', result });
   };
   const cancel = () => {

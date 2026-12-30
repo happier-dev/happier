@@ -3,6 +3,7 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { presentBrowserLoginImportSheet } from '@/components/browser/profile/BrowserLoginImportSheet';
 import { useControlledWorkflowEditorDraftStore } from '@/components/workflows/editor/workflowEditorDraftStore';
 import type { SuiteStartingStateSources } from '@/components/workflows/suite/suiteStartingStateSources';
 import { SuiteStartingStateSection } from '@/components/workflows/suite/WorkflowSuiteStartingState';
@@ -83,6 +84,13 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     ],
     readServiceReadyUrl: async id => id === 'project-service:shop' ? 'http://localhost:5173/' : null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'ledger-dev, accountant' }, { profileId: 'viewer', name: 'Viewer without rights' }],
+    importSignIns: async ({ target, profile }) => {
+        await new Promise(resolve => setTimeout(resolve, 1_500));
+        if (profile.profileId === 'viewer') return { kind: 'unavailable', failure: { ok: false, errorCode: 'profile_policy_denied', error: 'This browser profile is already open in another Session.' } };
+        const imported = await new Promise<boolean>(resolve => presentBrowserLoginImportSheet({ serverId: 'home', accountId: 'specimen', machineId: 'mac', browserSessionId: 'shop-run', viewId: 'shop', profileId: profile.profileId, profileName: profile.name,
+            ...(target.kind === 'externalUrl' ? { site: new URL(target.url).origin } : {}) }, resolve));
+        return imported ? { kind: 'selected', profileId: profile.profileId } : { kind: 'closed' };
+    },
     readDatabases: async () => [{ environmentId: 'qa', targetLinkId: 'ledger-db', name: 'ledger-db', platform: 'Neon' }],
     readDatabaseParents: async ({ cursor }) => cursor ? { linkedParentId: 'main', branches: [{ branchId: 'old', name: 'before-invoices' }], nextCursor: null }
         : { linkedParentId: 'main', branches: [{ branchId: 'main', name: 'main' }, { branchId: 'staging', name: 'staging' }], nextCursor: 'next' },

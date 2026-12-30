@@ -24,6 +24,7 @@ import { SuiteAddMenu, SuiteDataMenu, SuiteSignInMenu, useSuiteSignIns } from '.
 import { describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
+import { useSuiteSignInImport } from './useSuiteSignInImport';
 import { useSuiteStepFacts, useSuiteTestStepCounts } from './useSuiteStepFacts';
 import { useSuiteStepReorder } from './useSuiteStepReorder';
 
@@ -69,8 +70,10 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const addControl = React.useRef<Readonly<{ focus?: () => void }> | null>(null);
     const keepAddControl = React.useCallback((control: Readonly<{ focus?: () => void }> | null) => { addControl.current = control; }, []);
     const [typing, setTyping] = React.useState<SuiteMoment | null>(null);
-    const facts = useSuiteStepFacts(state, sources, props.testStepCounts);
+    const { facts, readyUrl } = useSuiteStepFacts(state, sources, props.testStepCounts);
     const signIns = useSuiteSignIns(sources, state.signedInAs !== null || signInOpen);
+
+    const signInImport = useSuiteSignInImport(target, readyUrl);
 
     const pointer = useHoverCapablePrimaryPointer();
     const activeScope = useActiveServerAccountScope();
@@ -82,8 +85,8 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const signedIn = state.signedInAs === null ? null : signIns.value === null ? t('workflowSuites.start.profile')
         : signIns.value.find(profile => profile.profileId === state.signedInAs)?.name ?? t('workflowSuites.start.profileGone');
     const signInMenu = signedIn === null && !offersSignIn ? null : (
-        <SuiteSignInMenu offers={offersSignIn} target={target} state={state} signIns={signIns} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
-            <SuiteStartingStateValue testID={`${testIDPrefix}-sign-in`} label={t('workflowSuites.start.signedInAs')} inline={bare} editable={editable} expanded={open} onPress={toggle}
+        <SuiteSignInMenu offers={offersSignIn} target={target} state={state} signIns={signIns} signInImport={signInImport} open={signInOpen} onOpenChange={setSignInOpen} trigger={({ open, toggle }) => (
+            <SuiteStartingStateValue testID={`${testIDPrefix}-sign-in`} label={t('workflowSuites.start.signedInAs')} inline={bare} editable={editable} expanded={open} onPress={toggle} busy={signInImport.running ? t('workflowSuites.start.importing') : null}
                 value={{ detail: null, quiet: bare && signedIn === null, text: !bare ? signedIn ?? t('workflowSuites.start.nobody') : signedIn === null ? t('workflowSuites.start.nobodySignedIn') : t('workflowSuites.start.signedInWith', { name: signedIn }) }} />
         )} />
     );
