@@ -105,10 +105,17 @@ function readRecipientRoster(roster: DiscussionParticipantRoster | null) {
     const boundSlots = new Map<string, string>();
     /** Slots only another person can start, with who invited them. */
     const waitingSlots = new Map<string, string | null>();
+    /** Agents that read along and never answer: named with their reason, not to be chosen. */
+    const readers = new Map<string, Readonly<{ recipient: DiscussionDraftRecipientV2; name: string | null }>>();
     const add = (participant: DiscussionDraftRecipientV2) => participants.set(discussionRecipientKey(participant), participant);
     if (roster) add({ kind: 'account', accountId: roster.ownerAccountId });
     for (const grant of roster?.grants ?? []) if (grant.principal.kind === 'account') add(grant.principal);
     for (const row of roster?.participants ?? []) {
+        if (row.answerPolicy === 'reads_only') {
+            const sessionId = 'sessionId' in row ? row.sessionId : row.participant.sessionId;
+            const recipient: DiscussionDraftRecipientV2 = sessionId ? { kind: 'session', sessionId } : row.participant;
+            readers.set(discussionRecipientKey(recipient), { recipient, name: 'sessionId' in row && !sessionId ? labelDiscussionModelParticipant(row) : null });
+        }
         if (!discussionParticipantCanAnswerV1(row.answerPolicy)) continue;
         if (!('sessionId' in row)) add(row.participant);
         else if (row.sessionId) {
@@ -127,7 +134,7 @@ function readRecipientRoster(roster: DiscussionParticipantRoster | null) {
         const sessionId = recipient.kind === 'model' ? boundSlots.get(recipient.participantSlotId) : undefined;
         return sessionId ? { kind: 'session', sessionId } : recipient;
     };
-    return { participants, slotNames, waitingSlots, promote };
+    return { participants, readers, slotNames, waitingSlots, promote };
 }
 
 export function useDiscussionRecipientSelection(input: Readonly<{
@@ -151,7 +158,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
     answerChoice?: DiscussionAnswerChoice;
 }>): DiscussionRecipientSelection {
     return React.useMemo<DiscussionRecipientSelection>(() => {
-        const { participants, slotNames, waitingSlots, promote } = readRecipientRoster(input.roster);
+        const { participants, readers, slotNames, waitingSlots, promote } = readRecipientRoster(input.roster);
         const labelRecipient = (recipient: DiscussionDraftRecipientV2) => recipient.kind === 'model'
             ? slotNames.get(recipient.participantSlotId) ?? t('session.collaboration.discussion.participants.session')
             : input.label(recipient);
@@ -203,7 +210,10 @@ export function useDiscussionRecipientSelection(input: Readonly<{
             },
         } : {};
         const viewerId = input.viewerAccountId === undefined ? null : `account:${input.viewerAccountId}`;
-        const model = { ...selection, ...answers, targets: selection.targets.filter(target => target.id !== viewerId),
+        const readerTargets = [...readers].map(([id, { recipient, name }]) => ({ id, recipient, label: name ?? labelRecipient(recipient),
+            ...(input.icon ? { icon: input.icon(recipient) } : {}), agent: true as const, disabled: true as const,
+            subtitle: t('session.collaboration.discussion.controls.crewReadsOnly') }));
+        const model = { ...selection, ...answers, targets: [...selection.targets.filter(target => target.id !== viewerId), ...readerTargets],
             selectedIds: selection.selectedIds.filter(id => id !== viewerId) };
         // Nobody is named: whoever is here reads it, and whoever is added later.
         const everyone = { summaryAudience: t('session.collaboration.discussion.controls.andLater') };
@@ -214,7 +224,8 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const ordinary = (() => {
             if (reply) return { checkedIds: [discussionRecipientKey(reply)], ...nameRecipients([input.label(reply)]) };
             if (replyingTo && !input.roster) return pending(input.rosterFailed ? 'unavailable' : 'loading');
-            if (replyingTo !== undefined) return { ...nobody, summaryDetail: undefined };
+            if (replyingTo !== undefined) return { ...nobody, summaryDetail: replyingTo !== null && readers.has(`session:${replyingTo}`)
+                ? t('session.collaboration.discussion.controls.nobodyAnswers') : undefined };
             if (askNobody) return nobody;
             if (saved.length > 0) return { checkedIds: saved.map(discussionRecipientKey).filter(id => id !== viewerId), ...nameRecipients(saved.map(labelRecipient)) };
             if (choice?.unresolved) return pending(choice.unresolved);
@@ -260,7 +271,8 @@ export function useDiscussionRecipientSelection(input: Readonly<{
                 }
                 if (named.size === 0) return base;
                 if (reply && !named.has(discussionRecipientKey(reply))) named.set(discussionRecipientKey(reply), input.label(reply));
-                return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]) };
+                return { ...model, toggle: toggleSaved, checkedIds: [...named.keys()], ...nameRecipients([...named.values()]),
+                    ...([...named.keys()].every(id => readers.has(id)) ? { summaryDetail: t('session.collaboration.discussion.controls.nobodyAnswers') } : {}) };
             },
             // An unavailable roster is not evidence that participants were removed.
             removedRecipients: input.roster ? selection.removedRecipients.filter(recipient => recipient.kind !== 'model') : [],

@@ -53,7 +53,7 @@ describe('Discussion recipient chip model', () => {
         expect(requests).toEqual([['crew-slot']]);
         await hook.unmount();
     });
-    it('lets only the inviter start an unbound default and keeps read-only Crew members out of To', async () => {
+    it('lets only the inviter start an unbound default and shows read-only Crew members in To without a choice', async () => {
         const scope = { serverId: 'crew-home', accountId: 'writer' };
         const address = { kind: 'discussion' as const, discussionId: 'crew-default' };
         const slot = { kind: 'model', participantSlotId: 'designer' } as const;
@@ -93,7 +93,8 @@ describe('Discussion recipient chip model', () => {
         expect(hook.getCurrent().targets[place]).toMatchObject({ id: 'model:designer' });
         expect(hook.getCurrent().targets[place]?.disabled).toBeUndefined();
         expect(hook.getCurrent().waitingDefault?.kind).toBe('startsAtSend');
-        expect(hook.getCurrent().targets.map(target => target.id)).not.toContain('model:reader');
+        expect(hook.getCurrent().targets.find(target => target.id === 'model:reader')).toMatchObject({ disabled: true,
+            subtitle: t('session.collaboration.discussion.controls.crewReadsOnly') });
         expect(await hook.getCurrent().prepareContent(content)).toMatchObject({ parts: [
             { t: 'mention', participant: { kind: 'session', sessionId: 'started-session' } },
             { t: 'text' }, ...content.parts,
@@ -314,6 +315,13 @@ describe('Discussion recipient chip model', () => {
         act(() => hook.getCurrent().draft.setRecipients([]));
         await hook.rerender({ roster: roster(session('claude', 'reads_only'), session('codex')) });
         expect(now().checkedIds).toEqual(['nobody']);
+        // An agent that only reads is listed with that reason; naming only it promises no answer.
+        expect(now().targets.find(target => target.id === 'session:claude')).toMatchObject({ disabled: true,
+            subtitle: t('session.collaboration.discussion.controls.crewReadsOnly') });
+        const names = (...ids: string[]) => now().withMentions(ids.map(id => ({ kind: 'happier.session' as const, ref: `session:${id}`,
+            tokenText: formatInlineReferenceTokenV1({ label: id, ref: `session:${id}` }), start: 0, end: 1 })));
+        expect(names('claude').summaryDetail).toBe(t('session.collaboration.discussion.controls.nobodyAnswers'));
+        expect(names('claude', 'codex').summaryDetail).toBeUndefined();
         act(() => hook.getCurrent().draft.setPassage(null));
         await hook.rerender({ roster: null, unresolved: 'loading' });
         expect(now()).toMatchObject({ checkedIds: [], summaryLabel: t('session.participants.to'), summaryDetail: t('common.loading') });

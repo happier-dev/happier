@@ -971,6 +971,10 @@ describe('DiscussionComposer (the one composer with the discussion adapter)', ()
             const started = await read();
             expect(started.map(({ label, disabled }) => ({ label, disabled: disabled === true }))).toEqual([
                 { label: 'Campaign lead', disabled: false }, { label: 'Copywriter', disabled: true }]);
+            const readers = roster('lead-session');
+            await screen.update(<Harness roster={{ ...readers, participants: readers.participants.map(entry => ({ ...entry, answerPolicy: 'reads_only' as const })) }} />);
+            expect((await read()).map(({ description }) => description)).toEqual([
+                t('session.collaboration.discussion.controls.crewReadsOnly'), t('session.collaboration.discussion.controls.crewReadsOnly')]);
         } finally { await screen.unmount(); }
     });
 

@@ -68,6 +68,7 @@ export function useDiscussionCrewInvite(input: Readonly<{
             // How it takes part; once some are chosen for a new Discussion, how many.
             subtitle: drafted.has(crew.crewId) ? t('session.collaboration.discussion.controls.crewAgents', { count: drafted.get(crew.crewId)?.crewRowIds.length ?? 0 })
                 : t('session.collaboration.discussion.controls.crewComesAsleep'),
+            // A phone's card is narrower: the sentence stays whole there.
             subtitleLines: 3,
             searchText: crew.marks.map(mark => crewRowTitle(mark, mark.roleId ? roleById.get(mark.roleId) : undefined, roles.status)).join(' '),
             icon: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds(crew, markId)} size={CREW_CARD_MARK_PX} presentation="cluster" />,

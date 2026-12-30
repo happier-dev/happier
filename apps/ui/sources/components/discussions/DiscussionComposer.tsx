@@ -102,6 +102,13 @@ export type DiscussionComposerValue = Readonly<{
     attachments?: readonly PortableComposerAttachmentV1[];
 }>;
 
+/** The row of one of this Discussion's agents in the `@` list. */
+function discussionSuggestionKey(participant: DiscussionParticipantRoster['participants'][number]): string {
+    const sessionId = discussionParticipantSessionId(participant);
+    return sessionId !== null ? `session-${sessionId}`
+        : participant.participant.kind === 'model' ? `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}` : '';
+}
+
 function equalDraft(left: DiscussionComposerValue, right: DiscussionComposerValue): boolean {
     return left.text === right.text && pluginJsonValuesEqual(left.mentions, right.mentions)
         && pluginJsonValuesEqual(left.attachments ?? [], right.attachments ?? []);
@@ -427,6 +434,8 @@ export function DiscussionComposer(props: Readonly<{
                     const profile = actor && projectAccountMentionCandidate(actor, scope.accountId).profile;
                     return profile?.name ?? profile?.username ?? null;
                 };
+                const readers = new Set(rosterParticipants.flatMap(participant => participant.answerPolicy === 'reads_only'
+                    ? [discussionSuggestionKey(participant)] : []));
                 let sessionCount = suggestions.filter(suggestion => suggestion.kind === 'session').length;
                 for (const [index, participant] of rosterParticipants.entries()) {
                     if (sessionCount >= limit) break;
@@ -445,6 +454,10 @@ export function DiscussionComposer(props: Readonly<{
                     });
                     sessionCount++;
                 }
+                for (const [index, suggestion] of suggestions.entries()) {
+                    if (readers.has(suggestion.key)) suggestions[index] = { ...suggestion,
+                        description: t('session.collaboration.discussion.controls.crewReadsOnly') };
+                }
             }
         }
         if (!isCurrent()) return [];
@@ -453,11 +466,7 @@ export function DiscussionComposer(props: Readonly<{
                 : (invited?.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : [])),
             sessionIds: hereSessionIds,
             group: t('session.collaboration.discussion.participants.hereGroup'),
-            ...(roster ? { agentKeys: rosterParticipants.map(participant => {
-                const sessionId = discussionParticipantSessionId(participant);
-                return sessionId !== null ? `session-${sessionId}`
-                    : participant.participant.kind === 'model' ? `${DISCUSSION_MODEL_SUGGESTION_KEY_PREFIX}${participant.participant.participantSlotId}` : '';
-            }) } : {}),
+            ...(roster ? { agentKeys: rosterParticipants.map(discussionSuggestionKey) } : {}),
         });
     }, [accountLifetime, availability, candidateRetry, props.discussionId, props.invited, props.roster, props.onRefreshParticipants, props.ensureParticipantRoster, recordingVisibility, scope.serverId, scope.accountId]);
 
