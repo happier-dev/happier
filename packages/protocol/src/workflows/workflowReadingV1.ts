@@ -1,3 +1,4 @@
+import { DiscussionAddressV1Schema } from '../discussions/references.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -124,3 +125,66 @@ export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
   }
 })));
 export type WorkflowCheckReadingV1 = z.infer<typeof WorkflowCheckReadingV1Schema>;
+
+/** A source selects scalar display fields. Null answered means the source could not establish the answer state. */
+export const WorkflowListReadingRowV1Schema = lazyZodSchema(() => z.strictObject({
+  id: name,
+  fields: z.record(name, z.union([z.string(), z.number(), z.boolean(), z.null()])),
+  answered: z.nullable(z.boolean()),
+}));
+export type WorkflowListReadingRowV1 = z.infer<typeof WorkflowListReadingRowV1Schema>;
+
+export const WorkflowListReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.literal('list'),
+  /** Stable identity of the selected list, including any membership filters. */
+  subject: name,
+  /** Whether an omitted row is known to be absent from the selected list. */
+  complete: z.boolean(),
+  rows: z.array(WorkflowListReadingRowV1Schema).check(z.refine(
+    rows => new Set(rows.map(row => row.id)).size === rows.length,
+    { message: 'A list reading has one entry per row id' },
+  )),
+}));
+export type WorkflowListReadingV1 = z.infer<typeof WorkflowListReadingV1Schema>;
+
+export const WorkflowAddressedListReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  reading: WorkflowListReadingV1Schema,
+  source: z.strictObject({
+    kind: z.literal('discussion'),
+    invocation: WorkflowAcceptedInvocationAddressV1Schema,
+    discussion: DiscussionAddressV1Schema,
+  }),
+}));
+export type WorkflowAddressedListReadingV1 = z.infer<typeof WorkflowAddressedListReadingV1Schema>;
+
+export type WorkflowListComparisonV1 =
+  | Readonly<{ kind: 'incomparable'; reason: 'subject_changed' }>
+  | Readonly<{
+    kind: 'compared';
+    newRows: readonly WorkflowListReadingRowV1[];
+    goneRows: readonly WorkflowListReadingRowV1[];
+    newUnansweredRows: readonly WorkflowListReadingRowV1[];
+  }>;
+
+export function compareWorkflowListReadingsV1(
+  prior: WorkflowAddressedListReadingV1,
+  current: WorkflowAddressedListReadingV1,
+): WorkflowListComparisonV1 {
+  if (prior.reading.subject !== current.reading.subject || prior.source.discussion.serverId !== current.source.discussion.serverId
+    || prior.source.discussion.discussionId !== current.source.discussion.discussionId) {
+    return { kind: 'incomparable', reason: 'subject_changed' };
+  }
+
+  const added = (before: WorkflowListReadingV1, after: WorkflowListReadingV1) => {
+    if (!before.complete) return [];
+    const known = new Set(before.rows.map(row => row.id));
+    return after.rows.filter(row => !known.has(row.id));
+  };
+  const newRows = added(prior.reading, current.reading);
+  return {
+    kind: 'compared',
+    newRows,
+    goneRows: added(current.reading, prior.reading),
+    newUnansweredRows: newRows.filter(row => row.answered === false),
+  };
+}

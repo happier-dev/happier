@@ -1,3 +1,4 @@
+import { collectDiscussionAskedRequestPagesV1, projectDiscussionAskedRequestsV1 } from '@happier-dev/protocol/discussions/askedRequests';
 import { isOwnWorkflowStartV1, readInitiatingActionCallerV1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectDiscussionGrantRecipientPreparationFailureV1 } from '@happier-dev/protocol/discussions/errors';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -778,11 +779,17 @@ export function createDiscussionActionDeps(options: Readonly<{
         const cutoff = boundedArgs.throughSeq;
         const requestKeyContext = boundedArgs.messageId !== undefined && !taskThread && !signedBinding && !context.externalActionCredential;
         const preOpenedKey = requestKeyContext ? null : await openKey(taskThread ?? await getSummary(args.discussionId));
-        const value = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs),
+        const first = DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', boundedArgs),
           undefined, undefined, { stage: 'messages', ...(requestKeyContext ? { accept: DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1 } : {}) }));
-        if (cutoff !== undefined && (value.messageSeq > cutoff || value.messages.some(message => message.seq > cutoff))) {
+        if (cutoff !== undefined && (first.messageSeq > cutoff || first.messages.some(message => message.seq > cutoff))) {
           return failure('discussion_content_unavailable');
         }
+        const value = args.askedRequestFields
+          ? await collectDiscussionAskedRequestPagesV1(first, boundedArgs, async selection =>
+            DiscussionMessagesResponseV1Schema.parse(await request(bindDiscussionActionHttpRequestV1('discussion.read', selection),
+              undefined, undefined, { stage: 'messages' })))
+          : first;
+        if (!value) return failure('discussion_content_unavailable');
         // A returned key context, including a locked one, owns the key. Its item identity comes from the summary anchor.
         const key = preOpenedKey ?? (value.messages.length
           ? value.keyContext
@@ -790,8 +797,12 @@ export function createDiscussionActionDeps(options: Readonly<{
             : await openKey(await getSummary(args.discussionId))
           : null);
         const messages = key ? value.messages.map(row => projectMessage(key, args.discussionId, row)) : [];
-        return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
+        const result = DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: args.discussionId, messages,
           hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
+        if (!args.askedRequestFields) return result;
+        const accountId = signedBinding?.accountId ?? readAccountIdFromToken(options.credentials.token);
+        if (!accountId) return failure('discussion_content_unavailable');
+        return { ...result, messages: [], askedRequests: projectDiscussionAskedRequestsV1(result, accountId, { ...boundedArgs, askedRequestFields: args.askedRequestFields }) };
       }
       if (actionId === 'discussion.attachment.read') {
         const args = narrowRead(DiscussionAttachmentReadInputV1Schema.parse(parsed.data));

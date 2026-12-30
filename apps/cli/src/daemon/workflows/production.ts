@@ -1,3 +1,4 @@
+import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
 import { readAutomationCalendarInputTime } from '@happier-dev/protocol/automations/automationSchedule';
 import type { WorkflowRunReviewEntry } from '@/notifications/activity/dispatchWorkflowRunUpdateNotification';
 import { readWorkflowLocatorRepairTargetV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
@@ -5,6 +6,7 @@ import { WorkflowSkippedReasonV1Schema } from '@happier-dev/protocol/workflows/w
 import { readWorkflowTestOutcomeV1, WORKFLOW_PR_HEAD_UNAVAILABLE_V1, WORKFLOW_TESTS_FAILED, workflowWaitDateSettlementReasonV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { ReportsBoardDigestDeliveryInputV1Schema } from '@happier-dev/protocol/reports/reportDigestActionV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
+import type { WorkflowInvocationDetailV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowPaidWorkMonthV1Schema } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { AnalyticsViewReadInputV1Schema, AnalyticsViewSeriesInputV1Schema, AnalyticsViewSourceEstimateV1Schema, DatabaseStatementReadSavedQueryInputV1Schema,
   type DatabaseStatementReadSavedQueryInputV1 } from '@happier-dev/database-protocol/v1';
@@ -4216,54 +4218,113 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
     // its root running, so no separate running transition follows.
     const startsOnInitialize = initial.checkpointEnvelope === null && !recoveryFailure;
     if (startsOnInitialize) await prepareRecipients(claim.signal, initial.keyCensus);
-    if (initial.checkpointEnvelope === null) {
-      // A Run carries its private alert observation into the next root even
-      // when a later leaf failed or interrupted it.
-      // Retention or explicit deletion resets this history.
-      let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
-      if (claim.automationId && claim.automationCause?.kind === 'trigger'
-        && [accepted.authoredDefinition, ...Object.values(accepted.frozenChildren)].some(definition =>
-          walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some(block =>
-            block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
-            && isWorkflowSeriesCondition(block.onlyWhen)))) {
-        const actionContext = buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1);
-        const executeContext = { ...actionContext, ...(claim.signal ? { signal: claim.signal } : {}) };
-        // Multi-row keyset page size for `workflow.run.list` (server accepts any positive page preference
-        // up to WORKFLOW_PAGE_DATABASE_BATCH_ROWS=128); the cursor loop remains unbounded until a retained
-        // alert observation is found or `nextCursor` terminates.
-        const ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT = 20;
-        let cursor: string | undefined;
-        priorRunPages: while (true) {
-          const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
-            origin: 'automation', automationId: claim.automationId, triggerId: claim.automationCause.triggerId,
-            states: ['succeeded', 'failed', 'cancelled', 'interrupted', 'skipped'], projection: 'membership', limit: ALERT_COOLDOWN_PRIOR_RUN_LIST_PAGE_LIMIT,
-            ...(cursor ? { cursor } : {}),
-          }, executeContext);
-          if (!listed.ok) throw Object.assign(new Error(listed.errorCode), { code: listed.errorCode });
-          const page = WorkflowRunListResultV1Schema.parse(listed.result);
-          if (page.runs.length === 0) break;
-          for (const priorRun of page.runs) {
-            if (!priorRun.availability.inspectExecution) continue;
-            const opened = await params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
-              runId: priorRun.id, parentRecordId: null, memberOrdinal: '0', includeContent: true, limit: 1,
-            }, executeContext);
-            if (!opened.ok) {
-              claim.signal?.throwIfAborted();
-              if (opened.errorCode === 'run_not_found' || opened.errorCode === 'history_not_readable') continue;
-              return { state: 'failed', reason: opened.errorCode, preInitializationFailure: true };
-            }
-            const priorRoot = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
-              detail.progress.blockKind === 'root');
-            const states = priorRoot?.progress.alertConditionStates;
-            if (states && Object.keys(states).length > 0) {
-              priorAlertConditionStates = states;
-              break priorRunPages;
-            }
+    // Cooldown can open prior root state during fresh initialization. An Action
+    // opens its prior look only when a new invocation needs it, including on Resume.
+    let priorAlertConditionStates: WorkflowProgressEnvelopeV1['alertConditionStates'];
+    const topLevel = accepted.authoredDefinition.blocks;
+    const listProducers = new Set(topLevel.flatMap(block => block.kind === 'action'
+      && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID && block.onlyWhen?.kind === 'list_changed'
+      ? [block.onlyWhen.producer.blockId] : []));
+    const sampledActions = new Map(topLevel.flatMap((block, ordinal) =>
+      block.kind === 'action' && block.actionId === DISCUSSION_READ_ACTION_ID_V1 && listProducers.has(block.id)
+        ? [[block.id, String(ordinal)] as const] : []));
+    const carriesAlertState = startsOnInitialize
+      && [accepted.authoredDefinition, ...Object.values(accepted.frozenChildren)].some(definition =>
+        walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition)).some(block =>
+          block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID
+          && isWorkflowSeriesCondition(block.onlyWhen)));
+    const historyAutomationId = claim.automationId;
+    const triggerCause = claim.automationCause?.kind === 'trigger' ? claim.automationCause : undefined;
+    const executeContext = !recoveryFailure && historyAutomationId && triggerCause && (carriesAlertState || sampledActions.size > 0)
+      ? { ...buildWorkflowActionContext({ ...accepted, runId: claim.runId }, params.requesterWorkAttributionV1),
+        ...(claim.signal ? { signal: claim.signal } : {}) }
+      : undefined;
+    const openPreviousInvocation = (runId: string, parentRecordId: string | null, memberOrdinal: string) =>
+      params.execution.detachedRun.actionExecutor.execute('workflow.run.invocations.list', {
+        runId, parentRecordId, memberOrdinal, includeContent: true, limit: 1,
+      }, executeContext);
+    async function* readPreviousRoots() {
+      if (!executeContext || !historyAutomationId || !triggerCause) return;
+      // Each request uses the existing history owner's paged membership read.
+      let cursor: string | undefined;
+      do {
+        const listed = await params.execution.detachedRun.actionExecutor.execute('workflow.run.list', {
+          origin: 'automation', automationId: historyAutomationId, triggerId: triggerCause.triggerId,
+          states: ['succeeded', 'failed', 'cancelled', 'interrupted', 'skipped'], projection: 'membership',
+          ...(cursor ? { cursor } : {}),
+        }, executeContext);
+        if (!listed.ok) throw createActionExecuteFailureError(listed);
+        const page = WorkflowRunListResultV1Schema.parse(listed.result);
+        if (page.runs.length === 0) return;
+        for (const priorRun of page.runs) {
+          if (priorRun.id === claim.runId || !priorRun.availability.inspectExecution) continue;
+          const cause = priorRun.origin.kind === 'automation' ? priorRun.origin.cause : undefined;
+          const earlierOccurrence = cause?.kind === 'trigger' && cause.triggerId === triggerCause.triggerId
+            && cause.occurredAt < triggerCause.occurredAt;
+          if (!earlierOccurrence && (cause?.kind === 'trigger' || !carriesAlertState)) continue;
+          const opened = await openPreviousInvocation(priorRun.id, null, '0');
+          if (!opened.ok) {
+            claim.signal?.throwIfAborted();
+            if (opened.errorCode === 'run_not_found' || opened.errorCode === 'history_not_readable') continue;
+            yield { kind: 'open_failed' as const, failure: opened };
+            return;
           }
-          if (!page.nextCursor) break;
-          cursor = page.nextCursor;
+          const root = WorkflowInvocationListResultV1Schema.parse(opened.result).invocationDetails?.find(detail =>
+            detail.progress.blockKind === 'root');
+          if (root) yield { kind: 'available' as const, runId: priorRun.id, recordId: root.index.id,
+            alertConditionStates: root.progress.alertConditionStates, earlierOccurrence };
+        }
+        cursor = page.nextCursor;
+      } while (cursor);
+    }
+    // The fresh cooldown lookup and the first-use Action reads reuse opened roots.
+    const previousRoots = readPreviousRoots();
+    const rootReads: ReturnType<typeof previousRoots.next>[] = [];
+    async function* readPriorRoots() {
+      for (let index = 0; ; index++) {
+        const next = await (rootReads[index] ??= previousRoots.next());
+        if (next.done) return;
+        yield next.value;
+      }
+    }
+    if (carriesAlertState) {
+      for await (const prior of readPriorRoots()) {
+        if (prior.kind === 'open_failed') return { state: 'failed', reason: prior.failure.errorCode, preInitializationFailure: true };
+        const states = prior.alertConditionStates;
+        if (states && Object.keys(states).length > 0) {
+          priorAlertConditionStates = states;
+          break;
         }
       }
+    }
+    const priorLooks = new Map<string, Promise<WorkflowInvocationDetailV1 | undefined>>();
+    const findPriorLook = async (blockId: string, memberOrdinal: string): Promise<WorkflowInvocationDetailV1 | undefined> => {
+      for await (const prior of readPriorRoots()) {
+        if (prior.kind === 'open_failed') throw createActionExecuteFailureError(prior.failure);
+        if (!prior.earlierOccurrence) continue;
+        const source = await openPreviousInvocation(prior.runId, prior.recordId, memberOrdinal);
+        if (!source.ok) {
+          claim.signal?.throwIfAborted();
+          if (source.errorCode === 'run_not_found' || source.errorCode === 'history_not_readable') continue;
+          throw createActionExecuteFailureError(source);
+        }
+        const look = WorkflowInvocationListResultV1Schema.parse(source.result).invocationDetails?.find(detail =>
+          detail.index.lifecycle === 'completed' && detail.progress.invocationPath.blockId === blockId
+          && detail.progress.execution?.kind === 'action');
+        if (look) return look;
+      }
+      return undefined;
+    };
+    const readPriorLook = (blockId: string) => {
+      const memberOrdinal = sampledActions.get(blockId);
+      if (memberOrdinal === undefined) return undefined;
+      const prior = priorLooks.get(blockId);
+      if (prior) return prior;
+      const lookup = findPriorLook(blockId, memberOrdinal);
+      priorLooks.set(blockId, lookup);
+      return lookup;
+    };
+    if (initial.checkpointEnvelope === null) {
       const initialized = await initializeFreshRoot({ accepted, encryption, revision, destinations,
         startsRunning: startsOnInitialize, priorAlertConditionStates });
       checkpoint = initialized.checkpoint;
@@ -4707,6 +4768,12 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         },
       } : {}),
       store: durableStore,
+      readPriorWorkflowListReading: async (blockId, actionId, current) => {
+        const execution = (await readPriorLook(blockId))?.progress.execution;
+        if (execution?.kind !== 'action' || execution.actionId !== actionId) return undefined;
+        if (!sameStrictJsonValue(execution.input, current)) return undefined;
+        return execution.listReading;
+      },
       ...(params.requesterWorkAttributionV1 ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
       ...(params.waitForNewWorkAdmission ? { waitForNewWorkAdmission: params.waitForNewWorkAdmission } : {}),
       ...(action ? { action, createReviewPermissionRequestStore: createPermissionRequestStore } : {}),

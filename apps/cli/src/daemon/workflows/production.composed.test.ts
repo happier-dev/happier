@@ -1467,6 +1467,110 @@ it('preserves both View failure causes and keeps the accepted BigQuery bill only
   } finally { vi.unstubAllGlobals(); }
 });
 
+it.each(['workflow.run.list', 'workflow.run.invocations.list'] as const)(
+  'resumes a reviewed private Discussion notice while preceding history is unavailable through %s', async unavailableAction => {
+  const { randomUUID } = await import('node:crypto');
+  const { DISCUSSION_READ_ACTION_ID_V1 } = await import('@happier-dev/protocol/discussions/actionIds');
+  const { NOTIFICATION_NOTIFY_ME_ACTION_ID } = await import('@happier-dev/protocol/actions/notificationConfigurationActionIds');
+  const { readWorkflowPrivateNotice } = await import('./workflowActionAdmission');
+  const automationId = 'inbox-watch';
+  const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+  const discussionId = '018f768d-7a8a-7aa0-8d11-111111111111';
+  const serverId = 'server-1';
+  const accountCurrentness = { mode: 'plain', version: 1, contentKeyFingerprint: null } as const;
+  const firstItem = { id: 'existing', fields: { question: 'Existing question' }, answered: false };
+  const newItem = { id: 'new', fields: { question: 'Private question' }, answered: false };
+  let items = [firstItem];
+  let historyUnavailable = false;
+  let prior: ReturnType<typeof createWorkflowRunStorageTestkit> | undefined;
+  const deliver = vi.fn<NonNullable<ActionExecutorDeps['notificationsNotifyMe']>>(async () => ({
+    attemptedChannels: 1, deliveredChannels: 1,
+  }));
+  const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
+    discussionAction: async () => ({ v: 1, discussionId, serverId, messages: [], incomplete: false, messageSeq: items.length,
+      hasMoreOlder: false, askedRequests: { kind: 'list', complete: true, subject: 'selected-list', rows: items } }),
+    notificationsNotifyMe: deliver,
+  });
+  const runOwner = (storage: Parameters<typeof createWorkflowAccountRunActionOwner>[0]['storage']) =>
+    createWorkflowAccountRunActionOwner({ resolveAccountId: async () => accountId,
+      resolveEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      definitions: { get: async () => { throw new Error('Review and history use retained Runs'); } },
+      isAcceptedAuthorizationCurrent: async () => true, normalizeAbsolutePath: path => path, randomBytes: () => { throw new Error('Plain Account requires no key'); }, storage,
+    });
+  const historyOwner = runOwner({ observeChanges: quietStorageChanges, async execute(operation, options) {
+    if (operation.operation === 'list') return { projection: 'membership', runs: prior ? [prior.run()] : [] };
+    if (operation.operation === 'invocations.list' && prior) return await prior.execute(operation, options);
+    throw new Error(`Unexpected history operation: ${operation.operation}`);
+  } });
+  const readHistory: WorkflowProductionExecutionDeps['detachedRun']['actionExecutor']['execute'] = async (actionId, input) => {
+    if (actionId !== 'workflow.run.list' && actionId !== 'workflow.run.invocations.list') {
+      throw new Error(`Unexpected history Action: ${actionId}`);
+    }
+    if (historyUnavailable && actionId === unavailableAction) return { ok: false, errorCode: 'content_unavailable', error: 'content_unavailable' };
+    return { ok: true, result: await historyOwner.execute({ actionId, input: getActionSpec(actionId).inputSchema.parse(input), context: {} }) };
+  };
+  const definition: WorkflowDefinitionV1 = { version: 1, blocks: [
+    { kind: 'action', id: 'requests', actionId: DISCUSSION_READ_ACTION_ID_V1, input: {
+      discussionId: { kind: 'literal', value: discussionId },
+      askedRequestFields: { kind: 'literal', value: ['question'] },
+    } },
+    { kind: 'action', id: 'notice', actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, pauseForReview: true,
+      input: { message: { kind: 'literal', value: 'Inbox update' } },
+      onlyWhen: { kind: 'list_changed', producer: { blockId: 'requests', scope: { kind: 'current' } }, change: 'new_unanswered' } },
+  ] };
+  const start = (scheduledFor: number) => {
+    const runId = randomUUID();
+    const automationCause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 1,
+      occurredAt: scheduledFor, evidence: { scheduledFor },
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: 'schedule', scheduledFor } }) });
+    const storage = createWorkflowRunStorageTestkit({ accountId, runId, machineId,
+      origin: { kind: 'automation', automationId, cause: automationCause } });
+    const execution = productionExecution();
+    const coordinate = () => createProductionWorkflowRunCoordinator({ token: execution.credentials.token, accountId, machineId, storage,
+      workspaceScm: { inspectLocation: async () => null, verifyRecordedWorkspace: async () => 'available' },
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: accountCurrentness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      prepareAcceptedWorkspaceTarget: async () => ({ ok: true, workspaceTarget: {
+        project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
+      resolveMaterializationHost: async input => {
+        const host = await productionMaterializationHost(input);
+        return { ...host, effects: { ...host.effects, readActionContract: async id =>
+          freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) } };
+      },
+      execution: { ...execution, detachedRun: { ...execution.detachedRun, actionExecutor: { execute: readHistory } },
+        action: { executor, buildContext: async source => ({ ...buildWorkflowActionContext(source), runtimeAccountId: accountId, serverId }),
+          observeRun: async () => { throw new Error('No detached Run expected'); } } },
+    });
+    const claim = { runId, attempt: 0, expectedRevision: 0, automationId, automationCause, accountCurrentness,
+      causeWorkDepth: 0, definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+        inlineDefinition: definition, workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+      } }) };
+    return { storage, claim, coordinate };
+  };
+  const first = start(1);
+  await expect(first.coordinate()(first.claim)).resolves.toMatchObject({ state: 'succeeded' });
+  expect(deliver).not.toHaveBeenCalled();
+  prior = first.storage;
+  items = [newItem, firstItem];
+  const second = start(2);
+  await expect(second.coordinate()(second.claim)).resolves.toMatchObject({ state: 'waiting_for_review' });
+  expect(deliver).toHaveBeenCalledTimes(1);
+  const [delivery, deliveryContext] = deliver.mock.calls[0]!;
+  expect(delivery).toMatchObject({ message: 'Inbox update' });
+  expect(readWorkflowPrivateNotice(deliveryContext)).toEqual({ kind: 'list', items: [{ ...newItem,
+    open: { kind: 'discussion', discussion: { serverId, discussionId }, messageId: newItem.id } }] });
+  const hold = second.storage.rows().find(row => row.index.lifecycle === 'waiting_for_review');
+  if (!hold) throw new Error('Expected the retained notice review');
+  await runOwner(second.storage).execute({ actionId: 'workflow.run.invocations.complete_review', input: { runId: second.claim.runId,
+    invocation: { recordId: hold.index.id }, expectedContentRevision: hold.index.contentRevision, mode: 'use_result' },
+    context: { surface: 'ui', authority: 'present_user', callerPermissionMode: 'yolo' } });
+  historyUnavailable = true;
+  await expect(second.coordinate()({ ...second.claim, attempt: 1, expectedRevision: second.storage.run().revision,
+    acceptedEnvelope: second.storage.acceptedEnvelope()! })).resolves.toMatchObject({ state: 'succeeded' });
+  expect(deliver).toHaveBeenCalledTimes(1);
+});
+
 function readPromptContext(text: string): WorkflowPromptContext[] {
   const entries: DiscussionPromptContextEntryV1[] = text.split('\n')
     .filter(line => line.startsWith('{"author":') || line.startsWith('{"kind":"host_reference_metadata"'))

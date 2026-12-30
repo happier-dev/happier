@@ -67,6 +67,7 @@ import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilte
 import { TriageEntryRefV1Schema } from '../tasks/entryRefV1.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 import { MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
+import { WorkflowListReadingV1Schema } from '../workflows/workflowReadingV1.js';
 import { DiscussionMessageRefV1Schema } from './messageRefs.js';
 import {
   DiscussionAccessGrantSetRequestV1Schema,
@@ -146,7 +147,10 @@ const DiscussionTargetedGetInputV1Schema = lazyZodSchema(() => z.union([
 export const DiscussionPassInputV1Schema = DiscussionGetInputV1Schema;
 export type DiscussionPassInputV1 = z.infer<typeof DiscussionPassInputV1Schema>;
 
-export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.strictObject({
+const DiscussionAskedRequestFieldV1Schema = z.enum(['question', 'authorAccountId', 'createdAt']);
+export type DiscussionAskedRequestFieldV1 = z.infer<typeof DiscussionAskedRequestFieldV1Schema>;
+
+export const DiscussionReadHttpInputV1Schema = lazyZodSchema(() => z.strictObject({
   discussionId: DiscussionIdSchema,
   messageId: z.optional(DiscussionIdSchema),
   localId: z.optional(DiscussionLocalIdSchema),
@@ -154,6 +158,10 @@ export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.strictObject({
   afterSeq: z.optional(SequenceSchema),
   throughSeq: z.optional(SequenceSchema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(DISCUSSION_MAX_PAGE_SIZE_V1))),
+}).check(requireValidReadingSelection));
+export const DiscussionReadInputV1Schema = lazyZodSchema(() => z.extend(DiscussionReadHttpInputV1Schema, {
+  askedRequestFields: z.optional(z.array(DiscussionAskedRequestFieldV1Schema).check(z.minLength(1),
+    z.refine(fields => new Set(fields).size === fields.length))),
 }).check(requireValidReadingSelection));
 export type DiscussionReadInputV1 = z.infer<typeof DiscussionReadInputV1Schema>;
 const DiscussionTargetedReadInputV1Schema = lazyZodSchema(() => {
@@ -383,6 +391,7 @@ export const DiscussionReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   hasMoreOlder: z.boolean(),
   messageSeq: SequenceSchema,
   incomplete: z.boolean(),
+  askedRequests: z.optional(WorkflowListReadingV1Schema),
 }));
 export type DiscussionReadResultV1 = z.infer<typeof DiscussionReadResultV1Schema>;
 

@@ -23,6 +23,7 @@ import { emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protoco
 import { editItemShares } from '@/api/client/readShareRecord';
 import { createActionExecutor, FeaturesResponseSchema, accountSettingsParse, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { DISCUSSION_EXACT_MESSAGE_KEY_CONTEXT_ACCEPT_V1, DiscussionCreateRequestV1Schema, DiscussionMessagesResponseV1Schema, DiscussionPostRequestV1Schema, DiscussionAgentCreateRequestV1Schema, DiscussionAgentPostRequestV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussions/query';
 import { DiscussionSummaryV1Schema, type DiscussionMessageV1 } from '@happier-dev/protocol/discussions/models';
 import { DiscussionRecipientKeyEnvelopeCommitInputV1Schema, type DiscussionRecipientKeyEnvelopeCommitInputV1 } from '@happier-dev/protocol/discussions/access';
 import { DiscussionSecondOpinionPreviewV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
@@ -275,6 +276,101 @@ describe('Home Discussion resource transport', () => {
       context,
     });
     expect(result).toMatchObject({ message: { content, messageRef: { discussion: { serverId: 'srv_home', discussionId } } } });
+  });
+
+  it('reads only the selected fields of the current person’s asked requests and reports coverage', async () => {
+    const request = axiosRequest.getMockImplementation()!;
+    const asked = (id: string, seq: number, recipient: string) => ({
+      ...wireMessage(), id, localId: id, seq, createdAt: seq, authorAccountId: 'account-2',
+      accountActor: { v: 1, accountId: 'account-2', profile: null },
+      content: sealSessionStoredContent({ ...plain, payload: { v: 1, parts: [
+        { t: 'mention', participant: { kind: 'account', accountId: recipient }, label: 'Someone' },
+        { t: 'text', text: '\n' }, { t: 'text', text: `Question ${seq}` },
+      ] } }),
+    });
+    const ownAnswer = {
+      ...wireMessage(), id: 'my-answer', localId: 'my-answer', seq: 4, createdAt: 4,
+      replyTarget: { kind: 'message', messageId: 'answered' },
+    };
+    const multipleQuestions = { ...asked('two-questions', 2, 'account-1'),
+      content: sealSessionStoredContent({ ...plain, payload: { v: 1, parts: [
+        { t: 'mention', participant: { kind: 'account', accountId: 'account-1' }, label: 'Someone' },
+        { t: 'text', text: '\n1. ' }, { t: 'text', text: 'First question' },
+        { t: 'text', text: '\n\n2. ' }, { t: 'text', text: 'Second question' },
+      ] } }),
+    };
+    const unreadableReply = { ...ownAnswer, id: 'unreadable', localId: 'unreadable', seq: 5, createdAt: 5,
+      content: sealSessionStoredContent({ ...plain, payload: null }),
+      replyTarget: { kind: 'message', messageId: 'two-questions' },
+    };
+    let incomplete = false;
+    axiosRequest.mockImplementation(async config => {
+      const url = new URL(config.url);
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (url.pathname === `/v1/discussions/${discussionId}/messages`) {
+        return { status: 200, data: { messageSeq: incomplete ? 5 : 4, hasMoreOlder: false, messages: [
+          asked('answered', 1, 'account-1'),
+          incomplete ? multipleQuestions : asked('unanswered', 2, 'account-1'),
+          asked('other-person', 3, 'account-3'), ownAnswer,
+          ...(incomplete ? [unreadableReply] : []),
+        ] } };
+      }
+      return request(config);
+    });
+    const invocation = { actionId: 'discussion.read' as const, input: { discussionId, askedRequestFields: ['question'] }, context };
+    expect(await action()(invocation)).toMatchObject({ discussionId, messages: [], askedRequests: {
+      kind: 'list', complete: true, rows: [
+        { id: 'answered', fields: { question: 'Question 1' }, answered: true },
+        { id: 'unanswered', fields: { question: 'Question 2' }, answered: false },
+      ],
+    } });
+    incomplete = true;
+    expect(await action()(invocation)).toMatchObject({ discussionId, messages: [], incomplete: true, askedRequests: {
+      kind: 'list', complete: false, rows: [
+        { id: 'answered', fields: { question: 'Question 1' }, answered: true },
+        { id: 'two-questions', fields: { question: 'First question\nSecond question' }, answered: null },
+      ],
+    } });
+  });
+
+  it.each([true, false])('pins the asked-request list when a post arrives between pages (Home clamps: %s)', async clamps => {
+    const request = axiosRequest.getMockImplementation()!;
+    const messageSeq = DISCUSSION_DEFAULT_PAGE_SIZE_V1 + 1;
+    const asked = {
+      ...wireMessage(), id: 'older-question', localId: 'older-question', seq: 1, createdAt: 1, authorAccountId: 'account-2',
+      accountActor: { v: 1, accountId: 'account-2', profile: null },
+      content: sealSessionStoredContent({ ...plain, payload: { v: 1, parts: [
+        { t: 'mention', participant: { kind: 'account', accountId: 'account-1' }, label: 'Someone' },
+        { t: 'text', text: '\n' }, { t: 'text', text: 'Older question' },
+      ] } }),
+    };
+    const recent = Array.from({ length: DISCUSSION_DEFAULT_PAGE_SIZE_V1 }, (_, index) => {
+      const seq = index + 2;
+      return { ...wireMessage(), id: `recent-${seq}`, localId: `recent-${seq}`, seq, createdAt: seq };
+    });
+    const history = [asked, ...recent];
+    axiosRequest.mockImplementation(async config => {
+      const url = new URL(config.url);
+      if (url.pathname === `/v1/discussions/${discussionId}`) return { status: 200, data: { discussion: wireSummary() } };
+      if (url.pathname !== `/v1/discussions/${discussionId}/messages`) return request(config);
+      const currentHead = history.at(-1)!.seq;
+      const before = url.searchParams.get('beforeSeq');
+      const through = url.searchParams.get('throughSeq');
+      const visibleHead = !clamps || through === null ? currentHead : Math.min(currentHead, Number(through));
+      const visible = history.filter(message => message.seq <= visibleHead && (before === null || message.seq < Number(before)));
+      const page = { messages: visible.slice(-DISCUSSION_DEFAULT_PAGE_SIZE_V1), messageSeq: visibleHead,
+        hasMoreOlder: visible.length > DISCUSSION_DEFAULT_PAGE_SIZE_V1 };
+      if (before === null) history.push({ ...asked, seq: currentHead + 1, id: 'arrived-later', localId: 'arrived-later' });
+      return { status: 200, data: page };
+    });
+    const result = await action()({ actionId: 'discussion.read', input: { discussionId, askedRequestFields: ['question'] }, context });
+    if (!clamps) {
+      expect(result).toMatchObject({ ok: false, errorCode: 'discussion_content_unavailable' });
+      return;
+    }
+    expect(result).toMatchObject({ messageSeq, messages: [], hasMoreOlder: false, askedRequests: {
+      kind: 'list', complete: true, rows: [{ id: 'older-question', fields: { question: 'Older question' }, answered: true }],
+    } });
   });
 
   it('opens an agent history read by its full Task reference and refuses an ambiguous address', async () => {
@@ -1551,9 +1647,9 @@ describe('Home Discussion resource transport', () => {
   it('clamps an Agent read to its protected question cutoff while ordinary user reads stay current', async () => {
     const reader = action();
     const discussionAddressing = { discussionId, messageId: 'message-1', throughSeq: 2, participantSessionId: 'receiver' };
-    await reader({ actionId: 'discussion.read', input: { discussionId, messageId: 'message-1', throughSeq: 99 },
-      context: { ...context, surface: 'agent', defaultSessionId: 'receiver',
-        sessionInputSource: { sourceSessionId: 'receiver', sourceTurnId: 'turn', sourceInputId: 'input', via: 'action', discussionAddressing } } });
+    const agentContext = { ...context, surface: 'agent' as const, defaultSessionId: 'receiver',
+      sessionInputSource: { sourceSessionId: 'receiver', sourceTurnId: 'turn', sourceInputId: 'input', via: 'action' as const, discussionAddressing } };
+    await reader({ actionId: 'discussion.read', input: { discussionId, messageId: 'message-1', throughSeq: 99 }, context: agentContext });
     const agentRead = axiosRequest.mock.calls.find(([request]) => new URL(request.url).pathname.endsWith('/messages'))![0];
     expect(new URL(agentRead.url).searchParams.get('throughSeq')).toBe('2');
     expect(new URL(agentRead.url).searchParams.get('messageId')).toBe('message-1');
@@ -1561,6 +1657,8 @@ describe('Home Discussion resource transport', () => {
     await reader({ actionId: 'discussion.read', input: { discussionId }, context });
     const humanRead = axiosRequest.mock.calls.find(([request]) => new URL(request.url).pathname.endsWith('/messages'))![0];
     expect(new URL(humanRead.url).searchParams.has('throughSeq')).toBe(false);
+    expect(await reader({ actionId: 'discussion.read', input: { discussionId, askedRequestFields: ['question'] }, context: agentContext }))
+      .toMatchObject({ askedRequests: { kind: 'list', complete: false } });
   });
 
   it.each(['locked', 'refused', 'past_cutoff'] as const)('preserves the typed exact parent failure for %s content', async scenario => {

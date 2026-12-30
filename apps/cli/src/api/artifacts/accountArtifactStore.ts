@@ -3564,6 +3564,7 @@ export function createAccountArtifactStore(params: Readonly<{
       accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' | 'notify_me' }>;
       title: string; type: AccountNoticeArtifactHeaderV1['type']; body?: string;
       metricCurve?: ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>['metricCurve'];
+      listItems?: Readonly<NonNullable<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>['listItems']>>;
       page?: AccountNoticeArtifactHeaderV1['page']; resolved: boolean;
       healthPhase?: AccountNoticeArtifactHeaderV1['healthPhase'];
       platformTransition?: AccountNoticeArtifactHeaderV1['platformTransition'];
@@ -3583,6 +3584,9 @@ export function createAccountArtifactStore(params: Readonly<{
       }
       const mode = await params.getAccountEncryptionMode({ throwOnTransportError: true });
       if (mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
+      const listItems = mode === 'e2ee'
+        ? input.listItems?.map(({ picture: _picture, ...item }) => item)
+        : input.listItems;
       const baseContent = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source: input.source, type: input.type,
         resolved: input.resolved, ...(input.healthPhase === undefined ? {} : { healthPhase: input.healthPhase }),
         ...(input.platformTransition === undefined ? {} : { platformTransition: input.platformTransition }),
@@ -3591,6 +3595,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.reviewAttention === undefined ? {} : { reviewAttention: input.reviewAttention }),
         ...(input.noticeActivity === undefined ? {} : { noticeActivity: input.noticeActivity }),
         ...(input.metricCurve === undefined ? {} : { metricCurve: input.metricCurve }),
+        ...(listItems === undefined ? {} : { listItems }),
         ...(input.body === undefined ? {} : { body: input.body }), ...(input.page === undefined ? {} : { page: input.page }) });
       const occurrence = accountNoticeOccurrence(accountId, baseContent);
       const sourceId = await withSourceIdKey(mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
@@ -3663,7 +3668,7 @@ export function createAccountArtifactStore(params: Readonly<{
         const nextContent = health && notice?.healthPhase === 'recovered' && content.healthPhase === 'recovered'
           ? { ...content, resolved: notice.resolved } : content;
         const body = JSON.stringify(nextContent);
-        const { metricCurve, ...headerContent } = nextContent;
+        const { metricCurve, listItems: _privateListItems, ...headerContent } = nextContent;
         const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...headerContent, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
           title: input.title, status: reopen ? 'open' : notice?.status ?? 'open',
           ...(!reopen && !nextContent.resolved && notice?.remindAt !== undefined ? { remindAt: notice.remindAt } : {}),

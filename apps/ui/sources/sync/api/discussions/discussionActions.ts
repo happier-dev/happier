@@ -1,3 +1,4 @@
+import { collectDiscussionAskedRequestPagesV1, projectDiscussionAskedRequestsV1 } from '@happier-dev/protocol/discussions/askedRequests';
 import { isDiscussionCrewParticipantLaunch, modelParticipantLaunchesEqual } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import { admitOwnItemPlainMode, isAccountModeDowngradeUnverifiedError, type AccountE2eeCustody } from '@happier-dev/sync-client/account/accountModeAdmission';
 import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
@@ -794,8 +795,16 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                 return opened;
             }
             if (messageRead) {
-                const value = DiscussionMessagesResponseV1Schema.parse(payload);
-                if (value.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
+                const first = DiscussionMessagesResponseV1Schema.parse(payload);
+                if (first.messages.some(row => row.discussionId !== messageRead.discussionId)) throw refusal('outcome_unknown');
+                const value = messageRead.askedRequestFields
+                    ? await collectDiscussionAskedRequestPagesV1(first, messageRead, async selection => {
+                        const older = await readJson(dispatchOptions, 'discussion.read', selection, signal);
+                        assertCurrent();
+                        return DiscussionMessagesResponseV1Schema.parse(older);
+                    })
+                    : first;
+                if (!value) throw refusal('discussion_content_unavailable');
                 const keyContext = value.keyContext;
                 const key = value.messages.length === 0 ? null : await resourceKey(options, keyContext ? {
                     ...keyContext,
@@ -805,8 +814,11 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     } : {}),
                 } : taskThread ?? await getRawDiscussion(options, messageRead.discussionId, signal));
                 const messages = await Promise.all(value.messages.map(row => openMessage(serverId, key, row)));
-                return DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
+                const result = DiscussionReadResultV1Schema.parse({ ...envelope, discussionId: messageRead.discussionId, messages,
                     hasMoreOlder: value.hasMoreOlder, messageSeq: value.messageSeq, incomplete: messages.some(row => row.content === null) });
+                if (!messageRead.askedRequestFields) return result;
+                return { ...result, messages: [], askedRequests: projectDiscussionAskedRequestsV1(result, options.scope.accountId,
+                    { ...messageRead, askedRequestFields: messageRead.askedRequestFields }) };
             }
             if (actionId === 'discussion.create') {
                 const value = DiscussionCreateResponseV1Schema.parse(payload);

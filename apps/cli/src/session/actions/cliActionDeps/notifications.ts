@@ -10,7 +10,7 @@ import type { NotificationsNotifyMeResultV1 } from '@happier-dev/protocol/accoun
 import type { NotificationAttachment } from '@happier-dev/plugin-sdk/notifications';
 import { resolvePluginInvocationSecretCustody, resolveRequesterSavedSecretActionCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
-import { readWorkflowMetricNotice } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowPrivateNotice } from '@/daemon/workflows/workflowActionAdmission';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
 import { createActionExecuteFailureError, isActionExecuteFailure, projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -240,18 +240,20 @@ function createCliNotificationActionDepsForHost(
       const credentials = params.credentials;
       if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
       context.signal?.throwIfAborted();
-      if (input.open?.kind === 'session') {
+      const notice = options?.channelsOnly ? undefined : readWorkflowPrivateNotice(context);
+      const open = notice?.kind === 'list' ? undefined : input.open;
+      if (open?.kind === 'session') {
         const { fetchSessionById } = await import("@/session/transport/http/sessionsHttp");
-        const session = await fetchSessionById({ reason: 'session-action', token: params.credentials.token, sessionId: input.open.sessionId,
+        const session = await fetchSessionById({ reason: 'session-action', token: params.credentials.token, sessionId: open.sessionId,
           ...(params.savedSecretOperationContext?.serverHttpBaseUrl || params.serverHttpBaseUrl
             ? { serverUrl: params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl } : {}),
           ...(context.signal ? { signal: context.signal } : {}), accessProjectionVersion: 1 });
-        if (session?.id !== input.open.sessionId || !session.effectiveAccess?.capabilities.readTranscript) {
+        if (session?.id !== open.sessionId || !session.effectiveAccess?.capabilities.readTranscript) {
           return { ok: false, errorCode: 'session_not_found', error: 'session_not_found' };
         }
-      } else if (input.open?.kind === 'workflow_run') {
+      } else if (open?.kind === 'workflow_run') {
         if (!workflowAction) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
-        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: input.open.runId, includeUsage: false }, context });
+        const visible = await workflowAction({ actionId: 'workflow.run.get', input: { runId: open.runId, includeUsage: false }, context });
         if (isActionExecuteFailure(visible)) return visible;
       }
       context.signal?.throwIfAborted();
@@ -259,7 +261,6 @@ function createCliNotificationActionDepsForHost(
       const suppressed: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const notReached: NonNullable<NotificationsNotifyMeResultV1['notReached']> = [];
       const reached: NonNullable<NotificationsNotifyMeResultV1['reached']> = [];
-      const notice = options?.channelsOnly ? undefined : readWorkflowMetricNotice(context);
       const sendsToInbox = !options?.channelsOnly && (notice !== undefined || channels === undefined);
       const outboundChannels = notice && channels ? [...channels, BUILT_IN_EXPO_PUSH_NOTIFICATION_CHANNEL_ID] : channels;
       const send = async () => {
@@ -285,7 +286,7 @@ function createCliNotificationActionDepsForHost(
             ...(input.title !== undefined ? { title: input.title } : {}),
             ...(input.html !== undefined ? { html: input.html } : {}),
             ...(attachments === undefined ? {} : { attachments }),
-            ...(input.open ? { open: input.open } : {}),
+            ...(open ? { open } : {}),
             ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}) },
         }, notice ? 'continue' : 'abort');
       };
@@ -297,11 +298,11 @@ function createCliNotificationActionDepsForHost(
         const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
         const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: context.serverIdentityId });
         const home = params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
-        const metricCurve = notice?.curve;
+        const metricCurve = notice?.kind !== 'list' ? notice?.curve : undefined;
         return runWithServerHttpBaseUrl(home, () => store.writeNotice({
           accountId,
           source: { kind: 'host', topic: 'notify_me', actionRequestId: context.actionRequestId ?? randomUUID(),
-            ...(input.open ? { open: input.open } : {}) },
+            ...(open ? { open } : {}) },
           title: input.title || 'Workflow update',
           ...(input.allowTaskWork ? { recoveryChoices: [{
             actionId: INTERNAL_TASK_EDIT_ACTION_ID_V1, label: 'Allow new work', input: { ...input.allowTaskWork, fields: { hold: null } },
@@ -309,6 +310,7 @@ function createCliNotificationActionDepsForHost(
           type: notice?.kind === 'crossing' ? 'blocked' : 'update',
           body: input.message,
           ...(metricCurve === undefined ? {} : { metricCurve }),
+          ...(notice?.kind === 'list' ? { listItems: notice.items } : {}),
           resolved: false,
           signal: context.signal,
         }));

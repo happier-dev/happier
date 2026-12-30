@@ -11,7 +11,7 @@ import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch'
 import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
 import { createArtifactReadBatchHttpResponse } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
-import { DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_HTTP_PATHS_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionAttentionQueryV1Schema, DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, DiscussionListResponseV1Schema, DiscussionPostRequestV1Schema, type DiscussionCreateRequestV1, type DiscussionCreateResponseV1, type DiscussionPostRequestV1 } from '@happier-dev/protocol/discussions/api';
 import { DiscussionInviteRequestV1Schema, DiscussionOwnerTransferRequestV1Schema } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionCreateResultV1Schema, DiscussionDetailsResultV1Schema, DiscussionListResultV1Schema, DiscussionPostResultV1Schema } from '@happier-dev/protocol/discussions/actions';
 import { CanvasEditProposeInputV1Schema, prepareCanvasDiscussionMutationV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
@@ -302,6 +302,35 @@ describe('Discussion key-opening demand', () => {
         const read = await execute({ actionId: 'discussion.read', context,
             input: { discussionId: stored.discussion.id, messageId: stored.firstMessage.id } });
         expect(read).toMatchObject({ messages: [{ reactions: [{ actorId: scope.accountId, reaction }] }] });
+    });
+
+    it('opens older asked requests for the reading Account through the first page’s message sequence', async () => {
+        const transport = http('plain');
+        const owner = await adapter('plain', transport);
+        await owner({ actionId: 'discussion.create', input, context });
+        const { discussion, firstMessage } = transport.readStored()!;
+        const readerScope = { ...scope, accountId: 'discussion-guest' };
+        const messageSeq = DISCUSSION_DEFAULT_PAGE_SIZE_V1 + 1;
+        const older = { ...firstMessage, content: { t: 'plain', v: { v: 1, parts: [
+            { t: 'mention', participant: { kind: 'account', accountId: readerScope.accountId }, label: 'Reader' },
+            { t: 'text', text: '\n' }, { t: 'text', text: 'Question for the guest' },
+        ] } } };
+        const recent = Array.from({ length: DISCUSSION_DEFAULT_PAGE_SIZE_V1 }, (_, index) => {
+            const seq = index + 2;
+            return { ...firstMessage, seq, id: `recent-${seq}`, localId: `recent-${seq}` };
+        });
+        const guest = createDiscussionActionAdapter({ scope: readerScope, encryption: null, availability: 'available',
+            request: async (path, init) => {
+                const url = new URL(path, 'https://home.invalid');
+                if (url.pathname !== `/v1/discussions/${discussion.id}/messages`) return transport.request(path, init);
+                if (!url.searchParams.has('beforeSeq')) return json({ messages: recent, messageSeq, hasMoreOlder: true });
+                expect(Object.fromEntries(url.searchParams)).toEqual({ beforeSeq: '2', throughSeq: String(messageSeq) });
+                return json({ messages: [older], messageSeq, hasMoreOlder: false });
+            } });
+        expect(await guest({ actionId: 'discussion.read', context, input: { discussionId: discussion.id, askedRequestFields: ['question'] } }))
+            .toMatchObject({ messageSeq, hasMoreOlder: false, messages: [], askedRequests: { kind: 'list', complete: true, rows: [
+                { id: firstMessage.id, fields: { question: 'Question for the guest' }, answered: false },
+            ] } });
     });
 
     it.each(['inline', 'portable'] as const)('keeps a Team pack reference encrypted and shows the sticker label to a Discussion guest (%s)', async (format) => {

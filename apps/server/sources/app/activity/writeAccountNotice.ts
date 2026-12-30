@@ -23,7 +23,7 @@ import { log } from '@/utils/logging/log';
 
 type AccountNoticeInput = Readonly<{
     accountId: string; artifactId?: string; title: string; logModule: string;
-    body: Omit<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>, 'metricCurve'>;
+    body: Omit<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>, 'metricCurve' | 'listItems'>;
 }>;
 
 /** Seal server-originated Inbox items to the recipient through the ordinary Artifact writer. */

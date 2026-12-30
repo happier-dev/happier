@@ -430,6 +430,8 @@ async function evaluateWorkflowConditionLeaf(
     return (await evaluateWorkflowAnomalyCondition(condition, runtime)).evaluation.kind === 'anomaly';
   }
   switch (condition.kind) {
+    case 'list_changed':
+      throw new WorkflowInputResolutionError('invalid_condition');
     case 'exists':
       return await referenceExists(condition.value, runtime);
     case 'compare': {

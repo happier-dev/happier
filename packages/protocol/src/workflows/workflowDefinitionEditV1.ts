@@ -517,6 +517,7 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
   const condition = (value: WorkflowCondition): WorkflowCondition => {
     if (isWorkflowSeriesCondition(value)) return { ...value, series: reference(value.series) as typeof value.series };
     switch (value.kind) {
+      case 'list_changed': return { ...value, producer: producer(value.producer) };
       case 'exists': return { ...value, value: reference(value.value) };
       case 'compare': return { ...value, left: reference(value.left), right: reference(value.right) };
       case 'all':

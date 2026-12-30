@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { WorkflowTriggerAddRequestV1Schema, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import type { HostedDataViewAutomationDelivery } from '@/sync/domains/workflows/hostedDataViewDeliveryBroker';
 
-import { AT_ONCE, buildCheckMessage, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
+import { AT_ONCE, buildCheckMessage, buildDiscussionListCheckWrite, buildHomeCheckWrite, buildViewCheckWrite, checkDomain, checkLimitStep, defaultCheckSchedule, readCheckDays, readCheckGaps, readViewCheckLimits, readViewChecks,
     renderCheckMessage, roundToStep, suggestCheckLimit, type ViewCheckValue } from './viewCheck';
 
 const day = 86_400_000;
@@ -22,6 +24,29 @@ const saved = (check: ViewCheckValue): WorkflowTriggerSetV1 => {
     return { automationId: 'check-1', revision: 1, enabled: true, health: 'available', target: built.write.target, project: built.write.project,
         triggers: [{ ...built.write.trigger, id: 'trigger-1', enabled: true, revision: 1, nextRunAt: null }] } as unknown as WorkflowTriggerSetV1;
 };
+
+it('saves the chosen Discussion list, rule and delivery as an ordinary Workflow trigger', () => {
+    const source = { kind: 'discussion_list', discussionId: '018f768d-7a8a-7aa0-8d11-111111111111',
+        askedRequestFields: ['question', 'createdAt'], change: 'new_unanswered' } as const;
+    const message = { kind: 'text', document: { text: 'Open the new request in your Inbox.', references: [] }, input: [] } satisfies ViewCheckValue['message'];
+    const built = buildDiscussionListCheckWrite(source, { title: 'Unanswered requests', message,
+        sendTo: [{ channelId: 'push' }], when: defaultCheckSchedule('hour') }, 'discussion-reader');
+    if (!built.ready) throw new Error(built.missing);
+    const request = WorkflowTriggerAddRequestV1Schema.parse(built.write);
+    expect(request).toMatchObject({
+        project: { machineId: 'discussion-reader' }, trigger: { kind: 'schedule', schedule: { kind: 'interval', everyMs: 3_600_000 } },
+        target: { kind: 'inline', definition: { blocks: [
+            { id: 'requests', actionId: DISCUSSION_READ_ACTION_ID_V1, input: {
+                discussionId: { kind: 'literal', value: source.discussionId },
+                askedRequestFields: { kind: 'literal', value: source.askedRequestFields },
+            } },
+            { actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, onlyWhen: {
+                kind: 'list_changed', producer: { blockId: 'requests', scope: { kind: 'current' } }, change: source.change,
+            }, input: { title: { kind: 'literal', value: 'Unanswered requests' }, message,
+                channels: { kind: 'literal', value: ['push'] } } },
+        ] } },
+    });
+});
 
 describe('a check of a saved Data View', () => {
     it('saves the checked View as the notification destination', () => {

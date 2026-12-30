@@ -7,7 +7,7 @@ import { resolveApprovalHomeServerId } from '@/components/approvals/approvalHome
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
 import { createMachineExecutionRunRoute, createWorkflowInvocationRoute, createWorkflowRunRoute, createWorkflowRunUpdateRoute, readWorkflowInvocationAttempt, readWorkflowInvocationId, readWorkflowReviewOverviewIntent } from '@/sync/domains/workflows/workflowRunRoute';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
-import type { AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { AccountNoticeListItemV1, AccountNoticeArtifactHeaderV1, UsageNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { inboxNoticeFocusKeyV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { machinePageHref, machineVitalsNoticeHref } from '@/components/machines/page/machinePageHref';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
@@ -222,6 +222,11 @@ export function resolveInboxWorkflowRunFocus(
     if (hold?.kind === 'child_session_permission') return { kind: 'session', serverId, id: hold.sessionId };
     return { kind: 'workflow_run', serverId, id: runId,
         ...(hold ? { invocationId: hold.invocationId, invocationAttempt: hold.attempt } : {}) };
+}
+
+export function createInboxNoticeListItemRoute({ open }: AccountNoticeListItemV1, view?: InboxItemView) {
+    return createInboxItemRoute({ kind: 'discussion', serverId: open.discussion.serverId,
+        id: open.discussion.discussionId, messageId: open.messageId }, view);
 }
 
 export function createInboxItemRoute(focus: InboxItemFocus, view?: InboxItemView) {

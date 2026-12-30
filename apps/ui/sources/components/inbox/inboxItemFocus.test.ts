@@ -8,7 +8,9 @@ import { readDeploymentInsightsPath } from '@/components/projects/deployments/de
 import { AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { reviewTriageRouteV1 } from '@happier-dev/triage-protocol/v1';
 
-import { createInboxItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
+import { readAccountNoticeListItems } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+
+import { createInboxItemRoute, createInboxNoticeListItemRoute, findInboxDeploymentNotice, isFocusedInboxWorkItem, readInboxItemFocus, resolveInboxItemPageRoute, resolveInboxNoticePageRoute, resolveInboxNoticeSubjectRoute } from './inboxItemFocus';
 
 describe('Home-qualified Inbox focus', () => {
     it('opens Review attention on the canonical Review Artifact in the notice Home', () => {
@@ -141,6 +143,22 @@ describe('Home-qualified Inbox focus', () => {
         const focus = { kind: 'automation_run', serverId: 'home-b', id: 'same-run', automationId: 'same-automation' } as const;
         expect(resolveInboxItemPageRoute(focus))
             .toBe('/workflows/runs/same-run?target=occurrence&automationId=same-automation&serverId=home-b');
+    });
+    it('opens a private list notice in the Inbox and its exact original Discussion item', () => {
+        const source = { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1' } as const;
+        const listItem = { id: 'target/row', fields: { question: 'Private request' }, answered: false, open: {
+            kind: 'discussion', discussion: { serverId: 'original:home', discussionId: 'source/thread' }, messageId: 'target/row',
+        } } as const;
+        const artifact = createAccountNoticeArtifactFixture({ header: { source, page: undefined }, body: JSON.stringify({
+            v: 1, source, type: 'update', resolved: false, listItems: [listItem],
+        }) });
+        expect(resolveInboxNoticePageRoute(artifact.id, artifact.header, 'notice-home')).toContain('/inbox?item=');
+        expect(readAccountNoticeListItems(artifact, 'different-account')).toBeUndefined();
+        const items = readAccountNoticeListItems(artifact, artifact.ownerAccountId);
+        expect(items).toEqual([listItem]);
+        const itemRoute = createInboxNoticeListItemRoute(items![0]!);
+        const focus = readInboxItemFocus(itemRoute.params.item)!;
+        expect(resolveInboxItemPageRoute(focus)).toBe('/discussions/source%2Fthread?serverId=original%3Ahome&messageId=target%2Frow');
     });
     it('opens the same qualified committed Discussion root as the Doc', () => {
         const focus = { kind: 'discussion', serverId: 'saved-home', id: 'same-thread', messageId: 'saved-root' } as const;

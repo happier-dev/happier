@@ -1,3 +1,4 @@
+import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
@@ -33,20 +34,22 @@ export type WorkflowMetricNotice = Readonly<{
   kind: 'crossing' | 'recovery';
   curve?: WorkflowMetricNoticeCurveV1;
 }>;
-type WorkflowMetricNoticeContext = Readonly<{
-  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowMetricNotice }>;
+export type WorkflowPrivateNotice = WorkflowMetricNotice
+  | Readonly<{ kind: 'list'; items: readonly AccountNoticeListItemV1[] }>;
+type WorkflowPrivateNoticeContext = Readonly<{
+  [workflowMetricNotice]?: Readonly<{ actionRequestId: string; notice: WorkflowPrivateNotice }>;
 }>;
 
-export function withWorkflowMetricNotice<T extends ActionExecutorContext>(
+export function withWorkflowPrivateNotice<T extends ActionExecutorContext>(
   context: T,
   actionRequestId: string,
-  notice: WorkflowMetricNotice,
-): T & WorkflowMetricNoticeContext {
+  notice: WorkflowPrivateNotice,
+): T & WorkflowPrivateNoticeContext {
   return { ...context, [workflowMetricNotice]: { actionRequestId, notice } };
 }
 
-export function readWorkflowMetricNotice(context: ActionExecutorContext): WorkflowMetricNotice | undefined {
-  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNotice];
+export function readWorkflowPrivateNotice(context: ActionExecutorContext): WorkflowPrivateNotice | undefined {
+  const snapshot = (context as ActionExecutorContext & WorkflowPrivateNoticeContext)[workflowMetricNotice];
   return snapshot?.actionRequestId === context.actionRequestId ? snapshot?.notice : undefined;
 }
 

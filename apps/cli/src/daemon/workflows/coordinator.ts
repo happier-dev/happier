@@ -1,5 +1,10 @@
 import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
 import { readRunDatabaseStartOutput } from '@/daemon/local/services/launch/runDatabase';
+import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { DiscussionReadResultV1Schema } from '@happier-dev/protocol/discussions/actions';
+import { DiscussionMessageRefV1Schema } from '@happier-dev/protocol/discussions/messageRefs';
+import type { WorkflowListChangeConditionV1 } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { AccountNoticeListItemV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
@@ -54,7 +59,7 @@ import { buildWorkflowMetricNoticeCurveV1, decideWorkflowMetricAlertObservation,
   foldWorkflowMetricAlertObservations, formatWorkflowMetricMissingUpdatesNotice, formatWorkflowMetricNotice,
   observeWorkflowMetricAvailability, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert,
   type CompleteMetricPeriod, type MetricAnomalyEvaluation } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
-import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { compareWorkflowListReadingsV1, WorkflowAddressedListReadingV1Schema, type WorkflowAddressedListReadingV1, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope, type WorkflowAuthoredResultReference, type WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -72,8 +77,8 @@ import { answersTriggeringAttentionRequest, isSessionAttentionResponseActionId }
 import { readSessionAttentionRunCauseV1 } from '@happier-dev/protocol/automations/run-cause';
 import { resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
-import { withWorkflowMetricNotice, withWorkflowStepAdmissionWitness,
-  type WorkflowMetricNotice, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
+import { withWorkflowPrivateNotice, withWorkflowStepAdmissionWitness,
+  type WorkflowPrivateNotice, type WorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readStepWorkSessionId, readWorkflowActionApprovalProfileId } from './workflowActionContext';
 import { renderWorkflowRoleInstructions, renderWorkflowRunStartInstructions } from './workflowStepInstructions';
 import { readAuthoredActionLeaf, readWorkflowStepComputerFact, readWorkflowStepSecretsFact } from './workflowStepSecrets';
@@ -914,6 +919,41 @@ async function readInvocationResultPath(
   return selectWorkflowResultPath(await readInvocationResult(record, store, frame, sessionContext), path, missingPathCode);
 }
 
+async function readWorkflowListChangeItems(
+  condition: WorkflowListChangeConditionV1,
+  binding: WorkflowProducerBinding,
+  context: ExecutionContext,
+): Promise<readonly AccountNoticeListItemV1[]> {
+  const source = await binding.resolve(condition.producer);
+  if (!source || source.execution?.kind !== 'action' || source.execution.actionId !== DISCUSSION_READ_ACTION_ID_V1) {
+    throw new WorkflowInputResolutionError('invalid_condition');
+  }
+  const { actionId, input, listReading: current } = source.execution;
+  if (!current) throw new WorkflowInputResolutionError('invalid_condition');
+  const prior = await context.holds.track(() => context.deps.readPriorWorkflowListReading?.(source.blockId, actionId, input));
+  if (!prior) return [];
+  const comparison = compareWorkflowListReadingsV1(prior, current);
+  if (comparison.kind !== 'compared') return [];
+  const rows = condition.change === 'new' ? comparison.newRows : condition.change === 'gone' ? comparison.goneRows : comparison.newUnansweredRows;
+  const discussion = current.source.discussion;
+  return rows.map(row => ({ ...row, open: DiscussionMessageRefV1Schema.parse({ kind: 'discussion', discussion, messageId: row.id }) }));
+}
+
+function projectDiscussionListResult(
+  actionId: string,
+  value: WorkflowJsonValue | undefined,
+  invocation: WorkflowAddressedListReadingV1['source']['invocation'],
+): { result: WorkflowJsonValue | undefined; listReading?: WorkflowAddressedListReadingV1 } {
+  if (actionId !== DISCUSSION_READ_ACTION_ID_V1) return { result: value };
+  const parsed = DiscussionReadResultV1Schema.safeParse(value);
+  if (!parsed.success || !parsed.data.askedRequests) return { result: value };
+  const { askedRequests, ...result } = parsed.data;
+  return { result, listReading: WorkflowAddressedListReadingV1Schema.parse({
+    reading: askedRequests,
+    source: { kind: 'discussion', invocation, discussion: { serverId: result.serverId, discussionId: result.discussionId } },
+  }) };
+}
+
 async function resolveCompletedProducerSession(binding: WorkflowProducerBinding, producer: WorkflowAuthoredProducerRef) {
   const row = await binding.resolve(producer);
   const sessionId = row && readStepWorkSessionId(row);
@@ -1449,6 +1489,9 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<string | undefined>;
   action?: WorkflowActionExecutor;
+  /** Opens this top-level source's newest completed look at the same Automation trigger. */
+  readPriorWorkflowListReading?: (blockId: string, actionId: string, input: Readonly<Record<string, WorkflowJsonValue>>,
+  ) => WorkflowAddressedListReadingV1 | Promise<WorkflowAddressedListReadingV1 | undefined> | undefined;
   createReviewPermissionRequestStore?: (invocationKey: string) => ActionExecutorContext['executionRunPermissionRequestStore'];
   settleActionObservation?: (execution: Extract<NonNullable<WorkflowCoordinatorInvocation['execution']>, { kind: 'action' }>,
     result: WorkflowJsonValue) => Promise<void>;
@@ -3160,7 +3203,7 @@ async function executeBlock(
 type WorkflowAlertNotice = Readonly<{
   copy?: Omit<Parameters<typeof formatWorkflowMetricNotice>[0], 'saved'>;
   comparison?: Readonly<{ producer: WorkflowAuthoredResultReference['producer']; value: number }>;
-  notice?: WorkflowMetricNotice;
+  notice?: WorkflowPrivateNotice;
   missingUpdates?: true;
 }>;
 
@@ -3331,7 +3374,14 @@ async function executeBlockBody(
     const condition = block.onlyWhen;
     const cause = context.automationCause;
     const notifies = block.kind === 'action' && block.actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID;
-    if (isWorkflowSeriesCondition(condition) && (notifies || cause?.kind === 'trigger')) {
+    if (condition.kind === 'list_changed') {
+      if (!notifies) throw new WorkflowInputResolutionError('invalid_condition');
+      const items = cause?.kind === 'trigger'
+        ? await readWorkflowListChangeItems(condition, runtime.producerBinding, context)
+        : [];
+      matched = items.length > 0;
+      if (matched) alertNotice = { notice: { kind: 'list', items } };
+    } else if (isWorkflowSeriesCondition(condition) && (notifies || cause?.kind === 'trigger')) {
       const { root, at } = await readWorkflowCheckRoot(context) ?? {};
       const recordingRoot = at !== undefined && root?.checkReading === undefined ? root : undefined;
       const series = await readWorkflowAnomalySeries(condition, notifies ? runtime : captureWorkflowConditionRuntime(runtime))
@@ -4583,14 +4633,21 @@ async function executeActionBlock(
   let completed: Awaited<ReturnType<typeof resumeActionCompletionV1>> | undefined;
   const reportedUsage = () => completed?.usage ? { usage: completed.usage } : {};
   let reading: WorkflowCoordinatorInvocation['reading'];
+  let listReading: WorkflowAddressedListReadingV1 | undefined;
+  const projectDiscussionResult = (invocation: WorkflowCoordinatorInvocation, output: WorkflowJsonValue | undefined) =>
+    projectDiscussionListResult(actionId, output, {
+      runId: invocation.runId, invocationRecordId: invocation.recordId, invocationAttempt: String(invocation.attempt),
+    });
   const projectSettledResult = (invocation: WorkflowCoordinatorInvocation, output: WorkflowJsonValue | undefined, succeeded: boolean) => {
-    const settled = projectSettledActionReadingV1(actionId, output, {
+    const discussion = projectDiscussionResult(invocation, output);
+    const settled = projectSettledActionReadingV1(actionId, discussion.result, {
       declared: declaresWorkflowReadingReportV1(leaf),
       succeeded,
       input: invocation.execution?.kind === 'action' ? invocation.execution.input : undefined,
       invocation: { runId: invocation.runId, invocationRecordId: invocation.recordId, invocationAttempt: String(invocation.attempt) },
     });
     reading = settled.reading;
+    listReading = succeeded ? discussion.listReading : undefined;
     return settled.result;
   };
   const fail = async (code: string, state: 'failed' | 'outcome_uncertain' = 'failed', collectable = false,
@@ -5049,8 +5106,12 @@ async function executeActionBlock(
     };
     let admittedCanvasDiscussion = false;
     // A partial recovery only retries the destinations that missed the first recovery.
-    const noticeActionContext = alertNotice?.notice && !recovery?.partial
-      ? withWorkflowMetricNotice(approvalAwareContext, actionRequestId, alertNotice.notice)
+    const admittedListItems = row.execution?.kind === 'action' ? row.execution.noticeListItems : undefined;
+    const privateNotice = admittedListItems
+      ? { kind: 'list' as const, items: admittedListItems }
+      : alertNotice?.notice;
+    const noticeActionContext = privateNotice && !recovery?.partial
+      ? withWorkflowPrivateNotice(approvalAwareContext, actionRequestId, privateNotice)
       : approvalAwareContext;
     const actionContext: WorkflowActionApprovalContext = withWorkflowStepAdmissionWitness(noticeActionContext,
       context.hasApprovedOperation === false && !context.deps.resolveActionStepWitness
@@ -5127,7 +5188,8 @@ async function executeActionBlock(
       presentedInput = projection.input;
     }
     const execution = { kind: 'action' as const, actionId, actionRequestId, localInputId, input: presentedInput,
-      ...(canvasDiscussion ? { canvasDiscussionCreation: canvasDiscussion } : {}) };
+      ...(canvasDiscussion ? { canvasDiscussionCreation: canvasDiscussion } : {}),
+      ...(privateNotice?.kind === 'list' ? { noticeListItems: [...privateNotice.items] } : {}) };
     // This CAS is the last asynchronous boundary before the one-shot effect.
     // Failure/lost acknowledgement never authorizes dispatch or replay.
     try {
@@ -5345,10 +5407,11 @@ async function executeActionBlock(
           ...(completed.failureCause === undefined ? {} : { failureCause: completed.failureCause }) } : {}) });
     } else if (completed?.kind === 'completed' && (getWorkflowActionOutputKindV1(actionId) !== 'command'
       || WorkflowMachineCommandOutputV1Schema.safeParse(completed.value).success)) {
+      const { result } = projectDiscussionResult(row, completed.value);
       row = await context.deps.store.commitFact({ key: row.key, lifecycle: 'cancelled',
         ...(settleCreateOnStop ? { retainStoppedActionSettlement: true } : {}),
-        execution: { ...row.execution, output: capture ?? completed.value },
-        ...retainPaidWorkUsage(), result: completed.value });
+        execution: { ...row.execution, output: capture ?? result },
+        ...retainPaidWorkUsage(), result });
       await settleRetainedActionObservation(context, row);
     } else if (paidSourceUsage.length) {
       // A paid receipt independently proves that the provider accepted work.
@@ -5440,8 +5503,11 @@ async function executeActionBlock(
     : result === undefined ? { ok: false as const, reason: 'not_strict_json' as const }
     : validateExecutionRunProfileResult(result, { kind: 'json', schema: outputSchema });
   const capturedExecution = {
-    ...(capturedOutput !== undefined && row.execution?.kind === 'action'
-      ? { execution: { ...row.execution, output: capturedOutput } } : {}),
+    ...(row.execution?.kind === 'action' && (capturedOutput !== undefined || listReading)
+      ? { execution: { ...row.execution,
+        ...(capturedOutput === undefined ? {} : { output: capturedOutput }),
+        ...(listReading ? { listReading } : {}),
+      } } : {}),
     ...retainPaidWorkUsage(), ...reportedUsage(),
   };
   const commandOutput = validated.ok && getWorkflowActionOutputKindV1(actionId) === 'command'

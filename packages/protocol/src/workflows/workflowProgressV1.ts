@@ -1,3 +1,4 @@
+import { AccountNoticeListItemsV1Schema } from '../activity/usageNoticeArtifactV1.js';
 import { WorkflowTurnPurposeV1Schema } from './workflowTurnPurposeV1.js';
 import { BrowserRecordingActionChapterV1Schema, BrowserRecordingOutcomeReasonV1Schema } from '../browser/recording/v1.js';
 import { BinaryBlobReferenceV1Schema } from '../storage/binaryBlobV1.js';
@@ -13,7 +14,7 @@ import { AccountRecipientEnvelopeUnavailableReasonSchema } from '../account/encr
 import * as zMini from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { BrowserHttpOriginV1Schema } from '../browser/url.js';
-import { WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
+import { WorkflowAddressedListReadingV1Schema, WorkflowAddressedReadingV1Schema, WorkflowCheckReadingV1Schema } from './workflowReadingV1.js';
 import { WorkflowTargetUnavailableReasonV1Schema } from './workflowTargetUnavailableReasonV1.js';
 import { WorkflowPaidWorkObservationV1Schema } from './workflowRunStorageV1.js';
 import { WorkflowDocumentParseFailureV1Schema } from './workflowDocumentSchemasV1.js';
@@ -515,6 +516,8 @@ export const WorkflowExecutionCorrespondenceV1Schema = lazyZodSchema(() => z.dis
     actionRequestId: preservedBoundedNfcString(191, 'Action request ids'),
     input: z.record(z.string(), StrictJsonValueSchema),
     canvasDiscussionCreation: zMini.optional(WorkflowCanvasDiscussionCreationV1Schema),
+    listReading: zMini.optional(WorkflowAddressedListReadingV1Schema),
+    noticeListItems: zMini.optional(AccountNoticeListItemsV1Schema),
     /** A public provider locator for a compact branch create whose reply may be lost. */
     deploymentBranchProjectId: zMini.optional(z.string().check(z.minLength(1))),
     output: zMini.optional(ActionCompletionStateV1Schema.shape.output),

@@ -1,9 +1,11 @@
+import { DiscussionMessageRefV1Schema } from '../discussions/references.js';
 import { INTERNAL_TASK_EDIT_ACTION_ID_V1 } from '../actions/internalTaskActionIdsV1.js';
 import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/notifyMeV1.js';
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
 import { WorkflowMetricNoticeCurveV1Schema, type WorkflowMetricNoticeCurveV1 } from '../workflows/workflowMetricAnomalyV1.js';
+import { WorkflowListReadingRowV1Schema } from '../workflows/workflowReadingV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
@@ -295,10 +297,31 @@ function matchingHealthPage(source: ServiceHealthNoticeSourceV1, page: z.infer<t
 }
 const AccountNoticeArtifactBodyCoreV1Schema = lazyZodSchema(() => noticeContentSchema().check(z.refine(validNoticeContent)));
 const AccountNoticeMetricCurveV1Schema = lazyZodSchema(() => z.object({ metricCurve: WorkflowMetricNoticeCurveV1Schema }));
+const AccountNoticeListItemV1Schema = lazyZodSchema(() => z.extend(WorkflowListReadingRowV1Schema, {
+  open: DiscussionMessageRefV1Schema,
+  picture: z.optional(z.string().check(z.minLength(1))),
+}));
+export type AccountNoticeListItemV1 = z.infer<typeof AccountNoticeListItemV1Schema>;
+export const AccountNoticeListItemsV1Schema = lazyZodSchema(() => z.array(AccountNoticeListItemV1Schema).check(z.minLength(1)));
+const AccountNoticeListItemBodyV1Schema = lazyZodSchema(() => z.object({ listItems: AccountNoticeListItemsV1Schema }));
 export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => z.strictObject({
   ...accountNoticeContent, metricCurve: z.optional(WorkflowMetricNoticeCurveV1Schema),
-}).check(z.refine(value => validNoticeContent(value) && (value.metricCurve === undefined
-  || isNotifyMeNotice(value)))));
+  listItems: z.optional(AccountNoticeListItemsV1Schema),
+}).check(z.refine(value => validNoticeContent(value) && (
+  value.metricCurve === undefined && value.listItems === undefined || isNotifyMeNotice(value)
+))));
+
+/** Preserve ordinary notice excerpts and project list notices from their header-safe content. */
+export function projectAccountNoticeArtifactExcerptBodyV1(body: string): string | null {
+  try {
+    const raw: unknown = JSON.parse(body);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    if (!('listItems' in raw)) return body;
+    const content = createStoredReadSchema(AccountNoticeArtifactBodyCoreV1Schema).safeParse(raw);
+    return content.success ? JSON.stringify(content.data) : null;
+  } catch { return null; }
+}
+
 export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictObject({
   ...accountNoticeContent, kind: z.literal(ACCOUNT_NOTICE_ARTIFACT_KIND_V1), title: z.string().check(z.minLength(1)),
   status: z.enum(['open', 'dismissed']), readAt: z.optional(z.number().check(z.int(), z.nonnegative())), excerpt: z.optional(z.string()),
@@ -468,11 +491,12 @@ const RetiredNoticeHeaderSchema = lazyZodSchema(() => z.extend(RetiredNoticeCont
 
 type OwnedNoticeArtifact = Readonly<{
   artifactId?: string; id?: string;
-  ownerAccountId?: string; access?: string; publicAudience?: string; header?: unknown; body?: unknown;
+  ownerAccountId?: string; access?: string; publicAudience?: string; shared?: boolean; header?: unknown; body?: unknown;
 }>;
 
 function isPrivateNoticeOwner(artifact: OwnedNoticeArtifact, accountId: string | null | undefined): boolean {
-  return Boolean(accountId) && artifact.ownerAccountId === accountId && artifact.access === 'owner' && artifact.publicAudience === 'none';
+  return Boolean(accountId) && artifact.ownerAccountId === accountId && artifact.access === 'owner'
+    && artifact.shared !== true && artifact.publicAudience === 'none';
 }
 
 /** Read optional curve data only for an opened, private Notify me notice. */
@@ -482,6 +506,15 @@ export function readOwnedNoticeMetricCurveV1(artifact: OwnedNoticeArtifact,
   const opened = readAccountNoticeArtifactContentV1(artifact);
   if (!opened || !isNotifyMeNotice(opened.header)) return undefined;
   return AccountNoticeMetricCurveV1Schema.safeParse(opened.raw).data?.metricCurve;
+}
+
+/** Read list rows from an opened private notice for the owning Account. */
+export function readOwnedNoticeListItemsV1(artifact: OwnedNoticeArtifact,
+  accountId: string | null | undefined): readonly AccountNoticeListItemV1[] | undefined {
+  if (!isPrivateNoticeOwner(artifact, accountId)) return undefined;
+  const opened = readAccountNoticeArtifactContentV1(artifact);
+  if (!opened || !isNotifyMeNotice(opened.header)) return undefined;
+  return AccountNoticeListItemBodyV1Schema.safeParse(opened.raw).data?.listItems;
 }
 
 function recoveryChoicesAddressNotice(notice: AccountNoticeArtifactHeaderV1, artifact: OwnedNoticeArtifact): boolean {

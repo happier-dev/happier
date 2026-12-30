@@ -1,3 +1,4 @@
+import { DISCUSSION_READ_ACTION_ID_V1 } from '../discussions/actionIds.js';
 import { readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
 import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_SESSION_CONTEXT_FIELD_TYPES_V1 } from './workflowReferenceV1.js';
@@ -723,7 +724,16 @@ function validateCondition(
         });
       }
     }
-    if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
+    if (current.kind === 'list_changed') {
+      const index = producerPositionsByLevel.get(state.levels[0]!)?.get(current.producer.blockId);
+      const source = index === undefined ? undefined : state.levels[0]?.blocks[index];
+      if (!allowDirectNotificationAnomaly || current !== condition || state.levels.length !== 1
+        || current.producer.scope.kind !== 'current' || source?.kind !== 'action'
+        || source.actionId !== DISCUSSION_READ_ACTION_ID_V1 || source.input.askedRequestFields === undefined) {
+        state.issues.push(issue('invalid_condition', path,
+          'A list change must directly guard Notify me and use an earlier Discussion Action that selects request fields.', blockId));
+      }
+    } else if (isWorkflowSeriesCondition(current) && (!allowDirectNotificationAnomaly || current !== condition)) {
       state.issues.push(issue('invalid_condition', path,
         'A metric series condition must directly guard a notification Action.', blockId));
     } else if (current.kind === 'compare' && current.right.kind === 'literal' && typeof current.right.value === 'string'

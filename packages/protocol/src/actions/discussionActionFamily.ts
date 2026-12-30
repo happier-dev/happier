@@ -8,7 +8,7 @@ import {
   DiscussionPostRequestV1Schema,
   DiscussionRenameRequestV1Schema,
 } from '../discussions/api.js';
-import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, type DiscussionCreateInputV1 } from '../discussions/actions.js';
+import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1, DiscussionCreateInputV1Schema, DiscussionReadHttpInputV1Schema, DiscussionReadInputV1Schema, type DiscussionCreateInputV1 } from '../discussions/actions.js';
 import { internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1, type TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 import type { DiscussionSummaryV1 } from '../discussions/models.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
@@ -22,6 +22,7 @@ import { AccountRecipientKeyUnavailableError, requireOwnAccountSealRecipientV1,
 
 import {
   isDiscussionActionIdV1,
+  DISCUSSION_READ_ACTION_ID_V1,
   type DiscussionActionIdV1,
 } from '../discussions/actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
@@ -133,6 +134,10 @@ export function bindDiscussionActionHttpRequestV1(
   const spec = getActionSpec(actionId);
   if (!spec.serverTransport) {
     throw new TypeError(`Discussion Action declares no server transport: ${actionId}`);
+  }
+  if (actionId === DISCUSSION_READ_ACTION_ID_V1) {
+    const { askedRequestFields: _fields, ...selection } = DiscussionReadInputV1Schema.parse(input);
+    return bindHomeDomainHttpRequestV1({ transport: spec.serverTransport, inputSchema: DiscussionReadHttpInputV1Schema, input: selection });
   }
   return bindHomeDomainHttpRequestV1({
     transport: spec.serverTransport,

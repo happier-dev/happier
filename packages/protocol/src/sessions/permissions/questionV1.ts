@@ -15,6 +15,29 @@ export const SessionQuestionHandoverMessageV1Schema = lazyZodSchema(() => z.stri
 }));
 export type SessionQuestionHandoverMessageV1 = z.infer<typeof SessionQuestionHandoverMessageV1Schema>;
 
+export type SessionQuestionHandoverTargetV1 = Readonly<{
+    serverId: string;
+    sessionId: string;
+    requestId: string;
+    turnId?: string;
+    requestCreatedAt: number;
+    handoverLocalId: string;
+}>;
+
+export function readSessionQuestionHandoverTargetV1(params: Readonly<Record<string, unknown>>): SessionQuestionHandoverTargetV1 | null {
+    const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
+    const serverId = text(params.serverId);
+    const sessionId = text(params.id);
+    const requestId = text(params.requestId);
+    const turnId = text(params.turnId) || undefined;
+    const createdAt = text(params.requestCreatedAt);
+    const message = SessionQuestionHandoverMessageV1Schema.safeParse({ localId: text(params.handoverLocalId) });
+    if (!serverId || !sessionId || !requestId || !createdAt || !message.success) return null;
+    const requestCreatedAt = Number(createdAt);
+    if (!Number.isSafeInteger(requestCreatedAt) || requestCreatedAt < 0) return null;
+    return { serverId, sessionId, requestId, turnId, requestCreatedAt, handoverLocalId: message.data.localId };
+}
+
 const SessionQuestionHandoverV1Schema = lazyZodSchema(() => z.strictObject({
     ...SessionQuestionHandoverMessageV1Schema.shape,
     byAccountId: sessionPermissions.SessionPermissionAccountIdV1Schema,

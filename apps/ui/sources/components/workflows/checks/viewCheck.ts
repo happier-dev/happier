@@ -1,6 +1,8 @@
 import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
+import { DISCUSSION_READ_ACTION_ID_V1 } from '@happier-dev/protocol/discussions/actionIds';
+import { DiscussionReadInputV1Schema, type DiscussionAskedRequestFieldV1 } from '@happier-dev/protocol/discussions/actions';
 import { HOSTED_DATA_VIEW_MIN_INTERVAL_MS } from '@happier-dev/protocol/automations/automationSchedule';
 import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -10,7 +12,7 @@ import { renderWorkflowActionTextV1, type WorkflowActionTextBindingV1 } from '@h
 import type { WorkflowAnomalyBacktestInputV1 } from '@happier-dev/protocol/workflows/workflowAnomalyBacktestV1';
 import { isWorkflowMetricSevereThresholdStricter, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { WorkflowMetricSeriesV1 } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
-import type { WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import type { WorkflowCondition, WorkflowListChangeConditionV1, WorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { normalizeWorkflowIngress } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -24,7 +26,7 @@ import { TRIGGER_INTERVAL_UNIT_MS } from '../triggers/triggerSchedule';
 
 /**
  * A check of a saved Data View: "Tell me when the number is below 50". It is an ordinary Account trigger set, so it lists,
- * pauses and keeps its history where every other one does. This module only writes and reads that one shape.
+ * pauses and keeps its history where every other one does. Discussion list checks share the trigger and notification writer.
  */
 export type CheckSide = 'above' | 'below';
 /** What a reading is called: "2 days in a row". A length of its own has no name. */
@@ -46,17 +48,27 @@ export type WrittenCheckSource = Readonly<{
     write: (value: ViewCheckValue, machineId: string | null, cooldownMs?: number) => ViewCheckWrite;
 }>;
 export type CheckSource = ViewCheckSource | WrittenCheckSource;
+
+export type DiscussionListCheckSource = Readonly<{
+    kind: 'discussion_list';
+    discussionId: string;
+    askedRequestFields: readonly DiscussionAskedRequestFieldV1[];
+    change: WorkflowListChangeConditionV1['change'];
+}>;
+
 /** How sure the check is before it tells: readings in a row, the least count behind a reading, and a further limit that tells right away. */
 export type CheckCare = Readonly<{ readings: number; atLeast: number | null; secondLimit: number | null }>;
 export const AT_ONCE: CheckCare = { readings: 1, atLeast: null, secondLimit: null };
-export type ViewCheckValue = Readonly<{
-    side: CheckSide;
-    /** Null while nothing or no number is typed. */
-    limit: number | null;
+export type CheckDraftValue = Readonly<{
     title: string;
     message: WorkflowActionTextBindingV1;
     sendTo: readonly NotificationSendTo[];
     when: CheckSchedule;
+}>;
+export type ViewCheckValue = CheckDraftValue & Readonly<{
+    side: CheckSide;
+    /** Null while nothing or no number is typed. */
+    limit: number | null;
     care: CheckCare;
     notifyOnMissingUpdates?: boolean;
 }>;
@@ -73,6 +85,7 @@ export type ViewCheckRecord =
 
 const SERIES_ACTION_ID = formatQualifiedPluginActionId(WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1);
 const SERIES_STEP_ID = 'numbers';
+const DISCUSSION_LIST_STEP_ID = 'requests';
 const NOTICE_STEP_ID = 'notify';
 const PREVIEW_DAYS = 30;
 /** Tells once per breach: only a normal reading starts it again. */
@@ -174,32 +187,37 @@ function buildCheckOpenBinding(source: ViewCheckSource) {
     return { kind: 'literal', value: { kind: 'data_view', artifactId, revision: revision.bodyVersion } } as const;
 }
 
-function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: number, cooldownMs?: number) {
-    const parsed = normalizeWorkflowIngress({ version: 1, blocks: [
-        { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
-            viewRef: { kind: 'literal', value: source.viewRef },
-            range: { kind: 'metric_series_range', granularity: source.granularity, seasonality: 'none', previewDays: PREVIEW_DAYS },
-        } },
-        { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
-            title: { kind: 'literal', value: value.title }, message: value.message, open: buildCheckOpenBinding(source),
-            ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
-        }, onlyWhen: buildViewCheckCondition(value.side, limit, value.care, cooldownMs, value.notifyOnMissingUpdates) },
-    ] });
-    return parsed.kind === 'parsed' ? parsed.definition : null;
+function buildNoticeStep(value: CheckDraftValue, onlyWhen: WorkflowCondition, open?: ReturnType<typeof buildCheckOpenBinding>) {
+    return { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
+        title: { kind: 'literal', value: value.title }, message: value.message,
+        ...(open && { open }),
+        ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
+    }, onlyWhen };
+}
+
+function buildMachineCheckWrite(when: CheckSchedule, machineId: string | null, blocks: readonly unknown[]) {
+    if (machineId === null) return { ready: false, missing: 'machine' } as const;
+    const trigger = buildTriggerDefinition({ when, enabled: true, sessionId: null });
+    const parsed = normalizeWorkflowIngress({ version: 1, blocks });
+    if (trigger === null || parsed.kind !== 'parsed') return { ready: false, missing: 'schedule' } as const;
+    return { ready: true, write: {
+        target: { kind: 'inline' as const, definition: parsed.definition },
+        project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
+        trigger, executionTarget: { kind: 'session' as const }, inputs: {},
+    } } as const;
 }
 
 function buildSeriesCheckWrite(source: ViewCheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number) {
     const missing = missingLimit(value);
     if (missing || value.limit === null) return { ready: false, missing: missing ?? 'limit' } as const;
-    if (machineId === null) return { ready: false, missing: 'machine' } as const;
-    const trigger = buildTriggerDefinition({ when: value.when, enabled: true, sessionId: null });
-    const definition = buildDefinition(source, value, value.limit, cooldownMs);
-    if (trigger === null || definition === null) return { ready: false, missing: 'schedule' } as const;
-    return { ready: true, write: {
-        target: { kind: 'inline' as const, definition },
-        project: { machineId, directory: WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1 },
-        trigger, executionTarget: { kind: 'session' as const }, inputs: {},
-    } } as const;
+    const condition = buildViewCheckCondition(value.side, value.limit, value.care, cooldownMs, value.notifyOnMissingUpdates);
+    return buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
+            viewRef: { kind: 'literal', value: source.viewRef },
+            range: { kind: 'metric_series_range', granularity: source.granularity, seasonality: 'none', previewDays: PREVIEW_DAYS },
+        } },
+        buildNoticeStep(value, condition, buildCheckOpenBinding(source)),
+    ]);
 }
 
 export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
@@ -207,6 +225,20 @@ export type ViewCheckWrite = ReturnType<typeof buildSeriesCheckWrite>;
 /** The one write behind Start checking and Save, or what it still needs. */
 export function buildViewCheckWrite(source: CheckSource, value: ViewCheckValue, machineId: string | null, cooldownMs?: number): ViewCheckWrite {
     return 'write' in source ? source.write(value, machineId, cooldownMs) : buildSeriesCheckWrite(source, value, machineId, cooldownMs);
+}
+
+export function buildDiscussionListCheckWrite(source: DiscussionListCheckSource, value: CheckDraftValue, machineId: string | null) {
+    const read = DiscussionReadInputV1Schema.safeParse({ discussionId: source.discussionId, askedRequestFields: source.askedRequestFields });
+    if (!read.success) return { ready: false, missing: 'source' } as const;
+    const condition: WorkflowListChangeConditionV1 = { kind: 'list_changed',
+        producer: { blockId: DISCUSSION_LIST_STEP_ID, scope: { kind: 'current' } }, change: source.change };
+    return buildMachineCheckWrite(value.when, machineId, [
+        { kind: 'action', id: DISCUSSION_LIST_STEP_ID, actionId: DISCUSSION_READ_ACTION_ID_V1, input: {
+            discussionId: { kind: 'literal', value: read.data.discussionId },
+            askedRequestFields: { kind: 'literal', value: read.data.askedRequestFields },
+        } },
+        buildNoticeStep(value, condition),
+    ]);
 }
 
 export const isCheckOn = (set: WorkflowTriggerSetV1) => set.enabled && set.triggers.some(trigger => trigger.enabled);

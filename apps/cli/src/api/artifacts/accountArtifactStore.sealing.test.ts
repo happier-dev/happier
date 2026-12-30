@@ -1,3 +1,4 @@
+import { readOwnedNoticeListItemsV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/activity/accountNoticeArtifactKindsV1';
 import { PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1, REVIEW_ARTIFACT_KIND_V1 as reviewKind, WORKFLOW_DEFINITION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import fastify from 'fastify';
@@ -19,7 +20,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createResourceDataKey, openResourceDataKey } from '@/api/encryption/resourceDataKey';
-import { encodeBase64, encryptWithDataKey } from '@/api/encryption';
+import { decodeBase64, decryptWithDataKey, encodeBase64, encryptWithDataKey } from '@/api/encryption';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readDeploymentTargetLinkForHost } from '@/deployments/readTargetLinkForHost';
 import { DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -407,4 +408,44 @@ it('opens an executable archive on a plain Account', async () => {
   const envelope = await f.run(() => f.store.prepareStoredEnvelope(content));
   await expect(f.run(() => f.store.openStoredEnvelope(envelope, { requireAccountAuthorship: true })))
     .resolves.toEqual(content);
+});
+
+it('keeps the selected row in the opened notice body and omits its picture on an encrypted Home', async () => {
+  const f = await fixture('e2ee');
+  const listItem = {
+    id: 'delivery-6',
+    fields: { subject: 'Private support request' },
+    answered: false,
+    picture: 'https://example.test/attachment.png',
+    open: { kind: 'discussion' as const, discussion: { serverId: 'original-home', discussionId: 'original-discussion' }, messageId: 'delivery-6' },
+  };
+  const { createCliNotificationActionDeps } = await import('@/session/actions/cliActionDeps/notifications');
+  const { withWorkflowPrivateNotice } = await import('@/daemon/workflows/workflowActionAdmission');
+  const notifier = createCliNotificationActionDeps({ credentials: f.credentials, serverHttpBaseUrl: f.serverBaseUrl }, null);
+  const context = withWorkflowPrivateNotice({ surface: 'agent', actionRequestId: 'list-reading', serverIdentityId: f.homeId },
+    'list-reading', { kind: 'list', items: [listItem] });
+  const delivery = await f.run(() => notifier.notificationsNotifyMe!({ title: 'New message', message: 'Inbox update',
+    open: { kind: 'workflow_run', runId: 'originating-workflow' } }, context));
+  expect(delivery).toMatchObject({ attemptedChannels: 0, deliveredChannels: 0 });
+  const sealed = f.created();
+  if (!sealed) throw new Error('Missing private notice');
+  const key = await openResourceDataKey({
+    credentials: f.credentials, mode: 'e2ee', dataEncryptionKey: sealed.dataEncryptionKey, purpose: 'account-notice',
+  });
+  if (key.mode !== 'e2ee') throw new Error('Expected Notice encryption');
+  const header = decryptWithDataKey(decodeBase64(sealed.header), key.dataKey);
+  const wrappedBody = decryptWithDataKey(decodeBase64(sealed.body), key.dataKey);
+  expect(JSON.stringify(header)).not.toContain('Private support request');
+  expect(header).not.toHaveProperty('listItems');
+  expect(header).toMatchObject({ source: { topic: 'notify_me' }, excerpt: expect.stringContaining('Inbox update') });
+  expect(header).not.toHaveProperty('source.open');
+  expect(wrappedBody).not.toBeNull();
+  const body = (wrappedBody as { body: unknown }).body;
+  expect(readOwnedNoticeListItemsV1({
+    ownerAccountId: f.stored.ownerAccountId, access: 'owner', publicAudience: 'none', header, body,
+  }, f.stored.ownerAccountId)).toEqual([{ id: listItem.id, fields: listItem.fields, answered: false, open: listItem.open }]);
+  expect(body).not.toContain(listItem.picture);
+  expect(readOwnedNoticeListItemsV1({
+    ownerAccountId: f.stored.ownerAccountId, access: 'owner', publicAudience: 'none', header, body,
+  }, 'another-account')).toBeUndefined();
 });

@@ -3,6 +3,7 @@ import {
     readOwnedNoticeArtifactAdmissionV1,
     readOwnedAccountNoticeHeaderV1,
     readOwnedNoticeMetricCurveV1,
+    readOwnedNoticeListItemsV1,
     normalizeAccountNoticeArtifactV1,
     projectOpenUsageNoticeHeaderV1,
     type UsageNoticeArtifactHeaderV1,
@@ -21,6 +22,11 @@ export type AccountNoticeArtifact = Readonly<{ artifact: DecryptedArtifact; head
 export function readAccountNoticeMetricCurve(artifact: DecryptedArtifact, accountId: string | null | undefined) {
     if (!artifact.isDecrypted || artifact.draft) return undefined;
     return readOwnedNoticeMetricCurveV1({ ...artifact, header: artifact.rawHeader ?? artifact.header }, accountId);
+}
+
+export function readAccountNoticeListItems(artifact: DecryptedArtifact, accountId: string | null | undefined) {
+    if (!artifact.isDecrypted || artifact.draft) return undefined;
+    return readOwnedNoticeListItemsV1({ ...artifact, header: artifact.rawHeader ?? artifact.header }, accountId);
 }
 
 export function readAccountNoticeArtifactHeader(

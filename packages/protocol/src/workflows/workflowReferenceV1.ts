@@ -320,7 +320,15 @@ export function isWorkflowSeriesCondition(condition: WorkflowCondition | undefin
   return condition !== undefined && workflowSeriesConditionKinds.has(condition.kind);
 }
 
+export const WorkflowListChangeConditionV1Schema = z.strictObject({
+  kind: z.literal('list_changed'),
+  producer: WorkflowAuthoredProducerRefSchema,
+  change: z.enum(['new', 'gone', 'new_unanswered']),
+});
+export type WorkflowListChangeConditionV1 = z.infer<typeof WorkflowListChangeConditionV1Schema>;
+
 export type WorkflowCondition =
+  | WorkflowListChangeConditionV1
   | Readonly<{ kind: 'exists'; value: WorkflowValueReference }>
   | Readonly<{
     kind: 'compare';
@@ -363,7 +371,7 @@ function createWorkflowConditionSchema(stored = false, emptyNumber?: z.ZodMiniTy
   const all = z.strictObject({ kind: z.literal('all'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const any = z.strictObject({ kind: z.literal('any'), conditions: z.array(z.unknown()).check(z.minLength(1)) });
   const not = z.strictObject({ kind: z.literal('not'), condition: z.unknown() });
-  const leaves = [exists, compare, ...series] as const;
+  const leaves = [exists, compare, WorkflowListChangeConditionV1Schema, ...series] as const;
   const canonicalShallow = z.discriminatedUnion('kind', [...leaves, all, any, not]);
   const shallow = stored ? createStoredReadSchema(canonicalShallow) : canonicalShallow;
   // Conditions have no authored depth cap. Parse their recursive edges with an
@@ -472,6 +480,9 @@ export function collectWorkflowConditionValueReferences(
       continue;
     }
     switch (current.kind) {
+      case 'list_changed':
+        collected.push({ kind: 'result', producer: current.producer, path: [] });
+        break;
       case 'exists':
         collected.push(current.value);
         break;
