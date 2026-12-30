@@ -93,6 +93,29 @@ describe('ClaudeUnifiedDialogChoiceBroker lifecycle', () => {
     expect(client.agentState.completedRequests['denied-failed']).toMatchObject({ status: 'canceled' });
   });
 
+  it('keeps privileged terminal dialogs behind the approval route', async () => {
+    const { session, client } = createPermissionHandlerSessionStub('dialog-answer-scope');
+    const broker = new ClaudeUnifiedDialogChoiceBroker(session, { createRequestId: () => 'effort' });
+    broker.activate();
+    const pending = broker.requestDialogChoice({ dialog: dialog(EFFORT_DIALOG) });
+    void pending.catch(() => {});
+    await vi.waitFor(() => expect(client.agentState.requests.effort).toBeDefined());
+    const answer = { id: 'effort', structuredAnswersV1: { answer: ['confirm'] } };
+
+    try {
+      const respond = client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1);
+      expect(respond).toBeTypeOf('function');
+      await expect(respond!(answer))
+        .rejects.toMatchObject({ publicErrorCode: 'STRUCTURED_QUESTION_RECEIVER_NOT_OWNER' });
+      expect(client.agentState.requests.effort).toBeDefined();
+      await expect(client.rpcHandlerManager.getHandler(SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1)!(answer))
+        .resolves.toEqual({ ok: true });
+      await expect(pending).resolves.toMatchObject({ dialogId: 'effort_change', choice: 'confirm' });
+    } finally {
+      await broker.dispose();
+    }
+  });
+
   it('keeps a failed UI dialog answer retryable without releasing the choice', async () => {
     const { session, client } = createPermissionHandlerSessionStub('dialog-approval-retry');
     const broker = new ClaudeUnifiedDialogChoiceBroker(session, { createRequestId: () => 'retry' });

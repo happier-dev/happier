@@ -1,5 +1,6 @@
 import type { AgentState, PermissionMode } from '@/api/types';
 import { logger } from '@/ui/logger';
+import { publishStructuredQuestionAnswersV1Capability } from '@/agent/questions/publishStructuredQuestionAnswersV1Capability';
 import { updateAgentStateBestEffort } from '@/api/session/sessionWritesBestEffort';
 import { randomUUID } from 'node:crypto';
 import { resolveAgentRequestKind } from '@/agent/permissions/requestKind';
@@ -9,6 +10,7 @@ import type { PermissionRequestCoordinatorContext, PermissionRequestCoordinatorS
 
 import type { Session } from '../session';
 import type { PermissionHookData, PermissionHookResponse, SessionHookData } from '../utils/startHookServer';
+import type { StructuredQuestionResponseScope } from '@/agent/permissions/sessionPermissionRpcRouter';
 import type { PermissionRpcConsumerOutcome } from '../utils/permissionRpcRouter';
 import { buildClaudePermissionHookResponse } from '../utils/buildClaudePermissionHookResponse';
 import { mapToClaudeMode, resolveClaudePermissionReplyUpdates } from '../utils/permissionMode';
@@ -160,7 +162,7 @@ export class ClaudeLocalPermissionBridge {
         this.retireStaleSourceOwnedRequests();
         this.session.getOrCreatePermissionRpcRouter().registerConsumer({
             name: 'claude-local-permission-bridge',
-            tryHandlePermissionRpc: (payload) => this.tryHandlePermissionRpc(payload),
+            tryHandlePermissionRpc: (payload, scope) => this.tryHandlePermissionRpc(payload, scope),
         });
         this.seedAllowlistFromAgentState();
         this.syncPermissionModeFromMetadataSnapshot();
@@ -481,12 +483,11 @@ export class ClaudeLocalPermissionBridge {
                 this.requestStore.publishRequest({
                     ...params,
                     source: CLAUDE_LOCAL_PERMISSION_BRIDGE_REQUEST_SOURCE,
-                    updateState: (state) => ({
+                    updateState: (state) => publishStructuredQuestionAnswersV1Capability({
                         ...state,
                         capabilities: {
                             ...(state.capabilities ?? {}),
                             askUserQuestionAnswersInPermission: true,
-                            structuredQuestionAnswersV1Supported: true,
                             localPermissionBridgeInLocalMode: true,
                             permissionsInUiWhileLocal: true,
                         },
@@ -694,7 +695,10 @@ export class ClaudeLocalPermissionBridge {
         return true;
     }
 
-    private async tryHandlePermissionRpc(payload: PermissionRpcPayload): Promise<PermissionRpcConsumerOutcome> {
+    private async tryHandlePermissionRpc(
+        payload: PermissionRpcPayload,
+        scope: StructuredQuestionResponseScope,
+    ): Promise<PermissionRpcConsumerOutcome> {
         const requestId = typeof payload?.id === 'string' ? payload.id : '';
         if (!requestId) {
             return false;
@@ -703,6 +707,7 @@ export class ClaudeLocalPermissionBridge {
             && !this.permissionCoordinator.getResponseContext(requestId, payload.occurrenceId)) return false;
 
         const pending = this.pendingRequests.get(requestId);
+        if (scope === 'user_question' && !isAskUserQuestionToolName(pending?.toolName)) return false;
         if (pending && this.isProviderHookExpired(pending)) {
             await this.expirePendingRequest(pending);
             return { status: 'expired' };

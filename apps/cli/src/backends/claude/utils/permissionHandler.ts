@@ -8,6 +8,8 @@
 import { isExecutionRunPermissionRequestId } from '@/agent/executionRuns/runtime/runScopedExecutionPermissionHandler';
 import { isDeepStrictEqual } from 'node:util';
 import { logger } from "@/lib";
+import type { AgentState } from "@/api/types";
+import { publishStructuredQuestionAnswersV1Capability } from "@/agent/questions/publishStructuredQuestionAnswersV1Capability";
 import type { SDKAssistantMessage, SDKMessage, SDKUserMessage } from "../sdk";
 import type { PermissionResult } from "../sdk/types";
 import type { Session } from "../session";
@@ -89,6 +91,15 @@ export type ClaudeRemotePermissionOptions = {
 function isRequestOwnedOutsideRemotePermissionHandler(request: unknown): boolean {
     return isClaudeLocalPermissionBridgeAgentStateRequest(request)
         || isClaudeUnifiedTerminalDialogChoiceAgentStateRequest(request);
+}
+
+function publishClaudeStructuredQuestionCapabilities(state: AgentState): AgentState {
+    const withStructuredAnswers = publishStructuredQuestionAnswersV1Capability(state);
+    if (withStructuredAnswers.capabilities?.askUserQuestionAnswersInPermission === true) return withStructuredAnswers;
+    return {
+        ...withStructuredAnswers,
+        capabilities: { ...withStructuredAnswers.capabilities, askUserQuestionAnswersInPermission: true },
+    };
 }
 
 export class PermissionHandler {
@@ -288,22 +299,7 @@ export class PermissionHandler {
         // Older agents won't set this, so clients can safely fall back to legacy behavior.
         updateAgentStateBestEffort(
             this.session.client,
-            (currentState) => {
-                const currentCaps = (currentState as any).capabilities;
-                if (currentCaps
-                    && currentCaps.askUserQuestionAnswersInPermission === true
-                    && currentCaps.structuredQuestionAnswersV1Supported === true) {
-                    return currentState;
-                }
-                return {
-                    ...currentState,
-                    capabilities: {
-                        ...(currentCaps && typeof currentCaps === 'object' ? currentCaps : {}),
-                        askUserQuestionAnswersInPermission: true,
-                        structuredQuestionAnswersV1Supported: true,
-                    },
-                };
-            },
+            publishClaudeStructuredQuestionCapabilities,
             '[Claude]',
             'advertise_capabilities',
         );
@@ -363,16 +359,7 @@ export class PermissionHandler {
         return {
             publishRequest: (params) => this.agentStateRequestStore.publishRequest({
                 ...params,
-                updateState: (state) => ({
-                    ...state,
-                    capabilities: {
-                        ...(state.capabilities && typeof state.capabilities === 'object'
-                            ? state.capabilities
-                            : {}),
-                        askUserQuestionAnswersInPermission: true,
-                        structuredQuestionAnswersV1Supported: true,
-                    },
-                }),
+                updateState: publishClaudeStructuredQuestionCapabilities,
             }),
             completeRequest: (params) => this.agentStateRequestStore.completeRequest(params),
             hasOutstandingRequest: (requestId) => this.readOutstandingRemoteRequest(requestId) !== null,

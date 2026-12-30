@@ -1,4 +1,4 @@
-import { isDelegatedSessionApprovalRpcMethod } from '@happier-dev/protocol/rpc';
+import { resolveDelegatedSessionRpcAccess } from '@happier-dev/protocol/rpc';
 import { isSocketRpcTargetFailureV1 } from '@happier-dev/protocol/rpcErrors';
 
 export type ForwardedRpcResponse =
@@ -11,7 +11,7 @@ export function forwardedRpcTargetResponse(params: Readonly<{
 }>): ForwardedRpcResponse {
     const separatorIndex = params.method.lastIndexOf(':');
     const suffix = separatorIndex >= 0 ? params.method.slice(separatorIndex + 1) : '';
-    if (isDelegatedSessionApprovalRpcMethod(suffix) && isSocketRpcTargetFailureV1(params.targetResponse)) {
+    if (resolveDelegatedSessionRpcAccess(suffix) && isSocketRpcTargetFailureV1(params.targetResponse)) {
         return {
             ok: false,
             error: params.targetResponse.error,

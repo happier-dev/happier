@@ -33,6 +33,8 @@ From a session's sharing screen, pick a person and give them one of three levels
 
 Separately from the access level, a **Can edit** or **Can manage** recipient can be allowed to approve permission prompts: *"Allows this user to approve permission prompts and run tools on your machine."*
 
+In development builds with a current app, CLI, and server, collaborators with **Can edit** or **Can manage** can answer a live question from the Agent with their usual message access. Tool approvals and Claude's terminal trust prompts still require approval delegation.
+
 Read that literally. The session runs on your machine, so this hands someone else the ability to authorise tool runs there. It is worth it when a collaborator needs to keep work moving while you are away, and it is not something to grant casually.
 
 It is a per-person setting, not a fourth access level, and you can turn it on when you add the share or later. Happier tells you when it is unavailable and why — public links are read-only, view-only access cannot approve, an inactive session has nothing to approve, or the owner simply did not grant it.

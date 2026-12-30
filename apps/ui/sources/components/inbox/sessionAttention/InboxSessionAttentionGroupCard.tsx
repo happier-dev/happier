@@ -70,6 +70,7 @@ export const InboxSessionAttentionGroupCard = React.memo(function InboxSessionAt
                         location={null}
                         sessionId={props.session.id}
                         metadata={props.session.metadata}
+                        canSendMessages={transcriptInteraction.canSendMessages}
                         canApprovePermissions={transcriptInteraction.canApprovePermissions}
                         disabledReason={transcriptInteraction.permissionDisabledReason}
                     />

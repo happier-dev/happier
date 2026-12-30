@@ -8,6 +8,7 @@ import { sessionRpcWithServerScope, sessionRpcWithServerAccountScope } from '@/s
 export async function sessionRespondToStructuredQuestion(params: Readonly<{
     sessionId: string;
     request: StructuredQuestionResponseV1;
+    viaMessageAccess?: boolean;
     target?: Readonly<{ scope: ServerAccountScope }> | Readonly<{ serverId?: string | null }>;
     networkMode?: 'background-task';
     signal?: AbortSignal;
@@ -15,7 +16,9 @@ export async function sessionRespondToStructuredQuestion(params: Readonly<{
 }>): Promise<unknown> {
     const request = {
         sessionId: params.sessionId,
-        method: SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1,
+        method: params.viaMessageAccess
+            ? SESSION_RPC_METHODS.SESSION_USER_QUESTION_ANSWER_V1
+            : SESSION_RPC_METHODS.SESSION_STRUCTURED_QUESTION_RESPOND_V1,
         payload: params.request,
         onIssued: params.onIssued,
     };
