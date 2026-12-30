@@ -27,9 +27,8 @@ keep their formats.
 
 The Agent Session capability projection can include an optional `stopScope`
 declaration. It records which kinds of native work end or continue when the
-Agent Session stops. Omitted kinds stay unknown. Use matching 0.3 daemon and
-App builds for declarations that include the field. Earlier strict App readers
-reject the extended capability shape. There is no stored Session data change.
+Agent Session stops. Omitted kinds stay unknown. There is no stored Session
+data change.
 
 ## Keep ready starts from Pool Save (unreleased 0.3)
 
@@ -15012,11 +15011,8 @@ own connection.
 
 In unreleased 0.3, a quiet helper's stored worker update and Session Follow
 original can carry optional `quietV1` durations and a command label in the
-transcript content. The new App localizes those facts. It uses the original
-result for older reports. Earlier 0.3 Apps read stored worker updates through
-the additive stored-transcript projection and show the original result. The
-strict Session Follow original reader requires a matching helper host and
-receiving daemon when the original carries the new facts.
+transcript content. The App says those facts in the reader's language. A
+report without them shows its original result.
 
 In unreleased 0.3, the Plugin UI Host API 1.12 adds `watchOpenableContent`
 for the file bound to a viewer. The App negotiates the method on eligible
