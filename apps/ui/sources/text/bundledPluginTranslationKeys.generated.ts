@@ -5545,6 +5545,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.cancel'
     | 'plugins.documentPreviews.typing.cannotCount'
     | 'plugins.documentPreviews.typing.changed'
+    | 'plugins.documentPreviews.typing.changedBy'
     | 'plugins.documentPreviews.typing.checkAgain'
     | 'plugins.documentPreviews.typing.clickPlace'
     | 'plugins.documentPreviews.typing.edit'
@@ -5560,6 +5561,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.typing.nowUnknown'
     | 'plugins.documentPreviews.typing.save'
     | 'plugins.documentPreviews.typing.saveCopy'
+    | 'plugins.documentPreviews.typing.savedBy'
     | 'plugins.documentPreviews.typing.savedCopy'
     | 'plugins.documentPreviews.typing.somebodySaved'
     | 'plugins.documentPreviews.typing.tapPlace'
@@ -17976,6 +17978,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.cancel",
   "plugins.documentPreviews.typing.cannotCount",
   "plugins.documentPreviews.typing.changed",
+  "plugins.documentPreviews.typing.changedBy",
   "plugins.documentPreviews.typing.checkAgain",
   "plugins.documentPreviews.typing.clickPlace",
   "plugins.documentPreviews.typing.edit",
@@ -17991,6 +17994,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.typing.nowUnknown",
   "plugins.documentPreviews.typing.save",
   "plugins.documentPreviews.typing.saveCopy",
+  "plugins.documentPreviews.typing.savedBy",
   "plugins.documentPreviews.typing.savedCopy",
   "plugins.documentPreviews.typing.somebodySaved",
   "plugins.documentPreviews.typing.tapPlace",
