@@ -52,7 +52,7 @@ it('keeps and names what this app can’t show', async () => {
 const bot = (write: Partial<LeveledSettingsOfBot['write']> = {}): LeveledSettingsOfBot => ({
     context: { memberDefaults: { settings: { [id]: { afterMinutes: 20 } } }, projectDefaults: { settings: { [id]: { afterMinutes: 5 } } } },
     names: { projectName: 'shop', botName: 'Customer help' },
-    write: { saving: false, failure: null, retry: async () => {}, ...write },
+    write: { id: null, saving: false, failure: null, retry: async () => {}, ...write },
 });
 
 it('says whose value counts for a Bot, and gives the value back to what counts without it', async () => {
@@ -70,7 +70,7 @@ it('says whose value counts for a Bot, and gives the value back to what counts w
 
 it('shows a change of a Bot that wasn’t stored, with the way to try it again', async () => {
     const retry = vi.fn(async () => {});
-    const failed = bot({ retry, failure: { ok: false, errorCode: 'network_error', error: 'offline' } });
+    const failed = bot({ id, retry, failure: { ok: false, errorCode: 'network_error', error: 'offline' } });
     const screen = await renderScreen(<AuthoredLeveledSettings testID="bot" title="Settings" settings={{ [id]: { afterMinutes: 30 } }} bot={failed} onChange={() => {}} />);
     expect(screen.findByTestId(`bot-${id}.failure`)).toBeTruthy();
 });

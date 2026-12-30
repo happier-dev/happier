@@ -3,6 +3,7 @@ import { View, type ScrollView } from 'react-native';
 import Svg, { Rect } from 'react-native-svg';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS, HappierPageRowFieldLayoutContext, HappierPressable } from '@happier-dev/plugin-ui/presentation';
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { LeveledSettingIdV1, LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
@@ -20,7 +21,7 @@ import { t } from '@/text';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { LeveledSettingAnswer, QUIET_ICON_PX, readLeveledSettingAnswer } from './LeveledSettingAnswer';
-import { LeveledSettingAskBox, useLeveledSettingAsk } from './LeveledSettingAsk';
+import { LeveledSettingAskBox, LeveledSettingFailureLine, useLeveledSettingAsk } from './LeveledSettingAsk';
 import { LeveledSettingField } from './LeveledSettingField';
 import type { LeveledSettingWords } from './leveledSettingWords';
 
@@ -32,6 +33,18 @@ const CROSS_REACH = { top: 13.5, bottom: 2.5 };
 const FIELD_REACH = { top: 9.5, bottom: 2.5 };
 const FIELD_UNDER_CROSS_REACH = { top: 2.5, bottom: 2.5 };
 const LINE_REACH = { top: 2.5, bottom: 11.5 };
+
+/** A change that wasn't stored, with the way to try it again: below its row, or as a line of its section. */
+export function LeveledSettingFailure({ testID, failure, retry, section }: Readonly<{
+    testID: string; failure: ActionExecuteFailure; retry: () => Promise<void>; section?: boolean;
+}>) {
+    const line = {
+        testID: `${testID}.failure`,
+        title: resolveActionExecutionErrorMessage(failure, t('common.saveError'), { closedCodesOnly: true }),
+        action: { label: t('common.retry'), onPress: retry },
+    };
+    return section ? <SurfaceStateCard {...line} kind="error" size="line" /> : <LeveledSettingFailureLine {...line} />;
+}
 
 /**
  * One work setting on one page: its field, one quiet line with whose value counts, and the sheets behind that line.
@@ -101,9 +114,7 @@ export function LeveledSettingRow<Id extends LeveledSettingIdV1>(props: Readonly
     const below = !fan && !state.failure ? undefined : <>
         {fan}
         {fan && ask.box ? <LeveledSettingAskBox testID={testID} box={ask.box} /> : null}
-        {state.failure ? <SurfaceStateCard testID={`${testID}.failure`} kind="error" size="line"
-            title={resolveActionExecutionErrorMessage(state.failure, t('common.saveError'), { closedCodesOnly: true })}
-            action={{ label: t('common.retry'), onPress: state.retry }} /> : null}
+        {state.failure ? <LeveledSettingFailure testID={testID} failure={state.failure} retry={state.retry} /> : null}
     </>;
     const cross = takeOut ? <View style={takeOut.at === 'title' ? styles.crossByTitle : styles.crossByField}>
         <IconButton testID={`${testID}.takeOut`} icon={<Icon name="x" size={QUIET_ICON_PX} color={theme.colors.text.secondary} />} variant="plain" size={CROSS_PX} disabled={state.saving} interactiveTargetEdgesPx={takeOut.at === 'title' ? CROSS_REACH : undefined}

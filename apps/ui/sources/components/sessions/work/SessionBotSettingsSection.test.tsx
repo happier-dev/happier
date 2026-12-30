@@ -101,6 +101,21 @@ it('calls the Project what its lists do, not what its shared source is called', 
     expect(screen.getTextContent()).not.toContain('Storefront');
 });
 
+it('says that an added setting wasn’t stored, and stores it with Retry', async () => {
+    const { screen, stored, home } = await renderBot();
+    home.refuses = true;
+    await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId('session-bot-settings-add.failure')).toBeTruthy(), { timeout: 20_000 }); });
+    expect(screen.findByTestId(row)).toBeNull();
+    expect(stored()).toBeUndefined();
+
+    home.refuses = false;
+    await screen.pressByTestIdAsync('session-bot-settings-add.failure-action');
+    await act(async () => { await vi.waitFor(() => expect(stored()).toEqual({ [id]: { afterMinutes: 10 } })); });
+    await act(async () => { await vi.waitFor(() => expect(screen.findByTestId(row)).toBeTruthy()); });
+    expect(screen.findByTestId('session-bot-settings-add.failure')).toBeNull();
+}, 40_000);
+
 it('goes back to what is stored when the Home refuses a change, and says so', async () => {
     const { screen, stored, home } = await renderBot();
     await chooseDropdownMenuItem(screen, 'session-bot-settings-add', id);

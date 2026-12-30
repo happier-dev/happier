@@ -59,7 +59,7 @@ export const SessionBotSettingsSection = React.memo(function SessionBotSettingsS
             projectName, teamName: projectRead.data?.teamName ?? read.context.teamName,
             organization: read.context.policyDefaults?.organization, botName: botName ?? undefined,
         },
-        write: { saving, failure: failed?.failure ?? null, retry: async () => { if (failed) await save(failed.edit); } },
+        write: { id: failed?.edit.id ?? null, saving, failure: failed?.failure ?? null, retry: async () => { if (failed) await save(failed.edit); } },
         mark: face ? <SessionBotFace facts={face} size={FACE_PX} motion={false} /> : undefined,
     };
     return <LeveledSettingPlacesContext.Provider value={places}><AuthoredLeveledSettings testID="session-bot-settings" title={t('leveledSettings.bot.title')} settings={settings} bot={bot}

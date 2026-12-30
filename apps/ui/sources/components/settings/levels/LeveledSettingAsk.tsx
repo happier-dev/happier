@@ -90,7 +90,7 @@ export function LeveledSettingAskAction(props: Readonly<{ testID: string; ask: L
     switch (contact.kind) {
         // Its place is kept, so nothing moves when the name is there.
         case 'loading': return <View testID={`${testID}.ask.loading`} accessibilityLabel={t('common.loading')} style={styles.waiting} />;
-        case 'failed': return <Failure testID={`${testID}.ask.failed`} title={t('leveledSettings.ask.unknown')}
+        case 'failed': return <LeveledSettingFailureLine testID={`${testID}.ask.failed`} title={t('leveledSettings.ask.unknown')}
             reason={teamReadFailureLabel(contact.failure)} action={{ label: t('leveledSettings.ask.again'), onPress: () => { void contact.retry(); } }} />;
         case 'company': return contact.supportUrl ? <CompanySupport testID={testID} url={contact.supportUrl} /> : null;
         case 'team': {
@@ -103,8 +103,8 @@ export function LeveledSettingAskAction(props: Readonly<{ testID: string; ask: L
     }
 }
 
-/** A failure on the text's own edge, here and in the box. */
-function Failure(props: Readonly<Pick<React.ComponentProps<typeof SurfaceStateCard>, 'testID' | 'title' | 'reason' | 'action'>>) {
+/** A failure on the text's own edge: below a row, in its answer and in the box. */
+export function LeveledSettingFailureLine(props: Readonly<Pick<React.ComponentProps<typeof SurfaceStateCard>, 'testID' | 'title' | 'reason' | 'action'>>) {
     return <View style={styles.failure}><SurfaceStateCard {...props} kind="error" size="line" lineDensity="menu" /></View>;
 }
 
@@ -145,7 +145,7 @@ export function LeveledSettingAskBox(props: Readonly<{ testID: string; box: NonN
             <FieldTextInput testID={`${testID}.askBox.text`} value={box.message} onChangeText={box.write} accessibilityLabel={label}
                 multiline minLines={2} growWithText autoFocus editable={!box.sending && !box.settled} />
         </FieldItem>
-        {box.refusal ? <View style={styles.refusal}><Failure testID={`${testID}.askBox.failed`} title={discussionFailureLabel(box.refusal.errorCode)} /></View> : null}
+        {box.refusal ? <View style={styles.refusal}><LeveledSettingFailureLine testID={`${testID}.askBox.failed`} title={discussionFailureLabel(box.refusal.errorCode)} /></View> : null}
         {waiting ? <Text testID={`${testID}.askBox.waiting`} variant="body" accessibilityLiveRegion="polite" style={[styles.quiet, styles.refusal]}>{t('leveledSettings.ask.away')}</Text> : null}
         <View style={styles.actions}>
             <RoundButton testID={`${testID}.askBox.cancel`} size="small" display="ghost" title={t('common.cancel')} disabled={box.sending} onPress={box.cancel} />

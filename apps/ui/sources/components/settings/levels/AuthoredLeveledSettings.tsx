@@ -12,12 +12,14 @@ import { authoredLeveledSettingState, type AuthoredLeveledSettingWrite } from '@
 import { t } from '@/text';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
-import { LeveledSettingRow } from './LeveledSettingRow';
+import { LeveledSettingFailure, LeveledSettingRow } from './LeveledSettingRow';
 import { OFFERED_LEVELED_SETTING_IDS, OFFERED_LEVELED_SETTINGS, type OfferedLeveledSettingId } from './offeredLeveledSettings';
 
 /** A Bot's settings count at once, wherever it works, so each row says whose value counts and stores its own change. */
 export type LeveledSettingsOfBot = Readonly<
-    Pick<Parameters<typeof authoredLeveledSettingState>[0], 'context' | 'names' | 'scope' | 'groupNames'> & { write: AuthoredLeveledSettingWrite; mark?: React.ReactNode }>;
+    Pick<Parameters<typeof authoredLeveledSettingState>[0], 'context' | 'names' | 'scope' | 'groupNames'> & {
+        /** The last change, and the setting it was for. */
+        write: AuthoredLeveledSettingWrite & Readonly<{ id: OfferedLeveledSettingId | null }>; mark?: React.ReactNode }>;
 
 type Change = (settings: LeveledSettingChoicesV1, id: OfferedLeveledSettingId) => void;
 
@@ -33,7 +35,8 @@ function AuthoredRow<Id extends OfferedLeveledSettingId>(props: Readonly<{
         title={t(setting.title)} subtitle={bot ? undefined : t(setting.description)} options={setting.options} words={setting.words}
         state={authoredLeveledSettingState({
             id, source: bot ? 'bot' : 'preset', settings: props.settings, onChange: next => onChange(next, id),
-            ...(bot ? { context: bot.context, names: bot.names, scope: bot.scope, groupNames: bot.groupNames, write: bot.write } : {}),
+            ...(bot ? { context: bot.context, names: bot.names, scope: bot.scope, groupNames: bot.groupNames,
+                write: bot.write.id === id ? bot.write : { ...bot.write, failure: null } } : {}),
         })}
         botMark={bot?.mark} popoverBoundaryRef={props.popoverBoundaryRef} />;
 }
@@ -68,5 +71,8 @@ export const AuthoredLeveledSettings = React.memo(function AuthoredLeveledSettin
                 const shipped = id ? resolveLeveledSettingV1({ id }) : null;
                 if (id && shipped?.status === 'available') props.onChange({ ...settings, [id]: shipped.value }, id);
             }} /> : null}
+        {/* An added setting that wasn't stored has no row to say so. */}
+        {bot?.write.failure && open.some(id => id === bot.write.id)
+            ? <LeveledSettingFailure section testID={`${testID}-add`} failure={bot.write.failure} retry={bot.write.retry} /> : null}
     </ItemGroup>;
 });
