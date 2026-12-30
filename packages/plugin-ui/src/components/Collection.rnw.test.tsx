@@ -10107,6 +10107,27 @@ describe('the Collection toolbar', () => {
     } finally { view.unmount(); }
   });
 
+  it('names the folded menu after its choices when it holds nothing else', () => {
+    const view = mount({
+      search,
+      renderPopover: openPopover,
+      header: slots => <CollectionToolbar slots={slots} testID="toolbar" refine={{
+        label: 'Filters',
+        foldedChoices: {
+          groups: [{ id: 'order', accessibilityLabel: 'Order', items: [
+            { id: 'order:oldest', label: 'Oldest', kind: 'radio', radioGroupId: 'order' },
+          ] }],
+          radioGroups: [{ id: 'order', accessibilityLabel: 'Order', selectedId: null }],
+          onSelect: () => undefined,
+        },
+      }} />,
+    });
+    try {
+      view.measure(390);
+      expect(button(view.container, 'Order')).not.toBeNull();
+    } finally { view.unmount(); }
+  });
+
   it('keeps the search field mounted and focused while the toolbar folds and unfolds across the width breakpoint', () => {
     const view = mount({ search, header: toolbarHeader([]), renderPopover: openPopover });
     view.measure(1440);

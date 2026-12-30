@@ -923,7 +923,8 @@ function MoreMenu(
     ...(choices?.radioGroups ?? []),
   ];
   if (items.length === 0 && groups.length === 0) return null;
-  const label = views?.label ?? more?.label ?? refresh?.label ?? props.leading?.item.label ?? '';
+  const label = views?.label ?? more?.label ?? refresh?.label ?? props.leading?.item.label
+    ?? choices?.groups[0]?.accessibilityLabel ?? '';
   return (
     <Menu
       open={open}
