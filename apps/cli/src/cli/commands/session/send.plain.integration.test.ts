@@ -558,7 +558,7 @@ describe('happier session send plaintext sessions (integration)', () => {
         readCredentialsFn: async () => ({ token: 'token_test', encryption: null }),
       });
       expect(output.json()).toMatchObject({ ok: false, kind: 'session_send', error: {
-        code: 'not_authenticated', message: 'Not authenticated. Run "happier auth login" first.',
+        code: 'not_authenticated', message: expect.stringContaining('happier auth login --force'),
         failureCause: { httpStatus: 401 }, details: { admission: { status: 'accepted', localId } },
       } });
       expect(output.json()).not.toHaveProperty('data.sent', false);
