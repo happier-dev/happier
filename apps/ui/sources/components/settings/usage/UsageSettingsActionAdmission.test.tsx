@@ -224,6 +224,7 @@ describe('Usage settings UI Action admission', () => {
         const model: UsageWidgetBodyModel = { requestedQuery: identity, shownQuery: identity, slice, pending: false, error: null,
             freshness: 'fresh', updatingPreviousPeriod: false, refreshing: false, refresh: async () => {} };
         const screen = await renderScreen(<UsageWidgetPageAuthorityContext.Provider value={authority}>
+            <CaptureCommands />
             <UsageCoachWidget id="usage_coach" testID="coach" serverId={other} {...{ query, slice, model }} />
             <UsageNightShiftWidget id="usage_night_shift" testID="night" serverId={other} {...{ query, slice, model }} />
             <UsageModelPricesLine slice={slice} serverId={other} testID="prices" />
@@ -260,6 +261,24 @@ describe('Usage settings UI Action admission', () => {
         }));
         await act(async () => { dropdown('night.startHour').props.onSelect('22'); });
         await waitForHomeGovernance(() => expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 }));
+        await waitForHomeGovernance(() => expect(dropdown('night.startHour').props.selectedId).toBe('22'));
+
+        let refusedHours: unknown;
+        harness.answer(other, 'POST /v2/account/settings', { select: input => {
+            refusedHours = settingsInput.parse(input).content.v.usageNightHoursV1;
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const refusedOption = mountedReader!.readCurrentUiContext()!.commands.find(command =>
+            command.title.endsWith(`${t('usage.board.howYouWork.nightStart')}: ${formatUsageClockHour(20)}`))!;
+        await act(async () => {
+            expect(await createDefaultActionExecutor().execute(ACTION_ID_FAMILIES_V1.current_ui_context[1],
+                { commandId: refusedOption.id }, { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+        });
+        expect(refusedHours).toEqual({ startHour: 20, endHour: 7 });
+        expect(otherRaw.usageNightHoursV1).toEqual({ startHour: 22, endHour: 7 });
+        expect(screen.findAllByType(DropdownMenu)
+            .filter(control => control.props.testID?.startsWith('night.'))
+            .map(control => control.props.selectedId)).toEqual(['22', '7']);
         expect(raw).toMatchObject(foreground);
         expect(storage.getState().settings).toMatchObject(foreground);
         await screen.unmount();
