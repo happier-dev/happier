@@ -232,10 +232,8 @@ vi.mock('react-native-unistyles', async () => {
         return createUnistylesMock({
             theme: {
                 colors: {
-                    text: '#000',
                     textSecondary: '#666',
                     surfaceHighest: '#eee',
-                    surface: '#fff',
                     surfacePressedOverlay: '#eee',
                     input: { background: '#fff' },
                     button: {
@@ -3718,7 +3716,7 @@ describe('PendingMessagesTranscriptBlock', () => {
                         phase: 'turn_start', failureReason: 'unknown', code: 'composer_attachment_resolution_failed', retryable: false,
                         preparationCause: { code: 'plugin_daemon_module_load_failed', stage: 'dispatch' },
                     },
-                }), role === 'owner'),
+                }), role === 'owner') ?? undefined,
             }],
             discardedMessages: [],
         }));
