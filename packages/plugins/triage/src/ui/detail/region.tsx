@@ -940,7 +940,7 @@ export function TriageDetailReadFailure(props: Readonly<{
   manageSources?: () => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
-  const { locale } = useSurfaceContext();
+  const { locale, accountEncryptionMode } = useSurfaceContext();
   const { failure, sourceFailure, rosterFailure, lastReadAtMs } = props;
   const code = sourceFailure?.code ?? failure?.code ?? rosterFailure?.code;
   // One message per failure code, from the one presenter: never a second, later read that rewords it (N29).
@@ -958,7 +958,7 @@ export function TriageDetailReadFailure(props: Readonly<{
       action={props.manageSources === undefined ? undefined
         : <Button titleKey="plugins.triage.surface.sources.manage" title="Manage sources" variant="secondary" onPress={props.manageSources} />} />;
   }
-  const refusal = presentInternalTaskReadFailure(code, text);
+  const refusal = presentInternalTaskReadFailure(code, text, accountEncryptionMode);
   const canRetry = (failure?.data.retryable ?? rosterFailure?.retryable) !== false;
   const recovery = canRetry
     ? text('plugins.triage.surface.detail.accountError.description', "This entry's details are unavailable right now. Try again when the connection is available.")
@@ -973,8 +973,8 @@ export function TriageDetailReadFailure(props: Readonly<{
   return <Stack gap="small">
     <ErrorState
       titleKey={refusal === null ? 'plugins.triage.surface.detail.accountError.title' : undefined}
-      title={refusal ?? 'These details could not be read'}
-      description={refusal === null ? [age, description].filter(Boolean).join(' ') : undefined}
+      title={refusal?.title ?? 'These details could not be read'}
+      description={refusal === null ? [age, description].filter(Boolean).join(' ') : refusal.description}
       action={canRetry ? <Button titleKey="plugins.triage.surface.actions.retry" title="Retry" variant="secondary" onPress={props.retry} /> : undefined}
     />
     {sourceFailure !== undefined ? <ActionFailureDetails code={sourceFailure.code} requestId={sourceFailure.requestId}

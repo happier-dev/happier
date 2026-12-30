@@ -26,21 +26,27 @@ export function useTriageAssigneeDirectory(input: Readonly<{
   scope: Readonly<{ serverId: string; accountId: string }> | undefined;
   assignedIds?: readonly string[];
   otherwise?: PropertyChoiceDirectory;
+  /** The Happier Task the person gets: whoever can't open it says so in the picker. */
+  task?: Readonly<{ taskId: string; ownerAccountId: string }> | null;
 }>): TriageAssigneeDirectory | undefined {
   const text = usePluginTranslation();
-  const [demanded, setDemanded] = React.useState(false);
+  const [opened, setOpened] = React.useState(0);
   const [query, setQuery] = React.useState('');
   // An assigned person is stored by Account id; only the directory has their name. The viewer's own name is known.
   const someoneAssigned = input.assignedIds?.some(id => id !== input.scope?.accountId) === true;
   const host = useHostPeopleDirectory({
-    scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && (demanded || someoneAssigned) && input.scope !== undefined,
+    scope: input.scope ?? NO_PEOPLE_SCOPE, enabled: input.happier && (opened > 0 || someoneAssigned) && input.scope !== undefined,
     ...(query ? { query } : {}),
+    ...(input.task ? { task: { taskId: input.task.taskId, ownerAccountId: input.task.ownerAccountId, opened } } : {}),
   });
   // The people become choices once per people list the host read, never per caller render: a draft re-renders on every
   // title keystroke while its picker is closed (round-9 P2 #2).
   const people = host?.people;
   const choices = React.useMemo((): readonly PropertyChoice[] => people === undefined ? NO_PEOPLE_CHOICES
-    : people.map(person => ({ id: person.accountId, label: person.name, ...(person.handle === undefined ? {} : { subtitle: person.handle }) })),
+    : people.map(person => {
+      const subtitle = [person.handle, person.note].filter(Boolean).join(' \u00b7 ');
+      return { id: person.accountId, label: person.name, ...(subtitle ? { subtitle } : {}) };
+    }),
   [people]);
   const serverId = input.happier ? input.scope?.serverId : undefined;
   const accountId = input.happier ? input.scope?.accountId : undefined;
@@ -66,7 +72,7 @@ export function useTriageAssigneeDirectory(input: Readonly<{
     ? { choices: NO_PEOPLE_CHOICES, state: { status: 'unavailable',
       unavailableLabel: text('plugins.triage.tasks.assignees.noPeople', 'People can\u2019t be listed here') } }
     : { choices, names, state: {
-      onOpen: () => setDemanded(true),
+      onOpen: () => setOpened(count => count + 1),
       ...(search === true ? { onSearchChange: setQuery } : {}),
       ...(continuation === undefined ? {} : { continuation }),
       ...(status === 'failed'

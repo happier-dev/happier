@@ -711,6 +711,8 @@
   "plugins.triage.internal.sharedViewOnly": "与你共享 · 仅查看",
   "plugins.triage.internal.sharedCanEdit": "与你共享 · 你可以编辑",
   "plugins.triage.internal.encryptedUnavailable": "此任务已端到端加密，此账户暂时无法打开。如果它刚刚共享给你或你的团队，等共享者再次打开 Happier 后，你就可以打开它",
+  "plugins.triage.internal.plainAccount.title": "你的账户无法打开此任务",
+  "plugins.triage.internal.plainAccount.description": "它已加密，而你的账户使用 Home 托管存储。要打开它，请在“设置 → 账户 → 登录与安全”中开启端到端加密，或请对方提供未加密的任务。",
   "plugins.triage.internal.contentWithheld": "此条目的内容在这台电脑上不可用。",
   "plugins.triage.internal.noLongerShared": "此任务已不再与你共享",
   "plugins.triage.internal.loading": "正在读取任务…",

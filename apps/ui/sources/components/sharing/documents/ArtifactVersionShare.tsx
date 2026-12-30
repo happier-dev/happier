@@ -43,7 +43,7 @@ export function ArtifactVersionShareChoice(props: Readonly<{
     if (subject === 'version' && !versionOpened) setVersionOpened(true);
     const [taskOpened, setTaskOpened] = React.useState(false);
     if (subject === 'task' && !taskOpened) setTaskOpened(true);
-    const tasks = useReturnableTasks(props.scope);
+    const { tasks, failed: tasksFailed, retry: retryTasks } = useReturnableTasks(props.scope);
     React.useLayoutEffect(() => onSubjectChange(subject === 'document' ? 'document' : 'version'), [onSubjectChange, subject]);
     return <View style={styles.root}>
         <View style={styles.choice}>
@@ -52,6 +52,12 @@ export function ArtifactVersionShareChoice(props: Readonly<{
                     { id: 'version', label: t('shareSheet.documents.version.only', { n: version.bodyVersion }) },
                     ...(tasks.length > 0 ? [{ id: 'task' as const, label: t('sessionWork.cameBack.toTask.choice') }] : [])]}
                 activeTabId={subject} onSelectTab={setSubject} />
+            {tasksFailed ? <View style={styles.noteRow}>
+                <Text style={styles.note} accessibilityLiveRegion="polite" testID="document-share:tasks-failed">
+                    {t('session.collaboration.discussion.work.tasksUnavailable')}
+                </Text>
+                <RoundButton testID="document-share:tasks-retry" size="small" display="secondary" title={t('common.retry')} onPress={retryTasks} />
+            </View> : null}
         </View>
         {subject === 'document' ? props.children : null}
         {/* Kept once opened: its people, a running Share and the copy it made are still there after a look at the other choice. */}
@@ -122,7 +128,7 @@ function ArtifactVersionShareSheet(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0 },
     hidden: { display: 'none' },
-    choice: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12 },
+    choice: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s8 },
     version: { paddingHorizontal: theme.space.s16, paddingBottom: theme.space.s12, gap: theme.space.s8 },
     preview: {
         height: 148, flexGrow: 0,

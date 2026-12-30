@@ -27,7 +27,7 @@ import { readTriageKindNameInSentenceV1, readTriageSourceDescriptorV1, resolveTr
 import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from './taskWrite.js';
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
-import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, projectTriageTaskInventoryRelationsV1, readTriageTaskShareRefV1, taskRelationReadFailed, type TriageTaskRelationReadV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
 import { useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
 import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
@@ -1236,6 +1236,7 @@ export function TriageEditTaskScope(props: Readonly<{
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
+    task: readTriageTaskShareRefV1(props.row.entryRef, context.accountScope),
     // The source's own name for a sole assignee needs no directory.
     ...(values?.assigneeIds === undefined || (values.assigneeIds.length === 1 && snapshot?.assigneeLabel) ? {} : { assignedIds: values.assigneeIds }),
     ...(capabilities?.fieldChoices === true && props.taskFieldChoices?.assigneeIds === undefined ? { otherwise: { status: 'unavailable' as const,

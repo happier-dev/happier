@@ -4675,7 +4675,7 @@ const artifactsBrowserTranslations = { it: {
             body: "Questo elemento è cifrato e il tuo account non ha ancora la chiave. Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier.",
             hint: "Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier.",
             plainTitle: 'Il tuo account non può aprire questo elemento',
-            plainBody: "Questo elemento è cifrato e il tuo account usa l’archiviazione gestita dall’Home. Per aprirlo, attiva la crittografia end-to-end in Impostazioni → Account → Accesso e sicurezza. Si può sbloccare solo quando una persona che lo gestisce e può ancora aprirlo usa Happier.",
+            plainBody: "Questo elemento è cifrato e il tuo account usa l’archiviazione gestita dall’Home. Per aprirlo, attiva la crittografia end-to-end in Impostazioni → Account → Accesso e sicurezza. Poi si apre la prossima volta che una persona che lo gestisce usa Happier.",
             plainHint: 'È cifrato e il tuo account usa l’archiviazione gestita dall’Home.',
             deleteTitle: 'Eliminare questo elemento?',
             deleteBody: 'Questo elemento non si può aprire qui, quindi non puoi controllare cosa contiene. Se lo elimini, sparisce per tutti e non si può annullare.',

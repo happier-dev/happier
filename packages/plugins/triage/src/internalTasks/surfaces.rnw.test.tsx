@@ -77,7 +77,7 @@ function accountData(options: Readonly<{ waitForSources?: Promise<void>; failSou
 
 async function mountSurface(surface: RenderSurface, executeAction: ExecuteAction, launchInput?: TriageDetailSurfaceInputV1,
   dataClient: PluginUiDataClient | null = accountData().client,
-  handlers: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']> = {}) {
+  handlers: NonNullable<Parameters<typeof createPluginUiTestkit>[0]['handlers']> = {}, accountEncryptionMode: 'plain' | 'e2ee' = 'e2ee') {
   const adapter = createPluginUiRnwSemanticSurfaceAdapter();
   let mount: PluginUiSemanticSurfaceMount | undefined;
   let fixture!: PluginUiTestkit;
@@ -85,7 +85,7 @@ async function mountSurface(surface: RenderSurface, executeAction: ExecuteAction
     fixture = await createPluginUiTestkit({
       identity: { instanceId: 'internal-tasks', mountNonce: `internal-${mounted.length}` },
       authorPlugin: { id: 'happier.triage', version: '0.0.0' }, surface,
-      surfaceContext: createSurfaceContextFixture(), launchInput,
+      surfaceContext: createSurfaceContextFixture({ accountEncryptionMode }), launchInput,
       adapter: { mount: async input => {
         mount = await adapter.mount({ ...input, surface: context => cloneElement(
           input.surface(context) as ReactElement<{ dataClient?: PluginUiDataClient }>,
@@ -322,6 +322,12 @@ it('says why a shared task cannot be opened instead of a generic read failure', 
   const { fixture: keyless } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_content_unavailable' }),
     detailInput('task-a', 1, 'other'));
   await expect(keyless.getByText('This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again')).resolves.toBeDefined();
+  // An Account without encryption never gets a key: it reads the way out, not that it should wait.
+  const { fixture: plain } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_content_unavailable' }),
+    detailInput('task-a', 1, 'other'), undefined, {}, 'plain');
+  await expect(plain.getByText('Your account can’t open this task')).resolves.toBeDefined();
+  await expect(plain.getByText('It’s encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security, or ask for a task that isn’t encrypted.')).resolves.toBeDefined();
+  await expect(plain.queryByText('This task is end-to-end encrypted, and this Account can’t open it yet. If it was just shared with you or your Team, you can open it after the person who shared it opens Happier again')).resolves.toBeUndefined();
   const { fixture: revoked } = await mountSurface(renderDetail, () => ({ status: 'refused', reason: 'task_not_found' }),
     detailInput('task-b', 1, 'other'));
   await expect(revoked.getByText('This task isn’t shared with you anymore')).resolves.toBeDefined();

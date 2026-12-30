@@ -3,10 +3,13 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
 import { ShareSheet } from '@happier-dev/plugin-ui/components';
+import { shareRecipientReadinessLabels } from '../shareRecipientReadinessLabels';
 import { presentSharePrincipal, sharePrincipalKey } from '../sharePrincipalPresentation';
+import { useShareRecipientReadiness } from '../useShareRecipientReadiness';
 import { useShareViewerProfile } from '../useShareViewerProfile';
 import type { ShareGrantRowModel, SharePrincipalPresentation, ShareSheetActions, ShareSheetAdapter, ShareUiReason } from '../shareSheetTypes';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
@@ -27,7 +30,8 @@ export type ReviewedDocumentShareSelection = Readonly<{
     onSubmit(selection: DocumentShareSelection): Promise<void | Readonly<{ shareUrl?: string; /** What went wrong, in words; everything chosen stays. */ failure?: string }>>;
     /** Shares one version of a document as its own: what goes out stands above the people it goes to. */
     version?: Readonly<{
-        shown: React.ReactNode | ((chosen: readonly SharePrincipalPresentation[]) => React.ReactNode);
+        shown: React.ReactNode | ((chosen: readonly SharePrincipalPresentation[],
+            readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => React.ReactNode);
         /** It goes back to a Task: its readers are chosen by name, never through a link. */
         toTask?: Readonly<{ suggested: readonly SharePrincipalPresentation[]; ready: boolean;
             /** Who was given the copy although it isn't on the Task yet; `again` finishes that return. */
@@ -37,6 +41,7 @@ export type ReviewedDocumentShareSelection = Readonly<{
 
 const EMPTY_TEAMS: readonly [] = [];
 const EMPTY_GRANTS: readonly [] = [];
+const NOBODY: readonly SharePrincipalPresentation[] = [];
 const EMPTY_OPERATIONS = {};
 const noop = () => {};
 const styles = StyleSheet.create({
@@ -105,6 +110,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         explain: setNotice,
     };
     const profile = useShareViewerProfile(props.scope);
+    // A version goes out as a copy of the person's own, so who can't open it is known before anybody gets it.
+    const readiness = useShareRecipientReadiness(props.scope, version ? selected : NOBODY);
     const baseAdapter = createDocumentShareAdapter({ artifactId: props.artifactId, kind: props.kind, description: props.description,
             grants: owned ? audience.grants : EMPTY_GRANTS, loading: audience.loading, ...(audience.issue && !unreleased ? { issue: audience.issue } : {}),
             ...(notice ? { notice } : {}),
@@ -115,6 +122,8 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
             edit: { label: documentShareAccessLabel(props.artifactId, props.kind, 'edit') },
             admin: { label: documentShareAccessLabel(props.artifactId, props.kind, 'admin') } },
         showsLevelLock: () => true,
+        principalTags: (principal, row) => [...new Set([...baseAdapter.principalTags?.(principal, row) ?? [],
+            ...shareRecipientReadinessLabels(readiness.get(principal.key), false)])],
         // The row the whole document's sheet has, staged until Share like the people above it.
         ...(version && !toTask ? { sections: context => {
             const base = baseAdapter.sections?.(context) ?? {};
@@ -159,7 +168,7 @@ export function ReviewedDocumentShareSheet(props: DocumentShareSheetProps & Read
         } finally { setPending(false); }
     };
     return <View style={styles.root}>
-        {typeof version?.shown === 'function' ? version.shown(selected) : version?.shown}
+        {typeof version?.shown === 'function' ? version.shown(selected, readiness) : version?.shown}
         {failureMessage ? <AttentionBanner testID="document-share-error" tone="danger" title={failureMessage} /> : null}
         {/* Once shared, the sheet stands on who has it, also when Share was pressed from the list of people. */}
         <ShareSheet key={shared ? 'shared' : 'choosing'} host={SHARE_SHEET_HOST} presentation={props.presentation ?? 'full'} onRequestClose={props.onRequestClose}

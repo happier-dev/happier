@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { AccountDisplayProfileV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
+import { InternalTaskAccessOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type {
   HostPeopleDirectory,
   HostPeopleDirectoryRequest,
@@ -12,8 +13,10 @@ import type {
   SessionAccessGrantOperationModel,
 } from '@/components/sessions/access/sessionAccessEditorTypes';
 import { presentSharePrincipal } from '@/components/sharing/sharePrincipalPresentation';
+import { shareRecipientReadinessLabels } from '@/components/sharing/shareRecipientReadinessLabels';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
 import { formatAccountDisplayName } from '@/sync/domains/account/formatAccountDisplayName';
+import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
 
 const NO_OPERATIONS: Readonly<
@@ -38,6 +41,34 @@ function person(
   };
 }
 
+const NO_NOTES: ReadonlyMap<string, string> = new Map();
+
+/** Who the Task is shared with and can't open it, in the Share sheet's words. Read each time the picker opens. */
+function useTaskReadinessNotes(
+  scope: HostPeopleDirectoryRequest['scope'],
+  task: HostPeopleDirectoryRequest['task'],
+): ReadonlyMap<string, string> {
+  const { serverId, accountId } = scope;
+  const { taskId, ownerAccountId, opened = 0 } = task ?? {};
+  const key = JSON.stringify([serverId, accountId, ownerAccountId, taskId]);
+  const [read, setRead] = React.useState<Readonly<{ key: string; notes: ReadonlyMap<string, string> }> | null>(null);
+  React.useEffect(() => {
+    if (opened === 0 || taskId === undefined || ownerAccountId === undefined) return undefined;
+    let shown = true;
+    void createFrontDoorActionExecute()('tasks.internal.grants', { taskId, ownerAccountId },
+      { surface: 'ui', serverId, expectedAccountId: accountId }).then((result) => {
+      const access = result.ok ? InternalTaskAccessOutputSchema.safeParse(result.result) : null;
+      if (!shown || !access?.success || access.data.status !== 'access') return;
+      setRead({ key, notes: new Map(access.data.grants.flatMap(({ principal, readiness }) => {
+        const note = principal.kind === 'account' ? shareRecipientReadinessLabels(readiness, false).join(' · ') : '';
+        return principal.kind === 'account' && note ? [[principal.accountId, note] as const] : [];
+      })) });
+    }, () => {});
+    return () => { shown = false; };
+  }, [accountId, key, opened, ownerAccountId, serverId, taskId]);
+  return read?.key === key ? read.notes : NO_NOTES;
+}
+
 /**
  * The plugin-ui people directory, bound to the collaboration directory the share sheet uses: the viewer first,
  * then the Accounts they may name (accepted friends and current Team co-members), as that owner pages them. The
@@ -46,7 +77,7 @@ function person(
 export function usePluginUiPeopleDirectory(
   request: HostPeopleDirectoryRequest,
 ): HostPeopleDirectory {
-  const { enabled } = request;
+  const { enabled, task } = request;
   const query = request.query?.trim() ?? '';
   const { serverId, accountId } = request.scope;
   const scope = React.useMemo(
@@ -63,6 +94,7 @@ export function usePluginUiPeopleDirectory(
     principalKinds: ACCOUNT_ONLY,
   });
   const viewerProfile = useShareViewerProfile(scope);
+  const notes = useTaskReadinessNotes(scope, task);
   const resolve = directory.sections.find(
     (section) => section.kind === 'account',
   )?.resolveCandidates;
@@ -106,8 +138,11 @@ export function usePluginUiPeopleDirectory(
           ? []
           : [candidate];
       }),
-    ];
-  }, [accountId, query, rows, viewerProfile]);
+    ].map((candidate): HostPerson => {
+      const note = notes.get(candidate.accountId);
+      return note === undefined ? candidate : { ...candidate, note };
+    });
+  }, [accountId, notes, query, rows, viewerProfile]);
   return React.useMemo(() => ({
     status,
     people,

@@ -713,6 +713,8 @@
   "plugins.triage.internal.sharedViewOnly": "Udostępnione Tobie · Tylko podgląd",
   "plugins.triage.internal.sharedCanEdit": "Udostępnione Tobie · Możesz edytować",
   "plugins.triage.internal.encryptedUnavailable": "To zadanie jest szyfrowane end-to-end i to konto nie może go jeszcze otworzyć. Jeśli właśnie udostępniono je Tobie lub Twojemu zespołowi, otworzysz je, gdy osoba, która je udostępniła, ponownie otworzy Happier",
+  "plugins.triage.internal.plainAccount.title": "Twoje konto nie może otworzyć tego zadania",
+  "plugins.triage.internal.plainAccount.description": "Jest zaszyfrowane, a twoje konto korzysta z pamięci zarządzanej przez Home. Aby je otworzyć, włącz szyfrowanie od końca do końca w Ustawienia → Konto → Logowanie i bezpieczeństwo albo poproś o zadanie bez szyfrowania.",
   "plugins.triage.internal.contentWithheld": "Treść tego wpisu jest niedostępna na tym komputerze.",
   "plugins.triage.internal.noLongerShared": "To zadanie nie jest już Tobie udostępnione",
   "plugins.triage.internal.loading": "Odczytywanie zadania…",

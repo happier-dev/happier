@@ -4661,7 +4661,7 @@ const artifactsBrowserTranslations = { pt: {
             body: "Isto está cifrado e a tua conta ainda não tem a chave. Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier.",
             hint: "Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier.",
             plainTitle: 'A tua conta não consegue abrir isto',
-            plainBody: "Isto está cifrado e a tua conta usa armazenamento gerenciado pelo Home. Para o abrir, ativa a criptografia de ponta a ponta em Configurações → Conta → Início de sessão e segurança. Só pode ser desbloqueado quando alguém que o gere e ainda o consegue abrir usa o Happier.",
+            plainBody: "Isto está cifrado e a tua conta usa armazenamento gerenciado pelo Home. Para o abrir, ativa a criptografia de ponta a ponta em Configurações → Conta → Início de sessão e segurança. Depois, abre-se da próxima vez que alguém que o gere usar o Happier.",
             plainHint: 'Está cifrado e a tua conta usa armazenamento gerenciado pelo Home.',
             deleteTitle: 'Eliminar este item?',
             deleteBody: 'Este item não pode ser aberto aqui, por isso não podes verificar o que contém. Se o eliminares, desaparece para todos e não pode ser desfeito.',

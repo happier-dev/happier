@@ -1212,7 +1212,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
     ...sourceFixture.configuredInstance,
     binding: options.accountData ? { purpose: sourceFixture.descriptor.purpose, source: 'accountData' as const } : sourceFixture.configuredInstance.binding,
   });
-  const entryRef = options.native?.entryRef ?? options.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task' } : {});
+  const entryRef = options.native?.entryRef ?? options.entryRef ?? testkitEntryRef(options.internal ? { source: INTERNAL_TASK_SOURCE_V1, kindId: 'task', collisionScope: 'personal' } : {});
   const base = testkitObservation({ sourceInstanceId: configuredInstance.instance.sourceInstanceId });
   const opening = options.native?.opening;
   if (base.outcome.kind !== 'present') throw new Error('Expected a present fixture');
@@ -1412,6 +1412,30 @@ it('replaces a Happier task owner in one edit and clears the replacement', async
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }]);
   await press('menuitem', 'Unassigned');
   expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['lee-account'] }, { assigneeIds: [] }]);
+});
+
+it('says in the picker who can’t open the Task, and asks for this Task at every opening', async () => {
+  const asked: HostPeopleDirectoryRequest['task'][] = [];
+  const { fixture, saved } = await mountEditor({ internal: true, viewerAccountId: 'viewer-account',
+    fields: ['assigneeIds'], values: { assigneeIds: [] }, version: 1,
+    peopleDirectory: ({ enabled, task }) => {
+      asked.push(task);
+      return { status: enabled ? 'ready' : 'idle', retry: () => undefined, people: enabled ? [
+        { accountId: 'grace-account', name: 'Grace', handle: '@grace' },
+        { accountId: 'mira-account', name: 'Mira', handle: '@mira', note: 'Can’t open it' }] : [] };
+    } });
+  const task = { taskId: '17', ownerAccountId: 'viewer-account' };
+  expect(asked.at(-1)).toEqual({ ...task, opened: 0 });
+  const picker = async () => act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Unassigned' })); });
+  await picker();
+  expect(asked.at(-1)).toEqual({ ...task, opened: 1 });
+  await expect(fixture.getByRole('menuitemradio', { name: 'Grace \u00b7 @grace' })).resolves.toBeDefined();
+  await picker();
+  await picker();
+  expect(asked.at(-1)).toEqual({ ...task, opened: 2 });
+  // Said, never blocked: the Task can still be given.
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitemradio', { name: 'Mira \u00b7 @mira \u00b7 Can’t open it' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ assigneeIds: ['mira-account'] }]);
 });
 
 it('picks assignees from the source directory once the source declares one, committing the chosen set', async () => {

@@ -555,7 +555,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             body: "This is encrypted, and your account doesn’t have its key yet. It can only unlock when someone who manages it and can still open it uses Happier.",
             hint: "It can only unlock when someone who manages it and can still open it uses Happier.",
             plainTitle: 'Your account can’t open this',
-            plainBody: "This is encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security. It can only unlock when someone who manages it and can still open it uses Happier.",
+            plainBody: "This is encrypted, and your account uses Home-managed storage. To open it, turn on end-to-end encryption in Settings → Account → Sign-in & security. Then it opens the next time someone who manages it uses Happier.",
             plainHint: 'It’s encrypted, and your account uses Home-managed storage.',
             deleteTitle: 'Delete this item?',
             deleteBody: 'This item can’t be opened here, so you can’t check what’s in it. Deleting it removes it for everyone and can’t be undone.',

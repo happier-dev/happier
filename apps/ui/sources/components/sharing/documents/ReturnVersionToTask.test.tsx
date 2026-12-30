@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { TaskAccessGrantsListResponseV1Schema, TaskResourcesListResponseV1Schema, TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { DiscussionCreateRequestV1Schema, DiscussionCreateResponseV1Schema, type DiscussionCreateResponseV1 } from '@happier-dev/protocol/discussions/api';
@@ -9,9 +10,12 @@ import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { renderScreen } from '@/dev/testkit';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createPlainArtifactHomeFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { encodeBase64 } from '@/encryption/base64';
 import { t } from '@/text';
 import { ArtifactVersionShareChoice } from './ArtifactVersionShare';
 
@@ -29,6 +33,7 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async importOrigina
 });
 
 const me = 'artifact-account';
+const keys = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(5));
 const header = { title: 'Checkout report', kind: 'markdown' };
 let fixture: Awaited<ReturnType<typeof createPlainArtifactHomeFixture>> | undefined;
 afterEach(async () => { await fixture?.dispose(); fixture = undefined; navigation.push.mockReset(); });
@@ -39,13 +44,14 @@ const elsewhere: TaskRow = { taskId: 'other', ownerAccountId: 'sarah', title: 'S
 const given: TaskRow = { taskId: 'task-7', ownerAccountId: 'sarah', title: 'Checkout figures', responsible: me };
 
 /** Tasks, their readers and Discussions over the Home's HTTP; the document store is the shared fixture's. */
-async function openSheet(tasks: readonly TaskRow[]) {
-    const home = { responsible: undefined as string | undefined, losesAnswer: false, refusesPost: false, readersWait: undefined as Promise<void> | undefined, copiesAtPost: 0, posts: [] as string[], stored: undefined as DiscussionCreateResponseV1 | undefined };
+async function openSheet(tasks: readonly TaskRow[], people: Readonly<{ closedTo?: readonly string[]; tasksDown?: boolean }> = {}) {
+    const home = { tasksDown: people.tasksDown === true, responsible: undefined as string | undefined, losesAnswer: false, refusesPost: false, readersWait: undefined as Promise<void> | undefined, copiesAtPost: 0, posts: [] as string[], stored: undefined as DiscussionCreateResponseV1 | undefined };
     const row = (task: TaskRow) => TaskResourceV1Schema.parse({ ownerAccountId: task.ownerAccountId, taskId: task.taskId,
         ownerDisplayName: task.ownerAccountId === me ? null : 'Sarah', access: task.ownerAccountId === me ? 'owner' : 'edit',
         encryptionMode: 'plain', encryptedDataKey: null, version: 1,
         content: { t: 'plain', v: { id: task.taskId, title: task.title, done: false, createdAt: 1, updatedAt: 1, owner: home.responsible ?? task.responsible } } });
-    const store = fixture = await createPlainArtifactHomeFixture('https://return-version.test', { serverFeatures: createRootLayoutFeaturesResponse(), handleRequest: async (path, init) => {
+    const store = fixture = await createPlainArtifactHomeFixture('https://return-version.test', { ...(people.closedTo ? { credentials: { token: createAccountTokenForTests(me), encryption: {
+        publicKey: encodeBase64(keys.publicKey), machineKey: encodeBase64(keys.secretKey) } } } : {}), serverFeatures: createRootLayoutFeaturesResponse(), handleRequest: async (path, init) => {
         const url = new URL(path, 'https://return-version.test');
         const method = init?.method ?? 'GET';
         if (path === '/v1/artifacts/report/revisions/2') return Response.json({
@@ -53,6 +59,10 @@ async function openSheet(tasks: readonly TaskRow[]) {
         if (path.startsWith('/v1/artifact-signed-in-links?')) return Response.json({ publicShares: [] });
         if (url.pathname === '/v1/kv/bulk') return Response.json({ values: [] });
         if (url.pathname === '/v1/kv') return Response.json({ items: [] });
+        const person = /^\/v1\/user\/([^/]+)$/.exec(url.pathname)?.[1];
+        if (person) return Response.json({ user: { id: person, firstName: person, lastName: null, avatar: null, username: person, bio: null, status: 'friend', publicKey: null,
+            recipientEnvelopeReadiness: people.closedTo?.includes(person) ? { status: 'unavailable', reason: 'plain_account' } : { status: 'available' } } });
+        if (url.pathname === '/v1/tasks' && home.tasksDown) return Response.json({ error: 'unavailable' }, { status: 503 });
         if (url.pathname === '/v1/tasks') return Response.json(TaskResourcesListResponseV1Schema.parse({ tasks: tasks.map(row) }));
         for (const task of tasks) {
             const base = `/v1/tasks/${task.ownerAccountId}/${task.taskId}`;
@@ -212,4 +222,46 @@ it('offers no return without a colleague’s Task to return to, and asks which w
     await several.screen.pressByTestIdAsync('document-share:subject:task');
     expect(several.screen.getTextContent()).toContain(t('sessionWork.cameBack.toTask.chooseTask'));
     await several.screen.unmount();
+});
+
+const closed = () => t('shareSheet.tasks.readiness.homeManaged');
+const howOften = (text: string, words: string) => text.split(words).length - 1;
+
+it('says before Return who can’t open an encrypted copy, and names only the others as readers', async () => {
+    const { screen } = await openSheet([given], { closedTo: ['mira'] });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await screen.pressByTestIdAsync('document-share:subject:task');
+    await waitForHomeGovernance(() => expect(howOften(screen.getTextContent(), closed())).toBe(1));
+    const said = screen.getTextContent(screen.findByTestId('document-return:readers')!);
+    expect(said).toContain(t('sessionWork.cameBack.toTask.cantOpen', { names: 'Mira', count: 1 }));
+    expect(said).toContain(t('sessionWork.cameBack.toTask.willRead', { names: 'Sarah', count: 1 }));
+    // No question and no block: with the words, it can go.
+    await act(async () => { screen.changeTextByTestId('document-return:words', 'The drop starts on step two.'); });
+    expect(screen.find(node => node.props.testID === 'document-share-submit' && typeof node.props.onPress === 'function').props.disabled).toBeFalsy();
+    await screen.unmount();
+});
+
+it('names nobody as a reader when nobody can open the copy', async () => {
+    const { screen } = await openSheet([given], { closedTo: ['mira', 'sarah'] });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    await screen.pressByTestIdAsync('document-share:subject:task');
+    await waitForHomeGovernance(() => expect(howOften(screen.getTextContent(), closed())).toBe(2));
+    expect(screen.getTextContent(screen.findByTestId('document-return:readers')!)).toBe(
+        `${t('sessionWork.cameBack.toTask.cantOpen', { names: 'Sarah and Mira', count: 2 })} ${t('sessionWork.cameBack.toTask.ownBody')}`);
+    await screen.unmount();
+});
+
+it.each(['the Home is back', 'Retry is pressed'] as const)('reads the Tasks again after a failed read once %s', async how => {
+    const { home, store, screen } = await openSheet([given], { tasksDown: true });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:tasks-failed')).toBeTruthy());
+    expect(screen.findByTestId('document-share:subject:task')).toBeFalsy();
+    // Still down: the notice stays, with nothing in between.
+    await screen.pressByTestIdAsync('document-share:tasks-retry');
+    expect(screen.findByTestId('document-share:tasks-failed')).toBeTruthy();
+    home.tasksDown = false;
+    if (how === 'Retry is pressed') await screen.pressByTestIdAsync('document-share:tasks-retry');
+    else await act(async () => { publishHomeAccountChange(store.home.id, undefined, { source: 'connected', changesCatchUp: true, firstConnect: true }); });
+    await waitForHomeGovernance(() => expect(screen.findByTestId('document-share:subject:task')).toBeTruthy());
+    expect(screen.findByTestId('document-share:tasks-failed')).toBeFalsy();
+    await screen.unmount();
 });

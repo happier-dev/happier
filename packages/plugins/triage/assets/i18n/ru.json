@@ -713,6 +713,8 @@
   "plugins.triage.internal.sharedViewOnly": "Доступно вам · Только просмотр",
   "plugins.triage.internal.sharedCanEdit": "Доступно вам · Можно редактировать",
   "plugins.triage.internal.encryptedUnavailable": "Эта задача зашифрована сквозным шифрованием, и этот аккаунт пока не может её открыть. Если задачей только что поделились с вами или вашей командой, вы сможете открыть её, когда поделившийся ею человек снова откроет Happier",
+  "plugins.triage.internal.plainAccount.title": "Ваш аккаунт не может открыть эту задачу",
+  "plugins.triage.internal.plainAccount.description": "Она зашифрована, а ваш аккаунт использует хранилище под управлением Home. Чтобы открыть её, включите сквозное шифрование в разделе «Настройки → Аккаунт → Вход и безопасность» или попросите незашифрованную задачу.",
   "plugins.triage.internal.contentWithheld": "Содержимое этой записи недоступно на этом компьютере.",
   "plugins.triage.internal.noLongerShared": "Эта задача больше вам не доступна",
   "plugins.triage.internal.loading": "Чтение задачи…",

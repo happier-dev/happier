@@ -711,6 +711,8 @@
   "plugins.triage.internal.sharedViewOnly": "Compartilhada com você · Só visualizar",
   "plugins.triage.internal.sharedCanEdit": "Compartilhada com você · Você pode editar",
   "plugins.triage.internal.encryptedUnavailable": "Esta tarefa é criptografada de ponta a ponta e esta conta ainda não consegue abri-la. Se ela acabou de ser compartilhada com você ou com sua equipe, você poderá abri-la quando a pessoa que a compartilhou abrir o Happier novamente",
+  "plugins.triage.internal.plainAccount.title": "Sua conta não consegue abrir esta tarefa",
+  "plugins.triage.internal.plainAccount.description": "Ela está criptografada e sua conta usa armazenamento gerenciado pelo Home. Para abri-la, ative a criptografia de ponta a ponta em Configurações → Conta → Início de sessão e segurança ou peça uma tarefa sem criptografia.",
   "plugins.triage.internal.contentWithheld": "O conteúdo desta entrada não está disponível neste computador.",
   "plugins.triage.internal.noLongerShared": "Esta tarefa não está mais compartilhada com você",
   "plugins.triage.internal.loading": "A ler tarefa…",

@@ -711,6 +711,8 @@
   "plugins.triage.internal.sharedViewOnly": "與你共用 · 僅檢視",
   "plugins.triage.internal.sharedCanEdit": "與你共用 · 你可以編輯",
   "plugins.triage.internal.encryptedUnavailable": "此任務已端對端加密，此帳戶暫時無法開啟。如果它剛剛共用給你或你的團隊，等共用者再次開啟 Happier 後，你就可以開啟它",
+  "plugins.triage.internal.plainAccount.title": "你的帳戶無法開啟此任務",
+  "plugins.triage.internal.plainAccount.description": "它已加密，而你的帳戶使用 Home 代管儲存空間。要開啟它，請在「設定 → 帳戶 → 登入與安全性」中開啟端對端加密，或請對方提供未加密的任務。",
   "plugins.triage.internal.contentWithheld": "此項目的內容在這台電腦上無法使用。",
   "plugins.triage.internal.noLongerShared": "此任務已不再與你共用",
   "plugins.triage.internal.loading": "正在讀取任務…",

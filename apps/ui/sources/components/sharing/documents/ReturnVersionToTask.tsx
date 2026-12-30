@@ -5,6 +5,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { buildTaskAddressKeyV1, InternalTaskAccessOutputSchema, InternalTaskListOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
+import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readTodoResponsibleAccountIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
@@ -17,6 +18,7 @@ import { FlowSelectField } from '@/components/ui/forms/dropdown/FlowSelectField'
 import { Text } from '@/components/ui/text/Text';
 import { randomUUID } from '@/platform/randomUUID';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
@@ -32,29 +34,35 @@ import { ReviewedDocumentShareSheet, type DocumentShareSelection } from './Revie
 type ReturnableTask = Readonly<{ key: string; taskId: string; ownerAccountId: string; ownerName: string | null; title: string }>;
 
 const NO_TASKS: readonly ReturnableTask[] = [];
+type ReturnableTasks = Readonly<{ tasks: readonly ReturnableTask[]; /** They couldn't be read, so the way back is missing. */ failed: boolean; retry: () => void }>;
 const NO_READERS: readonly SharePrincipalPresentation[] = [];
 const readContext = (scope: ServerAccountScope) => ({ surface: 'ui', serverId: scope.serverId, expectedAccountId: scope.accountId }) as const;
 
-/** Other people's open Tasks the person is Responsible for, read once for the sheet. */
-export function useReturnableTasks(scope: ServerAccountScope): readonly ReturnableTask[] {
+/** Other people's open Tasks the person is Responsible for, read once for the sheet, and again when the Home is back after a read that failed. */
+export function useReturnableTasks(scope: ServerAccountScope): ReturnableTasks {
     const { serverId, accountId } = scope;
-    const [tasks, setTasks] = React.useState(NO_TASKS);
+    const [read, setRead] = React.useState<Readonly<{ serverId: string; accountId: string; tasks: readonly ReturnableTask[] | null }> | null>(null);
+    const [attempt, setAttempt] = React.useState(0);
+    const retry = React.useCallback(() => setAttempt(count => count + 1), []);
+    const current = read?.serverId === serverId && read.accountId === accountId ? read : null;
+    const failed = current !== null && current.tasks === null;
+    React.useEffect(() => failed ? subscribeHomeAccountChange(retry, { serverIds: [serverId], reconnect: { readNotCurrent: () => true } }) : undefined, [failed, retry, serverId]);
     React.useEffect(() => {
         let shown = true;
-        setTasks(NO_TASKS);
+        const settle = (tasks: readonly ReturnableTask[] | null) => { if (shown) setRead({ serverId, accountId, tasks }); };
         void createFrontDoorActionExecute()('tasks.internal.list', {}, readContext({ serverId, accountId })).then(result => {
             const list = result.ok ? InternalTaskListOutputSchema.safeParse(result.result) : null;
             // Without the list there is nowhere to return to; the other two ways to share stand on their own.
-            if (!shown || !list?.success || list.data.status !== 'ok') return;
-            setTasks(list.data.todos.flatMap(task => {
+            if (!list?.success || list.data.status === 'failed') { settle(null); return; }
+            settle(list.data.status !== 'ok' ? NO_TASKS : list.data.todos.flatMap(task => {
                 if (task.done || readTodoResponsibleAccountIdV1(task) !== accountId || !task.ownerAccountId || task.ownerAccountId === accountId) return [];
                 const address = { taskId: task.id, ownerAccountId: task.ownerAccountId };
                 return [{ ...address, key: buildTaskAddressKeyV1(address), ownerName: task.ownerDisplayName ?? null, title: task.title }];
             }));
-        }, () => {});
+        }, () => settle(null));
         return () => { shown = false; };
-    }, [serverId, accountId]);
-    return tasks;
+    }, [serverId, accountId, attempt]);
+    return { tasks: current?.tasks ?? NO_TASKS, failed, retry };
 }
 
 /** Who reads the Task: whoever it belongs to and everyone it is shared with. A suggestion the person changes freely. */
@@ -134,7 +142,20 @@ export function ReturnVersionToTask(props: Readonly<{
         router.push(buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1,
             ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) })) as never);
     };
-    const shown = (selected: readonly SharePrincipalPresentation[]) => <View style={styles.form}>
+    /** Who can read it, and who can't open it: for them the words are the result. */
+    const reach = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => {
+        if (selected.length === 0) return t('sessionWork.cameBack.toTask.noReaders');
+        const closed = selected.filter(person => readiness.get(person.key)?.readyCount === 0);
+        const able = selected.filter(person => !closed.includes(person));
+        const facts = (people: readonly SharePrincipalPresentation[]) => ({ names: joinList(people.map(person => person.displayName)), count: people.length });
+        return [
+            closed.length > 0 ? t('sessionWork.cameBack.toTask.cantOpen', facts(closed)) : null,
+            able.length === 0 ? t('sessionWork.cameBack.toTask.ownBody')
+                : t(submission.copied === 'shared' && able.every(person => submission.given?.includes(person.key))
+                    ? 'sessionWork.cameBack.toTask.readers' : 'sessionWork.cameBack.toTask.willRead', facts(able)),
+        ].filter(Boolean).join(' ');
+    };
+    const shown = (selected: readonly SharePrincipalPresentation[], readiness: ReadonlyMap<string, ResourceRecipientReadinessSummaryV1>) => <View style={styles.form}>
         {returned && task ? <>
             <View style={styles.done}>
                 <Text variant="body" style={styles.doneWords} accessibilityLiveRegion="polite" testID="document-return:done">
@@ -154,9 +175,7 @@ export function ReturnVersionToTask(props: Readonly<{
                 editable={!held} autoCapitalize="sentences" accessibilityLabel={t('sessionWork.cameBack.toTask.words')}
                 placeholder={t('sessionWork.cameBack.toTask.words')} />
             <Text variant="meta" style={styles.readers} accessibilityLiveRegion="polite" testID="document-return:readers">
-                {selected.length === 0 ? t('sessionWork.cameBack.toTask.noReaders')
-                    : t(submission.copied === 'shared' && selected.every(person => submission.given?.includes(person.key))
-                        ? 'sessionWork.cameBack.toTask.readers' : 'sessionWork.cameBack.toTask.willRead', { names: joinList(selected.map(person => person.displayName)), count: selected.length })}
+                {reach(selected, readiness)}
             </Text>
             {submission.copied ? <VersionCopyNote stage={submission.copied} copyId={submission.copyId} scope={scope} onRequestClose={props.onRequestClose} /> : null}
         </>}

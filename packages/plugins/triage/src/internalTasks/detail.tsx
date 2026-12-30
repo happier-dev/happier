@@ -2,7 +2,7 @@ import * as React from 'react';
 import type { RenderContext, RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import type { PluginActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { TriageDetailSurfaceInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { defineUiSurface, ErrorState, Markdown, Stack, Status, Text, usePluginHostApi, usePluginTranslation } from '@happier-dev/plugin-ui';
+import { defineUiSurface, ErrorState, Markdown, Stack, Status, Text, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { sameTriageSourceIdentity } from '../corpus/identity/components.js';
 import { INTERNAL_TASK_SOURCE_V1, isInternalTaskReferenceV1, internalTaskOwnerAccountIdV1 } from './identity.js';
 import { readInternalTaskDetailDataV1 } from './detailData.js';
@@ -24,6 +24,7 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
       && isInternalTaskReferenceV1(entryRef)
       ? parsed.data : null;
   }, [context.launchInput]);
+  const { accountEncryptionMode } = useSurfaceContext();
   const taskId = input?.observation.entryRef.entryId ?? null;
   const collisionScope = input?.observation.entryRef.collisionScope ?? null;
   const taskKey = JSON.stringify([collisionScope, taskId]);
@@ -61,8 +62,8 @@ export function InternalTaskDetail(context: RenderContext): React.ReactElement {
   if (taskId === null || (admittedDetail === null && currentRead !== null && currentRead.task === null)) {
     // A shared task says which of its two refusals this is; missing and revoked look identical by design.
     const reason = currentRead?.reason === 'task_not_found' && ownerAccountId === undefined ? undefined : currentRead?.reason;
-    return <ErrorState title={presentInternalTaskReadFailure(reason, text)
-      ?? text('plugins.triage.internal.unavailable', 'This task could not be read')} />;
+    return <ErrorState {...presentInternalTaskReadFailure(reason, text, accountEncryptionMode)
+      ?? { title: text('plugins.triage.internal.unavailable', 'This task could not be read') }} />;
   }
   const detail = admittedDetail ?? currentRead?.task ?? null;
   // Still reading: one quiet reading line where the notes go, the size the chapter settles to when it has none (the

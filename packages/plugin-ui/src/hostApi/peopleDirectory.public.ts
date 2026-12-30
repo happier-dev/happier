@@ -8,6 +8,8 @@ export type HostPerson = Readonly<{
   nameIsFallback?: true;
   /** Supporting identity ("@ada", "You"), kept apart from the name. */
   handle?: string;
+  /** Why this person can't open the Task in `task`, in the Share sheet's words. */
+  note?: string;
 }>;
 
 export type HostPeopleDirectoryRequest = Readonly<{
@@ -16,6 +18,8 @@ export type HostPeopleDirectoryRequest = Readonly<{
   /** Read only while a picker demands it; nothing is read before. */
   enabled: boolean;
   query?: string;
+  /** The Task the picked person gets. `opened` counts how often the picker was opened: who can open the Task is read each time. */
+  task?: Readonly<{ taskId: string; ownerAccountId: string; opened: number }>;
 }>;
 
 /** The people the viewer can name (themselves and the people they collaborate with), as the host reads them. */

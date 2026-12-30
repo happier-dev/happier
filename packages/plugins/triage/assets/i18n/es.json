@@ -711,6 +711,8 @@
   "plugins.triage.internal.sharedViewOnly": "Compartida contigo · Solo ver",
   "plugins.triage.internal.sharedCanEdit": "Compartida contigo · Puedes editar",
   "plugins.triage.internal.encryptedUnavailable": "Esta tarea está cifrada de extremo a extremo y esta cuenta aún no puede abrirla. Si se acaba de compartir contigo o con tu equipo, podrás abrirla cuando la persona que la compartió vuelva a abrir Happier",
+  "plugins.triage.internal.plainAccount.title": "Tu cuenta no puede abrir esta tarea",
+  "plugins.triage.internal.plainAccount.description": "Está cifrada y tu cuenta usa almacenamiento gestionado por el Home. Para abrirla, activa el cifrado de extremo a extremo en Configuración → Cuenta → Inicio de sesión y seguridad, o pide una tarea sin cifrar.",
   "plugins.triage.internal.contentWithheld": "El contenido de esta entrada no está disponible en este ordenador.",
   "plugins.triage.internal.noLongerShared": "Esta tarea ya no está compartida contigo",
   "plugins.triage.internal.loading": "Leyendo tarea…",
