@@ -142,6 +142,8 @@ import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happi
 
 type EnqueuePendingMessageParams = Parameters<typeof enqueuePendingMessageWithAction>[0];
 const authentication = createPresentUserSessionAccessAuthentication();
+const readAutomaticDispatchSelection: Parameters<typeof drainHomeCloudPendingInputs>[0]["readDispatchSelection"] =
+    async () => ({ ok: true, modelRef: "automatic", sessionSelection: undefined });
 const enqueuePendingMessage = (
     params: Omit<EnqueuePendingMessageParams, "authentication" | "requestedAction"> & Partial<Pick<EnqueuePendingMessageParams, "requestedAction">>,
 ) => enqueuePendingMessageWithAction({
@@ -898,7 +900,8 @@ describe("pendingMessageService (shared sessions)", () => {
         const reportPublicationFailure = vi.fn();
         try {
             await expect(drainHomeCloudPendingInputs({
-                publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
+                publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+                readDispatchSelection: readAutomaticDispatchSelection,
                 dispatchTurn, reportPublicationFailure,
             })).resolves.toBeUndefined();
             expect(dispatchTurn).not.toHaveBeenCalled();
@@ -940,7 +943,8 @@ describe("pendingMessageService (shared sessions)", () => {
         let answerLost = true;
         // The vendor is the boundary: it receives the turn, and its first answer never arrives.
         const drain = () => drainHomeCloudPendingInputs({
-            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+            readDispatchSelection: readAutomaticDispatchSelection,
             reportPublicationFailure: error => { throw error; },
             dispatchTurn: async ({ turn, localId }) => {
                 submissions.push({ localId, text: turn.text, accountId: turn.requester.accountId, requestId: turn.requester.requestId });
@@ -1007,7 +1011,8 @@ describe("pendingMessageService (shared sessions)", () => {
 
         const turns: Array<Readonly<{ localId: string; text: string; accountId: string; authority: string }>> = [];
         await drainHomeCloudPendingInputs({
-            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default", modelRef: "automatic",
+            publisher, signal: new AbortController().signal, readPermissionCeiling: () => "default",
+            readDispatchSelection: readAutomaticDispatchSelection,
             reportPublicationFailure: error => { throw error; },
             dispatchTurn: async ({ turn, localId }) => {
                 turns.push({ localId, text: turn.text, accountId: turn.requester.accountId,
