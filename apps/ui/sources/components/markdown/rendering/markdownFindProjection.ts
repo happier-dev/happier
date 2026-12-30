@@ -84,18 +84,22 @@ const hiddenMarks = new Set([
     'LinkLabel', 'LinkTitle', 'ListMark', 'QuoteMark', 'TaskMarker',
 ]);
 
-type MarkdownFindDisplay = Readonly<{
-    spans: readonly TranscriptFindMarkdownSpan[];
-}>;
+type MarkdownFindSpan = TranscriptFindMarkdownSpan & Readonly<{ joinsListItems?: true }>;
+
+function isListNode(node: SyntaxNode | null): boolean {
+    return node?.name === 'BulletList' || node?.name === 'OrderedList';
+}
 
 /** Display leaves use the rendering boundary's existing grammar, not a second Markdown parser. */
-function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNormalizationOptions): MarkdownFindDisplay {
-    const spans: TranscriptFindMarkdownSpan[] = [];
+function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNormalizationOptions): readonly MarkdownFindSpan[] {
+    const spans: MarkdownFindSpan[] = [];
     const append = (text: string, start: number, styles: MarkdownSpan['styles'] = [], url: string | null = null) => {
         if (text.length > 0) spans.push({ ...projectPlainFindText(text, start), styles, url });
     };
-    const separator = (offset: number) => {
-        if (spans.length > 0 && !spans[spans.length - 1]!.text.endsWith('\n')) append('\n', offset);
+    const separator = (offset: number, joinsListItems = false) => {
+        if (spans.length === 0 || spans[spans.length - 1]!.text.endsWith('\n')) return;
+        spans.push({ ...projectPlainFindText('\n', offset), styles: [], url: null,
+            ...(joinsListItems ? { joinsListItems: true } : null) });
     };
     let entityEdits: readonly MarkdownEntityEdit[] = [];
     let nextEntity = 0;
@@ -177,10 +181,13 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
             if (destination) append(source.slice(destination.from, destination.to), base + destination.from, styles, source.slice(destination.from, destination.to));
             return;
         }
-        if (node.name === 'BulletList' || node.name === 'OrderedList' || node.name === 'Document') {
+        const list = isListNode(node);
+        if (list || node.name === 'Document') {
             for (let child = node.firstChild; child; child = child.nextSibling) {
                 if (child.name === 'LinkReference' || child.name === 'HorizontalRule') continue;
-                separator(base + child.from);
+                const previous = child.prevSibling;
+                const joinsListItems = previous !== null && (list || (isListNode(child) && isListNode(previous)));
+                separator(base + child.from, joinsListItems);
                 visit(child, source, base, styles, url);
             }
             return;
@@ -327,7 +334,7 @@ function projectMarkdownFindDisplay(markdown: string, options?: MarkdownLinkNorm
         }
         restoreSources();
     }
-    return { spans };
+    return spans;
 }
 
 export function projectMarkdownTableCellSpans(
@@ -341,8 +348,8 @@ export function projectMarkdownTableCellSpans(
     return spans;
 }
 
-export function projectMarkdownFindSpans(markdown: string, options?: MarkdownLinkNormalizationOptions): readonly TranscriptFindMarkdownSpan[] {
-    return projectMarkdownFindDisplay(markdown, options).spans.map(projectReadableInlineReferenceFindText);
+export function projectMarkdownFindSpans(markdown: string, options?: MarkdownLinkNormalizationOptions): readonly MarkdownFindSpan[] {
+    return projectMarkdownFindDisplay(markdown, options).map(projectReadableInlineReferenceFindText);
 }
 
 /** Literal code can contain a full token. Keep its label and original source mapping. */
@@ -368,11 +375,22 @@ export function projectReadableInlineReferenceFindText<T extends FindDisplayText
         sourceEnds: indices.map(index => span.sourceEnds[index]!) };
 }
 
-export function projectMarkdownFindText(markdown: string): FindDisplayText {
+export function projectMarkdownFindText(
+    markdown: string,
+    options?: Readonly<{ includeListItemJoins: true }>,
+): FindDisplayText & Readonly<{ listItemJoins?: ReadonlySet<number> }> {
     const spans = projectMarkdownFindSpans(markdown);
+    const listItemJoins = options?.includeListItemJoins ? new Set<number>() : undefined;
+    let length = 0;
+    const text = spans.map(span => {
+        if (span.joinsListItems) listItemJoins?.add(length);
+        length += span.text.length;
+        return span.text;
+    }).join('');
     return {
-        text: spans.map((span) => span.text).join(''),
+        text,
         sourceOffsets: spans.flatMap((span) => span.sourceOffsets),
         sourceEnds: spans.flatMap((span) => span.sourceEnds),
+        ...(listItemJoins?.size ? { listItemJoins } : null),
     };
 }

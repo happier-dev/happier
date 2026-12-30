@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import * as React from 'react';
 import { act } from 'react-test-renderer';
+import { PublicShareReviewCommentInputV1Schema } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseMarkdown } from 'react-native-enriched-markdown/src/web/parseMarkdown';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { View } from 'react-native';
 import { createMarkdownReviewAnchorsV1 } from '../../../../server/sources/app/api/routes/share/markdownReviewAnchors';
+import { disposePublicShareViewerContent, renderPublicShareViewer } from '../../../../server/sources/app/api/routes/share/publicShareViewerClient';
 import { locatePublicReviewPinInMarkdown, mapMarkdownSourceToRenderedRange } from '../markdown/rendering/markdownSelectionSource';
+import { buildDocGuestThreads, type DocPassageMarginMessage } from './docPassageMargin';
 import { renderPublicTextHtml } from './publicTextHtml';
 import { MarkdownWorkspaceFileLinksContext } from '../markdown/rendering/MarkdownLinkPolicyContext';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
@@ -500,4 +503,80 @@ describe('reference-link passage comments', () => {
       reopened.dispose();
     }
   });
+});
+
+it('finds the second mixed Markdown selection after a guest posts and the owner reopens the Doc', async () => {
+  const section = '- now\n- here\n\nWalk to nowhere.';
+  const source = `${section}\n\nInterlude.\n\n${section}`;
+  const review = { commentMode: 'open', commentVisibility: 'everyone', sealedDiscussionKey: null, email: { mode: 'hidden' } } as const;
+  const guest = document.body.appendChild(document.createElement('main'));
+  const posted: DocPassageMarginMessage[] = [];
+  let saved: { id: string; mine: boolean; createdAt: number; content: unknown } | undefined;
+  const commentId = 'mixed-passage';
+  const discussionId = 'link-review';
+  const text = 'Could we name the destination?';
+  try {
+    renderPublicShareViewer(guest, { status: 'ready', title: 'Runbook', text: source, nextBeforeSeq: null,
+      messagesAccessToken: null, review: { open: review, lookupId: 'link', fragmentSecret: '',
+        guestSecret: 'guest-secret', consent: false },
+    }, undefined, { renderText: renderPublicTextHtml, review: {
+      origin: 'https://viewer.example.test', storage: null, randomBytes: length => new Uint8Array(length),
+      fetch: async (_url, init) => {
+        if (init?.method !== 'POST') return Response.json({ ...review, nextBeforeSeq: null,
+          comments: saved ? [{ ...saved, author: 'guest' }] : [] });
+        const { content } = PublicShareReviewCommentInputV1Schema.parse(JSON.parse(String(init.body)));
+        if (content.t !== 'plain') throw new Error('Expected a plain review');
+        posted.push({ id: commentId, discussionId, seq: 1, createdAt: 1, authorAccountId: null,
+          producerV1: { v: 1, kind: 'public_share_guest', shareId: 'link' }, replyTarget: undefined,
+          docEditProposalDispositionV1: undefined, content: content.v });
+        saved = { id: commentId, mine: true, createdAt: 1, content };
+        return Response.json({ comment: saved });
+      },
+    } });
+    await vi.waitFor(() => expect(guest.querySelector('[data-comments-empty]')).not.toBeNull());
+    const prose = guest.querySelector('[data-public-share-prose]')!;
+    const items = prose.querySelectorAll('li');
+    const paragraph = prose.querySelectorAll('p')[2]!.firstChild!;
+    const range = document.createRange();
+    range.setStart(items[2]!.firstChild!, 0);
+    range.setEnd(paragraph, paragraph.textContent!.length);
+    document.getSelection()!.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+
+    guest.querySelector<HTMLButtonElement>('[data-markdown-review-pick]:not([hidden])')!.click();
+    const composer = guest.querySelector<HTMLFormElement>('[data-comments-composer]')!;
+    composer.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = 'Guest';
+    const comment = composer.querySelector<HTMLTextAreaElement>('textarea')!;
+    comment.value = text;
+    comment.dispatchEvent(new Event('input'));
+    const post = composer.querySelector<HTMLButtonElement>('button[type="submit"]')!;
+    expect(post.disabled).toBe(false);
+    post.click();
+    await vi.waitFor(() => expect(guest.querySelector(`[data-comment-thread="${commentId}"]`)?.textContent).toContain(text));
+  } finally {
+    disposePublicShareViewerContent(guest);
+    guest.remove();
+    document.getSelection()?.removeAllRanges();
+  }
+
+  const passages = buildDocGuestThreads({ source, reviews: [{ summary: { id: discussionId }, messages: posted }] });
+  expect(passages).toHaveLength(1);
+  expect(passages[0]?.quote).toBe('nowhere Walk to nowhere.');
+  const sourceStart = source.lastIndexOf(section) + 2;
+  expect(passages[0]?.location).toEqual({ state: 'exact', range: { start: sourceStart, end: source.length } });
+
+  body.innerHTML = renderPublicTextHtml(source);
+  const onOpen = vi.fn();
+  const screen = await renderScreen(<ArtifactPassageSelection artifactId="runbook" markdown={source}
+    revision={{ headerVersion: 1, bodyVersion: 1 }} margin={{
+      passages, focusedId: null, onFocus: vi.fn(), onOpen, renderCard: () => null,
+    }} />, { createNodeMock: () => body });
+  await act(async () => {
+    const pending = [...frames.values()];
+    frames.clear();
+    pending.forEach(callback => callback(0));
+  });
+  expect(screen.findAllHostsByTestId(`artifact:passage-mark:${commentId}`)).toHaveLength(1);
+  await act(async () => body.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: 108, clientY: 60 })));
+  expect(onOpen).toHaveBeenCalledWith(commentId);
 });
