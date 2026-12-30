@@ -345,11 +345,13 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
                 if (!binding?.isCurrent()) return;
                 const atMs = Date.now();
                 const unansweredSinceMs = latest.current.get(outcome.target.key)?.unansweredSinceMs ?? (outcome.status === 'unconfirmed' ? atMs : undefined);
-                latest.current = new Map(latest.current).set(outcome.target.key, {
+                const next = new Map(latest.current);
+                next.set(outcome.target.key, {
                     ...outcome, ...turns.get(outcome.target.key), atMs, leadSessionId: lead.sessionId,
                     ...(unansweredSinceMs === undefined || outcome.status === 'done' ? {} : { unansweredSinceMs }),
                 });
-                setRecords(latest.current);
+                latest.current = next;
+                setRecords(next);
             },
         });
         fireAndForget(stopping.then(({ outcomes }) => {
