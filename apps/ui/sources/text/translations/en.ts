@@ -10892,6 +10892,8 @@ const enSession = {
       title: 'Message queued',
       body: 'It sends when you resume this session.',
     },
+    // Before a message to a colleague's Session is sent. `owner` is null until a name is known.
+    beforeSend: { running: 'Running', wakes: 'Not running. Your message wakes it', wakesUnlessStopped: 'Not running. Your message wakes it, unless someone stopped it', waitsForComputer: 'Not running. Your message waits until its computer is back', wakesIfComputerOn: 'Not running. Your message wakes it if its computer is on and nobody stopped it', held: ({ owner }: { owner: string | null }) => owner ? `Stopped. Your message waits until ${owner} resumes it` : 'Stopped. Your message waits until its owner resumes it', paidByTeam: 'Paid by the Team connection' },
     // A guest's message in a closed Session only its owner may start. `owner` is null until a name is known.
     waiting_for_owner: {
       title: ({ owner }: { owner: string | null }) => owner ? `Waits until ${owner} resumes this session` : 'Waits until its owner resumes this session',

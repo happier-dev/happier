@@ -450,6 +450,7 @@ export const SessionInstrumentStrip = React.memo(function SessionInstrumentStrip
                                 connectionTextStyle,
                                 props.connectionStatus.action?.truncates ? instrumentStripStyles.connectionTextKept : null,
                                 wrapsAction ? instrumentStripStyles.connectionTextWrapping : null,
+                                props.connectionStatus.wrapText ? instrumentStripStyles.connectionTextLines : null,
                             ]}
                             // The status row stays one line (owner 2026-11-11): the sentence gives way with an ellipsis,
                             // its action and the instruments keep their width; its full words stay its accessible text.

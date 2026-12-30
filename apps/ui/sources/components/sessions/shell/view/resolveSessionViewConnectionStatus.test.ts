@@ -70,6 +70,24 @@ describe('resolveSessionViewConnectionStatus', () => {
         expect(resolveSessionViewConnectionStatus({ ...working, sessionStatusState: 'failed', sessionStatusText: 'Error' })?.text).toBe('Error');
     });
 
+    it('lets what matters more speak before what a message to a colleague’s stopped Session does', () => {
+        const peer = { ...baseInput, sessionStatusState: 'disconnected', sessionStatusText: 'stopped', inactiveStatusText: 'inactive',
+            peerWake: { running: false, effect: 'wakes', payer: 'team pays' } } as const;
+        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: null, countText: '1 queued' } }))
+            .toMatchObject({ text: 'wakes · team pays · 1 queued', wrapText: true, isPulsing: false });
+        expect(resolveSessionViewConnectionStatus({ ...peer, machineOfflineText: 'computer offline' }))
+            .toMatchObject({ text: 'wakes · team pays', detail: 'computer offline' });
+        expect(resolveSessionViewConnectionStatus({ ...peer, sessionStatusState: 'failed', sessionStatusText: 'Lead failed' })?.text)
+            .not.toContain('wakes');
+        expect(resolveSessionViewConnectionStatus({ ...peer, pendingQueue: { line: { text: 'waits for Alice', color: 'quiet' }, countText: null } })?.text)
+            .toBe('waits for Alice');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, peerWake: { running: true, effect: 'running', payer: 'team pays' } }))
+            .toMatchObject({ text: 'ready · team pays' });
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, peerWake: { running: true, effect: 'running', payer: null } })?.text).toBe('ready');
+        expect(resolveSessionViewConnectionStatus({ ...baseInput, sessionStatusState: 'unknown', peerWake: { running: true, effect: 'running', payer: 'team pays' } })?.text)
+            .toBe('running · team pays');
+    });
+
     it('says a signed-out Account before any other cause, with Sign in as the one way forward', () => {
         const line = resolveSessionViewConnectionStatus({
             ...baseInput,

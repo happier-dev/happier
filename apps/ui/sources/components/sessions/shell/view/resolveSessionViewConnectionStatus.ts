@@ -167,6 +167,8 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
     /** The person's Stop holds this Session: nothing answers until they resume it. */
     stoppedByPersonText?: string | null;
     providerBinding?: SessionViewProviderBindingLine | null;
+    /** A colleague's Session (`useSessionPeerWake`): what sending does while it is stopped, and who pays. */
+    peerWake?: Readonly<{ running: boolean; effect: string; payer: string | null }> | null;
     /**
      * The transcript's queued input, stated here rather than as a header over the queue: its waiting
      * state as the line, or its size ("2 queued") after an ordinary status.
@@ -294,6 +296,16 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
             : null;
     }
+    // A stopped Session's own words would only say that it is stopped; this says what sending does about it, with an
+    // offline computer beside it. A request and a failure still speak for themselves. A running one keeps its status, with who pays.
+    const stoppedPeer = input.peerWake?.running === false && !sessionNeedsPersonNow && !sessionFailed
+        ? input.peerWake : null;
+    if (stoppedPeer && !restartActive && !input.sessionStatusResuming) {
+        return { text: [stoppedPeer.effect, stoppedPeer.payer, queueCountText].filter(Boolean).join(' · '), wrapText: true,
+            ...(input.machineOfflineText ? { detail: input.machineOfflineText } : {}),
+            color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false };
+    }
+    const peerPayer = input.peerWake?.running ? input.peerWake.payer : null;
     if (input.machinePairingText && !restartActive && !input.sessionStatusResuming
         && (input.sessionStatusState === 'disconnected' || input.sessionStatusState === 'unknown'
             || input.sessionStatusState === 'ready' || input.sessionStatusState === 'waiting')) {
@@ -317,8 +329,10 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         && input.connectedServicesRestartState?.status !== 'failed'
         && !inactiveStatusText
     ) {
-        return queueCountText
-            ? { text: queueCountText, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false }
+        // A colleague's Session runs before its status is known here; that much is said.
+        const known = [input.peerWake?.running ? input.peerWake.effect : null, peerPayer, queueCountText].filter(Boolean).join(' · ');
+        return known
+            ? { text: known, color: input.sessionStatusColor, dotColor: input.sessionStatusDotColor, isPulsing: false, ...(peerPayer ? { wrapText: true } : {}) }
             : null;
     }
     const showsInactive = !restartPending
@@ -344,7 +358,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
         ? input.lastTurnFailureText : null;
     const retryCountdown = input.nextRetryAtMs !== undefined && !restartActive && !input.sessionStatusResuming
         && !wakeOnMessageText && !inactiveStatusText && !notAnsweringText;
-    const statusDetails = [lastTurnFailureText, queueCountText].filter(Boolean);
+    const statusDetails = [lastTurnFailureText, queueCountText, peerPayer].filter(Boolean);
     return {
         // The queue's size rides the ordinary status. A restart or failed switch keeps its own words,
         // and resuming speaks alone: the resume is what delivers the queue.
@@ -354,7 +368,7 @@ export function resolveSessionViewConnectionStatus(input: Readonly<{
             nextRetryAtMs: input.nextRetryAtMs,
             ...(statusDetails.length ? { retryStatusSuffix: ` · ${statusDetails.join(' · ')}` } : {}),
         } : {}),
-        ...((lastTurnFailureText || wakeOnMessageText) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
+        ...((lastTurnFailureText || wakeOnMessageText || peerPayer) && !restartActive && !input.sessionStatusResuming ? { wrapText: true } : {}),
         ...(!restartActive && input.sessionStatusState === 'thinking' && input.cloudSignInAction
             ? { action: input.cloudSignInAction, ...(input.cloudSignInAction.detail ? { detail: input.cloudSignInAction.detail } : {}) }
             : {}),

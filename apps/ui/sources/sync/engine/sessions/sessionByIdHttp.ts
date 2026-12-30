@@ -18,6 +18,8 @@ export type SessionByIdHttpReadParams = Readonly<{
   readTransport?: CapturedServerReadTransport;
   timeoutMs?: number;
   accessProjectionVersion?: 1;
+  /** Asks this one Session's detail what a message to it will do; the shared batch read carries no such question. */
+  peerWake?: 1;
   projection?: 'detail' | 'turns' | 'snapshot';
   initialTranscript?: 'main';
   signal?: AbortSignal;
@@ -35,7 +37,7 @@ export async function readSessionByIdHttp(params: SessionByIdHttpReadParams): Pr
   const timeoutId = deadline && timeoutMs !== null ? setTimeout(() => deadline.abort(), timeoutMs) : null;
   const cancellation = mergeAbortSignals([deadline?.signal, params.signal]);
   try {
-    if (params.readTransport && readCredentialAuthorityKind(params.token) !== 'api_token') {
+    if (params.readTransport && !params.peerWake && readCredentialAuthorityKind(params.token) !== 'api_token') {
       try {
         const row = (await readSessionParts({ request: params.request, readTransport: params.readTransport,
           sessionIds: [params.sessionId], includeSnapshot: true, includeTurns: projection !== 'detail',
@@ -56,8 +58,10 @@ export async function readSessionByIdHttp(params: SessionByIdHttpReadParams): Pr
     // Restricted/opaque requests do not establish a neutral Account carrier.
     // Their request owner already propagates cancellation to the physical carrier.
     throwIfAborted(cancellation.signal);
+    const query = [params.accessProjectionVersion === 1 ? 'accessProjectionVersion=1' : '', params.peerWake === 1 ? 'peerWake=1' : '']
+      .filter(Boolean).join('&');
     const path = projection === 'turns' ? `/v1/sessions/${encodeURIComponent(params.sessionId)}/turns`
-      : `/v2/sessions/${encodeURIComponent(params.sessionId)}${params.accessProjectionVersion === 1 ? '?accessProjectionVersion=1' : ''}`;
+      : `/v2/sessions/${encodeURIComponent(params.sessionId)}${query ? `?${query}` : ''}`;
     const response = await params.request(path, { method: 'GET',
       headers: { Authorization: `Bearer ${params.token}`, 'Content-Type': 'application/json' }, signal: cancellation.signal });
     const body = await response.json().catch(() => null);

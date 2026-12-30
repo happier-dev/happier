@@ -213,6 +213,32 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     expect(action.right).toBeLessThanOrEqual(layout.rect('frame').right + 0.5);
   });
 
+  it('keeps a wrapping sentence as far from the message box as a sentence of one line', async () => {
+    const gapBelow = async (text: string) => {
+      host = document.createElement('div');
+      document.body.appendChild(host);
+      root = createRoot(host);
+      await act(async () => {
+        root!.render(
+          <View testID="frame" style={{ width: 358 }}>
+            <SessionInstrumentStrip connectionStatus={{ text, color: '#888', dotColor: '#888', wrapText: true }} />
+          </View>,
+        );
+      });
+      const layout = await measureWebLayout(host, { viewport: { width: 390, height: 844 }, texts: [text], settle: (replay) => act(replay) });
+      const sentence = layout.rect('agent-input-connection-status-text');
+      const measured = { gap: layout.rect('frame').bottom - sentence.bottom, height: sentence.bottom - sentence.top };
+      await act(async () => root?.unmount());
+      root = null;
+      host.remove();
+      return measured;
+    };
+    const one = await gapBelow('Not running');
+    const two = await gapBelow('Not running. Your message wakes it if its computer is on and nobody stopped it');
+    expect(two.height).toBeGreaterThan(one.height);
+    expect(two.gap).toBeGreaterThanOrEqual(one.gap - 1);
+  });
+
   it.each([[358, 390], [398, 430], [820, 1440]])('shows a refused message\'s whole sentence beside its action in %i px', async (width, viewport) => {
     const refusal = 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.';
     const next = 'New session with same setup';

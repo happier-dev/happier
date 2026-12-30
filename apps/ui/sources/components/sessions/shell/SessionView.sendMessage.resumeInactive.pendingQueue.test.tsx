@@ -21,6 +21,8 @@ import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNaviga
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { renderScreen, findTestInstanceByTypeWithProps } from '@/dev/testkit/render/renderScreen';
 import { createSessionFixture, createSessionAccessFixture, createPlainSessionByIdResponseFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { MENTION_KIND_V1, buildMentionRefForKindV1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
+import { formatInlineReferenceTokenV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
@@ -201,7 +203,7 @@ installSessionShellCommonModuleMocks({
         const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
         const translateWithParams = createTextModuleMock().t;
         return createTextModuleMock({
-            translate: (key, params) => key.startsWith('sessionDirectoryRecovery.') && params ? translateWithParams(key, params) : key,
+            translate: (key, params) => /^(sessionDirectoryRecovery|session\.pendingActivation\.beforeSend)\./.test(key) && params ? translateWithParams(key, params) : key,
         });
     },
     modal: async () => {
@@ -4268,6 +4270,144 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(queueLine(screen)?.text).toBe('session.pendingActivation.waiting_for_owner.title');
             expect(queueLine(screen)?.action).toBeUndefined();
         } finally { await screen.unmount(); }
+    });
+
+    describe('what a message to a colleague’s Session will do', () => {
+        const peerWakeReads: string[] = [];
+        /** The Home answers the one exact question; every other read of a Session goes on as before. */
+        function answerPeerWake(answers: () => unknown, row: Readonly<Record<string, unknown>> = {}) {
+            peerWakeReads.length = 0;
+            guestResumeHttp = { machine: ownerMachineRow('m-target'), request: async (input) => {
+                const url = new URL(String(input));
+                if (url.searchParams.get('peerWake') !== '1') return null;
+                const id = url.pathname.split('/').at(-1)!;
+                peerWakeReads.push(id);
+                const peerWake = answers();
+                const { session } = createPlainSessionByIdResponseFixture({ ...currentSession(), encryptionMode: 'plain', id });
+                return Response.json({ session: { ...session, ...row, ownerAccountId: 'alice', ...(peerWake ? { peerWake } : {}) } });
+            } };
+        }
+        const shared = { access: createSessionAccessFixture('edit'), accessLevel: 'edit', ownerAccountId: 'alice', ownerMetadataView: null } as const;
+        async function knowAlice() {
+            await act(async () => { storage.getState().applyUsers({ alice: { id: 'alice', firstName: 'Alice', lastName: 'Martin', name: 'Alice Martin',
+                username: 'alice', avatar: null, bio: null, badges: [], status: 'none' } as never }); });
+        }
+        const line = 'session.pendingActivation.beforeSend';
+
+        it.each([
+            { name: 'wakes', wake: { kind: 'wakes_on_send' }, text: `${line}.wakes` },
+            { name: 'wakes, and the Team pays', wake: { kind: 'wakes_on_send', payer: 'team_connection' }, text: `${line}.wakes · ${line}.paidByTeam` },
+            { name: 'waits for its owner', wake: { kind: 'held_by_person' }, text: `${line}.held(owner=Alice Martin)` },
+        ])('says in a stopped shared Session that sending $name', async ({ wake, text }) => {
+            updateSession(shared);
+            await knowAlice();
+            answerPeerWake(() => wake);
+            const screen = await renderSessionView();
+            try {
+                await vi.waitFor(() => expect(queueLine(screen)?.text).toBe(text));
+                expect(queueLine(screen)?.wrapText).toBe(true);
+                expect(queueLine(screen)?.action).toBeUndefined();
+                await changeText(screen, 'Typing asks');
+                await changeText(screen, 'Typing asks nothing');
+                expect(peerWakeReads).toEqual(['s1']);
+            } finally { await screen.unmount(); }
+        });
+
+        it.each([
+            { name: 'a plain Account', encryptionMode: 'plain', online: true, text: `${line}.wakesUnlessStopped` },
+            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: true, text: `${line}.wakesUnlessStopped` },
+            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: false, text: `${line}.waitsForComputer` },
+            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: null, text: `${line}.wakesIfComputerOn` },
+            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: 'asleep, woken by a message', text: `${line}.wakesUnlessStopped` },
+        ] as const)('says the rule where the Home of $name can’t tell why the Session stopped (computer online: $online)', async ({ encryptionMode, online, text }) => {
+            updateSession({ ...shared, encryptionMode });
+            answerPeerWake(() => null, { encryptionMode, ...(online === null ? {}
+                : { computerMachineBinding: { homeId: runtime.serverId, machineId: 'm-target' } }) });
+            setMachineOnline(online === true, typeof online !== 'string' ? {}
+                : { managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep', asleepWake: 'onSend' } });
+            const screen = await renderSessionView();
+            try {
+                await vi.waitFor(() => expect(queueLine(screen)?.text).toBe(text));
+                expect(peerWakeReads).toEqual(['s1']);
+                await act(async () => { updateSession({ active: true, activeAt: Date.now(), presence: 'online' }); });
+                await vi.waitFor(() => expect(peerWakeReads).toHaveLength(2));
+                expect(queueLine(screen)?.text ?? '').not.toMatch(/wakes|waits|held/);
+            } finally { await screen.unmount(); }
+        });
+
+        it.each([
+            { name: 'its owner', patch: { access: createSessionAccessFixture('owner') } },
+            { name: 'somebody who may only read it', patch: { ...shared, access: createSessionAccessFixture('view'), accessLevel: 'view' } },
+        ] as const)('asks and says nothing for $name', async ({ patch }) => {
+            updateSession(patch as Partial<Session>);
+            answerPeerWake(() => ({ kind: 'wakes_on_send' }));
+            const screen = await renderSessionView();
+            try {
+                await flushHookEffects();
+                expect(peerWakeReads).toEqual([]);
+                expect(screen.tree.findAllByType('AgentInput' as any).map(input => input.props.connectionStatus?.text ?? '').join()).not.toContain(line);
+            } finally { await screen.unmount(); }
+        });
+
+        it('turns to the running Session’s own status once the message woke it, and keeps who pays', async () => {
+            updateSession(shared);
+            answerPeerWake(() => ({ kind: currentSession().active ? 'running' : 'wakes_on_send', payer: 'team_connection' }));
+            const screen = await renderSessionView();
+            try {
+                await vi.waitFor(() => expect(queueLine(screen)?.text).toBe(`${line}.wakes · ${line}.paidByTeam`));
+                await act(async () => { updateSession({ active: true, activeAt: Date.now(), presence: 'online' }); });
+                await vi.waitFor(() => expect(peerWakeReads).toEqual(['s1', 's1']));
+                await vi.waitFor(() => expect(queueLine(screen)?.text).toMatch(new RegExp(`^(?!.*wakes).+ · ${line}.paidByTeam$`)));
+                await act(async () => { updateSession({ metadataVersion: currentSession().metadataVersion + 1 }); });
+                await flushHookEffects();
+                expect(peerWakeReads).toHaveLength(2);
+            } finally { await screen.unmount(); }
+        });
+
+        it.each([
+            { wake: { kind: 'running', payer: 'team_connection' }, text: `Auth fix · ${line}.running · ${line}.paidByTeam` },
+            { wake: { kind: 'wakes_on_send' }, text: `Auth fix · ${line}.wakes` },
+            { wake: { kind: 'held_by_person' }, text: `Auth fix · ${line}.held(owner=Alice Martin)` },
+            { wake: null, text: `Auth fix · ${line}.wakesIfComputerOn` },
+            { wake: null, active: true, text: `Auth fix · ${line}.running` },
+            { wake: null, accessLevel: 'view', text: null },
+        ])('says it beside a Session chosen with @, and only then ($text)', async ({ wake, text, active, accessLevel }: Readonly<{
+            wake: Readonly<Record<string, string>> | null; text: string | null; active?: boolean; accessLevel?: 'view' }>) => {
+            await knowAlice();
+            updateSession({ access: createSessionAccessFixture('owner') });
+            answerPeerWake(() => wake);
+            // The Home answers for a colleague's Session, which isn't loaded here.
+            const own = guestResumeHttp!;
+            guestResumeHttp = { ...own, request: async (input, init) => {
+                const before = currentSession();
+                const response = await own.request(input, init);
+                if (!response) return response;
+                const { session } = createPlainSessionByIdResponseFixture({ ...before, ...shared, id: 's-peer',
+                    ...(accessLevel ? { access: createSessionAccessFixture(accessLevel), accessLevel } : {}), active: active === true || wake?.kind === 'running' } as Session);
+                return Response.json({ session: { ...session, ownerAccountId: 'alice', ...(wake ? { peerWake: wake } : {}) } });
+            } };
+            const ref = buildMentionRefForKindV1(MENTION_KIND_V1.session, 's-peer');
+            const tokenText = formatInlineReferenceTokenV1({ label: 'Auth fix', ref });
+            const screen = await renderSessionView();
+            const card = () => (findAgentInput(screen).props.statusCard as React.ReactElement | undefined);
+            try {
+                await changeText(screen, 'No Session chosen');
+                expect(peerWakeReads).toEqual([]);
+                expect(card()).toBeUndefined();
+                await act(async () => {
+                    findAgentInput(screen).props.onChangeText(`${tokenText} please look`);
+                    writeSessionDraftValue(scope(), 's1', 'structuredInput.mentions', [{ kind: MENTION_KIND_V1.session, ref, tokenText,
+                        label: 'Auth fix', start: 0, end: tokenText.length }]);
+                });
+                await vi.waitFor(() => expect(peerWakeReads).toEqual(['s-peer']));
+                await flushHookEffects();
+                if (text === null) return expect(card()).toBeUndefined();
+                await vi.waitFor(() => expect(card()).toBeDefined());
+                const shown = await renderScreen(card()!);
+                expect(shown.getTextContent()).toBe(text);
+                await shown.unmount();
+            } finally { await screen.unmount(); }
+        });
     });
 
     it.each([

@@ -376,6 +376,7 @@ import { useActionOperationStopControl } from '@/components/inbox/actionOperatio
 import { formatActiveStepElapsed } from '@/components/projects/deployments/DeploymentStepStrip';
 import { submitPendingActivationRequest } from "@/components/sessions/pending/pendingActivationRequest";
 import { useSessionPendingActivationPresentation } from "@/components/sessions/pending/useSessionPendingActivationPresentation";
+import { useSessionPeerWake } from "@/components/sessions/peerWake/useSessionPeerWake";
 import { pendingActivationLineCopy } from "@/components/sessions/pending/pendingActivationLineCopy";
 import { usePlainSessionWaitsForResume } from "@/components/sessions/pending/usePlainSessionWaitsForResume";
 import { findExchangeCheckInRoot, SessionExchangeCheckInBanner } from "@/components/sessions/pending/ExchangeCheckInBanner";
@@ -1807,6 +1808,8 @@ export function useSessionComposerController({
     const waitingForOwner = useProjectDashboardOwner(sessionRouteServerId ?? '',
         pendingActivationPresentation?.kind === 'waiting_for_owner' && !pendingActivationPresentation.holdReason ? session.ownerAccountId ?? null : null);
     const waitingForOwnerName = waitingForOwner?.named ? waitingForOwner.displayName : null;
+    // What a message to a colleague's Session will do, on the composer's status line. The hook itself skips one's own.
+    const peerWake = useSessionPeerWake(hasWriteAccess && !isEmbedWindowContext() ? sessionAccountScope : null, sessionId);
     const [pendingActivationActionBusy, setPendingActivationActionBusy] = React.useState(false);
     const goalControlMachineId = controlMachineTarget?.machineId ?? machineId;
     const goalControlMachineRecord = useMachine(typeof goalControlMachineId === 'string' ? goalControlMachineId : '');
@@ -6962,6 +6965,7 @@ export function useSessionComposerController({
                     ? t('managedWake.starting', { machine: pendingQueueMachineName }) : null,
             stoppedByPersonText: !isSessionActive && autoResumeAdmission === 'held_by_person' ? t('sessionWork.states.stopped') : null,
             providerBinding: providerBindingLine,
+            peerWake,
             pendingQueue: {
                 line: pendingQueueLine,
                 countText: mainPendingCount > 0
@@ -7001,6 +7005,7 @@ export function useSessionComposerController({
             machineStartReason,
             approvalAskWaiting,
             providerBindingLine,
+            peerWake,
             pendingQueueLine,
             pendingQueueMachineName,
             machinePairingRequired,
@@ -8189,6 +8194,7 @@ export function useSessionComposerController({
                 cardNotice={embedded ? undefined : standstillNote}
                 value={pendingComposerTextSource ?? composerTextStore}
                 structuredInputPersistence={inputComposerPersistence.structuredInputPersistence}
+                mentionedSessionScope={isReadOnly || pendingComposerDocument || recipientState.sessionMessage || isEmbedWindowContext() ? null : sessionAccountScope}
                 questionReplyEnabled={activeComposerRef.kind === 'session' && !embedded && !isVoiceComposer
                     && !walkthroughRecipient && !recipientState.recipient && !recipientState.sessionMessage
                     && !recipientState.scmDiffSummaryDiscussion && !armedContinuationTarget && !armedRouteContinuation

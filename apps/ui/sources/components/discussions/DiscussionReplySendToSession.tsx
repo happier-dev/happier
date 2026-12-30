@@ -4,6 +4,8 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DiscussionSelectionSourceV1 } from '@happier-dev/protocol/discussions/content';
 
 import { SessionAskTargetChip } from '@/components/sessions/transcript/askRecord/SessionAskRecord';
+import { SessionPeerWakeLine } from '@/components/sessions/peerWake/SessionPeerWakeLine';
+import { useSessionPeerWake } from '@/components/sessions/peerWake/useSessionPeerWake';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -125,6 +127,8 @@ export function DiscussionReplySendToSession(
 
   const receipt = attempt?.receipt ?? null;
   const returned = props.returned === true && attempt === null && !requested;
+  const offersSend = !returned && receipt === null && (props.shown !== false || requested || sending);
+  const peerWake = useSessionPeerWake(offersSend ? props.scope : null, props.sessionId);
   if (props.shown === false && !returned && !requested && receipt === null && !sending) return null;
   const testID = `discussion-reply-send:${props.messageId}`;
   return (
@@ -168,6 +172,7 @@ export function DiscussionReplySendToSession(
           ) : null}
         </>
       ) : (
+        <>
         <ToolbarButton
           testID={`${testID}:send`}
           style={styles.send}
@@ -191,6 +196,8 @@ export function DiscussionReplySendToSession(
           disabled={sending}
           onPress={() => void send()}
         />
+        {peerWake ? <SessionPeerWakeLine wake={peerWake} testID={`${testID}:peer-wake`} /> : null}
+        </>
       )}
       {props.onAskAnother ? (
         <ToolbarButton

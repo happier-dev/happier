@@ -11,10 +11,15 @@ vi.mock('@/sync/ops/actions/frontDoorRuntimeActionExecutor', async (importOrigin
   createFrontDoorActionExecute: () => execute,
 }));
 
+// The Home's answer about one Session, read over HTTP.
+const readPeerWake = vi.fn(async (): Promise<unknown> => null);
+vi.mock('@/sync/api/session/sessionPeerWakeApi', async (importOriginal) => ({ ...(await importOriginal<object>()), readSessionPeerWake: readPeerWake }));
+
 const { DiscussionReplySendToSession } =
   await import('./DiscussionReplySendToSession');
 afterEach(() => {
   execute.mockReset();
+  readPeerWake.mockReset().mockResolvedValue(null);
   standardCleanup();
 });
 
@@ -49,6 +54,20 @@ describe('DiscussionReplySendToSession', () => {
     expect(screen.getTextContent()).toContain('Sent to Checkout UI');
     expect(screen.findByTestId('discussion-reply-send:reply-returned:send')).toBeNull();
     expect(execute).not.toHaveBeenCalled();
+  });
+
+  it('says beside the button what the message will do, and nothing once it is sent', async () => {
+    readPeerWake.mockResolvedValue({ wake: { kind: 'wakes_on_send', payer: 'team_connection' }, state: 'stopped:1', ownerAccountId: 'alice', machineId: null });
+    execute.mockResolvedValueOnce({ ok: true, result: { status: 'accepted', localId: 'x' } });
+    const quiet = await renderScreen(React.cloneElement(row('reply-quiet'), { shown: false }));
+    await act(async () => {});
+    expect(readPeerWake).not.toHaveBeenCalled();
+    act(() => quiet.tree.unmount());
+    const screen = await renderScreen(row('reply-wakes'));
+    await act(async () => {});
+    expect(screen.getTextContent()).toContain('Not running. Your message wakes it · Paid by the Team connection');
+    await screen.pressByTestIdAsync('discussion-reply-send:reply-wakes:send');
+    expect(screen.getTextContent()).not.toContain('Your message wakes it');
   });
 
   it('stays out of an older answer until its menu sends it, then shows what became of it', async () => {

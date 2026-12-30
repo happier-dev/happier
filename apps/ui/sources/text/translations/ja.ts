@@ -10538,6 +10538,7 @@ localTailscale: {
             waiting: { title: '起動中…', body: '準備ができ次第、メッセージを送信します。' },
             failed: { title: 'セッションを再開できませんでした', body: 'メッセージは引き続き安全にキューへ保存されています。準備ができたら再試行してください。' },
             queued: { title: 'メッセージをキューへ保存しました', body: "このセッションを再開すると送信されます。" },
+            beforeSend: { running: '実行中', wakes: '停止中です。メッセージで起動します', wakesUnlessStopped: '停止中です。誰かが止めたのでなければ、メッセージで起動します', waitsForComputer: '停止中です。メッセージは、コンピューターが戻るまで待機します', wakesIfComputerOn: '停止中です。コンピューターがオンで、誰も止めていなければ、メッセージで起動します', held: ({ owner }: { owner: string | null }) => owner ? `停止されています。メッセージは ${owner} が再開するまで待機します` : '停止されています。メッセージは所有者が再開するまで待機します', paidByTeam: 'チームの接続で支払われます' },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `${owner} がこのセッションを再開するまで待っています` : '所有者がこのセッションを再開するまで待っています', body: 'メッセージはキューにあり、再開されると送信されます。' },
             waking: { title: ({ machine }: { machine: string }) => `${machine} を起動中…`, body: "準備ができ次第、メッセージを送信します。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} はオフラインです`, body: "メッセージは自動では送信されません。" },

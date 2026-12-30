@@ -214,7 +214,8 @@ export function sessionComposerMessageAttachmentDelivery(intent: SessionComposer
 
 /** Only a selected leading Session mention addresses a message; quoted/context mentions stay references. */
 export function readSessionComposerMessageIntent(
-    snapshot: ComposerSubmissionSnapshot,
+    snapshot: Readonly<{ text: string;
+        references: readonly Pick<ComposerSubmissionSnapshot['references'][number], 'kind' | 'ref' | 'token' | 'start' | 'end'>[] }>,
     explicit?: SessionComposerMessageIntent,
 ): SessionComposerMessageIntent | null {
     if (explicit) return explicit;
