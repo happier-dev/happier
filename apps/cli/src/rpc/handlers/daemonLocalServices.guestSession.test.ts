@@ -111,7 +111,8 @@ describe("Services ingress admission of a guest's own Session", () => {
     });
     const seen: (RpcHandlerContext['requesterSessionBootstrap'] | null)[] = [];
     const runtime = createLocalServicesDaemonRuntime({ machineId: 'machine_1', accountId: 'custodian',
-      startLoop: false, inventoryEnabled: () => true, stopBackgroundProgramTree });
+      // The published programs below are this computer's current observation; nothing scans the real one.
+      now: () => 1_000, startLoop: false, inventoryEnabled: () => true, stopBackgroundProgramTree });
     const { inventoryRegistry } = runtime;
     const ownProgram = { id: 'guest-worker', sessionId: 'guest-session', workspacePath: '/guest',
       pid: 4102, label: 'Guest worker', command: 'guest-worker', status: 'running' as const, ports: [] };

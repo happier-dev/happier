@@ -395,7 +395,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
         inventoryGeneration = generation;
         inventoryRefreshState = refreshState;
         if (offline) machinePresence = { ...onlinePresence, reachability: 'unreachable', lastSeenAt: Date.now() };
-        sessionSummaryMock.mockReturnValue({ runningCount: 2, ports: [4321] });
+        // The computer names the programs to everybody who opens the panel, its owner included.
+        sessionSummaryMock.mockImplementation(({ includePrograms }) => ({ runningCount: 2, ports: [4321], ...(includePrograms ? { programs: [] } : {}) }));
         const terminalView = { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'term', terminalKey: 'key', cwd: '/repo', sessionId: 'sess-1' } as const;
         const target = launchTargetFixture({ id: 'managed', title: 'Managed', source: 'managed_service',
             actions: ['manage'], terminalView });
@@ -840,7 +841,8 @@ describe('SessionHeaderRunningProgramsPill', () => {
     });
 
     it('shows only this Session’s recorded failure code and opens or restarts its exact terminal', async () => {
-        sessionSummaryMock.mockReturnValue({ runningCount: 1, ports: [] });
+        sessionSummaryMock.mockImplementation(({ includePrograms }) => ({ runningCount: 1, exitedCount: 1, ports: [],
+            ...(includePrograms ? { programs: [{ id: 'bg:running', pid: 4101, label: 'Worker', ports: [] }] } : {}) }));
         onShowServiceTerminalMock.mockResolvedValue({ ok: true });
         onRestartBackgroundProgramMock.mockResolvedValue({ ok: true });
         backgroundPrograms = [{ id: 'bg:running', sessionId: 'sess-1', workspacePath: '/repo', pid: 4101, command: 'sleep', label: 'Worker', status: 'running', ports: [] }];

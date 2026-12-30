@@ -176,6 +176,9 @@ export function createLocalServiceInventoryRoutes(input: Readonly<{
                 { accountId: input.accountId, machineId: input.machineId ?? '', context: ingress },
                 { sessionProgramSummaryId: request.sessionId },
             ) !== undefined;
+            // Whoever asks for the programs and holds no answer yet gets what runs now. The count
+            // and every later watch stay passive and never scan.
+            if (request.includePrograms && !request.held) await input.ensureFreshSnapshot?.();
             let previousPrograms: ReturnType<typeof input.registry.getSnapshot>['backgroundPrograms'];
             let previousFailures: ReturnType<typeof input.registry.getSnapshot>['recordedProgramFailures'];
             let previousEntries: ReturnType<typeof input.registry.getSnapshot>['entries'] | undefined;

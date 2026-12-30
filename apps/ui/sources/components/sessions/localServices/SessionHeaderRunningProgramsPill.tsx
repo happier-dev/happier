@@ -149,7 +149,6 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     });
     // The launcher can supply Session previews even when the Machine inventory is unavailable.
     const { refreshState, generatedAt } = feeds.inventoryState;
-    const guestPrograms = props.summary?.programs;
     const inventoryRefused = refreshState === 'unavailable' && generatedAt === null;
     const machineTarget = React.useMemo(() => [{ serverId, machineId }], [serverId, machineId]);
     const sharedMachine = useServerScopedMachineRecordSelection(machineTarget, state => {
@@ -158,7 +157,9 @@ const SessionHeaderRunningProgramsPillActive = React.memo(function SessionHeader
     });
     // Sharing is already known while the detailed feeds are asleep.
     const guest = sharedMachine ?? inventoryRefused;
-    // A guest can't read the inventory; their Session summary answers instead.
+    // A guest can't read the inventory; their Session summary answers instead. An owner's
+    // summary names the programs too, but only the inventory knows restarts and failures.
+    const guestPrograms = guest ? props.summary?.programs : undefined;
     const inventoryStatus = (inventoryRefused && props.summary) || guestPrograms ? 'ready' : refreshState === 'error' || refreshState === 'unavailable'
         ? 'error' : generatedAt === null ? 'loading' : 'ready';
     const refreshRequested = React.useRef(false);
