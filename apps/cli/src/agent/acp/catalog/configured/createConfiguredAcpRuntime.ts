@@ -5,6 +5,7 @@ import type { ApiSessionClient } from '@/api/session/sessionClient';
 import type { PermissionMode } from '@/api/types';
 import type { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { logger } from '@/ui/logger';
+import { createAcpSessionMediaPersister } from '@/agent/acp/runtime/createAcpSessionMediaPersister';
 import type { SessionProviderInputConsumer } from '@/agent/runtime/sessionInput/types';
 
 import { createConfiguredAcpBackend } from './createConfiguredAcpBackend';
@@ -63,6 +64,11 @@ export function createConfiguredAcpRuntime(params: CreateConfiguredAcpRuntimePar
       drainDuringTurn: supportsInFlightSteer,
       inputConsumer: params.providerInputConsumer,
     },
+    sessionMedia: createAcpSessionMediaPersister({
+      agentId: 'customAcp',
+      workingDirectory: params.directory,
+      sessionId: params.session.sessionId,
+    }),
     ensureBackend: async () => {
       const permissionMode = params.getPermissionMode?.() ?? undefined;
       const backend = createConfiguredAcpBackend({
