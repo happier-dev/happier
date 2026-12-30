@@ -41,6 +41,7 @@ import { SECOND_OPINION_RESULT_SCHEMA_V1 } from '@happier-dev/protocol/prompts/r
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import { decidePickedReviewToolWritesV1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
 import { readAgentExecutionRunCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunRoleV1 } from '@/agent/executionRuns/profiles/review/reviewRole';
@@ -329,6 +330,7 @@ async function retireProvisionedRuntimeWithoutDispatch(params: Readonly<{
 }
 
 type StartExecutionRunArgs = Readonly<{
+  directLeadSessionCaller?: true;
   params: ExecutionRunManagerStartParams;
   resolveAttachedQuietInterval?: (
     params: ExecutionRunManagerStartParams,
@@ -664,6 +666,8 @@ async function startAdmittedExecutionRunInWorkspace(
       const crewSetup = startedCrewRow && readSessionRolesV1(args.params.roleSessionMetadata)
         ?.crew?.rows.find(row => row.rowId === startedCrewRow.rowId)?.setup;
       const nearer: LeveledSettingNearerLayerV1[] = [];
+      const botSettings = args.directLeadSessionCaller ? readSessionBotSettingsV1(args.params.roleSessionMetadata) : undefined;
+      if (botSettings) nearer.push({ source: 'bot', settings: botSettings });
       if (preset && 'settings' in preset && preset.settings) nearer.push({ source: 'preset', settings: preset.settings });
       if (crewSetup?.kind === 'custom' && crewSetup.setup.settings) nearer.push({ source: 'crew-row', settings: crewSetup.setup.settings });
       const tellLeadWhenQuietAfterMs = await args.resolveAttachedQuietInterval({

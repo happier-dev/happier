@@ -968,6 +968,7 @@ export function createCliWorkflowFamily(
                     machineId: baseline?.machineId,
                     agentTarget: configuration?.agentTarget,
                     sessionRoles: readSessionRolesV1(metadata) ?? undefined,
+                    botSettings: startContext?.botSettings,
                     profileId: configuration?.profileId || undefined,
                     connectedServices: configuration?.connectedServices,
                     model: model && ('ref' in model ? model.ref : model),

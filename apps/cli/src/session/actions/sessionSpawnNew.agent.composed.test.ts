@@ -25,13 +25,14 @@ import { resetActiveAccountSettingsSnapshotForTests } from '../../settings/accou
 import type { ExecutionRunAppliedParentSelection } from '../../agent/runtime/bridges/executionRun/runtime/openInputs';
 import { buildCommittedLaunchMetadata } from '@/agent/runtime/createSessionMetadata';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { HELPER_QUIET_REPORT_SETTING_ID } from '@happier-dev/protocol/teams/leveledSettingsV1';
 
 const network = vi.hoisted(() => ({ io: vi.fn() }));
 vi.mock('socket.io-client', () => ({ io: network.io }));
 
 afterEach(() => { vi.restoreAllMocks(); network.io.mockReset(); resetActiveAccountSettingsSnapshotForTests(); });
 
-it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller facts (observed=%s)', async observed => {
+it.each([false, true])('admits cont6 inherited MCP spawn and carries a Bot quiet choice (observed=%s)', async observed => {
   const sessionId = 'cmvd7yezo007vmcol3pu0sjus';
   const serverId = 'stack_agent-qa-orc__id_default';
   const machineId = '230d042f-545c-4245-b269-b3ac209add77';
@@ -43,6 +44,8 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   let backendAvailable = true;
   let roleSourceAvailable = true;
   let botPausedAt: number | null = null;
+  const guestRequester = { serverId, accountId: 'qa-guest' };
+  let isBot = false;
   const teamModel = {
     kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'shared-codex-model',
     expectedResourceRevision: 7, deliveryMode: 'brokered',
@@ -60,6 +63,10 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
           expectedResourceRevision: teamModel.expectedResourceRevision, deliveryMode: teamModel.deliveryMode,
           agentTargetKey: teamModel.agentTargetKey, modelId: teamModel.modelId } },
   } : {}) });
+  const readSharedMetadata = () => isBot ? { ...readMetadata(), bot: { kind: 'bot' } } : readMetadata();
+  const readOwnerMetadata = () => isBot ? { ...readSharedMetadata(), work: { settings: {
+    [HELPER_QUIET_REPORT_SETTING_ID]: { afterMinutes: 3 },
+  } } } : readMetadata();
   const readAppliedChildSelection = (): ExecutionRunAppliedParentSelection => selectionAvailable
     ? { status: 'applied', backendTarget, connectedServices: useTeamModel ? pool : null,
       ...(useTeamModel ? { modelId: teamModel.modelId, teamCredentialModel: teamModel }
@@ -78,7 +85,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: {
-      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(readMetadata()), encryptionMode: 'plain', botPausedAt }),
+      session: createSessionRecordFixture({ id: sessionId, metadata: JSON.stringify(readSharedMetadata()), encryptionMode: 'plain', botPausedAt }),
     } };
     if (path === '/v2/account/settings') return { status: 200, data: { content: { t: 'plain', v: {} }, version: 1 } };
     if (path === '/v1/account/encryption') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
@@ -87,7 +94,7 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   });
   const deps = createCliActionDeps({ token, credentials: { token, encryption: null }, sessionId,
     mode: 'plain', ctx: null, serverId, serverHttpBaseUrl: 'https://spawn-owner.test',
-    getCurrentSessionMetadata: () => backendAvailable ? readMetadata() : { machineId, path: metadata.path },
+    getCurrentSessionMetadata: () => backendAvailable ? readOwnerMetadata() : { machineId, path: metadata.path },
     getCurrentSessionBackendTarget: () => backendAvailable ? backendTarget : null,
     getCurrentSessionWorkDepth: () => 0, getCurrentTurnWorkDepth: id => id === 'cont6-turn-2' ? 0 : undefined,
     getSessionRoleContext: () => roles,
@@ -104,7 +111,11 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   const bridge = createActionToolExecutorBridge({ surface: 'agent', defaultSessionMachineId: machineId,
     resolveCallerPermissionMode: () => 'default',
     resolveActiveTurnPermissionWitness: () => ({ turnId: 'cont6-turn-2',
-      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' } }),
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
+      ...(isBot ? { actionRequestAttributionV1: {
+        requestRef: 'bot-guest-turn', requester: guestRequester, persona: { serverId, sessionId }, origin: null,
+      } } : {}),
+    }),
     executor: { execute: (id, value, context) => executor.execute(id, value, { ...context,
       serverId, runtimeAccountId: 'qa-owner',
       actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
@@ -159,6 +170,27 @@ it.each([false, true])('admits cont6 inherited MCP spawn from real CLI caller fa
   }
   useTeamModel = false;
   sessionSpawnNew.mockClear();
+
+  const helper = { directory: inheritedCodexInput.directory, initialInput };
+  const control = await invoke({ ...helper, creationKey: 'same-agent-default-quiet' });
+  expect(control, JSON.stringify(control)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.lastCall?.[0].context?.sessionCreationDefaults?.quietReport)
+    .toMatchObject({ status: 'available', source: 'default', value: { afterMinutes: 10 } });
+
+  isBot = true;
+  const botHelper = await invoke({ ...helper, creationKey: 'same-agent-bot-quiet' });
+  expect(botHelper, JSON.stringify(botHelper)).toMatchObject(expected);
+  expect(sessionSpawnNew.mock.lastCall?.[0]).toMatchObject({
+    executionTarget: { serverId, machineId },
+    manager: { sessionId },
+    context: {
+      actionRequestAttributionV1: { requester: guestRequester },
+      sessionCreationDefaults: { quietReport: { status: 'available', source: 'bot', value: { afterMinutes: 3 } } },
+    },
+  });
+  isBot = false;
+  sessionSpawnNew.mockClear();
+
   for (const malformed of [{ ...inheritedCodexInput, agentTarget: null },
     { ...inheritedCodexInput, agentTarget: backendTarget },
     { ...inheritedCodexInput, executionTarget: {} }, { ...inheritedCodexInput, unknown: true }]) {

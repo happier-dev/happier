@@ -420,6 +420,18 @@ Use matching 0.3 builds for writes and for Action results that carry the new
 fields to strict readers. Released 0.2 has no managed Workflow or V2 recipe
 writer for these records.
 
+Bot Session work choices live in owner metadata. Earlier 0.3 Apps and computers
+read the Bot marker and ignore the choice. An earlier 0.3 Home rejects the new
+field in a plain owner-metadata write. The App retries with the known shape, so
+an edit that replaces the plain owner envelope can drop the choice. Use a
+current Home to preserve the choice across plain owner edits.
+
+A Bot template includes `startsAs.settings` when it has a work choice to seed.
+An earlier 0.3 App or computer refuses a template carrying that field. Use the
+same development build to save and open those templates.
+
+Released 0.2 has neither format.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and

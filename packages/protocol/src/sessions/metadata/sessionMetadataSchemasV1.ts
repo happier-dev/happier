@@ -1,3 +1,4 @@
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { AgentSessionProviderEnvironmentV1Schema, AgentSessionProviderResumeV1Schema } from '../../runtime/agentSessionConfigurationV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { SessionOwnerAgentRuntimeCapabilitiesV1Schema } from './sessionOwnerAgentRuntimeCapabilitiesV1.js';
@@ -1402,6 +1403,7 @@ const SessionOwnerWorkV1Schema = lazyZodSchema(() => z.strictObject({
   bot: z.optional(SessionBotV1Schema),
   createdAsBot: z.optional(z.literal(true)),
   memoryEnabled: z.optional(z.boolean()),
+  settings: z.optional(LeveledSettingChoicesV1Schema),
   voicePreference: z.optional(SessionVoicePreferenceV1Schema),
   templateDraftRef: z.optional(BotTemplateDraftRefV1Schema),
   templateInstance: z.optional(BotTemplateInstanceSchema),

@@ -2,6 +2,9 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
 import { asProtocolZod } from '../../plugins/actions/internalProtocolZodAdapter.js';
+import { readRecord } from '../../inputs/inputRecords.js';
+import { LeveledSettingChoicesV1Schema, type LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ID, LEVELED_SETTINGS_V1 } from '../../teams/leveledSettingsV1.js';
 import { SessionIdSchema } from '../idsV1.js';
 import { SessionBotFaceV1AuthoringSchema } from './sessionBotFaceV1.js';
 export * from './sessionBotFaceV1.js';
@@ -29,12 +32,54 @@ export const SessionIdentityAdditionsV1StoredSchema = createStoredReadSchema(Ses
 /** Person-authored intake pause time on the owning Session, in epoch milliseconds. */
 export const SessionBotPausedAtV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.nonnegative(), z.maximum(Number.MAX_SAFE_INTEGER)));
 
+/** Read the private choices of an actual Bot from its admitted owner metadata view. */
+export function readSessionBotSettingsV1(metadata: unknown): LeveledSettingChoicesV1 | undefined {
+  const view = readRecord(metadata);
+  const work = readRecord(view.work);
+  if (!readSessionBotV1(view.bot ?? work.bot)) return undefined;
+  const settings = LeveledSettingChoicesV1Schema.safeParse(work.settings);
+  return settings.success ? settings.data : undefined;
+}
+
+const SessionBotSettingsChangeV1Schema = lazyZodSchema(() => z.strictObject({
+  [HELPER_QUIET_REPORT_SETTING_ID]: z.nullable(LEVELED_SETTINGS_V1[HELPER_QUIET_REPORT_SETTING_ID].schema),
+}));
+export type SessionBotSettingsWriteV1 = Readonly<{
+  settings: z.infer<typeof SessionBotSettingsChangeV1Schema>;
+}>;
+
+/** Apply an admitted one-key edit to the current owner work during its metadata CAS. */
+export function writeSessionBotSettingsV1<T extends Readonly<Record<string, unknown>>>(
+  metadata: T, write: SessionBotSettingsWriteV1,
+): T {
+  const currentWork = readRecord(metadata.work);
+  const settings = { ...readRecord(currentWork.settings) };
+  const quiet = write.settings[HELPER_QUIET_REPORT_SETTING_ID];
+  if (quiet === null) delete settings[HELPER_QUIET_REPORT_SETTING_ID];
+  else settings[HELPER_QUIET_REPORT_SETTING_ID] = quiet;
+  const { settings: _previousSettings, ...work } = currentWork;
+  return { ...metadata, work: { ...work, ...(Object.keys(settings).length ? { settings } : {}) } };
+}
+
+/** The first birth inherits template choices; an existing recipient choice wins. */
+export function seedSessionBotSettingsV1<T extends Readonly<Record<string, unknown>>>(
+  metadata: T, settings: LeveledSettingChoicesV1 | undefined,
+): T {
+  const work = readRecord(metadata.work);
+  return settings && Object.keys(settings).length
+    ? { ...metadata, work: { ...work, settings: { ...settings, ...readRecord(work.settings) } } }
+    : metadata;
+}
+
 export const BotSetInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: asProtocolZod(SessionIdSchema),
   bot: z.nullable(SessionBotV1Schema),
   expectedBot: z.optional(z.nullable(SessionBotV1Schema)),
   pausedAt: z.optional(z.nullable(SessionBotPausedAtV1Schema)),
+  settings: z.optional(SessionBotSettingsChangeV1Schema),
 }).check(z.refine(input => input.bot !== null || input.pausedAt == null, {
   path: ['pausedAt'], message: 'Only a Bot can be paused',
-})));
+}), z.refine(input => input.settings === undefined || (
+  input.bot !== null && input.expectedBot != null && input.pausedAt === undefined
+), { path: ['settings'], message: 'Change the settings of an existing Bot separately from its pause' })));
 export type BotSetInput = z.infer<typeof BotSetInputSchema>;

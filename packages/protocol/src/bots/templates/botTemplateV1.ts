@@ -7,6 +7,7 @@ import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ArtifactCreateIdV1Schema } from '../../artifacts/artifactIdV1.js';
 import { ArtifactRevisionV1Schema } from '../../artifacts/artifactRevisionV1.js';
 import { SessionBotFaceV1Schema, SessionBotFaceV1AuthoringSchema, type SessionBotFaceV1 } from '../../sessions/identity/sessionBotFaceV1.js';
+import { LeveledSettingChoicesV1Schema } from '../../teams/leveledSettingChoicesV1.js';
 import { LaunchProfileV2Schema } from '../../profiles/v2/schema.js';
 import { RoleArtifactV1Schema } from '../../prompts/roles/roleArtifactV1.js';
 import { PortableStartOmissionV1Schema, projectPortablePresetV1, projectPortableRoleV1 } from '../../artifacts/portableStartArtifactsV1.js';
@@ -84,14 +85,20 @@ const identity = lazyZodSchema(() => z.strictObject({ name: text(), description:
 const uniqueKeys = (items: readonly { key: string }[]) => new Set(items.map(item => item.key)).size === items.length;
 const BotTemplateStartsAsV1Schema = lazyZodSchema(() => z.strictObject({
   preset: LaunchProfileV2Schema, role: RoleArtifactV1Schema, skills: z.array(BotTemplateSkillV1Schema),
-}));
+  settings: z.optional(LeveledSettingChoicesV1Schema),
+}).check(z.overwrite(startsAs => {
+  if (!startsAs.settings || Object.keys(startsAs.settings).length) return startsAs;
+  const { settings: _empty, ...selection } = startsAs;
+  return selection;
+})));
 
 export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof BotTemplateStartsAsV1Schema>) {
   // The template carries its Role separately from the Preset.
   const { startsAs, ...definition } = selection.preset;
   const { preset, removed: presetOmissions } = projectPortablePresetV1(startsAs?.kind === 'role' ? definition : selection.preset);
   const { role, removed: roleOmissions } = projectPortableRoleV1(selection.role);
-  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
+  return { startsAs: { preset: { ...preset, id: 'template-preset' }, role, skills: selection.skills,
+    ...(selection.settings ? { settings: selection.settings } : {}) }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }
 
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({

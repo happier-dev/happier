@@ -1243,7 +1243,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     }, { surface: 'rpc', agentStartContext: CURRENT_SESSION_AGENT_START_CONTEXT })).resolves.toMatchObject({ ok: true });
     expect(start).toHaveBeenCalledWith(expect.objectContaining({
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-    }), undefined);
+    }), { directLeadSessionCaller: true });
   });
 
   it.each([
@@ -2163,7 +2163,7 @@ describe('createExecutionRunRpcActionExecutor', () => {
     expect(start).toHaveBeenNthCalledWith(1, expect.objectContaining({
       permissionMode: 'yolo',
       causalPermissionAuthority: laterTurnAuthority,
-    }), undefined);
+    }), { directLeadSessionCaller: true });
   });
 
   it('does not start an agent execution run when its active-turn authority is missing or malformed', async () => {

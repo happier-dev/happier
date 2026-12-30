@@ -4898,6 +4898,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         authoredConnectedServiceIds: Object.entries(ingress.connectedServices?.bindingsByServiceId ?? {})
           .filter(([, binding]) => binding.source === 'connected')
           .map(([serviceId]) => serviceId),
+        directLeadSessionCaller: startCaller?.directLeadSessionCaller,
         resolveAttachedQuietInterval: this.sessionInteractionHost?.session.getProjectKey
           ? (current, operation, snapshot, nearer, isLeadAccount) => resolveAttachedRunQuietInterval({
               current, operation, snapshot, nearer, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,

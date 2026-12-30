@@ -1379,10 +1379,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (!replay && (leaf.kind === 'step' || leaf.kind === 'code') && workflowRetryNeedsConsentV1(leaf.retry, false)) {
         return invalidInput(leaf.id);
       }
-      const nearerSettings: readonly LeveledSettingNearerLayerV1[] = [
+      const readNearerSettings = async (): Promise<readonly LeveledSettingNearerLayerV1[]> => [
         { source: 'step', settings: leaf.execution?.settings },
         { source: 'workflow', settings: definition.defaults.settings },
         { source: 'automation', settings: input.automationSettings },
+        { source: 'bot', settings: input.context.actionCaller?.kind === 'session'
+          ? (await readRoleSelection()).botSettings : undefined },
       ];
       const admitsQuietReport = ({ conversation }: WorkflowResolvedStepSelectionV1) => !frozen && purpose === 'run'
         && !input.deferQuietReport && !input.holdsOnlyRunKey && leaf.kind === 'step'
@@ -1394,7 +1396,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const preset = presetId ? await readPreset(presetId) : undefined;
         const quiet = projectHelperQuietReport(leaf.id, resolveLeveledSettingV1({
           ...await readManagedDefaults(), id: HELPER_QUIET_REPORT_SETTING_ID,
-          nearer: [...nearerSettings, { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings }],
+          nearer: [...await readNearerSettings(), { source: 'preset', settings: preset && projectSessionStartPresetV1(preset)?.settings }],
         }));
         return quiet.ok ? { ok: true as const, selection: { ...choice, helperQuietReport: quiet.report } } : quiet;
       };
@@ -1834,7 +1836,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             const portable = await resolveProfileSelection(bound.selection.profileId ?? undefined, bound.selection, bound.executionTarget,
               leaf.id, definition.roles, bound.role, { roleSuppliedEngine: bound.role !== undefined, agentStep: leaf.kind === 'step',
                 nearerSettings: bound.executionTarget.kind === 'session' && admitsQuietReport(bound.selection)
-                  ? nearerSettings : undefined });
+                  ? await readNearerSettings() : undefined });
             if (!portable.ok) return portable;
             bound.selection = portable.selection;
             if (portable.role) bound.role = portable.role;
@@ -1861,7 +1863,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         const portable = await resolveProfileSelection(selection.profileId ?? undefined, selection, executionTarget,
           leaf.id, definition.roles, selectedRole, { roleSuppliedEngine: selectedRole !== undefined, agentStep: leaf.kind === 'step',
             nearerSettings: executionTarget.kind === 'session' && admitsQuietReport(selection)
-              ? nearerSettings : undefined });
+              ? await readNearerSettings() : undefined });
         if (!portable.ok) return portable;
         selection = portable.selection;
         selectedRole = portable.role;

@@ -88,6 +88,46 @@ describe('accepted Workflow selection bindings', () => {
     expect(replay).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: { helperQuietReport } }] } });
   });
 
+  it.each([undefined, 7] as const)('uses the requester choice when an Automation only uses a Bot conversation for placement (authored %s)', async automationMinutes => {
+    const accepted = await materialize({
+      context: { ...context, origin: { kind: 'direct', originSessionId: 'bot-session' },
+        actionCaller: { kind: 'automationRun', runId: 'run', automationId: 'automation',
+          cause: { kind: 'manual', invokedAt: 1 } } },
+      admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      automationSettings: automationMinutes === undefined ? undefined
+        : { coordinationHelperQuietReport: { afterMinutes: automationMinutes } },
+      effects: {
+        resolveTargetAvailability: available,
+        readRoleSelection: async () => ({ botSettings: { coordinationHelperQuietReport: { afterMinutes: 3 } } }),
+        readScheduledRoleManagedDefaults: async () => ({ memberDefaults: {
+          settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+        } }),
+      },
+    });
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      helperQuietReport: { source: automationMinutes === undefined ? 'member' : 'automation',
+        value: { afterMinutes: automationMinutes ?? null } },
+    } }] } });
+  });
+
+  it('uses the Bot choice when its Session directly starts the Workflow', async () => {
+    const accepted = await materialize({
+      context: { ...context, origin: { kind: 'direct', originSessionId: 'bot-session' },
+        actionCaller: { kind: 'session', sessionId: 'bot-session', starterDepth: 0, turnDepth: 0 } },
+      admission: { kind: 'agent', admitLeaf: async () => ({ ok: true, stamped: { workDepth: 0 } }) },
+      effects: {
+        resolveTargetAvailability: available,
+        readRoleSelection: async () => ({ botSettings: { coordinationHelperQuietReport: { afterMinutes: 3 } } }),
+        readScheduledRoleManagedDefaults: async () => ({ memberDefaults: {
+          settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+        } }),
+      },
+    });
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ selection: {
+      helperQuietReport: { source: 'bot', value: { afterMinutes: 3 } },
+    } }] } });
+  });
+
   it('admits each folder in its own worktree and a read-only detached checker using the selected model', async () => {
     const groups = groupReviewImplementationFindingsV1([
       { path: 'apps\\ui\\index.ts', commentIds: ['ui-1'] },

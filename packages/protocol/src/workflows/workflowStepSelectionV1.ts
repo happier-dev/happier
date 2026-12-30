@@ -26,6 +26,8 @@ export type WorkflowResolvedStepSelectionV1 = Omit<WorkflowStepSelectionV1, 'rol
 /** Host context for the default engine; bindings stay in the existing leaf selection. */
 export type WorkflowRoleSelectionContextV1 = Omit<ResolveRoleSelectionV1Input, 'roleId'> & Readonly<{
   defaultProfileId?: string;
+  /** Saved owner choices of the Bot that directly started the Workflow. */
+  botSettings?: import('../teams/leveledSettingChoicesV1.js').LeveledSettingChoicesV1;
   defaultMemoryEnabled?: boolean;
   defaultConnectedServices?: ConnectedServiceBindingsV2 | null;
   defaultModelSelection?: SessionModelSelection;

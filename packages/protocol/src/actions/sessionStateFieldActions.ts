@@ -1,5 +1,5 @@
 import { z } from '../zodRuntimePolicy.js';
-import type { SessionBotV1, SessionBotFaceV1 } from '../sessions/identity/sessionBotV1.js';
+import type { SessionBotV1, SessionBotFaceV1, SessionBotSettingsWriteV1 } from '../sessions/identity/sessionBotV1.js';
 import type { ActionExecutorContext } from './executor/types.js';
 import type { AdmittedActionInputById } from './actionSpecs.js';
 import { SESSION_STATUS_CLEAR_ACTION_ID_V1, SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1, SESSION_WORK_CAPACITY_SET_ACTION_ID_V1 } from './actionIds.js';
@@ -119,7 +119,7 @@ export type SessionStateFieldActionValue =
   | Readonly<{ fieldId: 'display.title'; value: string }>
   | Readonly<{ fieldId: 'display.statusReason'; value: string | null }>
   | Readonly<{ fieldId: 'display.statusProgress'; value: SessionStatusProgressV1 | null | 'clear' }>
-  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null }>
+  | Readonly<{ fieldId: 'display.bot'; value: SessionBotV1 | SessionBotSettingsWriteV1 | null; expectedValue?: SessionBotV1 | null; botPausedAt?: number | null }>
   | Readonly<{ fieldId: 'display.botFace'; value: SessionBotFaceV1 | null }>
   | Readonly<{ fieldId: 'view.transcriptToolCalls'; value: TranscriptToolCalls | null }>
   | Readonly<{ fieldId: 'intent.memoryEnabled'; value: boolean; expectedMetadataRevision: number }>
@@ -210,7 +210,8 @@ export function resolveSessionStateFieldActionWrite(
   }
   if (actionId === 'session.bot.set') {
     const request = input as AdmittedActionInputById['session.bot.set'];
-    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId, value: request.bot,
+    return { fieldId: SESSION_STATE_FIELD_ACTIONS[actionId].fieldId,
+      value: request.settings ? { settings: request.settings } : request.bot,
       ...(request.expectedBot !== undefined ? { expectedValue: request.expectedBot } : {}),
       ...(writesSessionBotPauseV1(request) ? { botPausedAt: request.pausedAt ?? null } : {}) };
   }

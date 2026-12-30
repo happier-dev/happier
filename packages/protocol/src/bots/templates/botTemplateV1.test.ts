@@ -26,6 +26,20 @@ const draft = () => BotTemplateArtifactV1Schema.parse({ v: 1, state: 'draft',
 const metadata = { version: '1.0.0', releasedAtMs: 100, changelog: 'First release' };
 
 describe('Bot template release boundary', () => {
+  it('omits empty settings from authored content and keeps a chosen setting on release', () => {
+    const source = draft();
+    if (source.state !== 'draft') throw new Error('fixture must be a draft');
+    const empty = BotTemplateContentV1AuthoringSchema.parse({
+      ...source.content, startsAs: { ...source.content.startsAs, settings: {} },
+    });
+    expect(JSON.parse(JSON.stringify(empty)).startsAs).not.toHaveProperty('settings');
+
+    const chosen = { coordinationHelperQuietReport: { afterMinutes: null } };
+    source.content.startsAs.settings = chosen;
+    const release = projectBotTemplateReleaseV1(source, metadata);
+    expect(release.content.startsAs.settings).toEqual(chosen);
+  });
+
   it('keeps recipient-safe Automations and reports those bound to the author', () => {
     const source = draft();
     if (source.state !== 'draft') throw new Error('fixture must be a draft');

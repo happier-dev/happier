@@ -158,7 +158,10 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const connectedSetup = readSessionStartSetupConnectedAccountsV1(input, documents);
     const couldUsePool = retained ? retainedCouldUsePool : connectedSetup === undefined && couldUseMultiProviderPoolOnSessionSpawnV2(input);
     const fallback = readDefaultSessionAgentTarget();
-    const startFacts = { managed, routingFor: () => undefined, deferredRouting: true,
+    const botSettings = context.agentStartContext?.botSettings;
+    const startFacts = { managed,
+      ...(botSettings ? { nearerSettings: [{ source: 'bot' as const, settings: botSettings }] } : {}),
+      routingFor: () => undefined, deferredRouting: true,
       ...(fallback ? { accountTarget: { target: fallback, key: buildBackendTargetKeyV2(fallback) } } : {}) };
     let selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
     if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,

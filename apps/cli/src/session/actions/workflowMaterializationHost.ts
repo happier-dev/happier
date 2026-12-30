@@ -52,6 +52,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
   machineId?: string;
   agentTarget?: Parameters<typeof buildBackendTargetKeyV2>[0];
   sessionRoles?: RoleSelection['sessionRoles'];
+  botSettings?: RoleSelection['botSettings'];
   profileId?: string | null;
   connectedServices?: RoleSelection['defaultConnectedServices'];
   model?: Parameters<typeof roleEngineModelFieldsV1>[0];
@@ -71,6 +72,7 @@ export function projectWorkflowOriginRoleSelection(origin: Readonly<{
           && own.providerConnectionId === undefined && own.effort === undefined ? role : { ...role, engine: own }])) },
     ...(sameMachine && typeof origin.profileId === 'string' ? { defaultProfileId: origin.profileId } : {}),
     defaultConnectedServices: sameMachine ? origin.connectedServices : undefined,
+    ...(origin.botSettings ? { botSettings: origin.botSettings } : {}),
     ...(teamModelSelection ? { defaultModelSelection: teamModelSelection } : {}),
     ...(engine ? { defaultEngine: engine, ...(!sameMachine && engine.providerConnectionId ? { engineFromOtherMachine: true as const } : {}) } : {}),
   };

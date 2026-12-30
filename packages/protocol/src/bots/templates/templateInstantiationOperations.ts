@@ -33,6 +33,8 @@ import { BOT_TEMPLATE_SETUP_APPLY_ROLE_V1 } from './botTemplateActionIdsV1.js';
 import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '../../profiles/profileActionsV1.js';
 import { RoleActionOutputSchemasV1 } from '../../prompts/roles/roleActionsV1.js';
 
+import type { LeveledSettingChoicesV1 } from '../../teams/leveledSettingChoicesV1.js';
+
 export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & Readonly<{
   readSession(ref: Readonly<{ serverId: string; sessionId: string }>, context: ActionExecutorContext): Promise<Readonly<{
     metadata: Readonly<Record<string, unknown>>; revision: number;
@@ -43,7 +45,7 @@ export type BotTemplateRecipientPortV1 = BotTemplateAcceptedVersionReporterV1 & 
   requireStartTarget?(target: Readonly<{ serverId: string; machineId: string }>, context: ActionExecutorContext): Promise<void>;
   /** The registered private field writer preserves concurrent Session fields and expects an absent instance. */
   writeInstance(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
-    context: ActionExecutorContext): Promise<void>;
+    context: ActionExecutorContext, settings?: LeveledSettingChoicesV1): Promise<void>;
   updateInstance?(ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
     expectedInstance: BotTemplateInstance, context: ActionExecutorContext): Promise<void>;
   content?: Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>;
@@ -331,7 +333,7 @@ export async function prepareBotTemplateInstantiationV1(port: BotTemplateOperati
                 ? { v: 2, source: resolved.source, ...instanceFields }
                 : { v: 1, source: resolved.source, ...instanceFields };
               acceptedInstance = instance;
-              await recipient.writeInstance(ref, instance, context);
+              await recipient.writeInstance(ref, instance, context, content.startsAs.settings);
               } catch (error) {
                 // Ordinary creation may project callback rejection to its spawn result; retain the content failure for this parent.
                 contentFailure = { error };

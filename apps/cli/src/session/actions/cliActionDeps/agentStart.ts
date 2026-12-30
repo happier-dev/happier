@@ -1,3 +1,4 @@
+import { readSessionBotSettingsV1 } from '@happier-dev/protocol/sessions/identity/sessionBotV1';
 import type { CliActionDepsParams } from './types';
 import type { readCurrentRunnerAgentStartPolicyV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient';
 import { actionStartTargetUnavailableV1, agentStartTeamCredentialUnavailableV1, measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
@@ -228,7 +229,9 @@ export function createCliAgentStartContext(
       }
     }
     return { ...resolved, ...(settings?.machineDriveReach ? { machineDriveReach: settings.machineDriveReach } : {}),
-      botPausedAt: session.botPausedAt, ...(scopeOnly ? { baseline: {
+      botPausedAt: session.botPausedAt,
+      ...(admittedCaller?.success && !runCaller ? { botSettings: readSessionBotSettingsV1(session.metadata) } : {}),
+      ...(scopeOnly ? { baseline: {
       machineId: resolved.baseline.machineId, directory: resolved.baseline.directory,
     } } : {}) };
   };

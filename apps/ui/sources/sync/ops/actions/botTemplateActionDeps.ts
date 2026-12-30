@@ -181,14 +181,17 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
     getContent?: () => Pick<ActionExecutorDeps, 'skillActionExecute' | 'skillsRead'>,
     delivery?: Readonly<{ onPublicLinkIssued?: (link: import('@happier-dev/protocol/actions/executor/artifactPublicLinkActions').ArtifactPublicLinkIssuedV1) => void | Promise<void> }>) {
     const writeInstance = async (ref: Readonly<{ serverId: string; sessionId: string }>, instance: BotTemplateInstance,
-        expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext) => {
+        expectedInstance: BotTemplateInstance | null, context: ActionExecutorContext,
+        settings?: import('@happier-dev/protocol/teams/leveledSettingChoicesV1').LeveledSettingChoicesV1) => {
+        const { seedSessionBotSettingsV1 } = await import('@happier-dev/protocol/sessions/identity/sessionBotV1');
         const result = await writeUiSessionStateField({ sessionId: ref.sessionId,
             fieldId: 'intent.templateInstance', value: instance, expectedValue: expectedInstance,
             metadataReason: expectedInstance ? 'template.updates.apply' : 'template.instantiate',
             updateSessionMetadataWithRetry: async (sessionId, updater) => {
                 let version: number | undefined;
                 await sync.patchSessionMetadataWithRetry(sessionId, (metadata, revision) => {
-                    context.signal?.throwIfAborted(); return updater(metadata, revision);
+                    context.signal?.throwIfAborted();
+                    return seedSessionBotSettingsV1(updater(metadata, revision), settings);
                 }, { serverId: ref.serverId, accountLifetime: account.accountLifetime,
                     ...(account.prepareRequest ? { prepareRequest: account.prepareRequest } : {}),
                     onMetadataCommitted: revision => { version = revision; } });
@@ -231,7 +234,7 @@ export function createUiBotTemplateAction(account: LazyActionAccountContext, ope
             requireStartTarget: async ({ machineId }, context) => {
                 if (!await readUiPreparedBirthTarget(account, machineId, context.signal)) unavailable('target_unavailable');
             },
-            writeInstance: (ref, instance, context) => writeInstance(ref, instance, null, context),
+            writeInstance: (ref, instance, context, settings) => writeInstance(ref, instance, null, context, settings),
             updateInstance: writeInstance,
         },
         open,

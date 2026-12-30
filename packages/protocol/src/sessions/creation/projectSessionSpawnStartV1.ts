@@ -2,7 +2,7 @@ import type { BackendTargetKeyV2, PersistedBackendTargetRefV2 } from '../../back
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
-import { isManagedSessionStartChoiceSourceV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { isManagedSessionStartChoiceSourceV1, type LeveledSettingNearerLayerV1, type ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
 import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
@@ -77,6 +77,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
   documents?: SessionStartDocumentsV1;
   routingFor: ReadSessionStartRoutingV1;
   managed: ManagedSessionDefaultsContext;
+  nearerSettings?: readonly LeveledSettingNearerLayerV1[];
   accountTarget?: SessionStartRoutingV1;
   deferredRouting?: boolean;
   composerSources?: import('./sessionStartProvenanceV1.js').SessionStartComposerSourcesV1;
@@ -120,6 +121,7 @@ export function prepareSessionSpawnStartV1(input: SessionSpawnNewActionAuthoring
     role: role && { ok: true, selection: role },
     parent: parent && { target: parent.agentTarget && routeTarget(parent.agentTarget), modelSelection: parent.modelSelection, executionTarget: parent.executionTarget, directory: parent.directory },
     managed: facts.managed,
+    nearerSettings: facts.nearerSettings,
     account: {
       target: facts.accountTarget,
       ...(place ? { executionTarget: { serverId: place.serverId, machineId: place.machineId }, directory: place.directory } : {}),

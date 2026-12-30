@@ -146,3 +146,19 @@ it('retains the quiet choice of the attached Run requester on another Account’
     },
   });
 }, 60_000);
+
+it('uses the lead Bot’s saved interval for a helper started on another Account’s Machine', async () => {
+  await runRequesterAttributionCase('protected child', false, {
+    parentRuntime: true, nativeParentTurn: true, parentProject: { projectKey: 'accepted-project', defaults: {} },
+    installedAccountId: 'alice', computerOwnerAccountId: 'alice', agentNativeHome: true,
+    accountSettings: { coordinationHelperQuietReport: { afterMinutes: 8 } },
+    parentMetadata: { bot: { kind: 'bot' }, work: { settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } } },
+    run: async fixture => {
+      await fixture.submitLeadPrompt('Delegate as the Bot.');
+      const started = await fixture.startAttachedFromLead();
+      const retained = await readRetainedExecutionRunRecord(started.runId);
+      expect(retained?.state.launch.actionRequestAttributionV1?.requester).toMatchObject({ accountId: 'bob' });
+      expect(retained?.state.launch.tellLeadWhenQuietAfterMs).toBe(180_000);
+    },
+  });
+}, 60_000);

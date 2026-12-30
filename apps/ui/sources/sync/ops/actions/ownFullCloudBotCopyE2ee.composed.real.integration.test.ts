@@ -146,6 +146,7 @@ it('copies Spec drafter into a new managed folder and reopens its private conten
     ), 'utf8')));
     const released = { v: 1, state: 'released', release: { ...release,
         content: { ...release.content, firstTask: conversation.firstInput,
+            startsAs: { ...release.content.startsAs, settings: { coordinationHelperQuietReport: { afterMinutes: 3 } } },
         },
     } } satisfies BotTemplateArtifactV1;
     const source = await account.homeHubArtifactTransport.create({ artifactId,
@@ -237,6 +238,7 @@ it('copies Spec drafter into a new managed folder and reopens its private conten
         expect(ownerMetadata?.createdAsBot).toBe(true);
         expect(reopened.session.sessionTurns?.turns.map(turn => turn.status)).toEqual(['completed']);
         const owner = reopened.session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
+        expect(owner?.work?.settings).toMatchObject({ coordinationHelperQuietReport: { afterMinutes: 3 } });
         const memoryRef = owner?.work?.promptStack?.find(entry => entry.id === 'session.memory')?.ref;
         const skillId = owner?.work?.templateInstance?.skillIds['spec-drafter'];
         if (!memoryRef || !skillId) throw new Error('The copied Bot did not retain its Memory and Skill references');

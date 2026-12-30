@@ -139,6 +139,8 @@ export type AgentStartContextV1 = Readonly<{
   initiator?: 'user';
   /** Read at the source Session's fresh start admission. */
   botPausedAt?: number | null;
+  /** Private settings of the Bot Session directly admitting this start. */
+  botSettings?: import('../../teams/leveledSettingChoicesV1.js').LeveledSettingChoicesV1;
   /** Home projection for an early refusal. */
   machineDriveReach?: MachineReachV1;
   /** Original starter Machine when evaluating carried `own_machine` reach across hops. */

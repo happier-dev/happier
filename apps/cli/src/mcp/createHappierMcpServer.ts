@@ -385,7 +385,8 @@ function createHappierMcpToolRuntime(
     return {
       ok: true as const,
       sessionId: normalizedSessionId,
-      ...(fieldId === 'display.title' ? { title: value } : fieldId === 'display.botFace' ? { face: value } : { bot: value }),
+      ...(fieldId === 'display.title' ? { title: value } : fieldId === 'display.botFace' ? { face: value }
+        : fieldId === 'display.bot' && value && 'settings' in value ? { updated: true } : { bot: value }),
       metadataUpdated: true as const,
     };
   };

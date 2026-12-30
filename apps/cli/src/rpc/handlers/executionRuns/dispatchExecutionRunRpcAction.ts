@@ -767,6 +767,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         ? caller.runtimeRunId
         : agentStart?.caller.kind === 'session' && agentStart.caller.sessionId === sessionId
           ? agentStart.attachedCallerRunId : undefined;
+      const directLeadSessionCaller = !callingRunId && (isBoundAgentRunCaller(sessionId, caller)
+        || agentStart?.caller.kind === 'session' && agentStart.caller.sessionId === sessionId);
       const requesterScope = actionOptions?.requesterWorkAttributionV1;
       const callingRun = callingRunId && (sessionId !== null || requesterScope)
         ? await params.manager.getForRequest(callingRunId, sessionId, requesterScope, { scopedWorkProof: undefined }) : null;
@@ -1096,8 +1098,9 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
         })(),
         ...(parentRunId ? { parentRunId } : {}),
         ...(parentCallId ? { parentCallId } : {}),
-      }, crewStart || invocation?.heldStartEnvironment || appliedSessionSelection
-        ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment, appliedSessionSelection }
+      }, crewStart || invocation?.heldStartEnvironment || appliedSessionSelection || directLeadSessionCaller
+        ? { ...startCaller, heldCrewStart: crewStart, heldStartEnvironment: invocation?.heldStartEnvironment,
+            appliedSessionSelection, ...(directLeadSessionCaller ? { directLeadSessionCaller: true } : {}) }
         : startCaller);
       return { ok: true, ...started };
     } catch (error) {
