@@ -466,7 +466,7 @@ describe('daemon runner continuity evidence', () => {
       binding.pluginId,
       binding.agentId,
       binding.localAgentId,
-      binding.immutableGenerationId,
+      binding.sourceCustody.immutableGenerationId,
       'turn-1',
       'turn-2',
       'turn-3',
