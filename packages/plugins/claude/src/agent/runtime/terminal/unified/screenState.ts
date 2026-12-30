@@ -795,13 +795,11 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     while (start > 0 && isSiblingOption(lines[start - 1]!)) start -= 1;
     while (end + 1 < lines.length && isSiblingOption(lines[end + 1]!)) end += 1;
     const block = lines.slice(start, end + 1);
-    if (block.length < 2 || block.length > 9) continue;
     if (block.some((row, index) => start + index !== focusedIndex && FOCUSED_UNINDEXED_SELECTION_LINE.test(row))) continue;
     const options = block.map((row, index) => {
       const focused = start + index === focusedIndex;
       return { label: (focused ? label : row).trim(), focused };
     });
-    if (!hasValidSelectionLabels(options)) continue;
     const below = lines.slice(end + 1);
     // Claude 2.1.274's effort nudge has no footer. Its indented options hide the composer.
     // A clipped trust chooser can also lose its footer, with focus at any column.
@@ -813,7 +811,7 @@ function readFocusedSelectionBlocks(lines: readonly string[]): SelectionBlock[] 
     candidates.push({
       end, focusedIndex,
       heading: readMenuHeading(lines, start),
-      hasValidOptions: true,
+      hasValidOptions: block.length >= 2 && block.length <= 9 && hasValidSelectionLabels(options),
       presentation: { kind: 'focused', options },
     });
   }
@@ -891,7 +889,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   // The cursor or complete frame can prove a composer. A bare prompt glyph can also be a focused
   // option, so only a verified frame excludes a block on that same row.
   const selectionStart = composerOwnsInput && ambiguousComposerEndLine === null ? (composerEndLine ?? composerStartLine) : null;
-  const choices = [
+  const choices = rewindSelectionVisible ? [] : [
     ...readNumberedSelectionBlocks(selectionLines),
     ...readFocusedSelectionBlocks(selectionLines),
   ].filter((block) => (selectionStart === null || block.end >= selectionStart)
@@ -973,6 +971,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     (choices.length > 0 || NUMBERED_SELECTION_OPTION.test(
       selectionStart === null ? selectionText : selectionLines.slice(Math.max(0, selectionStart)).join('\n'),
     ))
+    && !rewindSelectionVisible
     && !switchModelDialogVisible
     && !usageLimitDialogVisible
     && !resumeChoiceDialogVisible

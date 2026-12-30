@@ -303,8 +303,15 @@ describe('parseClaudeScreenState readiness', () => {
     expect(historical.inputBoxInteractive).toBe(true);
   });
 
-  it('treats the sparse Rewind message selector as terminal input ownership, never a composer', () => {
+  it.each([
+    { history: 'empty', rows: [] },
+    { history: 'a quoted chooser', rows: [
+      '● An example menu:', '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
+      'Enter to confirm · Esc to cancel', '────────────────────',
+    ] },
+  ])('keeps Rewind as a terminal selection list with $history above it', ({ rows }) => {
     const state = parseClaudeScreenState([
+      ...rows,
       '   Rewind',
       '',
       '   Restore the code and/or conversation to the point before…',
@@ -320,6 +327,7 @@ describe('parseClaudeScreenState readiness', () => {
     ].join('\n'));
 
     expect(state.selectionListVisible).toBe(true);
+    expect(state.visibleDialogSelection).toBeNull();
     expect(state.composerContent).toBeNull();
     expect(state.userDraftPresent).toBe(false);
     expect(isClaudeScreenReadyForInput(state)).toBe(false);
@@ -860,6 +868,19 @@ describe('Claude menu ownership', () => {
     expect(state.visibleDialogSelection).toBeNull();
     expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
     expect(state.composerContent).toBe('The draft\ncontinues');
+  });
+
+  it('does not reoffer a quoted unindexed menu over a cropped foreground chooser without cursor data', () => {
+    const state = parseClaudeScreenState([
+      '● An example menu:',
+      '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
+      'Enter to confirm · Esc to cancel', '────────────────────',
+      'Proceed with the next step?', '   ❯ Continue now',
+    ].join('\n'));
+    expect(state.visibleDialogSelection).toBeNull();
+    expect(state.unrecognizedConfirmationDialog).toBeNull();
+    expect(state.unrecognizedConfirmationDialogVisible).toBe(true);
+    expect(isClaudeScreenReadyForInput(state)).toBe(false);
   });
 
   it.each([
