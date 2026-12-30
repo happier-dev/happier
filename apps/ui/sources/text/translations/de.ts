@@ -2572,7 +2572,7 @@ export const de: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} ausgewählt`,
       read: 'Als gelesen markieren',
       dismiss: 'Ausblenden',
-      readUnavailable: 'Keine ungelesenen Sessions ausgewählt.',
+      readUnavailable: 'Nichts ungelesen',
     },
         work: inboxWorkTranslations.de,
         ...actionOperationInboxTranslations,

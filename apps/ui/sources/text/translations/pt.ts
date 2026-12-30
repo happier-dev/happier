@@ -3013,7 +3013,7 @@ export const pt: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} selecionados`,
       read: 'Marcar como lido',
       dismiss: 'Dispensar',
-      readUnavailable: 'Nenhuma sessão não lida selecionada.',
+      readUnavailable: 'Nada por ler',
     },
         work: inboxWorkTranslations.pt,
         ...actionOperationInboxTranslations,

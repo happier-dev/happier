@@ -2804,7 +2804,7 @@ export const fr: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} sélectionnés`,
       read: 'Marquer comme lu',
       dismiss: 'Ignorer',
-      readUnavailable: 'Aucune session non lue sélectionnée.',
+      readUnavailable: 'Rien de non lu',
     },
         work: inboxWorkTranslations.fr,
         ...actionOperationInboxTranslations,

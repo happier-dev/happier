@@ -2959,7 +2959,7 @@ export const ja: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} 選択済み`,
       read: '既読にする',
       dismiss: '非表示',
-      readUnavailable: '未読のセッションが選択されていません。',
+      readUnavailable: '未読はありません',
     },
         work: inboxWorkTranslations.ja,
         ...actionOperationInboxTranslations,

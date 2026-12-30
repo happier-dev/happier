@@ -40,6 +40,16 @@ function actions(onPress: (id: string) => void): readonly HappierSelectionAction
   ];
 }
 
+/** RNW keeps the first ResizeObserver it makes, so every test that measures shares this one. */
+const observed = new Set<HTMLElement>();
+let resized: (entries: readonly { target: HTMLElement }[]) => void = () => {};
+class MeasuredBoxes {
+  constructor(callback: typeof resized) { resized = callback; }
+  observe(node: HTMLElement) { observed.add(node); }
+  unobserve(node: HTMLElement) { observed.delete(node); }
+  disconnect() { observed.clear(); }
+}
+
 const buttonNamed = (container: HTMLElement, name: string) => Array.from(container.querySelectorAll<HTMLElement>('[role="button"]'))
   .find((button) => button.textContent?.includes(name) || button.getAttribute('aria-label') === name);
 
@@ -94,15 +104,8 @@ describe('HappierSelectionActionBar', () => {
   it('gives a touch pill 44px targets and reports the same touch-sized fold without republishing unchanged placement', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
-    const observed = new Set<HTMLElement>();
-    let resized: (entries: readonly { target: HTMLElement }[]) => void = () => {};
     // Browser layout is the boundary: real RNW delivers these measured boxes to the bar.
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: typeof resized) { resized = callback; }
-      observe(node: HTMLElement) { observed.add(node); }
-      unobserve(node: HTMLElement) { observed.delete(node); }
-      disconnect() { observed.clear(); }
-    });
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
     const placement = vi.fn();
     const verbs = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`${index}`),
       ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => {} }));
@@ -126,6 +129,25 @@ describe('HappierSelectionActionBar', () => {
       await mounted.render(scene());
       expect(placement).not.toHaveBeenCalled();
     } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('gives up the words of its verbs before it cuts the status off', async () => {
+    // Browser layout is the boundary: every text is 90 wide here, so the status alone decides whether the words fit.
+    vi.stubGlobal('ResizeObserver', MeasuredBoxes);
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={1} label="1 selected" status="Nothing to read"
+      actions={[{ id: 'read', label: 'Mark read', renderIcon: glyph('read'), onPress: () => {} }]} colors={COLORS} host={host} reducedMotion />);
+    try {
+      for (const node of observed) {
+        const texts = ['1 selected', 'Nothing to read', 'Mark read'].filter(text => node.textContent?.includes(text)).length;
+        Object.defineProperties(node, { offsetHeight: { configurable: true, value: 44 },
+          offsetWidth: { configurable: true, value: node.querySelector('[role="toolbar"]') ? 250 : 60 + texts * 90 } });
+      }
+      await act(async () => { resized([...observed].map(target => ({ target }))); await new Promise(resolve => setTimeout(resolve, 0)); });
+      const bar = mounted.container.querySelector('[role="toolbar"]')!;
+      expect(bar.textContent).toContain('Nothing to read');
+      expect(bar.textContent).not.toContain('Mark read');
+      expect(buttonNamed(mounted.container, 'Mark read')?.getAttribute('aria-label')).toBe('Mark read');
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); }
   });
 
   it('offers one verb tab stop and moves focus with arrows without executing a verb', async () => {

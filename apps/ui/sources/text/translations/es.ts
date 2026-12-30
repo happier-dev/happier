@@ -2979,7 +2979,7 @@ export const es: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} seleccionados`,
       read: 'Marcar como leído',
       dismiss: 'Descartar',
-      readUnavailable: 'No hay sesiones sin leer seleccionadas.',
+      readUnavailable: 'Nada sin leer',
     },
         work: inboxWorkTranslations.es,
         ...actionOperationInboxTranslations,

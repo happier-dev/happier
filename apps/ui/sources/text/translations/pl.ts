@@ -2813,7 +2813,7 @@ export const pl: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} wybrano`,
       read: 'Oznacz jako przeczytane',
       dismiss: 'Odrzuć',
-      readUnavailable: 'Nie wybrano nieprzeczytanych sesji.',
+      readUnavailable: 'Nic nieprzeczytanego',
     },
         work: inboxWorkTranslations.pl,
         ...actionOperationInboxTranslations,

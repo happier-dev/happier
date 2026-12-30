@@ -459,12 +459,19 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const rowStyle: HappierPortableStyle = { flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, paddingHorizontal: geometry.inset };
   const collapseFace = collapse ? props.host.renderGlyph(collapse.collapsed ? 'restore' : 'collapse', foreground, geometry.glyph) : null;
 
+  const statusFace = (testID?: string) => presented.label !== undefined && presented.status ? (
+    <Text testID={testID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72, flexShrink: 1 }}>
+      {presented.status}
+    </Text>
+  ) : null;
+
   // A measuring copy of the bar with every listed action inline, laid out at its natural width: never focusable,
-  // never announced, never drawn. Its status is left out, since a status shrinks beside the verbs.
+  // never announced, never drawn. Verbs give up their words before a status is cut; past that, the status shrinks.
   const ghost = (labels: 'shown' | 'hidden', onLayout: (event: LayoutChangeEvent) => void) => (
     <View style={GHOST_STAGE}>
       <View onLayout={onLayout} style={rowStyle}>
         {presented.label !== undefined ? <View style={countBoxStyle}>{countFace(labels)}</View> : null}
+        {labels === 'shown' && presented.count !== undefined ? statusFace() : null}
         {presented.label !== undefined && presented.actions.length > 0 ? divider : null}
         {listed.map((action) => <View key={action.id} style={actionBoxStyle(geometry, labels)}
           {...(labels === 'shown' && onLabeledVerbLayout ? { onLayout: (event: LayoutChangeEvent) => onLabeledVerbLayout(action.id, event.nativeEvent.layout.width) } : {})}
@@ -530,14 +537,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         }}>
         {countNode}
         {/* The status yields beside the count: it truncates, so ⋯ and ✕ stay inside the bar. */}
-        {presented.label !== undefined && presented.status ? (
-          <Text testID={presented.statusTestID} numberOfLines={1} style={{ ...statusTextStyle, color: foreground, opacity: 0.72, flexShrink: 1 }}>
-            {presented.status}
-          </Text>
-        ) : null}
+        {statusFace(presented.statusTestID)}
         {presented.label !== undefined && (layout.inline.length > 0 || layout.overflow.length > 0) ? divider : null}
         <VerbStrip scrolling={layout.scrolling} horizontal scrollerRef={scroller} testID={`${props.testID ?? 'selection-bar'}:verbs`}
-          style={{ flexShrink: 1, minWidth: 0, flexGrow: capsule ? 1 : 0 }}
+          style={{ flexShrink: layout.scrolling ? 1 : 0, minWidth: 0, flexGrow: capsule ? 1 : 0 }}
           onLayout={event => { viewport.current = event.nativeEvent.layout.width; if (tabStop) reveal(tabStop); }}
           onScroll={event => {
             const x = (event.nativeEvent as { contentOffset?: { x?: unknown } } | null)?.contentOffset?.x;
