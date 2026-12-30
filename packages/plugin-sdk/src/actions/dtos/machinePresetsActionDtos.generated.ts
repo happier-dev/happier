@@ -53,9 +53,9 @@ export type MachinePresetsActionInputById = {
         lastUsedAt?: number | undefined;
         controller?: ActionDtoShape_b1514a53343d4182;
         retention?: ActionDtoShape_356f021077171815;
+        wakeOnAcceptedMessage?: boolean | undefined;
         setupRevision?: number | undefined;
         configurationRevision?: number | undefined;
-        wakeOnAcceptedMessage?: boolean | undefined;
         controllerPoolId?: string | undefined;
         stopWhenQuiet?: boolean | undefined;
         workflowRunEndEffect?: 'delete' | 'keep' | 'stop' | undefined;

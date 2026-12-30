@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { JsonValue } from '../../identity.js';
-import type { ActionDtoShape_62efae6434020b26, ActionDtoShape_e3e65bde973ff927 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_143f52f94f43ebb3, ActionDtoShape_acb3e285ae7c67e3, ActionDtoShape_e3e65bde973ff927 } from './pluginActionDtoShapes.generated.js';
 
 export type WorkflowEffectsActionInputById = {
     readonly "webhooks.call": {
@@ -14,9 +14,7 @@ export type WorkflowEffectsActionInputById = {
         stdin?: unknown;
         env?: Record<string, string> | undefined;
         successExitCodes?: number[] | undefined;
-        report?: undefined | {
-            kind: 'reading';
-        };
+        report?: ActionDtoShape_acb3e285ae7c67e3;
     };
     readonly "workflow.discussion.round.project": {
         collections: string[];
@@ -35,7 +33,7 @@ export type WorkflowEffectsActionResultById = {
         exitCode: number;
         stdout: string;
         stderr: string;
-        report?: ActionDtoShape_62efae6434020b26;
+        report?: ActionDtoShape_143f52f94f43ebb3;
         stdoutTruncated?: boolean | undefined;
         stderrTruncated?: boolean | undefined;
     };

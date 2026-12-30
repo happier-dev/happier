@@ -1485,6 +1485,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/discussions/actions',
     '@happier-dev/protocol/discussions/api',
     '@happier-dev/protocol/discussions/artifactCommentRecipientsV1',
+    '@happier-dev/protocol/discussions/askedRequest',
+    '@happier-dev/protocol/discussions/askedRequests',
     '@happier-dev/protocol/discussions/attachments',
     '@happier-dev/protocol/discussions/attachmentsUpload',
     '@happier-dev/protocol/discussions/candidates',
