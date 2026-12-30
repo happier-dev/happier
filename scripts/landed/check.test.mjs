@@ -663,6 +663,12 @@ test('keeps the failed generated landing visible at the same revision', async t 
   assert.deepEqual(JSON.parse(readFileSync(workerState, 'utf8')).generated.missing, { needed: ['policies.mjs'], site: ['route-meta.mjs'] });
 });
 
+test('an unknown argument, also --help, starts no generator', () => {
+  const run = spawnSync(process.execPath, [join(source, 'generated.mjs'), '--help'], { encoding: 'utf8', timeout: 20_000 });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /^Usage: /u);
+});
+
 test('names each plugin that a generator refused', () => {
   const output = 'starting\n{"checked":["@x/plugins-a","@x/plugins-b"],"failures":[{"packageName":"@x/plugins-a","pluginId":"x.a","diagnostic":{"code":"invalid","message":"No [role]"}},{"packageName":"@x/plugins-b","pluginId":"x.b","diagnostic":{"code":"invalid","message":"No title"}}]}\n';
   assert.deepEqual(refusedPlugins(output), [{ file: 'packages/plugins/a/', reason: '@x/plugins-a: No [role]' }, { file: 'packages/plugins/b/', reason: '@x/plugins-b: No title' }]);

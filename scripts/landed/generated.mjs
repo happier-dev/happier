@@ -143,6 +143,11 @@ export async function writeGenerated({ log = () => {}, groups = generators.lengt
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Anything else, --help too, must not start writing.
+  if (process.argv.slice(2).some(arg => arg !== '--check')) {
+    console.error('Usage: node scripts/landed/generated.mjs [--check]');
+    process.exit(1);
+  }
   const { failed, changed } = await writeGenerated({ log: line => console.error(line) });
   for (const path of changed) console.log(`changed: ${path}`);
   for (const { name, reason } of failed) console.error(`${name}: ${reason}`);

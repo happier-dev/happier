@@ -100,13 +100,13 @@ test('a name that a landing and a draft both added is not in the open file twice
   const draft = start.replace('// line 5\n', '// line 5\nexport const mine = 1;\nfunction same() {}\n');
   a.write('declared.ts', draft);
   b.write('import.ts', start.replace("'./two.js';\n", "'./two.js';\nimport { hex, text } from './hex.js';\n").replace('// line 20\n', '// line 20\nhex(text);\n'));
-  b.write('declared.ts', start.replace('// line 25\n', '// line 25\nfunction same() {}\n'));
+  b.write('declared.ts', start.replace('// line 25\n', '// line 25\nfunction same() {}\nexport const landed = 1;\n'));
   b.land(['import.ts', 'declared.ts']);
   catchUp(a.root);
   assert.equal(a.read('import.ts'), open.replace("'./two.js';\n", "'./two.js';\nimport { text } from './hex.js';\n").replace('// line 20\n', '// line 20\nhex(text);\n'));
   // Two whole declarations may differ, so their author decides; the open file stays as it was and is named.
   assert.equal(a.read('declared.ts'), draft);
-  assert.match(said.join('\n'), /declared\.ts/u);
+  assert.match(said.join('\n'), /declared\.ts: does not export landed yet/u);
 });
 
 test('never undoes a landed line: a conflicting file is kept, refused, and lands after the author merged it', t => {
@@ -506,6 +506,7 @@ test('refuses what must never land', t => {
   refuses('.project/note.md', 'x\n', /never landed/u);
   refuses('src/key.ts', `const key = '${'gh' + 'p_'}${'a1B2'.repeat(9)}';\n`, /real key or token/u);
   refuses('src/key.ts', 'x\n', /names an AI/u, { message: 'fix: x\n\nCo-Authored-By: Claude <x@example.com>\n' });
+  refuses('src/a.ts.rej', '--- src/a.ts\n', /a\.ts\.rej: left behind by patch/u);
   a.write('src/forgotten.ts', 'export const x = 1;\n');
   a.write('src/ignored.ts', 'export const y = 1;\n');
   refuses('src/a.ts', "import { x } from './forgotten.js';\nimport { y } from './ignored';\n", /src\/forgotten\.ts: imported by src\/a\.ts/u);
@@ -532,6 +533,39 @@ test('a name that a landed file imports is exported by what is landed', t => {
   a.write(from, "import { fresh } from './b';\n");
   a.land([from, 'apps/server/sources/b.ts']);
   assert.match(landed(from), /fresh/u);
+});
+
+test('a name that other files still import does not go away', t => {
+  const { a, landed } = setup(t, {
+    'apps/ui/sources/route.ts': 'export function readRoute() {}\nexport const used = 1;\nexport const unused = 2;\n',
+    'apps/ui/sources/page.tsx': "import { readRoute } from '@/route';\n",
+    'apps/ui/sources/deep/other.ts': "import { used } from '../route';\n// unused\n",
+    'apps/ui/sources/unrelated.ts': "import { unused, readRoute } from './somewhere';\n",
+  });
+  const route = 'apps/ui/sources/route.ts';
+  a.write(route, 'export const used = 1;\n');
+  assert.throws(() => a.land([route]), error => /page\.tsx: still imports readRoute, which this landing takes out of .*route\.ts/u.test(error.message) && !/other|unrelated/u.test(error.message));
+  a.write('apps/ui/sources/page.tsx', 'export {};\n');
+  a.land([route, 'apps/ui/sources/page.tsx']);
+  assert.equal(landed(route), 'export const used = 1;\n');
+  rmSync(join(a.root, route));
+  assert.throws(() => a.land([route]), /deep\/other\.ts: still imports used/u);
+  a.write('apps/ui/sources/route/index.ts', 'export const used = 1;\n');
+  a.land([route, 'apps/ui/sources/route/index.ts']);
+});
+
+test('lands the message and patch read at the start, also when their files change while landing', t => {
+  const { a, b, dir, landed } = setup(t, { 'one.txt': 'one\n' });
+  const hook = join(dir, 'origin/hooks/pre-receive');
+  const patchFile = join(dir, 'change.patch');
+  // Somebody else's landing arrives first, and both files are written over meanwhile.
+  execFileSync('git', ['commit', '--quiet', '--allow-empty', '-m', 'first'], { cwd: b.root });
+  writeFileSync(hook, `#!/bin/sh\nrm '${hook}'\nunset GIT_QUARANTINE_PATH GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES\nprintf 'not mine\\n' | tee '${join(dir, 'message')}' > '${patchFile}'\ncd '${b.root}' && env -u GIT_DIR git push --quiet origin HEAD:v0.3\nexit 1\n`, { mode: 0o755 });
+  a.write('one.txt', 'changed\n');
+  writeFileSync(patchFile, a.git('diff'));
+  a.land([], { patchFile, message: 'fix: mine\n' });
+  assert.equal(a.git('log', '-2', '--format=%s'), 'fix: mine\nfirst\n');
+  assert.equal(landed('one.txt'), 'changed\n');
 });
 
 test('a new dependency lands only with its lockfile entry', t => {

@@ -441,7 +441,15 @@ function advance(repo, to, scratch, merged = new Map(), from = repo.rev('HEAD'))
   }
   if (repo.rev('HEAD') !== to) git(['update-ref', '-m', 'follow v0.3', 'HEAD', to, from]);
   if (held.length) {
-    console.error(`These files keep an open edit to lines that also changed in v0.3:\n${held.map(name => `  ${name}`).join('\n')}`);
+    const landed = versions(repo, to, held);
+    const lines = held.map(name => {
+      const file = join(repo.root, name);
+      if (!/\.[cm]?[jt]sx?$/u.test(name) || !landed.has(name) || !statOf(file)?.isFile()) return `  ${name}`;
+      const here = namedExports(readFileSync(file, 'utf8'));
+      const lacks = here && [...namedExports(git(['cat-file', 'blob', blobOf(landed.get(name))])) ?? []].filter(one => one && !here.has(one));
+      return `  ${name}${lacks?.length ? `: does not export ${lacks.join(', ')} yet. What imports that is broken in this folder until it is merged.` : ''}`;
+    });
+    console.error(`These files keep an open edit to lines that also changed in v0.3:\n${lines.join('\n')}`);
   }
 }
 
@@ -472,7 +480,10 @@ function problems(repo, { base, tree, rows, message }) {
   const { git, root } = repo;
   const found = [];
   if (AI_AUTHOR.test(message)) found.push('The message names an AI as author. Remove that line.');
-  for (const { name } of rows) if (/^\.project(?:\/|$)/u.test(name)) found.push(`${name}: .project is never landed`);
+  for (const { name, from } of rows) {
+    if (/^\.project(?:\/|$)/u.test(name)) found.push(`${name}: .project is never landed`);
+    if (!from && /\.(?:rej|orig)$/u.test(name)) found.push(`${name}: left behind by patch. Put in what it refused, delete this file, then make the patch again.`);
+  }
 
   if (!/^Migration-Consolidation: approved$/mu.test(message)) {
     const folders = [...new Set(rows.map(({ name }) => MIGRATION.exec(name)?.[1]).filter(Boolean))];
@@ -495,20 +506,47 @@ function problems(repo, { base, tree, rows, message }) {
   flush();
 
   // A new file, or a new name in a file, that a landed file imports but that nobody named.
-  const sources = rows.filter(row => row.to && /\.[cm]?[jt]sx?$/u.test(row.name));
-  if (sources.length) {
+  const code = rows.filter(row => /\.[cm]?[jt]sx?$/u.test(row.name));
+  if (code.length) {
+    const sources = code.filter(row => row.to);
     const landed = new Set(list(git(['ls-tree', '-r', '-z', '--name-only', tree])));
     const missing = new Map();
     const taken = [];
     const text = readBlobs(repo, sources.map(row => blobOf(row.to)));
+    const pathsFrom = (name, specifier) => {
+      const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
+      const target = app && specifier.startsWith('@/') ? app + specifier.slice(2) : posix.join(posix.dirname(name), specifier);
+      const stem = target.replace(/\.([cm]?)jsx?$/u, '');
+      return [target, ...[target, stem, `${target}/index`].flatMap(path =>
+        ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.d.ts', '.d.mts', '.json'].map(extension => path + extension))];
+    };
+
+    // A name that this landing takes away, but that a file it does not touch still imports.
+    const gone = new Map();
+    const changed = code.filter(row => row.from && !madeByScript(row.name));
+    readBlobs(repo, changed.map(row => blobOf(row.from))).forEach((source, i) => {
+      const { name, to } = changed[i];
+      const after = to ? namedExports(text[sources.indexOf(changed[i])]) : new Set();
+      const names = after && [...namedExports(source) ?? []].filter(one => one && !after.has(one));
+      if (names?.length) gone.set(name, new Set(names));
+    });
+    if (gone.size) {
+      const own = new Set(rows.map(row => row.name));
+      const names = [...new Set([...gone.values()].flatMap(one => [...one]))];
+      const users = list(git(['grep', '-lzFw', ...names.flatMap(one => ['-e', one]), tree, '--', ...['ts', 'tsx', 'mts', 'js', 'mjs'].map(end => `*.${end}`)],
+        { exits: [0, 1], literal: false })).map(one => one.slice(tree.length + 1)).filter(one => !own.has(one) && !madeByScript(one));
+      readBlobs(repo, users.map(one => `${tree}:${one}`)).forEach((source, i) => {
+        for (const [specifier, wanted] of namedImports(source)) {
+          if (!/^(?:\.{1,2}|@)\//u.test(specifier)) continue;
+          const files = pathsFrom(users[i], specifier);
+          const from = files.find(path => gone.get(path)?.has(wanted));
+          if (from) taken.push({ name: users[i], wanted, files: files.filter(path => landed.has(path)), from });
+        }
+      });
+    }
+
     sources.forEach(({ name }, i) => {
-      const paths = specifier => {
-        const app = /^apps\/[^/]+\/(?:sources|src)\//u.exec(name)?.[0];
-        const target = app && specifier.startsWith('@/') ? app + specifier.slice(2) : posix.join(posix.dirname(name), specifier);
-        const stem = target.replace(/\.([cm]?)jsx?$/u, '');
-        return [target, ...[target, stem, `${target}/index`].flatMap(path =>
-          ['.ts', '.tsx', '.mts', '.cts', '.js', '.mjs', '.cjs', '.d.ts', '.d.mts', '.json'].map(extension => path + extension))];
-      };
+      const paths = specifier => pathsFrom(name, specifier);
       for (const [specifier, wanted] of namedImports(text[i])) {
         if (!/^(?:\.{1,2}|@)\//u.test(specifier)) continue;
         const files = paths(specifier).filter(path => landed.has(path));
@@ -523,8 +561,9 @@ function problems(repo, { base, tree, rows, message }) {
     });
     const files = [...new Set(taken.flatMap(one => one.files))];
     const exported = new Map(readBlobs(repo, files.map(path => `${tree}:${path}`)).map((source, i) => [files[i], namedExports(source)]));
-    for (const { name, wanted, files } of taken) {
+    for (const { name, wanted, files, from } of taken) {
       if (files.some(path => !exported.get(path) || exported.get(path).has(wanted))) continue;
+      if (from) { found.push(`${name}: still imports ${wanted}, which this landing takes out of ${from}. Change this file too, or keep the name.`); continue; }
       const open = files.find(path => statOf(join(root, path))?.isFile() && namedExports(readFileSync(join(root, path), 'utf8'))?.has(wanted));
       found.push(open ? `${open}: ${name} imports ${wanted}, which is only in the open edit of it here. Land it too, or first.`
         : `${name}: imports ${wanted} from ${files[0]}, which does not export it`);
@@ -622,6 +661,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
   const repo = openRepo(cwd);
   const { git, rev } = repo;
   const message = readFileSync(messageFile, 'utf8');
+  const patch = patchFile && readFileSync(patchFile);
   if (!message.trim()) throw new Error('The message is empty');
   if (!paths.length === !patchFile) throw new Error(usage);
   for (const name of paths) {
@@ -642,7 +682,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       const index = join(scratch, 'land');
       git(['read-tree', base], { index });
       if (patchFile) {
-        try { git(['apply', '--cached', '--3way', '--whitespace=nowarn', '--', patchFile], { index }); }
+        try { git(['apply', '--cached', '--3way', '--whitespace=nowarn', '-'], { index, input: patch }); }
         catch (error) { throw new Error(`The patch does not fit the newest v0.3 (${base.slice(0, 11)}):\n${error.message}`); }
       } else {
         const here = drafts(repo, paths, scratch);
@@ -674,7 +714,7 @@ export function land({ cwd = process.cwd(), paths = [], patchFile, messageFile, 
       if (undone.length) throw new Error(undoneText(undone, base));
       const found = problems(repo, { base, tree, rows, message });
       if (found.length) throw new Error(`Not landed:\n${found.map(line => `  ${line}`).join('\n')}`);
-      const commit = git(['commit-tree', tree, '-p', base, '-F', resolve(messageFile)]).trim();
+      const commit = git(['commit-tree', tree, '-p', base, '-F', '-'], { input: message }).trim();
       if (dry) return commit;
       try { git(['push', '--quiet', '--no-follow-tags', 'origin', `${commit}:${BRANCH}`]); }
       catch (error) {

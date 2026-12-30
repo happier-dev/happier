@@ -27,7 +27,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 - `This would undo what others landed`: your copy is older than v0.3. Put your change into the newest version. Use `--merged` only when these lines shall go.
 - The message follows Conventional Commits and has a `Lane:` line. It names no AI as author.
 - `--catch-up` brings a checkout to the newest version. `--dry-run` checks what would land and pushes nothing.
-- It refuses what looks like a key or token, changes to a landed migration, a new file, or a name exported only in an open edit, that a landed file imports by relative path or `@/` but that isn't landed, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
+- It refuses what looks like a key or token, changes to a landed migration, a new file, or a name exported only in an open edit, that a landed file imports by relative path or `@/` but that isn't landed, taking away an exported name that another file still imports that way, a `.rej` or `.orig` file, and a new dependency without its lockfile entry (`pnpm install --lockfile-only`). It doesn't check that the code loads or that its tests pass: that is yours, before you land.
 
 ## 3. See what broke after landing
 
@@ -57,6 +57,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 
 The development Stack `main-live` shows open edits. Try your change there like a person would.
 Reload the page before you judge: a tab that was open can stop taking changes, and says so only in the browser's console.
+In Playwright, reach a plugin's page through `page.frames()`, not `frameLocator` or `contentFrame`: those read the whole page's source again at every look (measured on a large one: 3 seconds and up to 700 MB).
 Its Home gathers everybody's edits for up to five minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`. The file goes when that reload is over; what failed stands in `reload-failed` beside it.
 
 For a longer try that nobody interrupts, start a Home of your own on a worker. It shows landed code only, and `refresh` restarts just what your landing changed, in about half a minute:
