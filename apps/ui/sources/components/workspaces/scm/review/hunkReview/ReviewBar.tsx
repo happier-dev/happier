@@ -138,7 +138,7 @@ export function ReviewBar(props: ReviewBarProps) {
           display="secondary"
           title={t('hunkReview.discard')}
           disabled={Boolean(props.discardDisabledReason)}
-          accessibilityHint={props.discardDisabledReason ?? undefined}
+          disabledReason={props.discardDisabledReason ?? undefined}
           onPress={() => {
             hapticsLight();
             props.onDiscard?.();

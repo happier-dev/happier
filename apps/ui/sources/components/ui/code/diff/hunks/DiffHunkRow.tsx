@@ -233,7 +233,7 @@ export const DiffHunkRow = React.memo(function DiffHunkRow(
                 total,
                 range,
               })}
-              accessibilityHint={discardReason ?? undefined}
+              disabledReason={discardReason ?? undefined}
               onPress={() => discard(hunk)}
             />
           ) : null}

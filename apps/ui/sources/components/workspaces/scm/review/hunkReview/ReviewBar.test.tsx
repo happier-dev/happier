@@ -10,12 +10,20 @@ vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNati
 const textOf = (node: { props: { children?: unknown } }) => [node.props.children].flat().join('');
 
 describe('ReviewBar (phone review, lab rvp)', () => {
-    it('P4: offline keeps Discard in place, disabled with its reason, and Keep working', async () => {
+    it('P4: pressing unavailable Discard reveals its reason and leaves Keep working', async () => {
         const keep = vi.fn();
+        const discard = vi.fn();
+        const reason = 'Individual changes cannot be discarded in untracked files.';
         const screen = await renderScreen(<ReviewBar current={2} total={3} onPrevious={() => {}} onNext={() => {}}
-            onKeep={keep} onDiscard={() => {}} discardDisabledReason="Discard needs NLDW3" />);
-        const discard = screen.tree.findByProps({ testID: 'review-bar-discard' });
-        expect(discard.props).toMatchObject({ disabled: true, accessibilityHint: 'Discard needs NLDW3' });
+            onKeep={keep} onDiscard={discard} discardDisabledReason={reason} />);
+        const discardButton = screen.findByTestId('review-bar-discard')!;
+        expect(discardButton.props).toMatchObject({ accessibilityState: { disabled: true }, accessibilityHint: reason });
+        expect(screen.findByTestId('review-bar-discard-tooltip')).toBeNull();
+
+        await act(async () => discardButton.props.onPress?.());
+
+        expect(discard).not.toHaveBeenCalled();
+        expect(screen.findByTestId('review-bar-discard-tooltip')?.props.label).toBe(reason);
         expect(screen.tree.findByProps({ testID: 'review-bar-keep' }).props.disabled).toBe(false);
         await screen.pressByTestIdAsync('review-bar-keep');
         expect(keep).toHaveBeenCalledTimes(1);
