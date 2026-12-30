@@ -14,6 +14,7 @@ import { DiscussionAddressingV1Schema } from '../../discussions/references.js';
 import { SessionFollowSourceOccurrenceWitnessesV1Schema, SessionFollowRelationWitnessesV1Schema } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { NextTurnFileReviewNoteV1Schema } from '../../messages/structured/fileReviewNoteV1.js';
 import { ReviewVerificationScopeV1Schema } from '../../reviews/reviewRoundBindingV1.js';
+import { StartedByV1Schema, type StartedByV1 } from '../relations/startedByV1.js';
 
 import {
   assertNonEscalatingPermissionMode,
@@ -401,6 +402,7 @@ export const SessionInputReturnedAnswerV1Schema = lazyZodSchema(() => z.strictOb
   requestSessionId: z.optional(asProtocolZod(SessionIdSchema)),
   requestLocalId: z.optional(PendingLocalIdSchema),
   startedWork: z.optional(SessionInputStartedWorkReturnV1Schema),
+  meantFor: z.optional<z.ZodMiniType<StartedByV1>>(StartedByV1Schema),
   outcome: z.enum(['answer', 'pass', 'failed', 'cancelled', 'terminal_no_result']),
   delivery: z.enum(['wake', 'next_turn']),
   /** Actual return publisher, supplied by the question/input owner even after its turn ends. */

@@ -785,7 +785,7 @@ describe('execution-run retained WorkerUpdate inbox custody', () => {
       requester: { serverId: 'home', accountId: 'contributor' },
       persona: { serverId: 'home', sessionId: 'parent_session' }, origin: null });
     const starter = createFinishingRun('parent_session', { runId: 'parent-run', status: 'succeeded', finishedAtMs: 2,
-      retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
+      admittedAccountId: attribution.requester!.accountId, retentionPolicy: 'resumable', resumeHandle: ExecutionRunResumeHandleSchema.parse({
         kind: 'provider_session.v1', backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, providerSessionId: 'starter-provider',
       }) });
     await retainExecutionRunState(starter.runs.get(starter.runId)!);

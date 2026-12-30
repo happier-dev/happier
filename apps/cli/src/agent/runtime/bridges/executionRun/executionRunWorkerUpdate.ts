@@ -18,6 +18,10 @@ export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): 
 
 export const isExecutionRunTerminalWorkerUpdateId = (localId: string): boolean => localId.startsWith(terminalWorkerUpdatePrefix);
 
+export function readExecutionRunTerminalWorkerUpdateOccurrenceId(localId: string): string | undefined {
+  return isExecutionRunTerminalWorkerUpdateId(localId) ? localId.slice(terminalWorkerUpdatePrefix.length) : undefined;
+}
+
 /** Recovery facts and the diagnostics already shown in the Run's record. */
 function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
   const metadata = projectSessionRuntimeIssueMetadataV1(issue);

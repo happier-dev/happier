@@ -19,7 +19,12 @@ export function resolveExecutionRunReturnAction(
   run: ExecutionRunState,
   controller: ExecutionRunController | null,
 ): PendingMessageRequestedActionV1 | Readonly<{ kind: 'recovering' }> | Readonly<{ kind: 'closed' }> {
-  if (run.status === 'running') return { v: 1, kind: 'enqueue' };
+  if (run.status === 'running') {
+    if (run.runClass === 'bounded' && controller?.kind === 'backend' && controller.runtimeId !== null && !controller.boundedInput) {
+      return { kind: 'recovering' };
+    }
+    return { v: 1, kind: 'enqueue' };
+  }
   if (run.status !== 'succeeded' || run.runClass !== 'bounded') return { kind: 'closed' };
   const lifecycle = resolveExecutionRunLifecycle(run, controller).projection.state;
   if (lifecycle === 'recovering') return { kind: 'recovering' };

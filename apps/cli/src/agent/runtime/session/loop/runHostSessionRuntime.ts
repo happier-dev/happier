@@ -342,6 +342,7 @@ import {
 import { createWorkflowStepWithdrawal } from '@/agent/runtime/session/contextOnly/workflowStepWithdrawal';
 import { createSessionFollowContextReconciler } from '@/agent/runtime/session/follow/sessionFollowContextReconciler';
 import { createReturnedFollowAnswers } from '@/agent/runtime/session/follow/returnedFollowAnswers';
+import { readExecutionRunTerminalWorkerUpdateOccurrenceId } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { createDiscussionFollowInputIntake } from '@/agent/runtime/session/follow/discussionFollowInput';
 import type { createSessionFollowSourceHydrator } from '@/agent/runtime/session/follow/sessionFollowSourceHydrator';
 import { createSessionFollowSourceMaterialResolver, type SessionFollowSourceMaterialController } from '@/agent/runtime/session/follow/sessionFollowSourceMaterialResolver';
@@ -2392,6 +2393,15 @@ async function runHostedSessionRuntime(
   let discussionIntake: ReturnType<typeof createDiscussionFollowInputIntake> | undefined;
   let hydrateFollowSource = deps.createSessionFollowSourceHydratorFn?.(hydrationSource);
   const returnedFollowAnswers = createReturnedFollowAnswers();
+  const acknowledgeRunAnswerAlreadyReturned = (
+    item: Readonly<{ localId: string; update: WorkerUpdateV1; acknowledgeAccepted: () => void }>,
+  ): boolean => {
+    if (item.update.workerKind !== 'execution_run') return false;
+    const occurrenceId = readExecutionRunTerminalWorkerUpdateOccurrenceId(item.localId);
+    if (!occurrenceId || !returnedFollowAnswers.hasRunAnswer(item.update.workerId, occurrenceId)) return false;
+    item.acknowledgeAccepted();
+    return true;
+  };
   const defaultSessionFollowContextReconciler = createSessionFollowContextReconciler({
     session: currentLifecycleSession,
     returnedFollowAnswers,
@@ -2448,10 +2458,11 @@ async function runHostedSessionRuntime(
     let remainingBytes = Math.max(0, allowance.maxUtf8Bytes - (fittedWake
       ? measureSessionFollowUtf8Bytes(renderWorkerUpdatePromptBlockV1(fittedWake)) + 2
       : 0));
-    const [executionRunWorkerUpdates, workflowWorkerUpdates] = await Promise.all([
+    const [pendingExecutionRunWorkerUpdates, workflowWorkerUpdates] = await Promise.all([
       includeExecutionRunWorkerUpdates ? currentLifecycleSession.prepareExecutionRunWorkerUpdates?.({ signal }) ?? [] : [],
       readWorkflowInputPort()?.prepareWorkerUpdates?.({ signal, maxUtf8Bytes: remainingBytes }) ?? [],
     ]);
+    const executionRunWorkerUpdates = pendingExecutionRunWorkerUpdates.filter(item => signal.aborted || !acknowledgeRunAnswerAlreadyReturned(item));
     const workerCandidates = [
       ...executionRunWorkerUpdates,
       ...workflowWorkerUpdates,
@@ -2969,8 +2980,11 @@ async function runHostedSessionRuntime(
           requestedAction: { v: 1, kind: 'enqueue' },
         });
       }, signal);
-      const source = await readWorkflowInputPort()?.take(signal)
+      let source = await readWorkflowInputPort()?.take(signal)
         ?? await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
+      while (!signal.aborted && source?.kind === 'worker_update' && acknowledgeRunAnswerAlreadyReturned(source)) {
+        source = await currentLifecycleSession.takeExecutionRunWorkerUpdate?.(signal);
+      }
       if (signal.aborted) return null;
       // The turn goes on with the work that started it: in the Session's current mode, and never above that work's own ceiling.
       const resolveMode = (authority: Pick<Parameters<typeof resolvePermissionModeForQueueingUserMessage>[0], 'causalPermissionAuthority'>) => {

@@ -49,6 +49,7 @@ type PendingInput = {
   content: SessionMessageContent;
   requestedAction?: PendingRequestedActionV1;
   reply?: SessionMessageReplyAdmissionV1;
+  inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 | null;
 };
 /** `blocked` is what the person reads beside an input nobody can take: the reason and its cause. */
 type TargetInput = PendingInput & { blocked?: { reason: PendingDeliveryBlockedReason; runtimeIssueV1?: SessionRuntimeIssueV1 } };
@@ -96,9 +97,9 @@ export function createRetainedPendingHome(options: Readonly<{
   const assertSession = (sessionId: string) => {
     if (sessionId !== options.sessionId) throw new Error('Pending request belongs to another fixture Session');
   };
-  const admit = (runId: string, input: PendingInput) => {
+  const admit = (runId: string, input: PendingInput, inputAdmissionReceipt?: SessionInputAdmissionReceiptV1 | null) => {
     const state = target(runId);
-    state.rows.push({ localId: input.localId, content: input.content, requestedAction: input.requestedAction });
+    state.rows.push({ localId: input.localId, content: input.content, requestedAction: input.requestedAction, inputAdmissionReceipt });
     if (input.reply) replies.set(input.localId, { v: 1, ...input.reply, disposition: 'observing' });
     state.version += 1;
     options.onEnqueued(runId, state.version);
@@ -108,7 +109,10 @@ export function createRetainedPendingHome(options: Readonly<{
     /** The input Home still holds for this Run: the claimed one, else the first waiting one. */
     readPending: (runId: string): PendingInput | undefined => target(runId).claimed ?? waiting(runId)[0],
     /** Every input Home still shows for this Run, with the state the App renders. */
-    readRows: (runId: string) => target(runId).rows.map(({ blocked, ...row }) => ({ ...row, status: 'queued' as const,
+    readRows: (runId: string) => target(runId).rows.map(({ blocked, inputAdmissionReceipt, ...row }) => ({
+      ...row, status: 'queued' as const,
+      ...(inputAdmissionReceipt?.issuer === 'authenticatedMachine' && inputAdmissionReceipt.startedWorkReturn
+        ? { startedWorkReturnAdmitted: true as const } : {}),
       deliveryStatus: blocked ? { status: 'blocked' as const, ...blocked }
         : { status: row.localId === target(runId).claimed?.localId ? 'delivering' as const : 'queued' as const } })),
     withdraw(runId: string, localId: string) {
@@ -136,6 +140,7 @@ export function createRetainedPendingHome(options: Readonly<{
       replies.set(localId, progress);
       return SessionMessageReplyMutationResultV1Schema.parse({ v: 1, ok: true, progress });
     },
+    inputAdmissionReceipt: options.inputAdmissionReceipt,
     admit,
     enqueue(runId: string, raw: unknown) {
       const input = SessionExecutionRunPendingEnqueueRequestV1Schema.parse(raw);
@@ -173,7 +178,8 @@ export function createRetainedPendingHome(options: Readonly<{
         state.claimedAction = next.action;
         return SessionPendingExecutionRunMaterializeNextResponseV2Schema.parse({ ...base,
           didMaterialize: true, didWrite: false, message: { id: null, seq: null, localId: input.localId, content: input.content,
-            inputAdmissionReceipt: options.inputAdmissionReceipt, messageRole: 'user', providerAction: next.action,
+            inputAdmissionReceipt: input.inputAdmissionReceipt === undefined ? options.inputAdmissionReceipt : input.inputAdmissionReceipt,
+            messageRole: 'user', providerAction: next.action,
             requestedAction: input.requestedAction ?? { v: 1, kind: 'enqueue' }, createdAt: 1, updatedAt: state.claimCount } });
       }
       if (event === SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1) {

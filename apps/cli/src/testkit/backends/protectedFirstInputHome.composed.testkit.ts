@@ -122,6 +122,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             pairedTerminal?: boolean;
             executionRunPending?: boolean;
             hostReturnedAnswers?: boolean;
+            transformSessionInputBeforeCommit?: import('@/api/session/sessionClient').ApiSessionClientOptions['transformSessionInputBeforeCommit'];
             deliverSocketReply?: (packet: SessionSocketReply) => unknown | Promise<unknown>;
             sealedStart?: true | 'terminal';
             encrypted?: boolean;
@@ -510,7 +511,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
             const get = vi.spyOn(axios, 'get').mockImplementation(async (url, ...args) => {
                 const { origin, pathname, search } = new URL(String(url));
                 if (origin === options.loopbackHomeUrl) return await loopbackGet(url, ...args);
-                if (isRunPendingPath(pathname)) {
+                if (pathname === `/v2/sessions/${sessionId}/pending` || isRunPendingPath(pathname)) {
                     const response = await injectJson(pendingApp, { method: 'GET', url: pathname + search,
                         headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...authHeaders } });
                     expect(response.statusCode, response.body).toBe(200);
@@ -587,6 +588,7 @@ export async function createProtectedFirstInputHomeHarness({ artifactPublication
                 const client = new ApiSessionClient(token, { ...(birthSession ?? createPlainSessionFixture({ id: sessionId, metadata })),
                     pendingCount: row.pendingCount, pendingBlockedCount: row.pendingBlockedCount, pendingVersion: row.pendingVersion }, {
                     localMachineId: machineId, durableMutationDeliveryInitiallyActive: false,
+                    transformSessionInputBeforeCommit: options.transformSessionInputBeforeCommit,
                     metadataAuthority: { kind: 'owner', credentials: machineCredentials },
                     ...(machineAdmissionTransport ? { machineAdmissionTransport } : {}),
                     initialRegisteredSessionStateFieldMutations: [createInitialHostRuntimeActivityMutation({ sessionId, agentRuntimeApplicability: 'supported' })],

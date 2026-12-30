@@ -19,6 +19,7 @@ import type { FollowEventV1 } from '../follow/sessionFollowPolicyV1.js';
 import { SessionSourceRequestIdentityFieldsV1 } from '../follow/sessionFollowSourceOccurrenceV1.js';
 import { PendingLocalIdSchema } from '../pending/pendingLocalId.js';
 import { classifyWorkerUpdateEventV1 } from './classifyWorkerUpdateEventV1.js';
+import { StartedByV1Schema, type StartedByV1 } from './startedByV1.js';
 
 export { classifyWorkerUpdateEventV1, WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from './classifyWorkerUpdateEventV1.js';
 
@@ -175,6 +176,7 @@ const WorkerUpdateFieldsV1Schema = lazyZodSchema(() => z.strictObject({
   nextStep: WorkerReportNote,
   truncated: z.optional(z.boolean()),
   transcriptPointer: z.optional(WorkerUpdateTranscriptPointerV1Schema),
+  meantFor: z.optional<z.ZodMiniType<StartedByV1>>(StartedByV1Schema),
   canInspect: z.boolean(),
   runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
 }));

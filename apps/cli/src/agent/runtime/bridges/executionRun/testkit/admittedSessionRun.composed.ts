@@ -282,6 +282,8 @@ export type AdmittedSessionRunFixture = Readonly<{
   restartRunHost(): Promise<ExecutionRunHostBridge>;
   replaceAgent(options: Readonly<{ profile?: boolean; resume?: boolean }>): Promise<void>;
   submitLeadPrompt(text: string): Promise<void>;
+  completeLeadTurn(): void;
+  readLeadInputs(): ReturnType<Awaited<ReturnType<typeof import('@/agent/runtime/session/loop/runHostSessionRuntime.mcpRequester.composed.testkit').startMcpRequesterParent>>['readProviderInputs']>;
   startAttachedFromLead(): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
   start(input?: Partial<ExecutionRunManagerStartParams>): Promise<ReturnType<typeof ExecutionRunStartResponseSchema.parse>>;
 }>;
@@ -673,6 +675,23 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       return { record: null };
     });
   }
+  if (options?.parentRuntime || options?.directOwner) {
+    if (!options.replayTranscript || options.parentRuntime) {
+      home.get('/v2/sessions/admitted-session', async (_request, reply) => parentSessionRow
+        ? { session: { ...parentSessionRow, ...(leftRunIds.size ? { pendingExecutionRunIds: [...leftRunIds]
+          .filter(runId => pendingHome.readRows(runId).some(row => row.deliveryStatus.status === 'queued')) } : {}) } }
+        : reply.code(404).send({ error: 'session-not-found' }));
+    }
+    home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
+      pendingHome.enqueue(request.params.runId, request.body));
+    home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
+      pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
+    home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
+      const runId = request.params.runId;
+      // Materialization moves the row to delivery custody before native acceptance.
+      return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
+    });
+  }
   if (options?.parentRuntime) {
     const machine = { active: true, activeAt: Date.now(), revokedAt: null, replacedByMachineId: null, ...MachinePublishedRowV1Schema.parse({
       id: attribution.machineId, installationId: attribution.installationId,
@@ -692,15 +711,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       home.post('/v1/home/governance/get', async () => ({ homeDefaults: null }));
     }
     home.get('/v1/auth/ping', async () => ({}));
-    home.post<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request =>
-      pendingHome.enqueue(request.params.runId, request.body));
-    home.patch<{ Params: { runId: string; localId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending/:localId/action', async (request, reply) =>
-      pendingHome.updateAction(request.params.runId, request.params.localId, request.body) ?? reply.code(404).send({ error: 'not-found' }));
-    home.get<{ Params: { runId: string } }>('/v2/sessions/admitted-session/execution-runs/:runId/pending', async request => {
-      const runId = request.params.runId;
-      // Materialization moves the row to delivery custody before native acceptance.
-      return { recipient: { kind: 'execution_run', runId }, pending: pendingHome.readRows(runId) };
-    });
+  }
+  if (options?.parentRuntime || options?.directOwner) {
     home.get<{ Params: { localId: string } }>('/v2/sessions/admitted-session/messages/by-local-id/:localId', async (request, reply) => {
       if (await options.runInputLookupUnavailable?.(request.params.localId)) {
         return reply.code(503).send({ error: 'fixture_home_away' });
@@ -708,11 +720,9 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       const message = committedPendingInputs.find(row => row.localId === request.params.localId);
       return message ? { message } : reply.code(404).send({ error: 'Message not found' });
     });
+  }
+  if (options?.parentRuntime) {
     home.get('/v1/sessions/admitted-session/messages', async () => ({ messages: [...committedPendingInputs, ...savedTranscript.values()] }));
-    home.get('/v2/sessions/admitted-session', async (_request, reply) => parentSessionRow
-      ? { session: { ...parentSessionRow, ...(leftRunIds.size ? { pendingExecutionRunIds: [...leftRunIds]
-        .filter(runId => pendingHome.readRows(runId).some(row => row.deliveryStatus.status === 'queued')) } : {}) } }
-      : reply.code(404).send({ error: 'session-not-found' }));
     home.patch('/v2/sessions/admitted-session', async (request, reply) => {
       if (!parentSessionRow) return reply.code(404).send({ error: 'session-not-found' });
       const patch = SessionMetadataTuplePatchV1Schema.parse(request.body);
@@ -1270,7 +1280,8 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     augmentMetadata: metadata => ({ ...metadata, homeDir: directory }),
   }).metadata : { path: directory, host: 'host', homeDir: directory, happyHomeDir: directory, happyLibDir: directory,
     happyToolsDir: directory, flavor: 'claude', machineId: 'metadata-decoy-machine' };
-  const parentMetadata = { ...defaultParentMetadata, ...options?.parentMetadata };
+  const parentMetadata = { ...defaultParentMetadata,
+    ...(options?.directOwner && options.parentActive ? { machineId: attribution.machineId } : {}), ...options?.parentMetadata };
   const parentTurn = options?.busyParentTurn ? {
     latestTurnId: options.busyParentTurn.id, latestTurnStatus: 'in_progress' as const, latestTurnStatusObservedAt: Date.now(),
   } : {};
@@ -1280,7 +1291,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
       ? writeSessionCapabilitySelectionToMetadataV1(parentMetadata, options.parentCapabilitySelection, { sessionActive: false })
       : parentMetadata,
   }), ...(options?.parentProject ? { projectKey: options.parentProject.projectKey } : {}), ...parentTurn };
-  const parentTuple = options?.parentRuntime || options?.replayTranscript ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
+  const parentTuple = options?.parentRuntime || options?.replayTranscript || options?.directOwner && options.parentActive ? buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials,
     accountEncryptionMode: 'plain', metadata: initialParentSession.metadata,
     agentState: initialParentSession.agentState, storedContentMode: 'plain' }) : null;
   if (parentTuple) parentSessionRow = createSessionRecordFixture({ id: initialParentSession.id,
@@ -1569,6 +1580,11 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
           admittedRuntimeFixture = await admitAgent(createTestAgentPlugin(skillsScenario, { ...options, ...selection }), true);
           await previous?.dispose();
         },
+        completeLeadTurn() {
+          if (!runningParent) throw new Error('Missing running lead Session');
+          runningParent.completeCurrentTurn();
+        },
+        readLeadInputs: () => runningParent?.readProviderInputs() ?? [],
         async submitLeadPrompt(text) {
           if (!runningParent) throw new Error('Missing running lead Session');
           runningParent.submitUserPrompt(text);

@@ -5,6 +5,7 @@ import { isConditionalPendingSteerClaim, TEAM_ACCESS_REMOVED } from '@happier-de
 import type { PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import {
     readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority, type SessionInputAdmissionReceiptV1,
+    type SessionInputReturnedAnswerV1,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readSessionInputForgeEvidenceV1, resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 import type { ExecutionRunError, ExecutionRunResultContractV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
@@ -128,17 +129,20 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     }>;
 }>;
 
-/** Locate the retained child named by Home's existing returned-answer admission. */
+/** Rejoin a returned answer to the exact terminal occurrence the local host produced. */
 export function findExecutionRunReturnSource(
     runs: ReadonlyMap<string, ExecutionRunState>,
     runId: string,
     localId: string,
     receipt: SessionInputAdmissionReceiptV1 | null | undefined,
+    returnedAnswer?: SessionInputReturnedAnswerV1,
 ) {
     const source = receipt?.issuer === 'authenticatedMachine' ? receipt.startedWorkReturn : undefined;
     if (source?.kind !== 'execution_run' || source.localId !== localId || runs.get(runId)?.sessionId !== source.sessionId) return undefined;
     const run = runs.get(source.runId);
-    return run?.parentRunId === runId && run.sessionId === source.sessionId && run.terminalOccurrenceId
+    const meantFor = returnedAnswer?.meantFor;
+    const starterRunId = meantFor?.kind === 'execution_run' && meantFor.sessionId === source.sessionId ? meantFor.runId : runId;
+    return run?.parentRunId === starterRunId && run.sessionId === source.sessionId && run.terminalOccurrenceId
         && deriveExecutionRunWorkerUpdateLocalId(run.terminalOccurrenceId) === source.localId ? run : undefined;
 }
 
@@ -578,10 +582,15 @@ export function createRetainedExecutionRunInputDelivery(
         const authority = readSessionInputAuthority(input.meta, 'stored');
         const admittedAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
         const continuedWork = readContinuedWork(options, localId);
-        const causalPermissionAuthority = admittedAuthority && withWorkSource(admittedAuthority, continuedWork?.launch?.workPermissionAuthority?.sourceAuthority);
-        const requestLocalId = readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
-        const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
+        const redirectedWork = returnedAnswer?.meantFor
+            ? findExecutionRunReturnSource(options.runs, options.runId, localId, input.inputAdmissionReceipt, returnedAnswer)
+            : undefined;
+        const causalPermissionAuthority = admittedAuthority && withWorkSource(
+            admittedAuthority, (redirectedWork ?? continuedWork)?.launch?.workPermissionAuthority?.sourceAuthority,
+        );
+        const requestLocalId = redirectedWork ? undefined : readRetainedExecutionRunStarter(continuedWork)?.requestLocalId;
+        const senderLimits = input.inputAdmissionReceipt?.callerInputConstraints;
         const sessionRunContext = !contextInitialized ? options.sessionRunContext : undefined;
         const profileContext = !contextInitialized ? options.readInitialProfileContext?.() : undefined;
         const firstInput = options.firstInput?.localId === localId ? options.firstInput : undefined;
