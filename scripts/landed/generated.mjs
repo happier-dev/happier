@@ -8,6 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SDK_BROWSER_SPLIT_SPECIFIERS, apiSurfaceEntrypointBrowserSourceModule } from '../../packages/plugin-sdk/scripts/apiSurface.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const git = (...args) => spawnSync('git', args, { cwd: root, encoding: 'utf8', maxBuffer: 2 ** 30 }).stdout;
@@ -59,7 +60,8 @@ export const generators = [
     { run: ['packages/plugin-sdk/scripts/generateActionTypeMap.mjs', '--write'],
       writes: ['packages/protocol/src/actions/clientRoutedActionIds.generated.ts', 'packages/plugin-sdk/src/actions/actionTypeMap.generated.ts', 'packages/plugin-sdk/src/actions/dtos/'] },
     { run: ['packages/plugin-sdk/scripts/apiSurfaceCli.mjs', '--write-source-projections'],
-      writes: ['packages/plugin-sdk/API.md', 'packages/plugin-sdk/src/index.browser.ts'] },
+      writes: ['packages/plugin-sdk/API.md', ...SDK_BROWSER_SPLIT_SPECIFIERS.map(specifier =>
+        'packages/plugin-sdk/' + apiSurfaceEntrypointBrowserSourceModule(specifier))] },
     { run: ['packages/plugin-sdk/scripts/generatePublicToolchainCompatibility.mjs', '--write-source-output'],
       writes: ['packages/plugin-sdk/src/ui/build/publicToolchainCompatibility.generated.ts'] },
     { run: ['packages/sdk/scripts/generateActions.ts', '--write'], writes: ['packages/sdk/src/actions/generated.ts'] },

@@ -449,6 +449,15 @@ export function apiSurfaceEntrypointBrowserSourceModule(specifier) {
   return `src/${entrypointOutputBase(specifier)}.browser.ts`;
 }
 
+// These SDK entrypoints have a browser barrel even when it needs to be regenerated from scratch.
+export const SDK_BROWSER_SPLIT_SPECIFIERS = Object.freeze([
+  '.',
+  './contributions',
+  './events',
+  './protocol',
+  './scm/hosting',
+]);
+
 /** `./dist` browser condition target for a realm-split browser entry. */
 export function apiSurfaceEntrypointBrowserRuntimeTarget(specifier) {
   return `./dist/${entrypointOutputBase(specifier)}.browser.js`;
