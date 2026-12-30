@@ -161,7 +161,7 @@ async function arrange(value: unknown, guest?: GuestOperation) {
     });
     const withdraw = publishCommittedAppShellPluginUiProjection(() => EMPTY_PLUGIN_UI_PROJECTION);
     const input = {
-        serverId, accountId, machineId, parentOrigin: 'https://app.example', edition: openedEdition, authorName: 'Alice Kiln',
+        serverId, accountId, machineId, parentOrigin: 'https://app.example', edition: openedEdition, authorName: 'Alice Kiln', canDownload: true,
         source: { kind: 'workspaceFile', workspaceId: 'workspace', machineId, path: 'Board notes.docx' } as const,
     };
     const publish = (requestId: string, operationId: string, observedAccountId = accountId,
@@ -182,7 +182,7 @@ it('keeps acceptance in the opening view and follows only its original requester
         expect(secondView.getCurrent().state).toEqual({ kind: 'idle' });
         const requestId = await fixture.admitted.promise;
         expect(fixture.requests).toMatchObject([{ action, input: { ...connection, source: fixture.input.source,
-            edition: openedEdition, parentOrigin: fixture.input.parentOrigin, authorName: 'Alice Kiln' } }]);
+            edition: openedEdition, parentOrigin: fixture.input.parentOrigin, authorName: 'Alice Kiln', canDownload: true } }]);
 
         await act(async () => { caller.getCurrent().reportFrameEvent({ kind: 'failed', origin: 'https://other.example' }); });
         expect(caller.getCurrent().state).toEqual({ kind: 'open', launch });

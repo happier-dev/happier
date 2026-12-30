@@ -86,9 +86,11 @@ export function WorkspaceConnectedEditor(props: Readonly<{
     const reachability = useCheckoutReachability(scope);
     const choices = useConnectedOfficeEditorConnections(source && requester ? requester.scope : null);
     const author = useShareViewerProfile(choices.length && requester ? requester.scope : null);
+    // A phone's web view and the desktop App's keep no file that a frame offers.
+    const canDownload = Platform.OS === 'web' && desktopHostKind() !== 'tauri';
     const authorName = author ? resolveAccountDisplayLabelV1(author) ?? undefined : undefined;
     const editor = useConnectedOfficeEditor(requester && edition && origin && source ? {
-        ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin, authorName,
+        ...requester.scope, machineId: source.machineId, source, edition, parentOrigin: origin, authorName, canDownload: canDownload || undefined,
     } : null);
     const [reviewed, setReviewed] = React.useState<{
         requester: typeof requester;

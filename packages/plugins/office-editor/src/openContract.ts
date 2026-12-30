@@ -26,6 +26,8 @@ export const officeEditorOpenInput = object({
     parentOrigin: text,
     /** The name under what this person writes there; absent when they have none. */
     authorName: text.optional(),
+    /** The person's page can keep a download from the editor. */
+    canDownload: literal(true).optional(),
     selection: ConnectedAccountActionFormSelectionV1Schema,
 }, closed);
 

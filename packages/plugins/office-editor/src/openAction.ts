@@ -83,7 +83,7 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
             return document.write(bytes, expected);
         },
         review: { server: reviewedServer.href, format, title: fileName, parentOrigin,
-            requester: { id: requester.accountId, name: input.authorName ?? 'Happier' }, ownerId: requester.accountId },
+            requester: { id: requester.accountId, name: input.authorName ?? 'Happier' }, canDownload: input.canDownload, ownerId: requester.accountId },
     }).catch(error => {
         context.signal.throwIfAborted();
         if (isPluginError(error)) return refused(error.code);

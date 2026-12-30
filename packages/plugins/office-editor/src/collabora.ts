@@ -15,6 +15,7 @@ export type CollaboraOptions = Readonly<{
     ownerId: string;
     user: Readonly<{ id: string; name: string }>;
     postMessageOrigin: string;
+    canDownload?: boolean;
     signal: AbortSignal;
     proof: CollaboraProof;
 }>;
@@ -94,9 +95,9 @@ export function createCollaboraAdapter<Final = never>(
                 SupportsUpdate: true,
                 SupportsLocks: true,
                 PostMessageOrigin: input.postMessageOrigin,
-                DisableExport: true,
+                DisableExport: !input.canDownload,
                 DisablePrint: true,
-                DisableCopy: true,
+                DisableCopy: false,
                 LastModifiedTime: editionTimestamp(head),
             });
         }

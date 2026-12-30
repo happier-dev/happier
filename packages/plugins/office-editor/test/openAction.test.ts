@@ -71,7 +71,7 @@ it('accepts a mounted Workspace edition and strips the launch from its route-sto
     expect(replaceFile).not.toHaveBeenCalled();
 });
 
-it.each([['Alice Kiln', 'Alice Kiln'], [undefined, 'Happier']])('signs what the person %s writes there as %s, never as their Account', async (authorName, shown) => {
+it.each([['Alice Kiln', 'Alice Kiln', true], [undefined, 'Happier', undefined]])('signs what the person %s writes there as %s, never as their Account, and offers a download only where one arrives (%s)', async (authorName, shown, canDownload) => {
     const { input, context, accept, publish } = admitted();
     const key = generateKeyPairSync('rsa', { modulusLength: 2048 });
     const { n, e } = key.publicKey.export({ format: 'jwk' });
@@ -92,8 +92,8 @@ it.each([['Alice Kiln', 'Alice Kiln'], [undefined, 'Happier']])('signs what the 
             }).then(response => response.json()).then(resolve, reject).finally(() => stopRoute(result));
         });
     });
-    await openOfficeDocument({ ...input, ...(authorName ? { authorName } : {}) }, context);
-    expect(await asked).toMatchObject({ UserId: 'guest', UserFriendlyName: shown });
+    await openOfficeDocument({ ...input, ...(authorName ? { authorName } : {}), ...(canDownload ? { canDownload } : {}) }, context);
+    expect(await asked).toMatchObject({ UserId: 'guest', UserFriendlyName: shown, DisableExport: !canDownload, DisablePrint: true, DisableCopy: false });
 });
 
 it('refuses a failed connection with the unchanged edition before publishing a route', async () => {

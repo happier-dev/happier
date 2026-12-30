@@ -14,6 +14,7 @@ type CollaboraAdmission = DocumentAdmission & Readonly<{
         requester: Readonly<{ id: string; name: string }>;
         ownerId: string;
         parentOrigin: string;
+        canDownload?: boolean;
     }>;
     requestDiscovery?: typeof fetch;
 }>;
@@ -43,7 +44,7 @@ export async function startCollaboraHolder(input: CollaboraAdmission) {
         const launch = collaboraLaunch({ editorUrl, serverOrigin: vendor.origin, wopiSource, accessToken, expiresAt });
         if (!launch) throw new PluginError({ code: COLLABORA_DISCOVERY_HOST_MISMATCH });
         const handle = createCollaboraAdapter({ document, wopiSource, accessToken, proof, signal,
-            title: input.review.title, ownerId: input.review.ownerId, user: input.review.requester,
+            title: input.review.title, ownerId: input.review.ownerId, user: input.review.requester, canDownload: input.review.canDownload,
             postMessageOrigin: input.review.parentOrigin },
         (response, terminal) => ({ response, terminal }));
         return { launch, handle };
