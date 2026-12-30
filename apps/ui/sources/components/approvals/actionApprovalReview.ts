@@ -18,6 +18,7 @@ import { isConfidentialSecretApprovalAction, readConfidentialActionInputsApprova
 import { readResourceProposalApproval } from './resourceProposal/readResourceProposalApproval';
 import { readPromptDocUpdateApproval } from './promptDocApprovalModel';
 import { readCapabilityEnableApproval } from '@/components/sessions/capabilities/capabilityEnableApprovalModel';
+import { isSessionStartForOwnAnswer } from './approvalRequesterLabels';
 import { readExperimentStartApproval } from './useExperimentStartApprovalChoice';
 import { readApprovalFileSource } from './approvalFileSource';
 import { readApprovalAutomaticChecksDecision } from './approvalAutomaticChecksDecision';
@@ -175,6 +176,8 @@ export function readActionApprovalReview(request: ApprovalRequest, retainedOpera
         || (spec?.approvalPresentation?.fullReviewInputPaths?.length ?? 0) > 0
         // Someone else's message made the Agent ask for this start: the page says so, a compact row or card can't.
         || isSessionStartApprovalAfterPersonMessage(request.actionId, request.v === 2 ? request.executionOriginV1 : undefined)
+        // The command line shows none of it, so the App shows all of it before the answer.
+        || isSessionStartForOwnAnswer(request)
         // A Task's result is posted only to readers the person was shown; every other Discussion draft goes as it stands.
         // A person may change how an experiment is tried; every other Workflow start is answered as it stands too.
         || (request.actionId === 'discussion.post' ? isDiscussionTaskReturnApproval(request)

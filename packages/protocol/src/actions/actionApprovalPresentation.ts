@@ -1193,7 +1193,7 @@ function describeHomeSettingsApprovalEntries(values: Record<string, unknown>): r
  * The connected services a session is created with, one line per bound Account or pool; the client names it.
  * The ids stay in Technical details beside it. A binding that names no Account (native sign-in) has no line.
  */
-function describeApprovalConnectedServices(value: unknown): readonly ApprovalStructuredValueEntry[] | undefined {
+export function describeApprovalConnectedServices(value: unknown): readonly ApprovalStructuredValueEntry[] | undefined {
   const bindings = isRecord(value) && isRecord(value.bindingsByServiceId) ? value.bindingsByServiceId : null;
   if (!bindings) return undefined;
   const entries = Object.entries(bindings).flatMap(([service, binding]): ApprovalStructuredValueEntry[] => {

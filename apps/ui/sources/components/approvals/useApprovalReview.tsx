@@ -50,7 +50,7 @@ import { PublicLinkApprovalChoiceField, readPublicLinkApprovalWithheldHint, useP
 import { withoutPublicLinkNetworkFact } from '@/components/sharing/publicLinkApprovalRequest';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
-import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
+import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, isSessionStartForOwnAnswer, readApprovalCausingAccountId, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
 import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
 import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
@@ -760,7 +760,8 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
           : settledDisplayStatus ?? parsed.request.status;
   const requesterAccountId = readDirectApprovalRequesterAccountId(parsed.request, requesterSurface);
   const viewerScope = approvalAccountLifetime?.isCurrent() ? approvalAccountLifetime.scope : null;
-  const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
+  const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId,
+    parsed.kind === 'built_in' && isSessionStartForOwnAnswer(parsed.request));
   const checksDecision = checks.decision;
   const override = checksDecision?.kind === 'override';
   const pendingDecisionStatus = displayStatus === 'open' && (!checksDecision || override) && (!requesterConfirmation || requesterMayDecide)

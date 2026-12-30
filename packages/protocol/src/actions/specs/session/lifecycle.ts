@@ -789,7 +789,9 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
       technicalInputPaths: [{ path: 'sessionPlacement', when: { path: 'sessionPlacement.kind', equals: 'machine' } },
         // A Preset makes the machine the Session runs on; the Machine that asks for it, and its folder, are routing.
         { path: 'executionTarget.machineId', when: { path: 'sessionPlacement.kind', equals: 'preset' } },
-        { path: 'directory', when: { path: 'directory.kind', equals: 'managed' } }],
+        { path: 'directory', when: { path: 'directory.kind', equals: 'managed' } },
+        // Names the record the computer was made from; the Machine row already says which computer it is.
+        'managedCreation'],
       referenceForField: (path, value, input) => {
         if (path === 'sessionPlacement') {
           const placement = SessionPresetPlacementV1Schema.safeParse(value);

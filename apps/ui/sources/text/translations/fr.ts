@@ -3204,6 +3204,7 @@ export const fr: TranslationStructure = {
     unsafeDetailsTitle: "Ces détails ne peuvent pas être affichés en toute sécurité",
     referenceNameUnavailable: "Son nom ne peut pas être affiché. Il a peut-être été supprimé, ou votre compte ne peut pas l’ouvrir.",
     permissionNotSpecified: "Non précisée",
+    connectedAccountsNone: "Aucun",
     unsafeDetailsBody: "Happier n’a pas pu afficher cette demande exactement telle qu’elle a été envoyée ; elle ne peut donc pas être approuvée. Refuse-la ou demande qu’elle soit renvoyée.",
     approveUnavailableHint: "L’approbation est indisponible tant que ces détails ne peuvent pas être affichés en toute sécurité.",
     cannotRun: "Cette demande ne peut plus s’exécuter telle qu’elle a été envoyée, elle ne peut donc pas être approuvée. Refusez-la ou demandez-la à nouveau.",

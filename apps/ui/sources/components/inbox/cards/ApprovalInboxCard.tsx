@@ -19,6 +19,7 @@ import {
   describeUnnamedApprovalRequester,
   describeUnnamedApprovalSession,
   isHappierGuardApproval,
+  isSessionStartForOwnAnswer,
   readApprovalRequestViewerDecision,
   readDirectApprovalRequesterAccountId,
   readApprovalRequesterSurface,
@@ -203,7 +204,8 @@ export const ApprovalInboxCard = React.memo(
     );
     const viewerScope = binding?.isCurrent() ? binding.scope : null;
     const requesterMayDecide = isApprovalRequesterViewer(requesterConfirmation, viewerScope);
-    const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId);
+    const viewerDecision = readApprovalRequestViewerDecision(requesterAccountId, viewerScope?.accountId,
+      parsedApproval?.family === 'built_in' && isSessionStartForOwnAnswer(parsedApproval.request));
     // The card names the Machine; it subscribes to that name, not to the record its presence heartbeats replace.
     const originMachineLabel = useServerScopedMachineLabel(
       serverId || null,

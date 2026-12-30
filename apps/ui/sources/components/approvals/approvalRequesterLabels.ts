@@ -1,3 +1,4 @@
+import { isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { formatAgentLikeIdForDisplay } from '@/agents/catalog/formatAgentLikeIdForDisplay';
 import { resolveHomeDisplayName, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -129,13 +130,21 @@ export function readApprovalCausingAccountId(
     && requester.serverId === origin.serverIdentityId ? requester.accountId : null;
 }
 
+/** A Session start the person's own command line asks their App for: they read all of it, then approve or decline. */
+export function isSessionStartForOwnAnswer(request: ApprovalRequest): boolean {
+  return request.v === 2 && request.deciderRequirement === 'person' && request.executionOriginV1.caller.kind === 'host'
+    && isSessionSpawnNewActionIdV1(request.actionId);
+}
+
 /** The same viewer-relative answer and pending status for the Inbox and the approval page. */
 export function readApprovalRequestViewerDecision(
   requesterAccountId: string | null,
   viewerAccountId: string | null | undefined,
+  /** The request needs this person's own answer in the App, so they decline it rather than take it back. */
+  needsOwnAnswer = false,
 ) {
   const statusLabel = t('inbox.work.rows.approvalNeeded');
-  if (requesterAccountId && requesterAccountId === viewerAccountId) {
+  if (!needsOwnAnswer && requesterAccountId && requesterAccountId === viewerAccountId) {
     return {
       decision: 'cancel',
       label: t('approvals.cancelRequest'),

@@ -82,6 +82,8 @@ import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
 import { DeploymentEnvironmentApprovalFields, DeploymentNewEnvironmentApprovalFields, readDeploymentRequestEnvironmentId,
     readDeploymentRequestNewEnvironment } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
+import { SessionStartApprovalFields } from './SessionStartApprovalFields';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -237,6 +239,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
             onPage={props.anatomy === 'page'}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </ReviewApplyApprovalFields>
+    );
+    // What the Session may use is part of what the person decides, so it also leads a folded card.
+    if (props.request?.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1) return (
+        <SessionStartApprovalFields request={props.request} presentation={presentation} serverId={props.serverId ?? null}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </SessionStartApprovalFields>
     );
     if (props.request?.actionId === 'machines.guard.sessionCeiling.set' && (props.anatomy === 'page' || detailsOpen)) return (
         <MachineGuardCeilingApprovalFields request={props.request} serverId={props.serverId ?? null}>

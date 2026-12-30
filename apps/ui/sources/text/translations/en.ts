@@ -2034,6 +2034,7 @@ const enApprovals = {
   unsafeDetailsTitle: 'These details cannot be shown safely',
   referenceNameUnavailable: "Its name can’t be shown. It may have been removed, or your account can’t open it.",
   permissionNotSpecified: "Not specified",
+  connectedAccountsNone: "None",
   unsafeDetailsBody:
     'Happier could not display this request exactly as it was sent, so it cannot be approved. Deny it, or ask for it to be sent again.',
   approveUnavailableHint:

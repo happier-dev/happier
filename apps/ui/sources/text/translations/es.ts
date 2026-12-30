@@ -3381,6 +3381,7 @@ export const es: TranslationStructure = {
     unsafeDetailsTitle: "Estos detalles no se pueden mostrar de forma segura",
     referenceNameUnavailable: "No se puede mostrar su nombre. Puede que se haya eliminado o que tu cuenta no pueda abrirlo.",
     permissionNotSpecified: "Sin especificar",
+    connectedAccountsNone: "Ninguna",
     unsafeDetailsBody: "Happier no pudo mostrar esta solicitud exactamente como se envió, por lo que no se puede aprobar. Recházala o pide que se envíe de nuevo.",
     approveUnavailableHint: "La aprobación no está disponible mientras estos detalles no se puedan mostrar de forma segura.",
     cannotRun: "Esta solicitud ya no puede ejecutarse tal como se envió, así que no se puede aprobar. Recházala o pídela de nuevo.",
