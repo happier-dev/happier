@@ -71,7 +71,8 @@ afterEach(async () => {
 
 it.each([
   { choice: 'Code', failure: null }, { choice: 'Code', failure: null, computer: 'other' }, { choice: 'Claude Preset', failure: null },
-  { choice: 'Claude Preset', failure: null, computer: 'other' }, { choice: 'named model', failure: null },
+  { choice: 'Claude Preset', failure: null, computer: 'other' },
+  { choice: 'named model', failure: null }, { choice: 'named model', failure: null, computer: 'other' },
   // A colleague's computer cannot install the reviewer on this Use grant.
   { choice: 'Code', failure: 'install_needed', computer: 'colleague' },
   { choice: 'Code', failure: null, computer: 'colleague' },
@@ -131,16 +132,17 @@ it.each([
   const serverId = distinctProfiles ? 'local-profile-a' : home;
   const receiverServerId = distinctProfiles && computer ? 'local-profile-b' : serverId;
   const url = channel.serverUrl;
-  const sourceMachine = composedDelivery && choice === 'Claude Preset' ? 'preset-source-machine' : 'source-machine';
+  const remoteChoice = computer !== 'other' ? null
+    : choice === 'Claude Preset' ? 'preset' : choice === 'named model' ? 'model' : null;
+  const sourceMachine = remoteChoice ? `${remoteChoice}-source-machine` : 'source-machine';
   const targetMachine = admittedGuest ? `shared-reviewer-machine${guestSuffix}` : noMachineGrant ? 'private-reviewer-machine'
-    : composedDelivery && choice === 'Claude Preset' ? 'preset-reviewer-machine' : computer ? 'other-machine' : sourceMachine;
+    : remoteChoice ? `${remoteChoice}-reviewer-machine` : computer ? 'other-machine' : sourceMachine;
   const targetInstallation = computer ? 'other-installation' : 'source-installation';
-  const remotePreset = computer === 'other' && choice === 'Claude Preset';
-  const sourceSession = admittedGuest ? `cmv3guestopinion${guestSuffix}` : noMachineGrant ? 'cmv3forbiddenopinion' : remotePreset ? 'cmv3presetopinion' : failure === 'other_account' ? 'cmv3otheropinion' : profile ? 'cmv3localopinion' : 'cmv3sourceopinion';
-  const sourceMessageId = admittedGuest ? `guest-answer${guestSuffix}` : noMachineGrant ? 'forbidden-answer' : remotePreset ? 'preset-answer' : failure === 'other_account' ? 'other-answer' : profile ? 'local-answer' : 'answer';
-  const reviewerSession = admittedGuest ? `guest-reviewer-session${guestSuffix}` : remotePreset ? 'preset-reviewer-session' : profile ? 'local-reviewer-session' : 'reviewer-session';
+  const sourceSession = admittedGuest ? `cmv3guestopinion${guestSuffix}` : noMachineGrant ? 'cmv3forbiddenopinion' : remoteChoice ? `cmv3${remoteChoice}opinion` : failure === 'other_account' ? 'cmv3otheropinion' : profile ? 'cmv3localopinion' : 'cmv3sourceopinion';
+  const sourceMessageId = admittedGuest ? `guest-answer${guestSuffix}` : noMachineGrant ? 'forbidden-answer' : remoteChoice ? `${remoteChoice}-answer` : failure === 'other_account' ? 'other-answer' : profile ? 'local-answer' : 'answer';
+  const reviewerSession = admittedGuest ? `guest-reviewer-session${guestSuffix}` : remoteChoice ? `${remoteChoice}-reviewer-session` : profile ? 'local-reviewer-session' : 'reviewer-session';
   const slot = 'reviewed-slot';
-  const accountId = admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remotePreset ? 'preset-fixture-account' : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
+  const accountId = admittedGuest ? `guest-fixture-account${guestSuffix}` : noMachineGrant ? 'forbidden-fixture-account' : remoteChoice ? `${remoteChoice}-fixture-account` : failure === 'other_account' ? 'second-fixture-account' : profile ? 'local-fixture-account' : 'fixture-account';
   const otherAccountId = 'other-fixture-account';
   const tokenBody = Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url');
   const credentials = { token: `fixture.${tokenBody}.signature`, encryption: null };
@@ -856,6 +858,7 @@ it.each([
       } } } : {}),
       backendTarget: { kind: 'backend', backendId: reviewerTarget.identity.localId, sourceKind: 'built_in' },
       ...(choice === 'Claude Preset' ? { profileId: 'review-preset' } : {}),
+      ...(choice === 'named model' ? { modelSelection: { ref: { modelId: 'fixture-codex' } } } : {}),
     }]);
     expect(outcome, failureContext).toMatchObject({ status: 'executed', execution: { ok: true } });
     expect(messages.map(message => message.localId)).toEqual(['opinion-quote', 'opinion-question']);

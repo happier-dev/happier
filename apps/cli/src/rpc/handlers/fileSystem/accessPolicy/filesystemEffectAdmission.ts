@@ -148,11 +148,14 @@ export function createFilesystemEffectAdmission(params: Readonly<{
     errorCode: 'filesystem_identity_custody_unavailable' as const,
     error: 'Requester-bound filesystem IO is unavailable on this Machine',
   };
-  const refuse = (reason: Exclude<FilesystemEffectFailureDetailsV1['reason'], 'upload_size_limit'>): FilesystemEffectFailure => {
+  const refuse = (
+    reason: Exclude<FilesystemEffectFailureDetailsV1['reason'], 'upload_size_limit'>,
+    branch?: Readonly<{ branch: 'context' | 'identity' | 'placement' | 'native'; [fact: string]: string | boolean }>,
+  ): FilesystemEffectFailure => {
     // This boundary must explain a no-effect refusal without recording file
     // names, bytes, Account identity or transport credentials.
     try { logger.warnLocalFile('[Filesystem] Effect admission refused', {
-      code: unavailable.errorCode, phase: 'filesystem_effect_admission', reason,
+      code: unavailable.errorCode, phase: 'filesystem_effect_admission', reason, ...branch,
     }); } catch { /* Diagnostics cannot replace the original typed refusal. */ }
     return { ...unavailable, details: { reason } };
   };
@@ -290,16 +293,22 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         // file browsing retains the person's administrator placement.
         const identity = method === RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT || isAgentInventoryRead(method, input)
           ? policy.resolveHostRequesterAgentExecutionIdentity(requester.identity) : requester.identity;
-        if (!context || context.signal.aborted) return projectFailure(refuse('requester_identity_unavailable'));
+        if (!context || context.signal.aborted) return projectFailure(refuse('requester_identity_unavailable', { branch: 'context' }));
         // A member of a target Session works through the target's source, never the host OS identity.
         if (admitsTargetSessionMember(context, source)) return await ownerEffect();
-        if (identity.kind === 'unknown') return projectFailure(refuse('requester_identity_unavailable'));
+        if (identity.kind === 'unknown') return projectFailure(refuse('requester_identity_unavailable', {
+          branch: 'identity', cause: identity.reason,
+          reviewedChild: Boolean(context.reviewedChildActionContext),
+          receivingAdmission: readHostReviewedChildReceivingAdmissionV1(context.reviewedChildActionContext) !== null,
+          callerAuthorization: Boolean(context.callerInputAuthorization), machineAdmission: Boolean(context.machineAdmission),
+          sessionBootstrap: Boolean(context.requesterSessionBootstrap), sessionOrigin: Boolean(readSessionActionOrigin(context)),
+        }));
         // Ingress has already admitted this arrival. Never invoke an opaque
         // currentness callback here: only its local cancellation is relevant.
         context.signal.throwIfAborted();
         if (runsOnDaemon(policy, identity)) return await ownerEffect();
         // The native requester channel is this Machine's disk; a target without admitted Session access is refused.
-        if (identity.kind !== 'isolated' || source && source.kind !== 'local') return projectFailure(refuse('requester_identity_unavailable'));
+        if (identity.kind !== 'isolated' || source && source.kind !== 'local') return projectFailure(refuse('requester_identity_unavailable', { branch: 'placement' }));
         try {
           return await params.executeNativeRpc!({ method, input, context, identity, takeRequesterRelease() {
             releaseRequester = undefined;
@@ -308,7 +317,7 @@ export function createFilesystemEffectAdmission(params: Readonly<{
         }
         catch (error) {
           if (error && typeof error === 'object' && 'code' in error && error.code === unavailable.errorCode)
-            return projectFailure(refuse('requester_identity_unavailable'));
+            return projectFailure(refuse('requester_identity_unavailable', { branch: 'native' }));
           throw error;
         }
       } finally {
