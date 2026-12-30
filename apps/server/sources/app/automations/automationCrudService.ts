@@ -34,7 +34,8 @@ import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/remov
 import { fingerprintManagedSep3415WebhookWatcher, readManagedSep3415WebhookSaveFingerprintsTx, stageManagedSep3415WebhookEndpointTx } from '@/app/plugins/webhooks/endpointStore';
 import { buildSep3415EventSourceInstanceIdV1, readSep3415ManagedWebhookSourceV1, SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { db } from "@/storage/db";
-import { projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from "@/app/dataViews/hostedDataViewAlertRunEvents";
 import { readHostedDataViewIdsForArtifact } from "@/app/dataViews/hostedDataViewRemovalService";
@@ -3776,13 +3777,16 @@ export async function migrateAutomationAccountEncryptionInTx(params: Readonly<{
             table: "AutomationRunEvent",
             setTypes: { payload: "jsonb" },
             rows: events.flatMap(({ id, payload }) => {
-                if (payload === null || typeof payload !== "object" || Array.isArray(payload) || !("reading" in payload)) return [];
-                const { reading, ...rest } = payload;
-                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading);
-                if (parsed.success && parsed.data.value === undefined && parsed.data.reason === undefined) return [];
-                const projected = parsed.success
-                    ? { ...rest, reading: projectBrokerDataViewReadingV1(parsed.data, "e2ee") }
-                    : rest;
+                const { reading, sealedReading, ...rest } = readRecord(payload);
+                const seal = BrokerDataViewSealedReadingV1Schema.safeParse(sealedReading).data;
+                const parsed = WorkflowCheckReadingV1Schema.safeParse(reading).data;
+                const readingAlreadyPublic = reading === undefined || (parsed
+                    && parsed.value === undefined && parsed.limits === undefined && parsed.reason === undefined);
+                if (readingAlreadyPublic && (sealedReading === undefined || seal)) return [];
+                const projected = { ...rest,
+                    ...(parsed && { reading: projectBrokerDataViewReadingV1(parsed, "e2ee") }),
+                    ...(seal && { sealedReading: seal }),
+                };
                 return [{ where: { id }, set: { payload: JSON.stringify(projected) } }];
             }),
         });

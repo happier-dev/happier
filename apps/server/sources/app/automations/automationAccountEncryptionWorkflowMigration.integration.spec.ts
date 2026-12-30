@@ -107,6 +107,43 @@ describe("active Account migration of current Workflow content (real SQLite)", (
         expect((await row()).workflowDefinitionId).toBe(workflowDefinitionId);
     });
 
+    it("keeps a valid hosted reading seal and clears legacy private reading fields on conversion", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const makeTemplate = (templateVersion: number, workflow: Parameters<typeof serializeAutomationStoredWorkflowDefinitionRecipeV2>[0]["workflow"]) => {
+            const result = serializeAutomationStoredWorkflowDefinitionRecipeV2({ v: 2, templateVersion, triggerEvidence: null, workflow });
+            if (result.kind !== "available") throw new Error("Expected a Workflow recipe");
+            return result.serialized;
+        };
+        const automation = await db.automation.create({ data: { accountId: account.id, name: "Check", enabled: false,
+            templateVersion: 1, templateCiphertext: makeTemplate(1, { t: "plain", v: {
+                workspace: { directory: "/checkout" }, executionTarget: { kind: "session" },
+            } }),
+        } });
+        const at = Date.now();
+        const run = await db.automationRun.create({ data: {
+            accountId: account.id, linkedAccountId: account.id, automationId: automation.id, ...encodeAutomationRunCause({ kind: "manual", invokedAt: at }),
+            state: "succeeded", cloudJobKind: "data_view_run", startedAt: new Date(at), finishedAt: new Date(at),
+            dueAt: new Date(at), scheduledAt: new Date(at),
+        } });
+        const publicReading = { at, outcome: "crossed" };
+        const reading = { ...publicReading, value: 54321, limits: [123] };
+        const sealedReading = { kind: "scheduled", permissionId: randomUUID(), plannedAt: at, sealedAnswer: "c2NoZWR1bGVkLWFuc3dlcg" };
+        const type = "hosted_data_view_alert_reading";
+        const legacy = await db.automationRunEvent.create({ data: { runId: run.id, type,
+            payload: { reading, sealedReading: { ...sealedReading, unrecognizedField: 54321 } },
+        } });
+        const authenticShape = await db.automationRunEvent.create({ data: { runId: run.id, type, payload: { reading, sealedReading } } });
+        expect(await inTx(tx => migrateAutomationAccountEncryptionInTx({
+            tx, accountId: account.id, toMode: "e2ee", directive: { action: "migrate", runs: [], templates: [{
+                automationId: automation.id, expectedTemplateVersion: 1, triggerDefinitionEnvelopes: [],
+                templateCiphertext: makeTemplate(2, { t: "encrypted", c: "account-key-workflow-context" }),
+            }] },
+        }))).toEqual({ status: "applied" });
+        const payload = async (id: string) => (await db.automationRunEvent.findUniqueOrThrow({ where: { id } })).payload;
+        expect(await payload(legacy.id)).toEqual({ reading: publicReading });
+        expect(await payload(authenticShape.id)).toEqual({ reading: publicReading, sealedReading });
+    });
+
     async function fixture() {
         const keyPair = tweetnacl.box.keyPair();
         const recoverySecret = tweetnacl.randomBytes(32);

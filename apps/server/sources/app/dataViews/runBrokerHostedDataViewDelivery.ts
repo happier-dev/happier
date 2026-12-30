@@ -1,7 +1,7 @@
 import { BROKER_JOBS_PATH_V1, BrokerJobSuccessV1Schema } from '@happier-dev/protocol/broker/brokerJobV1';
 import type { BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { BROKER_DATA_VIEW_READING_QUERY_PARAM_V1, BrokerDataViewDeliveryResultV1Schema, projectBrokerDataViewReadingV1,
-    type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+    BrokerDataViewSealedReadingV1Schema, type BrokerDataViewPrivateAlertResultV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 
@@ -12,7 +12,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { sealHostedDataViewRunProjection } from './hostedDataViewRunProjection';
 
 type Delivery = Extract<Awaited<ReturnType<typeof readHostedDataViewDeliveryForClaim>>, { kind: 'broker' }>;
-type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading'> & {
+type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome' | 'projection' | 'reading' | 'sealedReading'> & {
     cleanupCode?: string;
     privateAlertDecision?: BrokerDataViewPrivateAlertResultV1['decision'];
     privateAlertFacts?: BrokerDataViewPrivateAlertResultV1['facts'];
@@ -48,8 +48,10 @@ export async function runBrokerHostedDataViewDelivery(
         const details = response.details && typeof response.details === 'object' ? response.details : {};
         const cleanupCode = 'cleanupCode' in details && typeof details.cleanupCode === 'string' ? details.cleanupCode : undefined;
         const reading = 'reading' in details ? WorkflowCheckReadingV1Schema.safeParse(details.reading).data : undefined;
+        const sealedReading = 'sealedReading' in details ? BrokerDataViewSealedReadingV1Schema.safeParse(details.sealedReading).data : undefined;
         return { ...refused(response.errorCode, cleanupCode),
-            ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }) };
+            ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
+            ...(sealedReading === undefined ? {} : { sealedReading }) };
     }
     const result = BrokerDataViewDeliveryResultV1Schema.safeParse(response.result);
     if (!result.success) return refused('broker_operation_outcome_uncertain');
@@ -68,7 +70,7 @@ export async function runBrokerHostedDataViewDelivery(
         }
     };
     if ('decision' in result.data) {
-        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, missingUpdatesSince } = result.data;
+        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection, reading, sealedReading, missingUpdatesSince } = result.data;
         const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
         const plain = mode === 'plain';
         const outcome: Settlement['outcome'] = channel?.kind === 'failed'
@@ -79,6 +81,7 @@ export async function runBrokerHostedDataViewDelivery(
             outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
             privateAlertMissingUpdatesSince: missingUpdatesSince,
             ...(reading === undefined ? {} : { reading: projectBrokerDataViewReadingV1(reading, mode) }),
+            ...(sealedReading === undefined ? {} : { sealedReading }),
             ...(facts && plain ? { privateAlertFacts: facts } : {}),
             ...(metricCurve && plain ? { privateAlertMetricCurve: metricCurve } : {}),
         };

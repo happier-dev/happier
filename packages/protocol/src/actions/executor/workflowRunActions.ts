@@ -33,6 +33,12 @@ import { artifactSavedByFromActionContextV1 } from '../../artifacts/artifactBina
 import { isConfirmedActionWriteRefusal } from './actionFailureEnvelope.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { encodeBase64 } from '../../crypto/base64.js';
+import { openBrokerAnswerV1 } from '../../broker/brokerOAuthV1.js';
+import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerScheduledJobOperationIdV1.js';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryReadingAnswerV1Schema,
+  type BrokerDataViewSealedReadingV1 } from '../../dataViews/brokerDataViewDeliveryV1.js';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../../machines/peer/mediation/strictBase64Url.js';
 import type { SessionInitialTriggerAdmissionV1 } from '../../sessions/creation/sessionInitialTriggerAdmissionV1.js';
 import type { ActionAutomationWaitV1, ActionAutomationCancelV1, ActionAutomationRunObservationV1 } from './actionAutomationAdmission.js';
 import { readManagedGithubRepositoryEventV1 } from '../../automations/automationEventSetupResultV1.js';
@@ -867,6 +873,22 @@ export type WorkflowMissingAgentsV1 = Readonly<{
   install: (signal?: AbortSignal) => Promise<WorkflowTargetUnavailableDetailsV1 | WorkflowRolePolicyRefusalV1 | null>;
 }>;
 
+type HostedCheckReadingGrant = Readonly<{ answerKey: string; brokerId: string; homeId: string; triggerRevision: number }>;
+
+function openHostedCheckReading(sealed: BrokerDataViewSealedReadingV1, grant: HostedCheckReadingGrant,
+  accountId: string, triggerId: string): WorkflowCheckReadingV1 | undefined {
+  const operationId = deriveBrokerScheduledJobOperationIdV1({
+    accountId, triggerId, brokerId: grant.brokerId, homeId: grant.homeId, triggerRevision: grant.triggerRevision,
+    permissionId: sealed.permissionId, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: sealed.plannedAt,
+  });
+  const answerKey = decodeCanonicalBase64UrlFixedLength(grant.answerKey, 32);
+  if (!answerKey) return undefined;
+  try {
+    return openBrokerAnswerV1(answerKey, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+      sealed.sealedAnswer, BrokerDataViewDeliveryReadingAnswerV1Schema)?.reading;
+  } finally { answerKey.fill(0); }
+}
+
 export type WorkflowAccountRunActionDeps = Readonly<{
   readScheduledRepositoryFiles?: WorkflowTriggerActions['readScheduledRepositoryFiles'];
   readCombinedRunHost?: ReadCombinedRunHostV1;
@@ -918,6 +940,9 @@ export type WorkflowAccountRunActionDeps = Readonly<{
   resolveAcceptedRunEncryption?: (runId: string, signal?: AbortSignal) => Promise<WorkflowRunAccountEncryptionV1>;
   /** Server-admitted list sidecars need caller key material, never an exact Account cursor. */
   resolveReadEncryption?: (signal?: AbortSignal) => Promise<WorkflowRunReadEncryptionV1>;
+  /** Private Account reviews indexed by the requested Trigger and retained grant. */
+  readHostedDataViewReadingGrants?: (checks: readonly Readonly<{ automationId: string; triggerId: string }>[], signal?: AbortSignal) =>
+    Promise<ReadonlyMap<string, ReadonlyMap<string, HostedCheckReadingGrant>>>;
   /** Display-only opener borrowed once per read, and only when a retained encrypted row needs it. */
   resolveRetainedRunDataKeyOpener?: (signal?: AbortSignal) => Promise<((envelope: string) => Promise<Uint8Array | null>) | null>;
   /** Read once for a new Run with origin reports; retries retain the accepted snapshot. */
@@ -6307,6 +6332,23 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   const fetchCheckHistory = async (triggerIds: string[], signal?: AbortSignal, page?: { cursor?: string }) => {
     const request = WorkflowRunReadingsRequestV1Schema.parse({ operation: 'readings', triggerIds, ...(page && { page }) });
     const result = WorkflowRunReadingsResultV1Schema.parse(await deps.storage.execute(request, signal ? { signal } : {}));
+    signal?.throwIfAborted();
+    deps.assertCurrent?.();
+    const sealedChecks = new Map<string, { triggerId: string; automationId: string }>();
+    for (const triggerId of triggerIds) {
+      const sealed = result.readingsByTriggerId[triggerId]?.find(entry => 'sealedReading' in entry);
+      if (sealed) sealedChecks.set(triggerId, { triggerId, automationId: sealed.automationId });
+    }
+    const hosted = deps.readHostedDataViewReadingGrants && sealedChecks.size > 0
+      ? await Promise.all([
+        deps.resolveAccountId(signal),
+        deps.readHostedDataViewReadingGrants([...sealedChecks.values()], signal),
+      ]).catch(() => {
+        signal?.throwIfAborted();
+        deps.assertCurrent?.();
+        return undefined;
+      })
+      : undefined;
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
     const history = new Map<string, readonly WorkflowCheckHistoryReading[]>();
     for (const triggerId of triggerIds) {
@@ -6316,7 +6358,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       for (const entry of entries) {
         signal?.throwIfAborted();
         if ('reading' in entry) {
-          readings.push({ ...entry.reading, runId: entry.runId });
+          const sealed = 'sealedReading' in entry && entry.automationId === sealedChecks.get(triggerId)?.automationId
+            ? entry.sealedReading
+            : undefined;
+          const grant = sealed && hosted?.[1].get(triggerId)?.get(sealed.permissionId);
+          const opened = sealed && hosted && grant ? openHostedCheckReading(sealed, grant, hosted[0], triggerId) : undefined;
+          readings.push({ ...(opened ?? entry.reading), runId: entry.runId });
           continue;
         }
         const { runId, keyCensus, rootProgress } = entry;

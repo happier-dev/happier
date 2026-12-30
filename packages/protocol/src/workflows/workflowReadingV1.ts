@@ -99,11 +99,16 @@ export function resolveWorkflowReadingV1(
   return reading;
 }
 
-/** One settled view of a check, scoped to the Run that performed the look. */
-export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
+const publicCheckReading = {
   at: z.number().check(z.int(), z.nonnegative()),
   period: z.optional(WorkflowMetricPeriodV1Schema),
   outcome: z.enum(['good', 'crossed', 'failed']),
+};
+export const WorkflowPublicCheckReadingV1Schema = lazyZodSchema(() => z.strictObject(publicCheckReading));
+
+/** One settled view of a check, scoped to the Run that performed the look. */
+export const WorkflowCheckReadingV1Schema = lazyZodSchema(() => z.strictObject({
+  ...publicCheckReading,
   value: z.optional(z.number()),
   limits: z.optional(z.array(z.number())),
   reason: z.optional(name),

@@ -511,6 +511,8 @@ export async function admitPrivateBrokerScheduledJob(
         subject, requester: subject.requester, permissionResourceId: permissionResourceId(permission.permissionId),
         issuedAt, operandId: permission.permissionId, permissionRevision: row.revision,
         manualOperationIds,
+        // A replacement may reuse an occurrence receipt. Its reading belongs to the grant that holds the key.
+        readGrantOperationId: () => origin === undefined ? operationId : scheduledOperationId(permission, scheduledFor, actionId),
     };
 }
 

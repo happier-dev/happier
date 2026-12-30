@@ -9,6 +9,10 @@ import { BROKER_JOBS_PATH_V1, BROKER_WITHDRAW_ENTRY_PATH_V1, BROKER_SAVED_SECRET
 import {
     HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, createBrokerPermissionSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
+import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { deriveBrokerScheduledJobOperationIdV1 } from '@happier-dev/protocol/broker/brokerScheduledJobOperationIdV1';
+import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { z } from 'zod';
 import { signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
@@ -19,7 +23,11 @@ import { openSessionDataKeyBundle } from '@happier-dev/protocol/crypto/sessionDa
 import { readPushTapRouteV1 } from '@happier-dev/protocol/push/pushTapRouteDataV1';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { BrokerDataViewDeliveryResultV1Schema, createBrokerDataViewDeliveryOperandContextV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import {
+    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BROKER_DATA_VIEW_READING_QUERY_PARAM_V1,
+    BrokerDataViewDeliveryReadingAnswerV1Schema,
+    BrokerDataViewDeliveryResultV1Schema, BrokerDataViewSealedReadingV1Schema, createBrokerDataViewDeliveryOperandContextV1,
+} from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
 import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -38,6 +46,7 @@ import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageSer
 import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
+import { hostedAlertObservationEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
 import { registerHomeBrokerRoutes } from '@/app/api/routes/deployments/registerHomeBrokerRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -522,11 +531,14 @@ it.each([
                     signer?: typeof authority;
                     triggerRevision?: number;
                     startsAt?: number;
+                    answerKey?: Uint8Array;
                 } = {},
             ) {
                 const permissionId = randomUUID();
                 const address = { projectId: environment.projectSourceId, environmentId: environment.id };
-                const operand = { view: analyticsView, delivery: analyticsRule, source: details.source ?? {
+                const operand = { view: analyticsView, delivery: analyticsRule,
+                    ...(details.answerKey ? { answerKey: encodeBase64(details.answerKey, 'base64url') } : {}),
+                    source: details.source ?? {
                     kind: 'analytics_view', ...address,
                     definition: { operation: 'trend', input: { serverId: homeId, environmentId: environment.id,
                         since: healthyBucket, until: analyticsStartsAt, bucketMs: hourMs, event: 'signup' }, measure: 'events' },
@@ -541,7 +553,8 @@ it.each([
                     ...(details.replaces ? { replaces: details.replaces, withdrawsPredecessor: true } : {}),
                 }) };
             }
-            const { input: analyticsInput, approval } = await analyticsApproval(analyticsEnvironment);
+            const readingAnswerKey = encryptionMode === 'e2ee' && !inboxOnly ? randomBytes(32) : undefined;
+            const { input: analyticsInput, approval } = await analyticsApproval(analyticsEnvironment, { answerKey: readingAnswerKey });
             if (!approval) throw new Error('Expected the App to sign an Analytics alert without entries');
             const enrollment = approval.enrollment;
             if (!('endsAt' in enrollment.permission) || !enrollment.permission.privateAnalytics) throw new Error('Missing Analytics approval');
@@ -664,6 +677,47 @@ it.each([
             expect(analyticsReads).toBe(sourceReadsBeforeCrossing + 1);
             expect(relay.mock.calls.filter(([url]) => new URL(String(url)).pathname === BROKER_JOBS_PATH_V1)).toHaveLength(jobsBeforeCrossing + 1);
             const fall = retainedJobs.get(approval.ref.permissionId);
+            const storedReading = z.object({
+                reading: WorkflowCheckReadingV1Schema,
+                sealedReading: z.optional(BrokerDataViewSealedReadingV1Schema),
+            }).parse((await db.automationRunEvent.findFirstOrThrow({
+                where: { runId: analyticsRun.id, type: hostedAlertObservationEvent },
+            })).payload);
+            const crossingReading = {
+                at: fellAt, period: { from: fellAt - hourMs, to: fellAt }, outcome: 'crossed',
+            };
+            expect(storedReading.reading).toEqual(encryptionMode === 'plain'
+                ? { ...crossingReading, value: observedValue, limits: [limit, severeLimit] } : crossingReading);
+            if (encryptionMode === 'e2ee') {
+                const replay = await fetch(`https://broker.example.test${BROKER_JOBS_PATH_V1}?${BROKER_DATA_VIEW_READING_QUERY_PARAM_V1}=plain`, {
+                    method: 'POST', headers: { authorization: `Bearer ${home.envBase.HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN}` },
+                    body: JSON.stringify({ occurrence: { v: 1, homeId, brokerId, kind: 'schedule', ownerAccountId: accountId,
+                        permission: approval.ref, actionId, scheduledFor: fellAt }, input: analyticsInput }),
+                });
+                expect(replay.status).toBe(200);
+                const result = BrokerDataViewDeliveryResultV1Schema.parse((await replay.json()).result);
+                expect('decision' in result && result.reading).toEqual(crossingReading);
+            }
+            if (readingAnswerKey) {
+                expect(storedReading.sealedReading).toMatchObject({
+                    kind: 'scheduled', permissionId: approval.ref.permissionId, plannedAt: fellAt,
+                });
+                const binding = {
+                    homeId, brokerId, accountId, permissionId: approval.ref.permissionId, triggerId: analyticsTrigger,
+                    triggerRevision: analyticsSubject.triggerRevision, actionId, scheduledFor: fellAt,
+                };
+                const openAnswer = (operationId: string) => openBrokerAnswerV1(
+                    readingAnswerKey, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+                    storedReading.sealedReading!.sealedAnswer, BrokerDataViewDeliveryReadingAnswerV1Schema,
+                );
+                expect(openAnswer(deriveBrokerScheduledJobOperationIdV1(binding))).toEqual({
+                    reading: { ...crossingReading, value: observedValue, limits: [limit, severeLimit] },
+                });
+                expect(openAnswer(deriveBrokerScheduledJobOperationIdV1({ ...binding, scheduledFor: fellAt + hourMs }))).toBeNull();
+            } else {
+                expect(storedReading.sealedReading).toBeUndefined();
+            }
+
             expect(analyticsRun.dataViewResultCiphertext).toBeNull();
             expect((await readRunResult(analyticsRun.id)).statusCode).toBe(409);
             const notices = await inbox();
@@ -865,7 +919,9 @@ it.each([
             const rotatedAuthority = { ...authority, credentials: { token, secret: encodeBase64(randomBytes(32), 'base64url') } };
             const nextAnalyticsRevision = armedAnalytics.triggers[0]!.revision + 1;
             const nextStartsAt = stillBelowAt + analyticsCadence;
+            const replacementAnswerKey = readingAnswerKey && randomBytes(32);
             const { input: replacementInput, approval: replacement } = await analyticsApproval(analyticsEnvironment, {
+                answerKey: replacementAnswerKey,
                 replaces: approval.ref, signer: rotatedAuthority, triggerRevision: nextAnalyticsRevision, startsAt: nextStartsAt,
             });
             if (!replacement || !('endsAt' in replacement.enrollment.permission) || !replacement.enrollment.permission.privateAnalytics) {
@@ -890,6 +946,35 @@ it.each([
             });
             expect(editedAnalytics.statusCode, editedAnalytics.body).toBe(200);
             expect(editedAnalytics.json()).toMatchObject({ triggers: [{ revision: nextAnalyticsRevision, nextRunAt: nextStartsAt }] });
+            if (replacementAnswerKey) {
+                const replacementRun = await runDue(analyticsAutomation, nextStartsAt, 'succeeded');
+                const latest = z.object({
+                    sealedReading: BrokerDataViewSealedReadingV1Schema,
+                }).parse((await db.automationRunEvent.findFirstOrThrow({
+                    where: { runId: replacementRun.id, type: hostedAlertObservationEvent },
+                })).payload).sealedReading;
+                expect(latest).toMatchObject({
+                    kind: 'scheduled', permissionId: replacement.ref.permissionId, plannedAt: nextStartsAt,
+                });
+                const old = z.object({
+                    sealedReading: BrokerDataViewSealedReadingV1Schema,
+                }).parse((await db.automationRunEvent.findFirstOrThrow({
+                    where: { runId: analyticsRun.id, type: hostedAlertObservationEvent },
+                })).payload).sealedReading;
+                expect(old).toEqual(storedReading.sealedReading);
+                const replacementOccurrence = (permissionId: string, triggerRevision: number) => deriveBrokerScheduledJobOperationIdV1({
+                    homeId, brokerId, accountId, permissionId, triggerId: analyticsTrigger, triggerRevision, actionId,
+                    scheduledFor: nextStartsAt,
+                });
+                const openNext = (operationId: string) => openBrokerAnswerV1(
+                    replacementAnswerKey, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1,
+                    latest.sealedAnswer, BrokerDataViewDeliveryReadingAnswerV1Schema,
+                );
+                expect(openNext(replacementOccurrence(replacement.ref.permissionId, nextAnalyticsRevision))).toMatchObject({
+                    reading: { at: nextStartsAt, value: expect.any(Number), limits: [limit, severeLimit] },
+                });
+                expect(openNext(replacementOccurrence(approval.ref.permissionId, analyticsSubject.triggerRevision))).toBeNull();
+            }
             for (const reviewed of [approval, replacement]) {
                 if (!reviewed.withdrawalSeed) throw new Error('Expected the review to retain its withdrawal seed');
                 const signedEnd = await signInstalledBrokerPermissionWithdrawal({
@@ -1176,6 +1261,7 @@ it.each([
                 return;
             }
             const phoneBeforeTelegram = phoneAlerts().length;
+            const inboxBeforeDatabaseAlert = (await inbox()).length;
             refuseChannel = encryptionMode === 'e2ee';
             const triggered = await alertOccurrence(startsAt, true);
             refuseChannel = false;
@@ -1185,7 +1271,7 @@ it.each([
             expect(outgoingAlerts).toHaveLength(1);
             expect(outgoingAlerts[0]).toBe("It's 13. You wanted to know above 10.");
             const noticesBeforeRecovery = await inbox();
-            expect(noticesBeforeRecovery).toHaveLength(5);
+            expect(noticesBeforeRecovery).toHaveLength(inboxBeforeDatabaseAlert + 1);
             expect(phoneAlerts()).toHaveLength(phoneBeforeTelegram + 1);
             const cooled = await alertOccurrence(startsAt + hour);
             expect(cooled).toMatchObject({ decision: 'cooldown', observation: {
@@ -1423,10 +1509,13 @@ it.each([
             expect((await inbox()).length).toBe(beforeStillLow + 1);
 
             const sqlAfterOriginal = postgresBoundary.calls;
-            const oldHomeReply = await submitPrivate(resumed.permission.ref, resumed.input, resumedAt);
-            expect(oldHomeReply.statusCode, oldHomeReply.body).toBe(200);
-            expect(oldHomeReply.json()).toMatchObject({ ok: true, result: { decision: 'deliver' } });
-            expect(oldHomeReply.json()).not.toHaveProperty('result.reading');
+            const retainedReplay = await submitPrivate(resumed.permission.ref, resumed.input, resumedAt);
+            expect(retainedReplay.statusCode, retainedReplay.body).toBe(200);
+            expect(retainedReplay.json()).toMatchObject({ ok: true, result: { decision: 'deliver' } });
+            expect(retainedReplay.json()).toHaveProperty('result.reading', {
+                at: resumedAt, period: { from: resumedAt - hour, to: resumedAt }, outcome: 'crossed',
+                ...(encryptionMode === 'plain' ? { value: 2, limits: [10] } : {}),
+            });
             if (encryptionMode === 'plain') {
                 const encryptedReplay = await broker.app.inject({
                     method: 'POST', url: BROKER_JOBS_PATH_V1 + '?checkReading=e2ee',

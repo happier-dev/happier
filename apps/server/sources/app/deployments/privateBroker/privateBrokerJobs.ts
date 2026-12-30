@@ -563,25 +563,18 @@ export function registerPrivateBrokerJobRoutes(
         const query = request.query;
         const mode = query && typeof query === 'object' && BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 in query
             ? query[BROKER_DATA_VIEW_READING_QUERY_PARAM_V1] : undefined;
-        // The query may restrict what leaves the Broker, including when a receipt is replayed.
-        // Which facts the Broker may retain comes from the approved sealed operand.
+        // The sealed grant sets disclosure. An encrypted Home also redacts receipts from a former plain grant.
         const project: ProjectSettlement = settlement => {
-            if (mode === 'plain') return settlement;
+            if (mode !== 'e2ee') return settlement;
             function projectReading(value: unknown): JsonObject {
-                if (mode !== 'e2ee') return {};
                 const parsed = WorkflowCheckReadingV1Schema.safeParse(value);
                 return parsed.success ? { reading: projectBrokerDataViewReadingV1(parsed.data, mode) } : {};
             }
             if (settlement.ok) {
                 const result = settlement.result;
                 if (!isJsonObject(result) || result.decision === undefined) return settlement;
-                const { reading, facts, metricCurve, runProjection, ...other } = result;
-                const previous = mode === 'e2ee' ? {} : {
-                    ...(facts === undefined ? {} : { facts }),
-                    ...(metricCurve === undefined ? {} : { metricCurve }),
-                    ...(runProjection === undefined ? {} : { runProjection }),
-                };
-                return { ...settlement, result: { ...other, ...previous, ...projectReading(reading) } };
+                const { reading, facts: _facts, metricCurve: _metricCurve, runProjection: _runProjection, ...other } = result;
+                return { ...settlement, result: { ...other, ...projectReading(reading) } };
             }
             const original = settlement.details;
             if (!original || typeof original !== 'object' || !('reading' in original)) return settlement;
@@ -600,7 +593,7 @@ export function registerPrivateBrokerJobRoutes(
             if ('replay' in authority && authority.replay) return replayScheduled(reply, authority.replay, brokerFailure(authority.errorCode), project);
             return reply.code(403).send(authority);
         }
-        const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester, subject } = authority;
+        const { operationId, digest, operandId, digests, permissionResourceId, permissionRevision, requester, subject, readGrantOperationId } = authority;
         const operand = await openPrivateBrokerDataViewDeliveryOperand(settings,
             { homeId: job.occurrence.homeId, permissionId: operandId }, input.data.sealedOperand);
         const { previousObservation } = runtime.data;
@@ -618,6 +611,7 @@ export function registerPrivateBrokerJobRoutes(
             run: entries => runPrivateBrokerDataViewDelivery({
                 operand, permissionId: operandId, previousObservation, entries, settings, requester, operationId,
                 scheduleScope: { homeId: job.occurrence.homeId, automationId: subject.automationId, triggerId: subject.triggerId },
+                readingOperationId: operand.answerKey ? readGrantOperationId() : operationId,
                 scheduledFor: job.occurrence.scheduledFor, http, signal,
             }),
         }), project);

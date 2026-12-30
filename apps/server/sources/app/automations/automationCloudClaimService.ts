@@ -38,7 +38,7 @@ import { decideWorkflowMetricAlertObservation, type MetricAnomalyEvaluation } fr
 import { WorkflowAlertConditionStateV1Schema, type WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readDeploymentCredentialCustody } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
-import { projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
+import { projectBrokerDataViewReadingV1, type BrokerDataViewSealedReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { readHostedDataViewDeliveryBindingInTx } from '@/app/dataViews/hostedDataViewPublication';
 import { readCurrentHostedChannelsArmInTx, readCurrentPlainHostedDataViewDeliveryInTx, readPlainHostedDataViewDeliverySubject } from './automationArmingGrant';
@@ -862,6 +862,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
     socialPublicationUsage?: 'used' | 'unused';
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
     reading?: WorkflowCheckReadingV1;
+    sealedReading?: BrokerDataViewSealedReadingV1;
     growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
         { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
     )>;
@@ -984,7 +985,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                     ...(observation ? { sealed: encodeBase64(encryptString(
                         hostedAlertObservationKeyPath(run.accountId, params.runId), JSON.stringify(observation),
                     )) } : {}),
-                    ...(reading ? { reading } : {}),
+                    ...(reading ? { reading, ...(params.sealedReading ? { sealedReading: params.sealedReading } : {}) } : {}),
                 },
             } });
         }

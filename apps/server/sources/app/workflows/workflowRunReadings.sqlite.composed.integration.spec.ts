@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, deriveAutomationOccurrenceKeyV1, encodePlainArtifactStoredContent, sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol";
 import { decodeBase64 } from "privacy-kit";
 import { computeContentPublicKeyFingerprint } from "@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint";
 import { WorkflowRunReadingsResultV1Schema } from "@happier-dev/protocol/workflows/workflowRunReadingsV1";
@@ -233,5 +233,59 @@ it("projects plain readings and returns only bound private progress to the encry
         await db.teamMembership.update({ where: { id: membership.id }, data: { status: "suspended" } });
         expect((await read(encryptedOwner.id)).entries).toMatchObject([sealedEntry]);
 
+    }, { authentication: "real" });
+});
+
+it("returns a sealed scheduled reading only to the Home Run owner", async () => {
+    const owner = await db.account.create({ data: { encryptionMode: "e2ee", ...createSignedAccountContentBinding() } });
+    const teammate = await db.account.create({ data: { encryptionMode: "plain" } });
+    const check = await createCheckAutomation(owner.id);
+    const team = await db.team.create({ data: { name: "Check viewers" } });
+    await db.teamMembership.create({ data: { teamId: team.id, accountId: teammate.id, role: "member" } });
+    const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        header: new Uint8Array([1]), body: new Uint8Array([1]), dataEncryptionKey: new Uint8Array([1]) } });
+    await db.artifactGrant.create({ data: { principalKind: "team", artifactId: artifact.id,
+        teamId: team.id, accessLevel: "view", createdByAccountId: owner.id } });
+    const triggerId = crypto.randomUUID();
+    const plannedAt = 1_800_000_000_000;
+    const permissionId = crypto.randomUUID();
+    const scheduled = { kind: "scheduled", permissionId, plannedAt, sealedAnswer: "c2NoZWR1bGVkLWFuc3dlcg" };
+    const persist = async (sealedReading: typeof scheduled, at: number) => {
+        const runId = crypto.randomUUID();
+        const startedAt = new Date(at);
+        const reading = { at, outcome: "good" };
+        await db.automationRun.create({ data: {
+            id: runId, accountId: owner.id, linkedAccountId: owner.id, automationId: check.id,
+            sourceArtifactId: artifact.id, visibleTeamId: team.id, startedAt, finishedAt: startedAt,
+            ...scheduledCause(deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { v: 1, kind: "schedule", scheduledFor: at } }), triggerId, startedAt),
+            state: "succeeded", dueAt: startedAt, scheduledAt: startedAt, cloudJobKind: "data_view_run",
+        } });
+        await db.automationRunEvent.create({ data: { runId, type: "hosted_data_view_alert_reading",
+            payload: { reading: { ...reading, value: 12345, limits: [99] }, sealedReading } } });
+        return { runId, automationId: check.id, reading, sealedReading };
+    };
+    const scheduledEntry = await persist(scheduled, plannedAt);
+
+    await withAuthenticatedTestApp(app => registerWorkflowRunStorageRoutes(app), async app => {
+        const authenticate = (accountId: string) => auth.createToken(accountId, undefined, { kind: "account", authority: "present_user", signIn: "new" });
+        const post = (token: string, payload: object) => app.inject({ method: "POST", url: WORKFLOW_RUN_STORAGE_HTTP_PATH,
+            headers: { authorization: `Bearer ${token}` }, payload });
+        const token = await authenticate(owner.id);
+        const request = { operation: "readings", triggerIds: [triggerId] };
+        const expected = { readingsByTriggerId: { [triggerId]: [scheduledEntry] } };
+        const listed = await post(token, { operation: "list", request: { triggerId, projection: "activity" }, pageByteLimit: 65536 });
+        expect(listed.statusCode, listed.body).toBe(200);
+        expect(listed.json()).toMatchObject({ runs: [{ id: scheduledEntry.runId, origin: { kind: "automation",
+            automationId: check.id, cause: { kind: "trigger", triggerKind: "schedule", triggerId } } }] });
+        expect(listed.body).not.toContain(scheduled.sealedAnswer);
+        const batch = await post(token, request);
+        expect(batch.statusCode, batch.body).toBe(200);
+        expect(WorkflowRunReadingsResultV1Schema.parse(batch.json())).toEqual(expected);
+        const page = await post(token, { ...request, page: {} });
+        expect(page.statusCode, page.body).toBe(200);
+        expect(WorkflowRunReadingsResultV1Schema.parse(page.json())).toEqual({ ...expected, page: {} });
+        const teammateReply = await post(await authenticate(teammate.id), request);
+        expect(teammateReply.statusCode, teammateReply.body).toBe(200);
+        expect(teammateReply.json()).toEqual({ readingsByTriggerId: {} });
     }, { authentication: "real" });
 });

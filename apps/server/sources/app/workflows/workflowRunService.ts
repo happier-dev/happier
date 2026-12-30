@@ -1,5 +1,6 @@
 import { AUTOMATION_CHECK_NOW_SUBJECT_KIND } from '@happier-dev/protocol/automations/automationSubjectV1';
-import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { WorkflowCheckReadingV1Schema } from '@happier-dev/protocol/workflows/workflowReadingV1';
+import { BrokerDataViewSealedReadingV1Schema, projectBrokerDataViewReadingV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
@@ -2584,7 +2585,9 @@ type CheckReadingCandidate = Readonly<{
     startedAt: Date | bigint | number | string;
     triggerId: string;
     recordId: string | null;
+    automationId: string | null;
     readingJson: string | null;
+    sealedReadingJson: string | null;
 }>;
 
 function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
@@ -2592,10 +2595,15 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
     limit: number; before?: { startedAt: Date; runId: string };
 }>) {
     const { sql, identifier: id, dialect } = storageSql();
-    const reading = sql.sql`e.${id("payload")}`;
-    const readingJson = dialect === "postgres" ? sql.sql`CAST(${reading} -> 'reading' AS TEXT)`
-        : dialect === "mysql" ? sql.sql`CAST(JSON_EXTRACT(${reading}, '$.reading') AS CHAR)`
-        : sql.sql`json_extract(${reading}, '$.reading')`;
+    const eventPayload = sql.sql`e.${id("payload")}`;
+    const extractEventField = (key: "reading" | "sealedReading") => {
+        if (dialect === "postgres") return sql.sql`CAST(${eventPayload} -> CAST(${key} AS text) AS TEXT)`;
+        const path = `$.${key}`;
+        return dialect === "mysql" ? sql.sql`CAST(JSON_EXTRACT(${eventPayload}, ${path}) AS CHAR)`
+            : sql.sql`json_extract(${eventPayload}, ${path})`;
+    };
+    const readingJson = extractEventField("reading");
+    const sealedReadingJson = extractEventField("sealedReading");
     const before = input.before && sqlTimestampParam(sql, dialect, input.before.startedAt);
     const cursorFilter = before && input.before
         ? sql.sql`AND (r.${id("startedAt")} < ${before}
@@ -2614,7 +2622,8 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
                 AND ${id("triggerId")} IS NULL AND ${id("subjectKey")} IN (${triggerSet})
         ), ranked AS (
             SELECT r.${id("id")} AS ${id("runId")}, c.${id("triggerId")}, i.${id("id")} AS ${id("recordId")},
-                r.${id("startedAt")}, ${readingJson} AS ${id("readingJson")},
+                r.${id("startedAt")}, r.${id("automationId")}, ${readingJson} AS ${id("readingJson")},
+                ${sealedReadingJson} AS ${id("sealedReadingJson")},
                 ROW_NUMBER() OVER (PARTITION BY c.${id("triggerId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ${id("ordinal")}
             FROM check_runs c
             JOIN ${id("AutomationRun")} r ON r.${id("id")} = c.${id("id")}
@@ -2636,18 +2645,31 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
                 AND (e.${id("id")} IS NOT NULL OR (i.${id("id")} IS NOT NULL
                     AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", AUTOMATION_RUN_TERMINAL_STATES)})))
         )
-        SELECT ${id("runId")}, ${id("triggerId")}, ${id("recordId")}, ${id("readingJson")}, ${id("startedAt")}
+        SELECT ${id("runId")}, ${id("triggerId")}, ${id("recordId")}, ${id("automationId")},
+            ${id("readingJson")}, ${id("sealedReadingJson")}, ${id("startedAt")}
         FROM ranked WHERE ${id("ordinal")} <= ${input.limit}
         ORDER BY ${id("triggerId")}, ${id("ordinal")}
     `);
 }
 
-function readHostedCheckReading(raw: string): WorkflowCheckReadingV1 | undefined {
-    try { return WorkflowCheckReadingV1Schema.safeParse(JSON.parse(raw)).data; }
+function readCheckReadingEventJson(raw: unknown): unknown {
+    if (typeof raw !== "string") return undefined;
+    try { return JSON.parse(raw); }
     catch (error) {
         if (error instanceof SyntaxError) return undefined;
         throw error;
     }
+}
+
+function projectHostedCheckReading(candidate: CheckReadingCandidate): WorkflowRunReadingEntryV1 | undefined {
+    const { runId, automationId, readingJson, sealedReadingJson } = candidate;
+    if (readingJson === null) return undefined;
+    const reading = WorkflowCheckReadingV1Schema.safeParse(readCheckReadingEventJson(readingJson)).data;
+    if (!reading) return undefined;
+    if (sealedReadingJson === null) return { runId, reading };
+    const open = projectBrokerDataViewReadingV1(reading, "e2ee");
+    const sealedReading = BrokerDataViewSealedReadingV1Schema.safeParse(readCheckReadingEventJson(sealedReadingJson)).data;
+    return automationId && sealedReading ? { runId, automationId, reading: open, sealedReading } : { runId, reading: open };
 }
 
 function projectMachineCheckReading(row: InvocationRow, keyCensus: WorkflowRunRecipientCensusResponseV1): WorkflowRunReadingEntryV1 | undefined {
@@ -2716,11 +2738,11 @@ export async function readWorkflowRunReadings(input: Readonly<{
         const keys = await withWorkflowRunAccess(() => readKeys(tx, facts));
         const grouped = new Map<string, WorkflowRunReadingEntryV1[]>();
         for (const candidate of candidates) {
-            const { runId, triggerId, readingJson } = candidate;
+            const { runId, triggerId } = candidate;
             const keyCensus = keys.get(runId);
             const root = roots.get(runId);
-            const reading = readingJson === null ? undefined : readHostedCheckReading(readingJson);
-            const entry = reading ? { runId, reading } : root && keyCensus ? projectMachineCheckReading(root, keyCensus) : undefined;
+            const entry = projectHostedCheckReading(candidate)
+                ?? (root && keyCensus ? projectMachineCheckReading(root, keyCensus) : undefined);
             if (!entry) continue;
             const group = grouped.get(triggerId);
             if (group) group.push(entry);

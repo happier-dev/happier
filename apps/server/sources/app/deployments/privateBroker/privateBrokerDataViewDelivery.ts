@@ -1,13 +1,16 @@
+import { randomBytes } from 'node:crypto';
+
 import { ConversationProviderConnectionInputV1Schema, ConversationResolvedEndpointV1Schema } from '@happier-dev/channels-protocol/v1';
 import type { createFetchPluginHttpRuntime } from '@happier-dev/cli-common/plugins/http';
 import { readBrokerSavedSecretConsentV1, type BrokerHostedSavedSecretConsentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { BrokerPressV1, BrokerSealedSecretV1 } from '@happier-dev/protocol/broker/brokerJobV1';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { sealBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { deriveKey } from '@happier-dev/protocol/crypto/keyDerivation';
 import {
-    BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
+    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, BrokerDataViewDeliveryOperandV1Schema, createBrokerDataViewDeliveryOperandContextV1, projectBrokerDataViewReadingV1,
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
@@ -63,6 +66,7 @@ type Input = Readonly<{
     settings: BrokerEntryKeyring & { databaseEnv?: NodeJS.ProcessEnv; analyticsEnv?: NodeJS.ProcessEnv };
     requester: BrokerPressV1['requester'];
     operationId: string;
+    readingOperationId: string;
     scheduledFor: number;
     http: ReturnType<typeof createFetchPluginHttpRuntime>;
     signal: AbortSignal;
@@ -74,10 +78,25 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
     const { operand, requester, entries, settings, scheduledFor, signal } = input;
     const { source, delivery, telegram } = operand;
     const mode = delivery.kind === 'alert' && delivery.includeFacts === true ? 'plain' : 'e2ee';
+    const readingResult = (fullReading: WorkflowCheckReadingV1): Pick<BrokerDataViewPrivateAlertResultV1, 'reading' | 'sealedReading'> => {
+        const reading = projectBrokerDataViewReadingV1(fullReading, mode);
+        if (!operand.answerKey) return { reading };
+        const key = decodeBase64(operand.answerKey, 'base64url');
+        try {
+            return { reading, sealedReading: {
+                kind: 'scheduled', permissionId: input.permissionId, plannedAt: scheduledFor,
+                sealedAnswer: sealBrokerAnswerV1(key, input.readingOperationId,
+                    BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, { reading: fullReading }, randomBytes),
+            } };
+        } finally {
+            key.fill(0);
+        }
+    };
     const failLook = (code: string, cleanupCode?: string): ActionExecuteFailure => {
         if (delivery.kind !== 'alert') return refuse(code, cleanupCode);
-        return { ...brokerFailure(code), details: { ...(cleanupCode ? { cleanupCode } : {}), reading:
-            projectBrokerDataViewReadingV1({ at: scheduledFor, outcome: 'failed', reason: code }, mode),
+        return { ...brokerFailure(code), details: {
+            ...(cleanupCode ? { cleanupCode } : {}),
+            ...readingResult({ at: scheduledFor, outcome: 'failed', reason: code }),
         } };
     };
     const destination = telegram && destinationSchema.safeParse(telegram.destination);
@@ -216,7 +235,7 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const observationInput = { series: series.data, condition, prior, now: scheduledFor,
             approvedConditionIdentity: conditionIdentity };
         const observations = readWorkflowMetricAlertSeries({
-            ...observationInput, includeLimit: includeFacts === true || !!telegram,
+            ...observationInput, includeLimit: includeFacts === true || !!telegram || operand.answerKey !== undefined,
         });
         const decision = foldWorkflowMetricAlertObservations(observations, prior);
         const availability = observeWorkflowMetricAvailability({
@@ -226,20 +245,20 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         const delivers = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         const latest = observations.at(-1);
         const latestKind = latest?.evaluation.kind;
-        const reading = projectBrokerDataViewReadingV1(availability.missedUpdate && !delivers
+        const reading = readingResult(availability.missedUpdate && !delivers
             ? { at: scheduledFor, outcome: 'failed', reason: 'missing_updates' }
             : latest && (latestKind === 'anomaly' || latestKind === 'normal')
             ? { at: scheduledFor, period: latest.period, outcome: latestKind === 'anomaly' ? 'crossed' : 'good',
                 ...(latest.evaluation.comparedLimits === undefined
                     ? {} : { value: latest.value, limits: latest.evaluation.comparedLimits }) }
             : { at: scheduledFor, outcome: 'failed', ...(latest ? { period: latest.period } : {}),
-                reason: latestKind ?? 'incomplete' }, mode);
+                reason: latestKind ?? 'incomplete' });
         const runProjection = retained && { projection: retained, rowCount };
         if (decision.kind === 'skip') {
             const result: BrokerDataViewPrivateAlertResultV1 = availability.state
                 ? { decision: 'recordAvailability', observation: availability.state, ...missingUpdates }
                 : { decision: 'skip' };
-            return { ok: true, result: { ...result, reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
+            return { ok: true, result: { ...result, ...reading, ...cleanup, ...(runProjection ? { runProjection } : {}) } };
         }
         const { kind, state, readings, latestReading, earlierReadings } = decision;
         const includeHomeFacts = includeFacts === true;
@@ -260,10 +279,10 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
                 condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
             : undefined;
         const result: BrokerDataViewPrivateAlertResultV1 = {
-            decision: kind, observation: availability.state ?? state, reading, ...missingUpdates, ...cleanup,
+            decision: kind, observation: availability.state ?? state, ...reading, ...missingUpdates, ...cleanup,
             ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
-            if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, reading } };
+            if (signal.aborted) return { ...brokerUnavailable(), details: { ...cleanup, ...reading } };
             // The chat is authorized independently of whether the Home may receive the facts.
             const presentation = facts && formatHostedDataViewAlertNotice(facts);
             let text = presentation?.body;

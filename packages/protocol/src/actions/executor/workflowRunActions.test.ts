@@ -31,6 +31,10 @@ import { z } from '../../zodRuntimePolicy.js';
 import { normalizeWorkflowActionTextBindingV1 } from '../../workflows/workflowActionTextV1.js';
 import { createSessionMembershipReadFixture } from '../../sessions/read/sessionReadBatchV1.testkit.js';
 import { randomBytes } from 'node:crypto';
+import { sealBrokerAnswerV1 } from '../../broker/brokerOAuthV1.js';
+import { BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 } from '../../dataViews/brokerDataViewDeliveryV1.js';
+import { deriveBrokerScheduledJobOperationIdV1 } from '../../broker/brokerScheduledJobOperationIdV1.js';
+import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '../../dataViews/hostedDataViewActionIdsV1.js';
 import { x25519 } from '@noble/curves/ed25519';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../../crypto/accountPqEnrollment.js';
 import { deriveAccountContentRootV2 } from '../../crypto/keyDerivation.js';
@@ -1185,6 +1189,47 @@ function ownerDeps(storage: WorkflowAccountRunActionDeps['storage']): WorkflowAc
     randomBytes: () => { throw new Error('plain_account_does_not_need_keys'); },
   };
 }
+
+it('opens a retained scheduled number with its own grant review in batch history and the number page', async () => {
+  const accountId = 'account-1';
+  const triggerId = 'check-trigger';
+  const automationId = 'check-automation';
+  const permissionId = '31313131-3131-4131-8131-313131313131';
+  const brokerId = 'check-broker';
+  const homeId = 'check-home';
+  const triggerRevision = 3;
+  const plannedAt = 1_800_000_000_000;
+  const at = plannedAt + 10_000;
+  const key = randomBytes(32);
+  const grant = { answerKey: base64.encodeBase64(key, 'base64url'), brokerId, homeId, triggerRevision };
+  const fullReading = { at, period: { from: at - 100, to: at }, outcome: 'crossed', value: 721, limits: [500] };
+  const publicReading = { at: at - 20_000, period: { from: at - 200, to: at - 100 }, outcome: 'good' };
+  const operationId = deriveBrokerScheduledJobOperationIdV1({ accountId, brokerId, homeId, permissionId,
+    triggerId, triggerRevision, actionId: HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1, scheduledFor: plannedAt });
+  const replyWith = (sealedAnswer: string) => ({
+    readingsByTriggerId: { [triggerId]: [{ runId, automationId, reading: publicReading,
+      sealedReading: { kind: 'scheduled', permissionId, plannedAt, sealedAnswer } }] },
+  });
+  const sealedAnswer = sealBrokerAnswerV1(key, operationId, BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1, { reading: fullReading }, randomBytes);
+  const ownerWith = (reviewRevision: number, reply = replyWith(sealedAnswer)) => createWorkflowAccountRunActionOwner({
+    ...ownerDeps({ execute: async () => reply }),
+    readHostedDataViewReadingGrants: async checks => {
+      if (!checks.some(check => check.automationId === automationId && check.triggerId === triggerId)) return new Map();
+      return new Map([[triggerId, new Map([[permissionId, { ...grant, triggerRevision: reviewRevision }]])]]);
+    },
+  });
+  const sameAccountOtherDevice = ownerWith(triggerRevision);
+  await expect(sameAccountOtherDevice.readCheckHistory([triggerId]))
+    .resolves.toEqual(new Map([[triggerId, [{ runId, ...fullReading }]]]));
+  await expect(sameAccountOtherDevice.readCheckHistoryPage(triggerId))
+    .resolves.toEqual({ readings: [{ runId, ...fullReading }] });
+  await expect(ownerWith(triggerRevision + 1).readCheckHistoryPage(triggerId))
+    .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
+
+  const otherAnswer = sealBrokerAnswerV1(key, operationId, 'unrelated-answer-kind', { reading: fullReading }, randomBytes);
+  await expect(ownerWith(triggerRevision, replyWith(otherAnswer)).readCheckHistoryPage(triggerId))
+    .resolves.toEqual({ readings: [{ runId, ...publicReading }] });
+});
 
 it('starts a new private period from a completed Discussion Run', async () => {
   const notice = {

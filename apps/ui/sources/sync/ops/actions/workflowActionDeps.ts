@@ -759,6 +759,10 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         assertCurrent: account.assertCurrent,
         resolveAccountId: async () => { account.assertCurrent(); return account.accountId; },
         resolveSubjectServerId: async () => { account.assertCurrent(); return account.serverIdentityId ?? null; },
+        readHostedDataViewReadingGrants: async (checks, signal) => {
+            const { readHostedDataViewReadingGrants } = await import('@/sync/domains/workflows/hostedDataViewDeliveryBroker');
+            return await readHostedDataViewReadingGrants({ account, checks, signal });
+        },
         resolveEncryption,
         resolveReadEncryption: async signal => {
             throwIfAborted(signal);

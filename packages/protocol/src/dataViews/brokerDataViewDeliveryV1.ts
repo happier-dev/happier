@@ -1,9 +1,12 @@
+import { brokerBase64UrlSchemaV1 } from '../broker/brokerEntryV1.js';
+import { BrokerPermissionRefV1Schema } from '../broker/brokerPermissionReferenceV1.js';
 import { BrokerPressV1Schema } from '../broker/brokerJobV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { SavedDatabaseQueryRefV1Schema } from '../databases/databaseTargetIdentityV1.js';
-import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../deployments/deploymentIdentifiersV1.js';
+import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema, DeploymentTimestampV1Schema } from '../deployments/deploymentIdentifiersV1.js';
 import { isJsonObject, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
+import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { HostedDataViewReportSnapshotV1Schema } from '../reports/reportSnapshotV1.js';
 import { WorkflowMetricNoticeCurveV1Schema, workflowThresholdPolicyShape } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgressV1.js';
@@ -30,6 +33,7 @@ export const BrokerDataViewDeliveryOperandV1Schema = lazyZodSchema(() => z.stric
         entryDigest: BrokerPressV1Schema.shape.inputDigest,
         destination: StrictJsonValueSchema.check(z.refine(isJsonObject)),
     })),
+    answerKey: z.optional(z.string().check(z.refine(value => decodeCanonicalBase64UrlFixedLength(value, 32) !== null))),
     delivery: z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('digest') }),
         z.strictObject({
@@ -37,7 +41,9 @@ export const BrokerDataViewDeliveryOperandV1Schema = lazyZodSchema(() => z.stric
             includeFacts: z.optional(z.literal(true)),
         }),
     ]),
-}).check(z.refine(operand => operand.delivery.kind === 'alert' || operand.telegram !== undefined)));
+}).check(z.refine(({ delivery, telegram, answerKey }) =>
+    delivery.kind === 'alert' ? delivery.includeFacts !== true || answerKey === undefined
+        : telegram !== undefined && answerKey === undefined)));
 export type BrokerDataViewDeliveryOperandV1 = z.output<typeof BrokerDataViewDeliveryOperandV1Schema>;
 
 export { BrokerDataViewDeliveryInputV1Schema } from './brokerDataViewDeliveryPinV1.js';
@@ -46,8 +52,21 @@ export const BrokerDataViewDeliveryRuntimeV1Schema = lazyZodSchema(() => z.stric
     previousObservation: z.optional(WorkflowAlertConditionStateV1Schema),
 }));
 
-// Old Homes strictly parse the result. Add a reading only when the requester asks for it.
 export const BROKER_DATA_VIEW_READING_QUERY_PARAM_V1 = 'checkReading';
+
+export const BROKER_DATA_VIEW_DELIVERY_SCHEDULED_READING_ANSWER_KIND_V1 = 'data-view-delivery-scheduled-reading';
+
+export const BrokerDataViewDeliveryReadingAnswerV1Schema = lazyZodSchema(() => z.strictObject({
+    reading: WorkflowCheckReadingV1Schema,
+}));
+
+export const BrokerDataViewSealedReadingV1Schema = lazyZodSchema(() => z.strictObject({
+    kind: z.literal('scheduled'),
+    permissionId: BrokerPermissionRefV1Schema.shape.permissionId,
+    plannedAt: DeploymentTimestampV1Schema,
+    sealedAnswer: z.string().check(brokerBase64UrlSchemaV1),
+}));
+export type BrokerDataViewSealedReadingV1 = z.output<typeof BrokerDataViewSealedReadingV1Schema>;
 
 export function projectBrokerDataViewReadingV1(
     reading: WorkflowCheckReadingV1, mode: 'plain' | 'e2ee',
@@ -78,6 +97,7 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
     decision: z.enum(['deliver', 'deliverRecovery', 'recovery', 'cooldown', 'recordAvailability', 'skip']),
     missingUpdatesSince: z.optional(z.number().check(z.int(), z.nonnegative())),
     reading: z.optional(WorkflowCheckReadingV1Schema),
+    sealedReading: z.optional(BrokerDataViewSealedReadingV1Schema),
     runProjection: z.optional(brokerDataViewRunProjectionSchema),
     observation: z.optional(WorkflowAlertConditionStateV1Schema),
     facts: z.optional(z.array(z.strictObject({

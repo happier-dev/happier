@@ -62,7 +62,7 @@ import { addWorkflowTrigger, reviewHostedDataViewTriggerSet, updateWorkflowTrigg
 import { WorkflowActionError } from './workflowActionError';
 import { readHostedDataViewBrokerSource } from './hostedDataViewBrokerSource';
 import {
-    HOSTED_DATA_VIEW_TELEGRAM_CONSENT, enrollHostedDataViewBrokerDelivery, prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReview,
+    HOSTED_DATA_VIEW_TELEGRAM_CONSENT, enrollHostedDataViewBrokerDelivery, prepareHostedDataViewBrokerDelivery, readHostedDataViewBrokerReviewForRearm,
     readHostedDataViewTelegramDestination, withdrawHostedDataViewBrokerDelivery, type HostedDataViewAutomationDelivery,
 } from './hostedDataViewDeliveryBroker';
 
@@ -480,7 +480,8 @@ async function prepareBrokerReportAttempt(draft: HostedDataViewAutomationDraft, 
     delivery: HostedDataViewAutomationDelivery, reviewed: ReviewedSchedule, account: LazyActionAccountContext,
     broker: BoundBroker, operation: ViewOperation, previous?: Readonly<{
         target: AutomationCloudDataViewTarget;
-        stop: NonNullable<Parameters<typeof prepareHostedDataViewBrokerDelivery>[1]['predecessor']>;
+        stop?: Parameters<typeof prepareHostedDataViewBrokerDelivery>[1]['predecessor'];
+        readingGrants?: Parameters<typeof prepareHostedDataViewBrokerDelivery>[1]['readingGrants'];
         keepSelectedCredential?: boolean;
     }>, name?: string) {
     if (draft.brokerAttempt) {
@@ -522,7 +523,7 @@ async function prepareBrokerReportAttempt(draft: HostedDataViewAutomationDraft, 
     })();
     const prepared = await prepareHostedDataViewBrokerDelivery(broker, {
         ...identity, artifactId, target, triggerRevision, ...reviewed, source: resolved.source,
-        ...deliveryInput, predecessor: previous?.stop, name,
+        ...deliveryInput, predecessor: previous?.stop, readingGrants: previous?.readingGrants, name,
     });
     draft.brokerAttempt = { reviewed, target, prepared };
     return draft.brokerAttempt;
@@ -653,9 +654,10 @@ export async function readHostedDataViewScheduleEdit(target: HostedDataViewAutom
     }
     if (delivery?.kind !== 'broker_delivery') brokerRefusal('data_view_rearm_required');
     return withBrokerReportAccount(operation, async (_account, broker) => {
-        const selection = await readHostedDataViewBrokerReview(broker, delivery.brokerDelivery, delivery.brokerDeliveryReview,
+        const selection = await readHostedDataViewBrokerReviewForRearm(broker, delivery.brokerDelivery, delivery.brokerDeliveryReview,
             { automationId: target.automationId, triggerId: trigger.id, artifactId: target.artifactId, target: delivery.target });
-        return { ...schedule, kind: 'ready' as const, delivery: selection.delivery };
+        return selection.delivery ? { ...schedule, kind: 'ready' as const, delivery: selection.delivery }
+            : { ...schedule, kind: 'rearm_required' as const };
     });
 }
 
@@ -717,19 +719,19 @@ export async function renewHostedDataViewAutomation(
             }
 
             if (edit && definition.revision !== edit.expectedRevision) brokerRefusal('currentness_conflict');
-            const selection = brokerReview && await readHostedDataViewBrokerReview(broker,
+            const selection = brokerReview && await readHostedDataViewBrokerReviewForRearm(broker,
                 brokerReview.brokerDelivery, brokerReview.brokerDeliveryReview, { ...identity, artifactId: target.artifactId, target: brokerReview.target });
             const nextSchedule = edit?.schedule ?? schedule;
             const nextDelivery = edit ? draft.delivery : selection?.delivery;
             const privateCheck = nextDelivery?.kind === 'alert' && !nextDelivery.destination;
-            if (!nextDelivery || (selection && nextDelivery.kind !== selection.delivery.kind)
+            if (!nextDelivery || (selection?.delivery && nextDelivery.kind !== selection.delivery.kind)
                 || (edit && !privateCheck && (schedule.kind === 'once' || nextSchedule.kind === 'once'))) {
                 brokerRefusal('data_view_rearm_required');
             }
             const cadenceChanged = !sameStrictJsonValue(nextSchedule, schedule);
             const nextOverlap = edit?.overlapPolicy ?? overlapPolicy;
             const name = privateCheck ? edit?.name?.trim() || selection?.name : undefined;
-            if (edit && selection && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
+            if (edit && selection?.delivery && !cadenceChanged && nextOverlap === overlapPolicy && name === selection.name
                 && sameStrictJsonValue(nextDelivery, selection.delivery)) return true;
             const startsAt = nextSchedule.kind === 'once' ? nextSchedule.scheduledAt
                 : draft.brokerAttempt?.reviewed.startsAt
@@ -738,11 +740,14 @@ export async function renewHostedDataViewAutomation(
             const triggerRevision = scheduleTrigger.revision + 1;
             const attempt = await prepareBrokerReportAttempt(draft, identity, triggerRevision,
                 nextDelivery, { schedule: nextSchedule, startsAt }, account, broker, operation,
-                brokerReview && selection ? { target: brokerReview.target, stop: selection.stop, keepSelectedCredential: edit !== undefined } : undefined, name);
+                brokerReview && selection ? {
+                    target: brokerReview.target, stop: selection.stop, readingGrants: selection.readingGrants,
+                    keepSelectedCredential: edit !== undefined,
+                } : undefined, name);
             if (!attempt) return false;
             const { prepared } = attempt;
-            const predecessor = brokerReview && { brokerDelivery: brokerReview.brokerDelivery, brokerDeliveryReview: brokerReview.brokerDeliveryReview };
-            const rearmReceipt: BrokerReportRearmReceipt | undefined = missingReviewPin
+            const predecessor = brokerReview && selection?.stop && { brokerDelivery: brokerReview.brokerDelivery, brokerDeliveryReview: brokerReview.brokerDeliveryReview };
+            const rearmReceipt: BrokerReportRearmReceipt | undefined = !predecessor
                 ? { saved: true, brokerPermissionWithdrawal: 'not_withdrawn' } : undefined;
             draft.brokerAttempt = { ...attempt, predecessor, rearmReceipt };
             try {
