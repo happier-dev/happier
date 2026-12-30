@@ -20,6 +20,7 @@ import { writeSyncDebugLog } from '@/sync/runtime/syncDebugLogging';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
 import {
     createRawMessageNormalizationSequenceState,
+    isPossibleClaudeRelayedShellRow,
     normalizeAdmittedRawMessageInSequence,
     normalizeRawMessageInSequence,
     type AdmittedRawRecord,
@@ -63,6 +64,7 @@ export type MessageDecryptBatchOptions = {
 };
 
 export type SessionMessagesPageOptions = MessageDecryptBatchOptions & {
+    hydrateSessionAgent?: () => Promise<string | null>;
     reactionLifetime?: ServerAccountScopeLifetime | null;
     isHistoricalSessionDemandCurrent?: () => boolean;
     signal?: AbortSignal;
@@ -573,6 +575,22 @@ async function applySessionMessagesPage(
         return skippedSupersededResult(params.page.direction);
     }
 
+    const state = readRegisteredStorageState();
+    const session = state?.sessions[params.sessionId];
+    const sourceSession = session && (!params.serverId
+        || (session.serverId && areServerProfileIdentifiersEquivalent(session.serverId, params.serverId)))
+        ? session
+        : readSessionListRowForServerId(state?.sessionListRowsByServerId, params.serverId, params.sessionId);
+    let agentId = params.agentId !== undefined
+        ? params.agentId
+        : sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
+    if (params.agentId === undefined && !agentId && params.hydrateSessionAgent
+        && decryptedMessages.some((message) => isPossibleClaudeRelayedShellRow(message?.content))) {
+        agentId = await params.hydrateSessionAgent();
+        if (!isCurrent()) return skippedMissingSessionResult(params.page.direction);
+        if (params.shouldContinue?.() === false) return skippedSupersededResult(params.page.direction);
+    }
+
     const normalizedMessages: NormalizedMessage[] = [];
     let unopenedMessageIds: Set<string> | undefined;
     const lifecycleEvents: TaskLifecycleEvent[] = [];
@@ -580,15 +598,6 @@ async function applySessionMessagesPage(
     const normalizationState = createRawMessageNormalizationSequenceState();
     const isPlainAlreadyAdmitted = params.sessionEncryptionMode === 'plain';
     const sessionReceivedAtNormalize = params.sessionReceivedMessages.get(params.sessionId);
-    const state = readRegisteredStorageState();
-    const session = state?.sessions[params.sessionId];
-    const sourceSession = session && (!params.serverId
-        || (session.serverId && areServerProfileIdentifiersEquivalent(session.serverId, params.serverId)))
-        ? session
-        : readSessionListRowForServerId(state?.sessionListRowsByServerId, params.serverId, params.sessionId);
-    const agentId = params.agentId !== undefined
-        ? params.agentId
-        : sourceSession ? readSessionRowPresentationAgentId(sourceSession) : null;
     measureMessageNormalization(params.purpose, decryptedMessages.length, () => {
         for (let i = 0; i < decryptedMessages.length; i++) {
             const decrypted = decryptedMessages[i];

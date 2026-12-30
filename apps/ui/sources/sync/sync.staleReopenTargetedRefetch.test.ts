@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSessionMessageObservationFactsV1 } from '@happier-dev/protocol/sessions';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { Encryption } from './encryption/encryption';
 
 // C6/D2a (stale-reopen targeted refetch): when a session becomes visible with stale-message
@@ -953,6 +956,67 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
             await expect.poll(() => readStoredTranscriptText('mm15')).toBe('late hint repaired');
             expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toHaveLength(20);
             expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toContain(oldest);
+        } finally {
+            markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
+            sync.resetMessageTransport();
+            sync.disconnectServer();
+        }
+    });
+
+    it.each(['socket', 'page'] as const)('hydrates Claude identity before a %s admits a legacy shell row', async (transport) => {
+        const { getActiveServerSnapshot } = await import('./domains/server/serverRuntime');
+        const appliedServer = getActiveServerSnapshot();
+        storage.getState().activateProfileScope({ serverId: appliedServer.serverId, accountId: 'account-a' });
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as {
+            appliedServerTarget: typeof appliedServer;
+            serverID: string;
+            credentials: { token: string };
+            handleUpdate: (update: import('./api/types/apiTypes').ApiUpdateContainer) => Promise<void>;
+        };
+        syncForTest.appliedServerTarget = appliedServer;
+        syncForTest.serverID = 'account-a';
+        syncForTest.credentials = { token: 'hdr.eyJzdWIiOiJhY2NvdW50LWEifQ.sig' };
+        const shellId = 'legacy-claude-shell-' + transport;
+        const row = plainTranscriptApiMessage(shellId, 21, '<bash-input>pwd</bash-input>');
+        const shellRow = { ...row, content: { ...row.content, v: { ...row.content.v, meta: { sentFrom: 'cli' } } } };
+        storage.getState().applySessions([{ ...createSession(SESSION_ID, 20), serverId: appliedServer.serverId }]);
+        try {
+            markSessionSurfaceVisible(SESSION_ID, appliedServer.serverId);
+            sync.onSessionVisible(SESSION_ID);
+            await sync.refreshSessionMessages(SESSION_ID);
+
+            let sessionReads = 0;
+            const hydrated = createSession(SESSION_ID, 21);
+            const session = createPlainSessionCurrentProjectionRecordFixture({
+                id: SESSION_ID, seq: 21, active: true, activeAt: hydrated.activeAt,
+                createdAt: hydrated.createdAt, updatedAt: hydrated.updatedAt, metadataVersion: 2,
+                metadata: { path: '/workspace', host: 'dev', flavor: 'claude' },
+            });
+            const readSession = createSessionReadBatchFetchBoundary(async (input) => {
+                const path = new URL(String(input)).pathname;
+                if (path === '/v2/sessions/' + SESSION_ID) {
+                    sessionReads++;
+                    return Response.json({ session });
+                }
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path.endsWith('/messages')) return Response.json({ messages: [shellRow], nextAfterSeq: null });
+                return undefined;
+            });
+            requestMock.mockImplementation(async (path: string, init?: RequestInit) =>
+                await readSession(new URL(path, appliedServer.serverUrl).href, init) ?? emptyMessagesResponse());
+            if (transport === 'socket') {
+                await syncForTest.handleUpdate({
+                    id: shellId, seq: 21, createdAt: 21,
+                    body: { t: 'new-message', delivery: 'full', sid: SESSION_ID, message: shellRow },
+                });
+            } else {
+                await sync.loadNewerMessages(SESSION_ID);
+            }
+
+            await expect.poll(() => readStoredTranscriptText(shellId)).toBe('!pwd');
+            expect(sessionReads).toBe(1);
+            expect(readStoredSessionMessages(storage.getState(), SESSION_ID)).toHaveLength(21);
         } finally {
             markSessionSurfaceHidden(SESSION_ID, appliedServer.serverId);
             sync.resetMessageTransport();

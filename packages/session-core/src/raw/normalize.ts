@@ -642,6 +642,17 @@ function normalizeRawMessageFromRaw(
     return normalizeParsedRawRecord(id, localId, createdAt, parsed.data as RawRecord, seq, sidechainId, opts);
 }
 
+/** Recognizes rows whose legacy Claude rendering depends on Session identity. */
+export function isPossibleClaudeRelayedShellRow(raw: unknown): boolean {
+    if (!isPlainRecord(raw) || raw.role !== 'user' || !isPlainRecord(raw.content)) return false;
+    if (raw.content.type !== 'text' || typeof raw.content.text !== 'string') return false;
+    return readClaudeRelayedShellRow({
+        text: raw.content.text,
+        agentId: 'claude',
+        sentFrom: isPlainRecord(raw.meta) ? raw.meta.sentFrom : undefined,
+    }) !== null;
+}
+
 function normalizeParsedRawRecord(
     id: string,
     localId: string | null,

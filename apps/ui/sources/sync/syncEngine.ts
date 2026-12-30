@@ -2459,6 +2459,23 @@ class Sync {
           }
       }
 
+      private async hydrateSessionAgentForTranscript(sessionId: string, options: Readonly<{
+          serverId?: string;
+          authority?: ServerAccountRequestAuthority;
+          scopeCurrentness: () => boolean;
+          signal?: AbortSignal;
+      }>): Promise<string | null> {
+          const result = await this.ensureSessionVisibleForMessageRoute(sessionId, {
+              ...options,
+              forceRefresh: true,
+              hydrateMessages: false,
+          });
+          const session = storage.getState().sessions[sessionId];
+          return result.kind === 'available' && options.scopeCurrentness() && session
+              ? readSessionPresentationAgentId(session)
+              : null;
+      }
+
       private getSessionMessagesPageOptions(sessionId: string, authority?: ServerAccountRequestAuthority, scopedRead?: Readonly<{
           authority: ServerAccountRequestAuthority;
           serverId: string;
@@ -2496,6 +2513,12 @@ class Sync {
               isCurrent,
               reactionLifetime,
               signal,
+              hydrateSessionAgent: () => this.hydrateSessionAgentForTranscript(sessionId, {
+                  serverId: sessionHome,
+                  authority: reactionAuthority,
+                  scopeCurrentness: isCurrent,
+                  signal,
+              }),
               isHistoricalSessionDemandCurrent: () =>
                   isCurrent() && resolveSessionLiveConsumption(sessionId, sessionHome).isFullContentConsumer,
               applyMessageMetadata: (targetSessionId: string, metadataUpdates: readonly TranscriptMessageMetadataUpdate[]) => {
@@ -17189,6 +17212,10 @@ class Sync {
 	                      },
 	                  );
                   },
+                  hydrateSessionAgent: (sessionId) => this.hydrateSessionAgentForTranscript(sessionId, {
+                      serverId: sourceServerId,
+                      scopeCurrentness: () => shouldContinue() && hasCurrentCarrier(sessionId),
+                  }),
                   invalidateSessionHydration: this.invalidateDeletedSessionHydration,
                   refreshPendingForRecipient: (sessionId, recipient) => this.fetchPendingMessages(sessionId, undefined, recipient),
 	              resetSessionTranscriptState: (sessionId) => this.releaseSessionTranscriptState(sessionId, true),
