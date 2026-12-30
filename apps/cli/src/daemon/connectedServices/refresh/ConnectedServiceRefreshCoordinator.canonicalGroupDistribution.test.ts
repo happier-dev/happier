@@ -223,20 +223,24 @@ describe('ConnectedServiceRefreshCoordinator canonical group distribution', () =
     }
   });
 
-  it.each(['missing', 'unselected', 'unavailable'] as const)(
-    'applies a projected credential to a direct Session with a %s sibling pool',
+  it.each(['missing', 'unselected', 'unavailable', 'missing-in-same-session'] as const)(
+    'delivers a projected credential to healthy recipients with pool state %s',
     async (poolState) => {
+      const mixedSession = poolState === 'missing-in-same-session';
       const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
       const onAuthUpdated = vi.fn();
       const group = qualifiedGroupForCanonicalRefresh({ activeAccountId: 'work', generation: 7 });
       const harness = await createBuiltInQualifiedNativeRefreshHarness({
         controller: pluginReloadController,
         runtimeRegistry,
+        ...(mixedSession ? { additionalPluginIds: ['happier.agent.opencode'] } : {}),
         onAuthUpdated,
         registerSessionTranscriptSecrets: async () => {},
         readGroup: async () => {
           if (poolState === 'unavailable') throw new Error('Group reader unavailable');
-          return poolState === 'missing' ? null : { ...group, activeConnectedAccountId: null };
+          return poolState === 'missing' || mixedSession
+            ? null
+            : { ...group, activeConnectedAccountId: null };
         },
       });
       try {
@@ -249,26 +253,40 @@ describe('ConnectedServiceRefreshCoordinator canonical group distribution', () =
             'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' },
           } },
         });
+        const poolServiceId = mixedSession ? 'claude-subscription' : 'openai-codex';
         runtimeRegistry.registerTarget({
           pid: 507,
-          agentId: 'codex',
+          agentId: mixedSession ? 'opencode' : 'codex',
           sessionId: 'pool-session',
           materializationKey: 'pool-session',
           connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
-            'openai-codex': { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'work' },
+            [poolServiceId]: { source: 'connected', selection: 'group', groupId: 'pool', profileId: 'work' },
+            ...(mixedSession
+              ? { 'openai-codex': { source: 'connected', selection: 'profile', profileId: 'work' } }
+              : {}),
           } },
           connectedServiceSelectionsEnv: selectionEnv([{
-            kind: 'group', serviceId: 'openai-codex', groupId: 'pool', activeProfileId: 'work',
+            kind: 'group', serviceId: poolServiceId, groupId: 'pool', activeProfileId: 'work',
             fallbackProfileId: 'backup', generation: 7, policy: null, credentialRevision: sourceRevision,
-          }]),
+          }, ...(mixedSession ? [{
+            kind: 'profile' as const, serviceId: 'openai-codex' as const, profileId: 'work', credentialRevision: sourceRevision,
+          }] : [])]),
         });
+        if (mixedSession) {
+          expect(runtimeRegistry.listRefreshTargets().find((target) => target.pid === 507)).toMatchObject({
+            bindings: expect.arrayContaining([
+              { serviceId: 'happier.agent.codex/openai-codex', profileId: 'work' },
+              { serviceId: 'happier.agent.claude/claude-subscription', profileId: 'work' },
+            ]),
+          });
+        }
         const delivery = harness.coordinator.handleExternalCredentialUpdate({
           serviceId: 'openai-codex',
           profileId: 'work',
           credentialPresence: { status: 'present', credentialRevision: harness.firstRevision },
           executionAuthority: 'passive_projection',
         });
-        if (poolState === 'unavailable') {
+        if (poolState === 'unavailable' || mixedSession) {
           await expect(delivery).rejects.toMatchObject({
             diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
           });

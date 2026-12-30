@@ -2178,7 +2178,7 @@ export class ConnectedServiceRefreshCoordinator {
       ),
     );
     for (const rawTarget of affected) {
-      const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, signal);
+      const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, binding.serviceId, signal);
       if (!target) continue;
       const targetBinding = this.resolveBoundProfiles(target).find((candidate) =>
         candidate.serviceId === binding.serviceId,
@@ -3315,7 +3315,7 @@ export class ConnectedServiceRefreshCoordinator {
     const rematerialized: SpawnTarget[] = [];
     const failed: RematerializedTargetFailure[] = [];
     for (const rawTarget of affected) {
-      const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, signal);
+      const target = await this.canonicalizeTargetSelectionsForRefresh(rawTarget, binding.serviceId, signal);
       if (target === null) continue;
       if (target === undefined) {
         failed.push({
@@ -3326,7 +3326,7 @@ export class ConnectedServiceRefreshCoordinator {
             providerId: rawTarget.agentId,
             severity: 'blocking',
             serviceId: binding.serviceId,
-            reason: 'Canonical connected-service group state was unavailable during credential distribution.',
+            reason: 'Canonical connected-service group state blocked credential distribution.',
             credentialRefreshFailure: {
               category: 'unknown',
               providerErrorCode: 'canonical_group_state_unavailable',
@@ -3759,9 +3759,10 @@ export class ConnectedServiceRefreshCoordinator {
     }
   }
 
-  /** Null skips a group with no applicable active profile. Undefined leaves unreadable state unsettled. */
+  /** Null skips a settled group for the credential being renewed. Undefined keeps a blocked target pending. */
   private async canonicalizeTargetSelectionsForRefresh(
     target: SpawnTarget,
+    credentialServiceId: ConnectedServiceId,
     signal?: AbortSignal,
   ): Promise<SpawnTarget | null | undefined> {
     signal?.throwIfAborted();
@@ -3783,7 +3784,9 @@ export class ConnectedServiceRefreshCoordinator {
       const groupIdentity = { serviceId: legacyServiceId, groupId: selection.groupId };
       const canonical = await this.refreshCanonicalGroupStateForRefresh(groupIdentity, signal);
       if (canonical === undefined) return undefined;
-      if (!canonical?.activeProfileId) return null;
+      if (!canonical?.activeProfileId) {
+        return legacyServiceId === credentialServiceId ? null : undefined;
+      }
       const canonicalActiveProfileId = canonical.activeProfileId;
 
       const nextSelection: ConnectedServiceChildSelection =
