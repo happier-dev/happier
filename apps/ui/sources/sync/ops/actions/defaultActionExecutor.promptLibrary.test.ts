@@ -1626,14 +1626,20 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
         expect(await executeModel(modelInput('other', 'pc_other'))).toMatchObject({ ok: true });
     });
 
+    const admitDirectTeamModelOnOwnMachine = () => answerExternalActionAccountForHome(homes, serverId, {
+        actionId: 'session.model.set', machineId: 'machine_1', sessionId: 'session_1', tokenEpoch: 0,
+        execute: () => { throw new Error('The Full Machine model change commits through Home'); },
+    });
+
     it.each(['brokered', 'direct'] as const)('commits an inactive %s Team model with its binding and explicit visibility consent', async deliveryMode => {
         const remote = serveSession(seedSession(false));
+        if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const teamCredentialModel = { kind: 'team_credential_provider_model', teamId: 'team-1', resourceId: 'resource-1',
             expectedResourceRevision: 7, deliveryMode, agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'team-model' } as const;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
             sessionId: 'session_1', teamCredentialModel, teamVisibilityGrantConsent: { teamId: 'team-1' },
         }, { serverId, surface: 'ui' });
-        expect(result).toMatchObject({ ok: true, result: { status: 'intent_updated', sessionId: 'session_1',
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'intent_updated', sessionId: 'session_1',
             selection: { v: 2, updatedAt: expect.any(Number), ref: { source: 'team_resource', deliveryMode, modelId: 'team-model' } } } });
         const persisted = remote.readMetadata();
         expect(persisted.modelSelectionIntentV2).toMatchObject({ v: 2, ref: { source: 'team_resource',
@@ -1675,13 +1681,14 @@ describe('createDefaultActionExecutor (prompt library routing)', () => {
             expectedResourceRevision: 0, deliveryMode,
             agentTargetKey: 'agent:happier.agent.claude/claude', modelId: 'muse-spark-1.2' };
         const remote = serveSession(seedSession(true, { modelSelectionIntentV2: { v: 2, updatedAt: 10, ref } }));
+        if (deliveryMode === 'direct') await admitDirectTeamModelOnOwnMachine();
         const { source: _source, ...retainedSelection } = ref;
         const result = await createDefaultActionExecutor().execute('session.model.set', {
             sessionId: 'session_1', applyTiming,
             ...(explicit ? { teamCredentialModel: { kind: 'team_credential_provider_model' as const,
                 ...retainedSelection, modelId: 'muse-spark-1.3' } } : { modelId: 'muse-spark-1.3' }),
         }, { serverId, surface: 'ui' });
-        expect(result).toMatchObject({ ok: false, errorCode: 'restart_required' });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'restart_required' });
         expect(SessionModelSelectionV2Schema.parse(remote.readMetadata().modelSelectionIntentV2).ref).toEqual({ ...ref, modelId: 'muse-spark-1.3' });
         const [write] = remote.writes.map(input => SessionTeamCredentialBindingMetadataPatchV1Schema.parse(input));
         if (deliveryMode !== 'vendor-native') {
