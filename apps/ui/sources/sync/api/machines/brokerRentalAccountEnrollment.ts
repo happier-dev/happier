@@ -107,22 +107,29 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
                 }
                 return { kind: 'ready', machineId };
             };
-            const registered = await readRegisteredMachine();
-            if (machine.enrolledMachineId) return registered;
-            const confirmEnrolled = async (observed?: Enrollment): Promise<Enrollment> => {
-                const completed = await readRental(signal);
-                assertCurrent();
-                if (!('machine' in completed)) return { kind: 'none' };
-                if (isManagedMachineCreationEnded(completed.machine)) {
-                    throw new ManagedMachineControllerError(completed.machine.startRefusal ?? 'enrollment_retired');
-                }
-                if (!completed.machine.enrolledMachineId) return { kind: 'pending' };
-                if (completed.machine.enrolledMachineId !== machineId) throw new ManagedMachineControllerError('resource_mismatch');
-                return observed ?? await readRegisteredMachine();
-            };
-            if (registered.kind === 'ready') return await confirmEnrolled(registered);
-            const correlation = { homeId, managedId, requestId, expectedIntentRevision: machine.intentRevision };
             const post = createUiManagedAccountHomeRequest({ account, signal, brokerRental: true });
+            const confirmEnrolled = async (current: RentalRead, startAlreadyCompleted: boolean, observed?: Enrollment): Promise<Enrollment> => {
+                assertCurrent();
+                if (!('machine' in current)) return { kind: 'none' };
+                const { machine: latest } = current;
+                if (isManagedMachineCreationEnded(latest)) {
+                    throw new ManagedMachineControllerError(latest.startRefusal ?? 'enrollment_retired');
+                }
+                if (!latest.enrolledMachineId) return { kind: 'pending' };
+                if (latest.enrolledMachineId !== machineId) throw new ManagedMachineControllerError('resource_mismatch');
+                const registered = observed ?? await readRegisteredMachine();
+                if (registered.kind === 'ready' && latest.brokerRentalPending && !startAlreadyCompleted) {
+                    await post('enrollment-context', ManagedBrokerRentalEnrollmentActionV1Schema.parse({
+                        homeId, managedId, requestId, expectedIntentRevision: latest.intentRevision,
+                        brokerRentalEnrollment: { kind: 'resume-start' },
+                    }), PrivateProvisionBrokerOperationCompletionAcceptedV1Schema);
+                }
+                return registered;
+            };
+            if (machine.enrolledMachineId) return await confirmEnrolled(read, false);
+            const registered = await readRegisteredMachine();
+            if (registered.kind === 'ready') return await confirmEnrolled(await readRental(signal), false, registered);
+            const correlation = { homeId, managedId, requestId, expectedIntentRevision: machine.intentRevision };
             const issue = (brokerRentalEnrollment: Extract<ManagedBrokerRentalEnrollmentActionV1['brokerRentalEnrollment'],
                 { kind: 'issue' | 'issue-machine-plain' }>) => {
                 assertCurrent();
@@ -167,7 +174,7 @@ export async function settleUiBrokerRentalEnrollment({ account, managedId, opera
             await post('enrollment-context', ManagedBrokerRentalEnrollmentActionV1Schema.parse({
                 ...correlation, brokerRentalEnrollment: { kind: 'complete', registration },
             }), PrivateProvisionBrokerOperationCompletionAcceptedV1Schema);
-            return await confirmEnrolled();
+            return await confirmEnrolled(await readRental(signal), true);
         } finally {
             encrypted?.material.contentRoot.fill(0);
             if (encrypted?.material.type === 'dataKey') encrypted.material.key.fill(0);

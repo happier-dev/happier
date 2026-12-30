@@ -134,7 +134,7 @@ import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/test
 import { runInstalledRestrictedWorkflowFirstStart } from '../../../../../cli/src/daemon/workflows/runInstalledRestrictedWorkflowFirstStart';
 
 import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx } from './hostedPresetController';
-import { storeOpaquePresetLaunch } from './managedRows';
+import { readManagedAdmissionState, storeOpaquePresetLaunch } from './managedRows';
 import { getMachinePreset } from './machinePresetService';
 
 const appSocketTransport = vi.hoisted(() => ({ home: undefined as { origin: string; loopback: string } | undefined }));
@@ -221,7 +221,7 @@ describe('a Broker-made computer\'s first start', () => {
         contentRoot: Uint8Array;
         /** The daemon takes its Run. Reaching the coordinator is the first step starting. */
         run(): Promise<Readonly<{ directory?: unknown; result: unknown; accounts?: unknown }>>;
-    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy') {
+    }>) => Promise<void>, stepAccounts: readonly QualifiedConnectedAccountRef[] = [], mode: 'legacy' | 'schedule' | 'schedule-delete' | 'manual' | 'manual-renew' | 'manual-input-wake' | 'manual-start-interrupted' | 'manual-pending-deadline' | 'manual-pending-pause-reply' | 'manual-pending-unused' | 'manual-chosen-stop' | 'manual-idle-stop' | 'manual-delete' | 'manual-long' | 'manual-early' | 'manual-lost' | 'manual-refused' | 'manual-ordinary' | 'manual-wake-absent' | 'manual-wake-unconfirmed' | 'manual-wake-interrupted' | 'manual-terms' | 'manual-ssh-restart' = 'legacy', accountMode: 'e2ee' | 'plain' = 'e2ee') {
         await withConfiguredDaemonTestHome({ prefix: 'happier-broker-creation-setup-guest-' }, async () => {
             const homeId = `srv_${'r'.repeat(32)}`;
             const harness = await createLightSqliteHarness({
@@ -232,7 +232,7 @@ describe('a Broker-made computer\'s first start', () => {
                     ...(mode === 'manual-terms' || mode === 'manual-ssh-restart' ? {} : computeProviderSettings(['first'], 'e2b')),
                     HAPPIER_SERVER_IDENTITY_ID: homeId,
                     // The Account explicitly allows a Home-managed copy for the scheduled account handoff.
-                    ...(stepAccounts.length > 0 ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
+                    ...(stepAccounts.length > 0 || accountMode === 'plain' ? { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } : {}),
                 },
             });
             const recoverySecret = new Uint8Array(32).fill(93);
@@ -246,6 +246,8 @@ describe('a Broker-made computer\'s first start', () => {
             let completionRefusal: string | undefined;
             const scheduled = mode === 'schedule' || mode === 'schedule-delete';
             const manual = mode.startsWith('manual');
+            const interruptedStart = mode === 'manual-start-interrupted';
+            let daemonStartAttempts = 0;
             const realSsh = mode === 'manual-ssh-restart';
             let droppedAnswer = false;
             let cutRenewal: 'request' | 'reply' | undefined;
@@ -258,7 +260,11 @@ describe('a Broker-made computer\'s first start', () => {
             let advanceFirstClock = (_at: number) => {};
             closeBroker.push(() => restoreFirstClock());
             try {
-                const { accountId, currentRecipient, rotatedRoot } = await createRotatedE2eeAccount({ seed: 81 });
+                const { accountId: encryptedAccountId, currentRecipient, rotatedRoot } = await createRotatedE2eeAccount({ seed: 81 });
+                const accountId = accountMode === 'plain'
+                    ? (await db.account.create({ data: { encryptionMode: 'plain' } })).id : encryptedAccountId;
+                const plainSigningSeed = accountMode === 'plain' ? randomBytes(32) : undefined;
+                if (plainSigningSeed) closeBroker.push(() => { plainSigningSeed.fill(0); });
                 const [presetId, automationId, armingGrantId] = [randomUUID(), randomUUID(), randomUUID()];
                 let scheduledAt = Date.now();
                 const legacyIds = derivePrivateProvisionBrokerIdsV1({ homeId, accountId, armId: armingGrantId }, scheduledAt);
@@ -278,13 +284,18 @@ describe('a Broker-made computer\'s first start', () => {
                 const content = { v: 1 as const, name: 'Funded sandbox', funding, ...(realSsh ? { launch: { name: 'Funded SSH server', ...launch } } : {}) };
                 const census = await inTx(tx => readSavedSecretAudienceRecipientEnvelopeCensusInTx(tx, {
                     ownerAccountId: accountId, accountIds: [], teamIds: [], groupIds: [], envelopes: [] }));
-                const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content, recipientCensus: census.recipients,
-                    randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey,
-                        sealOwnDataKey: manual ? async dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
-                            dataKey, contentRoot: rotatedRoot, purpose: 'machine-preset', randomBytes,
-                        })) : undefined } });
+                const presetLaunch = accountMode === 'plain'
+                    ? storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: { t: 'plain', v: content }, recipients: [] })
+                    : await (async () => {
+                        const sealed = await sealManagedMachinePresetContentV1({ homeId, presetId, mode: 'e2ee', content, recipientCensus: census.recipients,
+                            randomBytes, actor: { accountId, readXWingPublicKey: async () => currentRecipient.publicKey,
+                                sealOwnDataKey: manual ? async dataKey => encodeBase64(sealOwnResourceDataKeyEnvelopeV1({
+                                    dataKey, contentRoot: rotatedRoot, purpose: 'machine-preset', randomBytes,
+                                })) : undefined } });
+                        return storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] });
+                    })();
                 await db.managedMachinePreset.create({ data: { id: presetId, homeId, custodianAccountId: accountId, name: content.name,
-                    launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'e2ee', content: sealed.content, recipients: [...sealed.recipients] }) } });
+                    launch: presetLaunch } });
                 const { revision, setupRevision } = await db.managedMachinePreset.findUniqueOrThrow({ where: { id: presetId } });
 
                 const resources = stepAccounts.map(ref => ({ kind: 'connectedService' as const, ownerAccountId: accountId, ref }));
@@ -301,7 +312,7 @@ describe('a Broker-made computer\'s first start', () => {
                     launchFacts: projectWorkflowMaterializationLaunchFacts(AccountSettingsSchema.parse({})),
                     runKeySeed: encodeBase64(randomBytes(32)),
                     runKeyCensus: { ownerAccountId: accountId,
-                        ownerAccountCurrentness: await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, accountId)),
+                        ownerAccountCurrentness: await inTx(tx => fetchAutomationAccountCurrentnessWitnessTx(tx, encryptedAccountId)),
                         ownerWriteRecipient: { kind: 'other', publicKey: encodeBase64(currentRecipient.publicKey),
                             bindingFingerprint: computeContentPublicKeyFingerprint(currentRecipient.publicKey) } },
                     scopedPreset: { homeId, id: presetId, revision, setupRevision, content, copyDataKey: encodeBase64(randomBytes(32)) },
@@ -365,7 +376,7 @@ describe('a Broker-made computer\'s first start', () => {
                 const recoveryLocator = base64(tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81)).publicKey);
                 const appCredentials = async () => ({ token: await createAccountTokenForTests(accountId, {
                     kind: 'account', authority: 'present_user', signIn: 'new',
-                }), secret: base64(recoverySecret), recoveryLocator });
+                }), ...(accountMode === 'plain' ? {} : { secret: base64(recoverySecret), recoveryLocator }) });
                 const guestMachineRegistrations: string[] = [];
                 let guestProfileId: string | undefined;
                 async function prepareBrokerProviders() {
@@ -466,12 +477,19 @@ describe('a Broker-made computer\'s first start', () => {
                     const broker = await createPrivateDeploymentBroker({
                         databaseUrl: store.url, brokerId, key, proofLifetimeMs: 55_000,
                         submissionTokens: [{ homeId, token: submitToken }], rentalOperatorSigningPublicKey: operatorSigningPublicKey, rentalReceiptSeed,
-                        fetchProvider: (url, init) => {
+                        fetchProvider: async (url, init) => {
                             if (docker) {
                                 return new URL(String(url)).hostname === 'api.hetzner.cloud'
                                     ? docker.web.fetch(url, init) : fetch(url, init);
                             }
-                            if (init?.method === 'POST' && new URL(String(url)).pathname === '/api/v1/sandboxes') {
+                            const path = new URL(String(url)).pathname;
+                            if (interruptedStart && init?.method === 'POST' && path.endsWith('/commands')) {
+                                const command = JSON.parse(await new Response(init.body).text()).command;
+                                if (/service\W+install\b|daemon\W+start\b/.test(command) && ++daemonStartAttempts === 1) {
+                                    return Response.json({ ok: true, exitCode: 1, signal: null, stdout: '', stderr: 'Service installation failed' });
+                                }
+                            }
+                            if (init?.method === 'POST' && path === '/api/v1/sandboxes') {
                                 const token = new Headers(init.headers).get('authorization');
                                 if (token === `Bearer key-of-${provider.id}`) {
                                     attemptedProviders.push(provider.id);
@@ -579,15 +597,17 @@ describe('a Broker-made computer\'s first start', () => {
                             };
                         };
                     } else for (const offered of realSsh ? [provider] : [provider, fallbackProvider]) {
-                        const header = { v: 1, brokerId, homeId, accountId: operator.id, entryId: randomUUID(), entryVersion: 1,
+                        const ownerSeed = plainSigningSeed ?? operatorSeed;
+                        const ownerSigningPublicKey = plainSigningSeed ? base64(await deriveAccountMlDsa65PublicKey(plainSigningSeed)) : operatorSigningPublicKey;
+                        const header = { v: 1, brokerId, homeId, accountId: plainSigningSeed ? accountId : operator.id, entryId: randomUUID(), entryVersion: 1,
                             ref: { service: { pluginId: offered.provider.pluginId, localId: realSsh ? 'hetzner-account' : 'boat-account' }, accountId: offered.id },
-                            authenticationModeId: 'token', destination: null, ownerSigningPublicKey: operatorSigningPublicKey,
+                            authenticationModeId: 'token', destination: null, ownerSigningPublicKey,
                             settings: { rental: { authority: mode === 'manual-refused' ? 'team' : 'operator', provider: offered, maxRunMs: maxLeaseSeconds * 1_000, maxStorageMs: maxLeaseSeconds * 1_000,
                                 ...(realSsh ? { presetLaunches: [{ size: 'small', digest: digestBrokerRentalPresetLaunchV1(launch) }] } : {}) } } } satisfies BrokerEntryHeaderV1;
                         const sealedSecret = await sealBrokerEntrySecret(key, createBrokerEntrySealContextV1(header, key.keyId),
                             { credentialValues: { token: realSsh ? nativeToken : `key-of-${offered.id}` }, configurationValues: {} });
                         const entry = { ...header, sealedSecretDigest: computeBrokerSealedSecretDigestV1(sealedSecret) };
-                        const signature = base64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), operatorSeed, randomBytes));
+                        const signature = base64(await signAccountMlDsa65(createBrokerEntrySigningInputV1(entry), ownerSeed, randomBytes));
                         const saved = await sendBroker(BROKER_ENTRIES_PATH_V1, { entry, signature, sealedSecret });
                         expect(saved.statusCode).toBe(201);
                         const { entryDigest } = BrokerEntrySuccessV1Schema.parse(saved.json());
@@ -680,6 +700,11 @@ describe('a Broker-made computer\'s first start', () => {
                         appCallbackUrl: homeOrigin + CONNECTED_ACCOUNT_OAUTH_CALLBACK_PATH_V1 } };
                     const { loadAppConfig } = await import('../../../../../ui/sources/sync/runtime/appConfig');
                     expect(loadAppConfig().happierCloudBrokerPin).toMatchObject({ homeId, rentalReceiptPublicKey: receiptPublicKey });
+                    if (plainSigningSeed) {
+                        const { plainInstalledBrokerSignerKey } = await import('../../../../../ui/sources/sync/ops/actions/plainInstalledBrokerSigner');
+                        const { writeDeviceLocalStorageString } = await import('../../../../../ui/sources/auth/storage/deviceLocalStorage');
+                        await writeDeviceLocalStorageString(await plainInstalledBrokerSignerKey(homeId, accountId), base64(plainSigningSeed));
+                    }
                     await inTx(tx => recordSandboxCreditEntryInTx(tx, {
                         accountId, kind: 'purchased', credits: 10_000, key: 'broker-manual-start-credit',
                     }));
@@ -760,7 +785,7 @@ describe('a Broker-made computer\'s first start', () => {
                             ...(job ? { brokerRental: job } : {}),
                         };
                         const acquire = async () => {
-                            if (mode === 'manual' || isChosenStop || mode === 'manual-pending-unused') {
+                            if (mode === 'manual' || interruptedStart || isChosenStop || mode === 'manual-pending-unused') {
                                 const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
                                 const result = await executeManagedMachineNativeAction({
                                     account: firstAccount, actionId: MANAGED_ACQUIRE_ACTION_ID_V1, input,
@@ -804,6 +829,15 @@ describe('a Broker-made computer\'s first start', () => {
                             brokerRental: { job: { press: { request: { operationId: requestId } } },
                                 answer: { managedId: pressedManagedId, sealedAnswer: expect.any(String) } } });
                         expect(guestMachineRegistrations).toEqual([]);
+                        if (interruptedStart) {
+                            const startFailure = await settleUiBrokerRentalEnrollment({ account: firstAccount, managedId: pressedManagedId })
+                                .catch((error: unknown) => error);
+                            expect(startFailure).toMatchObject({ code: expect.any(String) });
+                            expect(daemonStartAttempts, `App failed at ${guestStage}: ${String(startFailure)} (${completionRefusal ?? 'no HTTP refusal'}; ${guestEnrollmentFailure ?? 'no enrollment error'})`).toBe(1);
+                            expect(guestMachineRegistrations).toHaveLength(1);
+                            expect(await db.machine.findUniqueOrThrow({ where: { id: guestMachineRegistrations[0] } }))
+                                .toMatchObject({ active: false });
+                        }
                         if (chosenStop !== undefined) {
                             const { executeManagedMachineNativeAction } = await import('../../../../../ui/sources/sync/api/machines/managedMachineOrigination');
                             expect(await executeManagedMachineNativeAction({ account: firstAccount,
@@ -883,6 +917,14 @@ describe('a Broker-made computer\'s first start', () => {
                         }
                     }
 
+                    if (interruptedStart) {
+                        const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: pressedManagedId } });
+                        const enrollment = readManagedAdmissionState(machine.admittedInput).brokerRentalEnrollment;
+                        if (!enrollment) throw new Error('Expected the retained rental enrollment');
+                        const hold = await db.hostedSandboxLease.findUniqueOrThrow({ where: { managedMachineId: pressedManagedId } });
+                        expect(enrollment.expiresAt).toBeLessThan(hold.expiresAt.getTime());
+                        advance(enrollment.expiresAt + 1);
+                    }
                     const second = await restore();
                     const secondAccount = await captureLazyActionAccountContext(second.serverId);
                     try {
@@ -896,6 +938,12 @@ describe('a Broker-made computer\'s first start', () => {
                             installation = proof[0]!.installation as typeof installation;
                         } else {
                             expect(proof).toEqual([{ account_id: accountId, installation, press_operation_id: requestId }]);
+                        }
+                        if (interruptedStart) {
+                            const { resumeUiBrokerRentals } = await import('../../../../../ui/sources/sync/api/machines/brokerRentalAccountResume');
+                            await resumeUiBrokerRentals({ serverId: second.serverId, accountId });
+                            expect(await db.machine.findUniqueOrThrow({ where: { id: guestMachineRegistrations[0] } }))
+                                .toMatchObject({ active: true });
                         }
                         const enrolled = await settleUiBrokerRentalEnrollment({ account: secondAccount, managedId: pressedManagedId })
                             .catch((error: unknown) => {
@@ -951,6 +999,7 @@ describe('a Broker-made computer\'s first start', () => {
                             return;
                         }
                         expect(guestMachineRegistrations).toEqual([wantedMachineId]);
+                        if (interruptedStart) expect(daemonStartAttempts).toBe(2);
                         expect(attemptedProviders).toEqual([provider.id, fallbackProvider.id]);
                         expect(readProviderCreations?.()).toBe(1);
                         const machine = await db.managedMachine.findUniqueOrThrow({ where: { id: pressedManagedId } });
@@ -1805,6 +1854,10 @@ describe('a Broker-made computer\'s first start', () => {
 
     it('lets a second App finish the first App’s paid Start with the real guest reader', async () => {
         await onBrokerGuest(async () => {}, [], 'manual');
+    }, 120_000);
+
+    it.each(['e2ee', 'plain'] as const)('finishes starting a registered %s computer from a second App after the sign-in expires', async accountMode => {
+        await onBrokerGuest(async () => {}, [], 'manual-start-interrupted', accountMode);
     }, 120_000);
 
     it.each(['manual-pending-deadline', 'manual-pending-unused'] as const)('parks a rental before enrollment when its retention ends (%s)', async mode => {

@@ -23,6 +23,7 @@ import { warn } from '@/utils/logging/log';
 
 import { requireManagedEnrollmentRowInTx } from './managedMutations';
 import { cancelManagedCreationInTx } from './managedRead';
+import { NEVER_REPORTED_MACHINE } from './managedMachineProjection';
 import { acquireManagedMachinePublicationAccountsInTx, inManagedMachinePublicationTx, invalidateManagedMachineInTx,
     ManagedMachineError, readManagedAdmissionState, readManagedBrokerRental,
     readManagedEnrollmentAccountId, readManagedJsonEqualityOperand, readManagedMachineInTx, sameManagedInput } from './managedRows';
@@ -197,21 +198,35 @@ export async function enrollManagedBrokerRental(input: Readonly<{
         }, { transactionClass: 'managed-machine-broker-rental-enrollment' });
     }
 
-    const { registration } = action;
+    const registration = action.kind === 'complete' ? action.registration : undefined;
     const completion = await inReadSnapshot(async tx => {
         const { row, job, enrollment } = await readPending(tx);
-        const installation = enrollment && ('installation' in enrollment ? enrollment.installation : enrollment.installationBinding);
-        if (!enrollment || !installation || registration.homeId !== row.homeId || registration.managedId !== row.id
-            || registration.operationId !== row.admittedActionRequestId || registration.expiresAt !== enrollment.expiresAt
+        if (!enrollment) throw new ManagedMachineError('resource_mismatch');
+        const installation = 'installation' in enrollment ? enrollment.installation : enrollment.installationBinding;
+        if (!installation) throw new ManagedMachineError('resource_mismatch');
+        const { expiresAt } = enrollment;
+        if (registration && (registration.homeId !== row.homeId || registration.managedId !== row.id
+            || registration.operationId !== row.admittedActionRequestId || registration.expiresAt !== expiresAt
             || registration.machineId !== installation.machineId || registration.installationId !== installation.installationId
             || registration.installationEd25519Pk !== installation.installationEd25519Pk
-            || registration.installationXWingPk !== installation.installationXWingPk) throw new ManagedMachineError('resource_mismatch');
-        if (row.enrolledMachineId === installation.machineId) return null;
-        if (row.enrolledMachineId || enrollment.expiresAt <= Date.now()) throw new ManagedMachineError('enrollment_retired');
-        return BrokerRentalManualCompletionV1Schema.parse({
+            || registration.installationXWingPk !== installation.installationXWingPk)) throw new ManagedMachineError('resource_mismatch');
+        if (row.enrolledMachineId && row.enrolledMachineId !== installation.machineId) throw new ManagedMachineError('enrollment_retired');
+        const target = {
             v: 1, brokerId: job.press.request.brokerId, homeId: row.homeId, operationId: row.admittedActionRequestId,
-            managedId: row.id, intentRevision: row.intentRevision, registration,
-        });
+            managedId: row.id, intentRevision: row.intentRevision,
+        };
+        if (row.enrolledMachineId) {
+            const machine = await tx.machine.findUnique({
+                where: { id: row.enrolledMachineId, ...NEVER_REPORTED_MACHINE }, select: { id: true },
+            });
+            if (!machine) return null;
+            const { machineId, installationId, installationEd25519Pk, installationXWingPk } = installation;
+            return BrokerRentalManualCompletionV1Schema.parse({
+                ...target, resumeStart: { machineId, installationId, installationEd25519Pk, installationXWingPk },
+            });
+        }
+        if (!registration || expiresAt <= Date.now()) throw new ManagedMachineError('enrollment_retired');
+        return BrokerRentalManualCompletionV1Schema.parse({ ...target, registration });
     }, { transactionClass: 'managed-machine-broker-rental-completion' });
     if (!completion) return { state: 'completed' as const };
     const response = await submitPrivateBrokerRequestWithStatus(BROKER_RENTAL_MANUAL_COMPLETE_PATH_V1, completion,

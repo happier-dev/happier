@@ -9,7 +9,7 @@ import { isPluginError } from '@happier-dev/protocol/plugins/errorPredicate';
 import type { FastifyInstance } from 'fastify';
 
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
-import { runHostedGuestBootstrap } from '@/app/workers/hostedMachineProviderEffectHost';
+import { runHostedGuestBootstrap, startEnrolledHostedGuest } from '@/app/workers/hostedMachineProviderEffectHost';
 
 import { readBrokerRentals } from './privateBrokerRentalStore';
 import type { BrokerRentalSettings, openRentalProvider } from './privateBrokerRentals';
@@ -27,8 +27,9 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
         if (!parsed.success || parsed.data.homeId !== settings.authenticatedHome(request) || parsed.data.brokerId !== settings.brokerId) {
             return reply.code(403).send(brokerUnavailable());
         }
-        const { homeId, managedId, operationId, registration, intentRevision } = parsed.data;
-        if (registration.homeId !== homeId || registration.managedId !== managedId || registration.operationId !== operationId) {
+        const { homeId, managedId, operationId, intentRevision } = parsed.data;
+        const registration = 'registration' in parsed.data ? parsed.data.registration : undefined;
+        if (registration && (registration.homeId !== homeId || registration.managedId !== managedId || registration.operationId !== operationId)) {
             return reply.code(409).send(brokerFailure('machine_identity_mismatch'));
         }
         const [rental] = await readBrokerRentals(store.pool, homeId, [managedId]);
@@ -37,13 +38,14 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
             return reply.code(409).send(brokerUnavailable());
         }
         const { retention, home_descriptor: descriptor, installation } = rental;
-        const deadlineAt = Math.min(Number(rental.ends_at), registration.expiresAt, retention.kind === 'run' ? retention.endsAt : Infinity);
+        const target = 'registration' in parsed.data ? parsed.data.registration : parsed.data.resumeStart;
+        const deadlineAt = Math.min(Number(rental.ends_at), registration?.expiresAt ?? Infinity, retention.kind === 'run' ? retention.endsAt : Infinity);
         const homeUrl = resolveDescriptorApplicationOrigin(descriptor, 'remote');
         if (!homeUrl || Date.now() >= deadlineAt) return reply.code(409).send(brokerUnavailable());
         const machineId = deriveManagedRestrictedMachineIdV1({ homeId, accountId: rental.account_id, managedId, installationId: installation.installationId });
-        if (registration.machineId !== machineId || registration.installationId !== installation.installationId
-            || registration.installationEd25519Pk !== installation.installationEd25519Pk
-            || registration.installationXWingPk !== installation.installationXWingPk) {
+        if (target.machineId !== machineId || target.installationId !== installation.installationId
+            || target.installationEd25519Pk !== installation.installationEd25519Pk
+            || target.installationXWingPk !== installation.installationXWingPk) {
             return reply.code(409).send(brokerFailure('machine_identity_mismatch'));
         }
         const operation = await store.readOutcome(rental.start_operation_id);
@@ -67,19 +69,25 @@ export function registerManualRentalCompletion(app: FastifyInstance, store: Stor
             });
             if (!provisioned) return reply.code(409).send(brokerFailure('machine_identity_mismatch'));
             try {
-                await runHostedGuestBootstrap({
-                    executor: provisioned.nativeExecutor, service: provisioned.service,
-                    homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
-                    managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: operationId },
-                    registration: { ...registration, renterTrust: rental.renter_encryption_public_key === null ? { kind: 'plain' } : {
-                        accountMlDsa65Pk: rental.renter_signing_public_key,
-                        accountXWingPk: rental.renter_encryption_public_key,
-                    } },
-                    assertCurrent: async () => {
-                        if (Date.now() >= deadlineAt) throw new ManagedMachineNativeRefusal('target_unavailable');
-                    },
-                    signal,
-                });
+                const assertCurrent = async () => {
+                    if (Date.now() >= deadlineAt) throw new ManagedMachineNativeRefusal('target_unavailable');
+                };
+                const guestStart = { executor: provisioned.nativeExecutor, service: provisioned.service, signal };
+                if (registration) {
+                    await runHostedGuestBootstrap({
+                        ...guestStart,
+                        homeTargetInput: { kind: 'descriptor', descriptor, authority: 'trusted_enrollment' },
+                        managedEnrollment: { homeId, managedId, expectedIntentRevision: intentRevision, requestId: operationId },
+                        registration: { ...registration, renterTrust: rental.renter_encryption_public_key === null ? { kind: 'plain' } : {
+                            accountMlDsa65Pk: rental.renter_signing_public_key,
+                            accountXWingPk: rental.renter_encryption_public_key,
+                        } },
+                        assertCurrent,
+                    });
+                } else {
+                    await assertCurrent();
+                    await startEnrolledHostedGuest(guestStart);
+                }
                 return PrivateProvisionBrokerOperationCompletionAcceptedV1Schema.parse({ state: 'completed' });
             } finally {
                 await provisioned.close?.();

@@ -262,7 +262,10 @@ export async function runManagedBootstrapRegistration(params: Readonly<{
       machineDisplayName: params.machineDisplayName, initialMachineMetadata: params.initialMachineMetadata }),
   });
   signal?.throwIfAborted();
-  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), plain ? 'hostedPlain' : 'restrictedBootstrap') : null;
+  const pairingAuthentication = plain || (sealed && 'kind' in registration.renterTrust)
+    ? 'hostedPlain'
+    : 'restrictedBootstrap';
+  const result = delivered.status === 0 ? parseResult(parseExactJson(delivered.stdout), pairingAuthentication) : null;
   if (!result || result.homeServerIdentityId !== expected.homeId || result.machineId !== expected.machineId
     || result.encryptionType !== 'tokenOnly') {
     const failure = delivered.status === 0 ? null : readGuestCliFailureOutput(delivered.stdout, delivered.stderr);

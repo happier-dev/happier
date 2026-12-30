@@ -248,6 +248,7 @@ export const ManagedBrokerRentalEnrollmentActionV1Schema = lazyZodSchema(() => z
       installationKeySelfBindingV1: MachineInstallationKeySelfBindingV1Schema }),
     z.strictObject({ kind: z.literal('issue-machine-plain'), installation: MachineInstallationPublicFactsV1Schema }),
     z.strictObject({ kind: z.literal('complete'), registration: ManagedSealedBootstrapRegistrationV1Schema }),
+    z.strictObject({ kind: z.literal('resume-start') }),
   ]),
 }));
 export type ManagedBrokerRentalEnrollmentActionV1 = z.infer<typeof ManagedBrokerRentalEnrollmentActionV1Schema>;
