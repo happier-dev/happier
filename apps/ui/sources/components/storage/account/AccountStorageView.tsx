@@ -1151,7 +1151,8 @@ function StorageItemSelection(props: Readonly<{ store: ListMultiSelectionStore; 
     if (!targets.length) return;
     setRunning(true);
     try {
-      const lines = verb === 'delete' ? artifacts.map(({ item, artifact }) => describeSelectedArtifactRemoval(itemTitle(item), artifact))
+      const lines = verb === 'delete'
+        ? await Promise.all(artifacts.map(({ item, artifact }) => describeSelectedArtifactRemoval(itemTitle(item), artifact)))
         : targets.map(({ label }) => label);
       if (!await confirmSelectedRemoval(lines, verb === 'trim' ? t('artifacts.browser.storageView.confirm.trimConfirm')
         : verb === 'remove' ? t('artifacts.browser.storageView.confirm.removeConfirm') : t('artifacts.delete'),
