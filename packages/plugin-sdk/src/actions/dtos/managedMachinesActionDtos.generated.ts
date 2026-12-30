@@ -160,6 +160,7 @@ export type ManagedMachinesActionInputById = {
                 inputs?: Record<string, unknown> | undefined;
                 roleOverrides?: ActionDtoShape_5cf43b27b6fb7e98;
                 onComplete?: ActionDtoShape_fc5e4ff373addd1e;
+                keepPassedTestFilms?: true | undefined;
                 brokerRental?: ActionDtoShape_aabd5fcc8b143439;
             };
             directory?: string | undefined;

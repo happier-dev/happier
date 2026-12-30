@@ -3268,6 +3268,120 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.actions.work.refresh-block.confirm'
     | 'plugins.design.actions.work.update'
     | 'plugins.design.actions.work.update.confirm'
+    | 'plugins.design.built.1Different'
+    | 'plugins.design.built.1Fine'
+    | 'plugins.design.built.1Left'
+    | 'plugins.design.built.1Repaired'
+    | 'plugins.design.built.1Repairing'
+    | 'plugins.design.built.aComment'
+    | 'plugins.design.built.addAPicture'
+    | 'plugins.design.built.addAPictureFrom'
+    | 'plugins.design.built.addPicture'
+    | 'plugins.design.built.addedFromPhone'
+    | 'plugins.design.built.addedPicture'
+    | 'plugins.design.built.anAgent'
+    | 'plugins.design.built.answersMissing'
+    | 'plugins.design.built.asYouWanted'
+    | 'plugins.design.built.bringItBack'
+    | 'plugins.design.built.buildAgain'
+    | 'plugins.design.built.buildThis'
+    | 'plugins.design.built.built'
+    | 'plugins.design.built.builtFrom'
+    | 'plugins.design.built.changeTheDesign'
+    | 'plugins.design.built.clearedCommentPin'
+    | 'plugins.design.built.commentCleared'
+    | 'plugins.design.built.commentIsThere'
+    | 'plugins.design.built.commentPin'
+    | 'plugins.design.built.compareWith'
+    | 'plugins.design.built.couldNotOpen'
+    | 'plugins.design.built.couldNotOpenIt'
+    | 'plugins.design.built.dayAt'
+    | 'plugins.design.built.deleteIt'
+    | 'plugins.design.built.deleteNumber'
+    | 'plugins.design.built.deleteQuestion'
+    | 'plugins.design.built.deleteText'
+    | 'plugins.design.built.design'
+    | 'plugins.design.built.designChanged'
+    | 'plugins.design.built.designChangedWhen'
+    | 'plugins.design.built.designIsChanged'
+    | 'plugins.design.built.designOrBuilt'
+    | 'plugins.design.built.drawAround'
+    | 'plugins.design.built.drawOnIt'
+    | 'plugins.design.built.drawOrWrite'
+    | 'plugins.design.built.everybodyReads'
+    | 'plugins.design.built.failed'
+    | 'plugins.design.built.fineBefore'
+    | 'plugins.design.built.fineSo'
+    | 'plugins.design.built.fourThings'
+    | 'plugins.design.built.inItsWindow'
+    | 'plugins.design.built.inNamedSimulator'
+    | 'plugins.design.built.inTheBrowser'
+    | 'plugins.design.built.inTheSimulator'
+    | 'plugins.design.built.isBuilding'
+    | 'plugins.design.built.isBuildingText'
+    | 'plugins.design.built.isHere'
+    | 'plugins.design.built.isRepairing'
+    | 'plugins.design.built.justNow'
+    | 'plugins.design.built.lookAgain'
+    | 'plugins.design.built.looksLikeIt'
+    | 'plugins.design.built.manyDifferent'
+    | 'plugins.design.built.manyFine'
+    | 'plugins.design.built.manyLeft'
+    | 'plugins.design.built.manyRepaired'
+    | 'plugins.design.built.manyRepairing'
+    | 'plugins.design.built.manyThings'
+    | 'plugins.design.built.markStays'
+    | 'plugins.design.built.newerOne'
+    | 'plugins.design.built.noPicture'
+    | 'plugins.design.built.noPictureOfSize'
+    | 'plugins.design.built.noPictureYet'
+    | 'plugins.design.built.notLookedAt'
+    | 'plugins.design.built.notSeen'
+    | 'plugins.design.built.nothingYet'
+    | 'plugins.design.built.nothingYetText'
+    | 'plugins.design.built.number'
+    | 'plugins.design.built.onDay'
+    | 'plugins.design.built.oneAtATime'
+    | 'plugins.design.built.oneOverTheOther'
+    | 'plugins.design.built.onlyEditors'
+    | 'plugins.design.built.openNewSession'
+    | 'plugins.design.built.openNumber'
+    | 'plugins.design.built.opening'
+    | 'plugins.design.built.pictureNotAdded'
+    | 'plugins.design.built.pictureUnread'
+    | 'plugins.design.built.readingPicture'
+    | 'plugins.design.built.repair'
+    | 'plugins.design.built.repairedNotLooked'
+    | 'plugins.design.built.repairing'
+    | 'plugins.design.built.repairingInNewest'
+    | 'plugins.design.built.rightSince'
+    | 'plugins.design.built.screenGone'
+    | 'plugins.design.built.seeAll'
+    | 'plugins.design.built.seeItWork'
+    | 'plugins.design.built.seeToday'
+    | 'plugins.design.built.sessionGone'
+    | 'plugins.design.built.size'
+    | 'plugins.design.built.someoneChangedDesign'
+    | 'plugins.design.built.takeBack'
+    | 'plugins.design.built.threeThings'
+    | 'plugins.design.built.todayAt'
+    | 'plugins.design.built.twoThings'
+    | 'plugins.design.built.versionBuiltFrom'
+    | 'plugins.design.built.versionToday'
+    | 'plugins.design.built.wasDeleted'
+    | 'plugins.design.built.wasDeletedText'
+    | 'plugins.design.built.whatToSay'
+    | 'plugins.design.built.whatWasBuilt'
+    | 'plugins.design.built.whatYouMarked'
+    | 'plugins.design.built.whoReads'
+    | 'plugins.design.built.you'
+    | 'plugins.design.built.youChangedDesign'
+    | 'plugins.design.built.youDrewOnIt'
+    | 'plugins.design.built.yourComment'
+    | 'plugins.design.built.yourPicture'
+    | 'plugins.design.built.yourPictureFrom'
+    | 'plugins.design.built.yourPictureIs'
+    | 'plugins.design.built.yourPictureListed'
     | 'plugins.design.failure.cloud_link_destination_unavailable'
     | 'plugins.design.failure.design_content_unavailable'
     | 'plugins.design.failure.design_evidence_unavailable'
@@ -3343,7 +3457,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.text.engines'
     | 'plugins.design.text.idea'
     | 'plugins.design.text.ifTheReviewFoundItBetterIt'
-    | 'plugins.design.text.implement'
     | 'plugins.design.text.implementThisDesignQuestion'
     | 'plugins.design.text.implementThisUnsavedRoundQuestion'
     | 'plugins.design.text.import'
@@ -4867,6 +4980,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.design.ui.showLayer'
     | 'plugins.design.ui.showMore'
     | 'plugins.design.ui.showMoreLibraries'
+    | 'plugins.design.ui.showPanels'
     | 'plugins.design.ui.showToGuests'
     | 'plugins.design.ui.showTokensAs'
     | 'plugins.design.ui.showWhen'
@@ -15701,6 +15815,120 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.actions.work.refresh-block.confirm",
   "plugins.design.actions.work.update",
   "plugins.design.actions.work.update.confirm",
+  "plugins.design.built.1Different",
+  "plugins.design.built.1Fine",
+  "plugins.design.built.1Left",
+  "plugins.design.built.1Repaired",
+  "plugins.design.built.1Repairing",
+  "plugins.design.built.aComment",
+  "plugins.design.built.addAPicture",
+  "plugins.design.built.addAPictureFrom",
+  "plugins.design.built.addPicture",
+  "plugins.design.built.addedFromPhone",
+  "plugins.design.built.addedPicture",
+  "plugins.design.built.anAgent",
+  "plugins.design.built.answersMissing",
+  "plugins.design.built.asYouWanted",
+  "plugins.design.built.bringItBack",
+  "plugins.design.built.buildAgain",
+  "plugins.design.built.buildThis",
+  "plugins.design.built.built",
+  "plugins.design.built.builtFrom",
+  "plugins.design.built.changeTheDesign",
+  "plugins.design.built.clearedCommentPin",
+  "plugins.design.built.commentCleared",
+  "plugins.design.built.commentIsThere",
+  "plugins.design.built.commentPin",
+  "plugins.design.built.compareWith",
+  "plugins.design.built.couldNotOpen",
+  "plugins.design.built.couldNotOpenIt",
+  "plugins.design.built.dayAt",
+  "plugins.design.built.deleteIt",
+  "plugins.design.built.deleteNumber",
+  "plugins.design.built.deleteQuestion",
+  "plugins.design.built.deleteText",
+  "plugins.design.built.design",
+  "plugins.design.built.designChanged",
+  "plugins.design.built.designChangedWhen",
+  "plugins.design.built.designIsChanged",
+  "plugins.design.built.designOrBuilt",
+  "plugins.design.built.drawAround",
+  "plugins.design.built.drawOnIt",
+  "plugins.design.built.drawOrWrite",
+  "plugins.design.built.everybodyReads",
+  "plugins.design.built.failed",
+  "plugins.design.built.fineBefore",
+  "plugins.design.built.fineSo",
+  "plugins.design.built.fourThings",
+  "plugins.design.built.inItsWindow",
+  "plugins.design.built.inNamedSimulator",
+  "plugins.design.built.inTheBrowser",
+  "plugins.design.built.inTheSimulator",
+  "plugins.design.built.isBuilding",
+  "plugins.design.built.isBuildingText",
+  "plugins.design.built.isHere",
+  "plugins.design.built.isRepairing",
+  "plugins.design.built.justNow",
+  "plugins.design.built.lookAgain",
+  "plugins.design.built.looksLikeIt",
+  "plugins.design.built.manyDifferent",
+  "plugins.design.built.manyFine",
+  "plugins.design.built.manyLeft",
+  "plugins.design.built.manyRepaired",
+  "plugins.design.built.manyRepairing",
+  "plugins.design.built.manyThings",
+  "plugins.design.built.markStays",
+  "plugins.design.built.newerOne",
+  "plugins.design.built.noPicture",
+  "plugins.design.built.noPictureOfSize",
+  "plugins.design.built.noPictureYet",
+  "plugins.design.built.notLookedAt",
+  "plugins.design.built.notSeen",
+  "plugins.design.built.nothingYet",
+  "plugins.design.built.nothingYetText",
+  "plugins.design.built.number",
+  "plugins.design.built.onDay",
+  "plugins.design.built.oneAtATime",
+  "plugins.design.built.oneOverTheOther",
+  "plugins.design.built.onlyEditors",
+  "plugins.design.built.openNewSession",
+  "plugins.design.built.openNumber",
+  "plugins.design.built.opening",
+  "plugins.design.built.pictureNotAdded",
+  "plugins.design.built.pictureUnread",
+  "plugins.design.built.readingPicture",
+  "plugins.design.built.repair",
+  "plugins.design.built.repairedNotLooked",
+  "plugins.design.built.repairing",
+  "plugins.design.built.repairingInNewest",
+  "plugins.design.built.rightSince",
+  "plugins.design.built.screenGone",
+  "plugins.design.built.seeAll",
+  "plugins.design.built.seeItWork",
+  "plugins.design.built.seeToday",
+  "plugins.design.built.sessionGone",
+  "plugins.design.built.size",
+  "plugins.design.built.someoneChangedDesign",
+  "plugins.design.built.takeBack",
+  "plugins.design.built.threeThings",
+  "plugins.design.built.todayAt",
+  "plugins.design.built.twoThings",
+  "plugins.design.built.versionBuiltFrom",
+  "plugins.design.built.versionToday",
+  "plugins.design.built.wasDeleted",
+  "plugins.design.built.wasDeletedText",
+  "plugins.design.built.whatToSay",
+  "plugins.design.built.whatWasBuilt",
+  "plugins.design.built.whatYouMarked",
+  "plugins.design.built.whoReads",
+  "plugins.design.built.you",
+  "plugins.design.built.youChangedDesign",
+  "plugins.design.built.youDrewOnIt",
+  "plugins.design.built.yourComment",
+  "plugins.design.built.yourPicture",
+  "plugins.design.built.yourPictureFrom",
+  "plugins.design.built.yourPictureIs",
+  "plugins.design.built.yourPictureListed",
   "plugins.design.failure.cloud_link_destination_unavailable",
   "plugins.design.failure.design_content_unavailable",
   "plugins.design.failure.design_evidence_unavailable",
@@ -15776,7 +16004,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.text.engines",
   "plugins.design.text.idea",
   "plugins.design.text.ifTheReviewFoundItBetterIt",
-  "plugins.design.text.implement",
   "plugins.design.text.implementThisDesignQuestion",
   "plugins.design.text.implementThisUnsavedRoundQuestion",
   "plugins.design.text.import",
@@ -17300,6 +17527,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.design.ui.showLayer",
   "plugins.design.ui.showMore",
   "plugins.design.ui.showMoreLibraries",
+  "plugins.design.ui.showPanels",
   "plugins.design.ui.showToGuests",
   "plugins.design.ui.showTokensAs",
   "plugins.design.ui.showWhen",
