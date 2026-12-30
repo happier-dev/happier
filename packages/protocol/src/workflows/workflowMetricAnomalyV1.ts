@@ -4,9 +4,36 @@ import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
 import { advanceConsecutiveFailures } from '../observations/advanceConsecutiveFailures.js';
 import type { WorkflowAlertConditionStateV1 } from './workflowProgressV1.js';
 import type { WorkflowMetricSeriesV1 } from './workflowMetricSeriesV1.js';
+import { lazyZodSchema } from '../lazyZodSchema.js';
 
 /** Complete, ordered UTC periods supplied by the Data View series Action. */
 export type CompleteMetricPeriod = Readonly<{ period: Readonly<{ from: number; to: number }>; value: number; sampleCount?: number }>;
+const METRIC_NOTICE_CURVE_POINTS = 12;
+
+/** The readings retained in a private Inbox body when a check tells someone. */
+export const WorkflowMetricNoticeCurveV1Schema = lazyZodSchema(() => z.strictObject({
+  points: z.array(z.strictObject({
+    value: z.number(),
+    periodStart: z.number().check(z.int(), z.nonnegative()),
+    periodEnd: z.number().check(z.int(), z.nonnegative()),
+  }).check(z.refine(point => point.periodEnd > point.periodStart))).check(z.minLength(1), z.maxLength(METRIC_NOTICE_CURVE_POINTS)),
+  limit: z.optional(z.strictObject({ value: z.number(), side: z.enum(['above', 'below']) })),
+  pointIndex: z.number().check(z.int(), z.nonnegative()),
+}).check(z.refine(curve => curve.pointIndex < curve.points.length)));
+export type WorkflowMetricNoticeCurveV1 = z.infer<typeof WorkflowMetricNoticeCurveV1Schema>;
+
+export function buildWorkflowMetricNoticeCurveV1(
+  periods: readonly CompleteMetricPeriod[],
+  pointPeriodEnd: number,
+  limit?: WorkflowMetricNoticeCurveV1['limit'],
+): WorkflowMetricNoticeCurveV1 | undefined {
+  const end = periods.findIndex(reading => reading.period.to === pointPeriodEnd) + 1;
+  if (!end) return undefined;
+  const points = periods.slice(Math.max(0, end - METRIC_NOTICE_CURVE_POINTS), end)
+    .map(({ value, period }) => ({ value, periodStart: period.from, periodEnd: period.to }));
+  return { points, pointIndex: points.length - 1, ...(limit === undefined ? {} : { limit }) };
+}
+
 const workflowMetricAlertPolicyShape = {
   consecutiveReadings: z.optional(z.number().check(z.int(), z.positive())),
   minimumSampleCount: z.optional(z.number().check(z.int(), z.positive())),

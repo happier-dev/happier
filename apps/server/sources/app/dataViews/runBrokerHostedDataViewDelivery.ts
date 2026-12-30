@@ -14,6 +14,7 @@ type Settlement = Pick<Parameters<typeof settleCloudAutomationRun>[0], 'outcome'
     cleanupCode?: string;
     privateAlertDecision?: BrokerDataViewPrivateAlertResultV1['decision'];
     privateAlertFacts?: BrokerDataViewPrivateAlertResultV1['facts'];
+    privateAlertMetricCurve?: BrokerDataViewPrivateAlertResultV1['metricCurve'];
     privateAlertChannelDelivered?: boolean;
 };
 
@@ -61,7 +62,7 @@ export async function runBrokerHostedDataViewDelivery(
         }
     };
     if ('decision' in result.data) {
-        const { decision, observation, facts, channel, cleanupCode, runProjection } = result.data;
+        const { decision, observation, facts, metricCurve, channel, cleanupCode, runProjection } = result.data;
         const privateAlertChannelDelivered = channel && channel.kind === 'delivered';
         const plain = delivery.plainName !== undefined;
         const outcome: Settlement['outcome'] = channel?.kind === 'failed'
@@ -71,6 +72,7 @@ export async function runBrokerHostedDataViewDelivery(
         const settlement = {
             outcome, cleanupCode, privateAlertDecision: decision, privateAlertChannelDelivered,
             ...(facts && plain ? { privateAlertFacts: facts } : {}),
+            ...(metricCurve && plain ? { privateAlertMetricCurve: metricCurve } : {}),
         };
         return plain && runProjection && outcome.kind === 'succeeded'
             ? retainProjection({ ...settlement, outcome }, runProjection) : settlement;

@@ -32,6 +32,7 @@ import { registerAutomationV3Routes } from '@/app/api/routes/automations/registe
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
+import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalidationService';
 import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { startGrowthWorker } from '@/app/workers/growthWorker';
 import { HOSTED_DATA_VIEW_LIMITS } from '@/app/dataViews/hostedDataViewEffect';
@@ -295,6 +296,12 @@ it.each([
             ]);
             if (header.status !== 'authenticated' || body.status !== 'authenticated') throw new Error('Could not open the Inbox notice');
             return { header: header.value, body: body.value };
+        }
+        function readNoticeBody(stored: unknown) {
+            if (typeof stored !== 'object' || stored === null || !('body' in stored) || typeof stored.body !== 'string') {
+                throw new Error('Expected the Inbox body envelope');
+            }
+            return AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(stored.body));
         }
         const queries = vi.spyOn(Pool.prototype, 'query');
         vi.useFakeTimers({ toFake: ['Date'] });
@@ -593,11 +600,7 @@ it.each([
                 ? { to: pushToken, title: crossingTitle, body: crossingBody }
                 : { to: pushToken, title: 'Happier', body: 'Your alert was reached.' };
             expect(opened.header).toMatchObject({ source, title: encryptionMode === 'plain' ? crossingTitle : 'Your alert was reached' });
-            expect(opened.body).toEqual(expect.objectContaining({ body: expect.any(String) }));
-            if (typeof opened.body !== 'object' || opened.body === null || !('body' in opened.body) || typeof opened.body.body !== 'string') {
-                throw new Error('Expected the Inbox body envelope');
-            }
-            expect(AccountNoticeArtifactBodyV1Schema.parse(JSON.parse(opened.body.body))).toMatchObject({
+            expect(readNoticeBody(opened.body)).toMatchObject({
                 source, ...(encryptionMode === 'plain' ? { body: crossingBody } : {}),
             });
             if (inboxOnly) {
@@ -620,6 +623,16 @@ it.each([
                 expect(recoveredNotice.header).toMatchObject({
                     source, title: encryptionMode === 'plain' ? recoveryTitle : 'Your alert is back to normal',
                 });
+                if (encryptionMode === 'plain') {
+                    const curve = readNoticeBody(recoveredNotice.body).metricCurve;
+                    expect(curve?.limit).toEqual({ value: limit, side: 'below' });
+                    expect(curve?.points[curve.pointIndex]).toEqual({
+                        value: limit + 1, periodStart: fellAt, periodEnd: recoveredAt,
+                    });
+                } else {
+                    expect(recoveryResult).not.toHaveProperty('result.metricCurve');
+                    expect(readNoticeBody(recoveredNotice.body)).not.toHaveProperty('metricCurve');
+                }
                 expect(phoneAlerts()).toEqual([
                     expect.objectContaining(crossingPush),
                     expect.objectContaining(encryptionMode === 'plain'
@@ -693,13 +706,27 @@ it.each([
             const batchNotices = (await inbox()).filter(notice => !beforeBatchNotices.includes(notice.id));
             expect(batchNotices).toHaveLength(1);
             const batchNotice = await openNotice(batchNotices[0]!);
+            expect(batchNotice.header).not.toHaveProperty('metricCurve');
+            expect(batchNotices[0]).not.toHaveProperty('metricCurve');
+            expect(JSON.stringify(phoneAlerts().at(-1))).not.toContain('metricCurve');
             if (encryptionMode === 'plain') {
+                const points = Array.from({ length: 12 }, (_, index) => {
+                    const offset = index + 1;
+                    const periodEnd = analyticsStartsAt + offset * hourMs;
+                    const value = offset === 4 || offset === 9 ? observedValue : offset === 11 ? severeValue : limit + 1;
+                    return { value, periodStart: periodEnd - hourMs, periodEnd };
+                });
+                expect(readNoticeBody(batchNotice.body)).toMatchObject({
+                    metricCurve: { points, limit: { value: limit, side: 'below' }, pointIndex: 11 },
+                });
                 const body = `It's 753892. It was 641927 at 21:00 on ${analyticsDay} and 641924 at 23:00 on ${analyticsDay}.`;
                 expect(batchNotice.header).toMatchObject({ title: recoveryTitle, source });
                 expect(batchNotice.body).toMatchObject({ body: expect.stringContaining(body) });
                 expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: recoveryTitle, body });
             } else {
                 expect(batch).not.toHaveProperty('result.facts');
+                expect(batch).not.toHaveProperty('result.metricCurve');
+                expect(readNoticeBody(batchNotice.body)).not.toHaveProperty('metricCurve');
                 expect(batchNotice.header).toMatchObject({ title: 'Your alert was reached', source });
                 expect(phoneAlerts().at(-1)).toMatchObject({ to: pushToken, title: 'Happier', body: 'Your alert was reached.' });
                 for (const secret of [observedValue, limit, limit + 1, severeValue, severeLimit, viewTitle]) {
@@ -766,6 +793,27 @@ it.each([
                 }, reviewed.withdrawalSeed);
                 const stopped = await post(HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1, signedEnd);
                 expect(stopped.statusCode, stopped.body).toBe(200);
+            }
+            if (encryptionMode === 'plain') {
+                const viewRevision = analyticsView.revision + 1;
+                expect(await invalidateHostedDataView({
+                    hostedDataViewId: analyticsView.id, requesterAccountId: accountId, viewRevision,
+                })).toEqual({ ok: true, status: 'invalidated' });
+                await db.artifact.update({
+                    where: { id: armedAnalytics.viewArtifactId }, data: { bodyVersion: viewRevision },
+                });
+                const republished = await post(HOSTED_DATA_VIEW_PUBLISH_PATH_V1, {
+                    id: analyticsView.id,
+                    viewArtifactId: armedAnalytics.viewArtifactId,
+                    viewRevision,
+                    expectedRevision: analyticsView.revision,
+                    source: { kind: 'broker_delivery' },
+                });
+                expect(republished.statusCode, republished.body).toBe(200);
+                expect(republished.json()).toMatchObject({ id: analyticsView.id, revision: analyticsView.revision + 1 });
+                const readsBeforeReopen = analyticsReads;
+                expect(await openNotice(batchNotices[0]!)).toEqual(batchNotice);
+                expect(analyticsReads).toBe(readsBeforeReopen);
             }
             for (const spy of logSpies) spy.mockRestore();
 
@@ -1111,6 +1159,16 @@ it.each([
                     expect(privateDeliveredAt).toBeGreaterThanOrEqual(due - hour);
                     expect(privateDeliveredAt).toBeLessThan(due);
                 }
+                const metricCurve = encryptionMode === 'plain' && decision !== 'cooldown' ? {
+                    limit: { value: 10, side: 'below' },
+                    pointIndex: 11,
+                    points: Array.from({ length: 12 }, (_, index) => {
+                        const periodEnd = due - (11 - index) * hour;
+                        const periodStart = periodEnd - hour;
+                        const value = periodStart === startsAt || periodStart === startsAt + hour ? 2 : 13;
+                        return { periodStart, periodEnd, value };
+                    }),
+                } : undefined;
                 expect(reply).toEqual({ ok: true, result: {
                     decision, observation: { signal, consecutiveFailures, lastObservedPeriodTo: due, lastDeliveredAt: decision === 'deliver' ? null : privateDeliveredAt,
                         conditionFingerprint: privatePermissionId },
@@ -1120,6 +1178,7 @@ it.each([
                     ...(decision === 'deliverRecovery' && encryptionMode === 'plain'
                         ? { facts: [{ value: 13, periodStart: due - hour, periodEnd: due }] }
                         : {}),
+                    ...(metricCurve ? { metricCurve } : {}),
                 } });
             }
 

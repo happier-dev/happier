@@ -5,7 +5,7 @@ import { DeploymentIdentifierV1Schema, DeploymentRevisionV1Schema } from '../dep
 import { isJsonObject, StrictJsonValueSchema } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { HostedDataViewReportSnapshotV1Schema } from '../reports/reportSnapshotV1.js';
-import { workflowThresholdPolicyShape } from '../workflows/workflowMetricAnomalyV1.js';
+import { WorkflowMetricNoticeCurveV1Schema, workflowThresholdPolicyShape } from '../workflows/workflowMetricAnomalyV1.js';
 import { WorkflowAlertConditionStateV1Schema } from '../workflows/workflowProgressV1.js';
 import { WorkflowSeriesConditionV1Schema } from '../workflows/workflowReferenceV1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -72,15 +72,16 @@ export const BrokerDataViewPrivateAlertResultV1Schema = lazyZodSchema(() => z.st
         periodStart: z.optional(z.number().check(z.int(), z.nonnegative())),
         periodEnd: z.number().check(z.int(), z.nonnegative()),
     })).check(z.minLength(1))),
+    metricCurve: z.optional(WorkflowMetricNoticeCurveV1Schema),
     channel: z.optional(z.discriminatedUnion('kind', [
         z.strictObject({ kind: z.literal('delivered') }),
         z.strictObject({ kind: z.literal('failed'), code: z.string() }),
     ])),
     cleanupCode: z.optional(z.string()),
-}).check(z.refine(({ decision, observation, facts, channel }) => {
+}).check(z.refine(({ decision, observation, facts, metricCurve, channel }) => {
     if ((decision === 'skip') !== (observation === undefined)) return false;
     const delivers = decision === 'deliver' || decision === 'deliverRecovery';
-    if ((facts !== undefined || channel !== undefined) && !delivers) return false;
+    if ((facts !== undefined || metricCurve !== undefined || channel !== undefined) && !delivers) return false;
     return facts?.every(({ periodEnd, limit, direction, secondLimit }, index) =>
         periodEnd <= (observation?.lastObservedPeriodTo ?? -1)
         && (limit !== undefined || (index === facts.length - 1 && direction === undefined))

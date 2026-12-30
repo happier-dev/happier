@@ -3487,6 +3487,7 @@ export function createAccountArtifactStore(params: Readonly<{
     writeNotice: async (input: Readonly<{
       accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' | 'notify_me' }>;
       title: string; type: AccountNoticeArtifactHeaderV1['type']; body?: string;
+      metricCurve?: ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>['metricCurve'];
       page?: AccountNoticeArtifactHeaderV1['page']; resolved: boolean;
       healthPhase?: AccountNoticeArtifactHeaderV1['healthPhase'];
       platformTransition?: AccountNoticeArtifactHeaderV1['platformTransition'];
@@ -3513,6 +3514,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.investigation === undefined ? {} : { investigation: input.investigation }),
         ...(input.reviewAttention === undefined ? {} : { reviewAttention: input.reviewAttention }),
         ...(input.noticeActivity === undefined ? {} : { noticeActivity: input.noticeActivity }),
+        ...(input.metricCurve === undefined ? {} : { metricCurve: input.metricCurve }),
         ...(input.body === undefined ? {} : { body: input.body }), ...(input.page === undefined ? {} : { page: input.page }) });
       const occurrence = accountNoticeOccurrence(accountId, baseContent);
       const sourceId = await withSourceIdKey(mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
@@ -3585,7 +3587,8 @@ export function createAccountArtifactStore(params: Readonly<{
         const nextContent = health && notice?.healthPhase === 'recovered' && content.healthPhase === 'recovered'
           ? { ...content, resolved: notice.resolved } : content;
         const body = JSON.stringify(nextContent);
-        const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...nextContent, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
+        const { metricCurve, ...headerContent } = nextContent;
+        const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...headerContent, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1,
           title: input.title, status: reopen ? 'open' : notice?.status ?? 'open',
           ...(!reopen && !nextContent.resolved && notice?.remindAt !== undefined ? { remindAt: notice.remindAt } : {}),
           ...(!reopen && notice?.readAt !== undefined ? { readAt: notice.readAt } : {}),

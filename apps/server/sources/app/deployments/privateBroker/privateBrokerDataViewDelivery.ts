@@ -8,7 +8,7 @@ import {
     type BrokerDataViewDeliveryOperandV1, type BrokerDataViewDeliveryResultV1, type BrokerDataViewPrivateAlertResultV1,
 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import { foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { buildWorkflowMetricNoticeCurveV1, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowMetricSeriesUnavailableV1Schema, WorkflowMetricSeriesV1Schema } from '@happier-dev/protocol/workflows/workflowMetricSeriesV1';
 import type { WorkflowAlertConditionStateV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { z } from 'zod/mini';
@@ -208,8 +208,12 @@ export async function runPrivateBrokerDataViewDelivery(input: Input): Promise<
         }
         const latest = delivers && (includeHomeFacts || telegram) && latestReading ? toFact(latestReading) : undefined;
         const facts = latest && [...earlierReadings.map(toFact).filter(fact => fact !== undefined), latest];
+        const metricCurve = includeHomeFacts && delivers && latestReading
+            ? buildWorkflowMetricNoticeCurveV1(series.data.periods, latestReading.periodTo,
+                condition.kind === 'threshold' ? { value: condition.threshold, side: condition.direction } : undefined)
+            : undefined;
         const result: BrokerDataViewPrivateAlertResultV1 = { decision: kind, observation: state, ...cleanup,
-            ...(facts && includeHomeFacts ? { facts } : {}) };
+            ...(facts && includeHomeFacts ? { facts } : {}), ...(metricCurve ? { metricCurve } : {}) };
         if (telegram && delivers) {
             if (signal.aborted) return refuse(brokerUnavailable().errorCode, cleanupCode);
             // The chat is authorized independently of whether the Home may receive the facts.

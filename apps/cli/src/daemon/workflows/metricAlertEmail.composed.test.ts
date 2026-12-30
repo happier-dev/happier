@@ -103,7 +103,12 @@ async function startNoticeHome(accountId: string, serverIdentityId: string, mode
   const store = createCredentialedAccountArtifactStore(reader, { serverIdentityId });
   const readInbox = () => runWithServerHttpBaseUrl(serverHttpBaseUrl,
     () => store.list({ kinds: [ACCOUNT_NOTICE_ARTIFACT_KIND_V1] }));
-  return { credentials, serverHttpBaseUrl, readInbox, rows };
+  const openNotice = async (id: string) => {
+    const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => store.read(id, { prepareRecipients: false }));
+    if (typeof artifact?.body !== 'string') throw new Error(`Missing notice body for ${id}`);
+    return JSON.parse(artifact.body);
+  };
+  return { credentials, serverHttpBaseUrl, readInbox, openNotice, rows };
 }
 
 /**
@@ -324,6 +329,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     let lastDue = -Infinity;
     let backfilled = false;
     let inboxCount = 0;
+    const capturedNotices = new Map<string, unknown>();
     for (const [index, [offset, ...expected]] of scenario.checks.entries()) {
       const due = jump + offset * unit;
       if (ordered && !backfilled) {
@@ -350,6 +356,21 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const inbox = await home.readInbox();
         expect(inbox.items, `Inbox at look ${index + 1} for ${period(offset)}`).toHaveLength(inboxCount);
         if (expected.length) {
+          const item = inbox.items.find(candidate => !capturedNotices.has(candidate.artifactId));
+          if (!item) throw new Error(`Missing Inbox notice at look ${index + 1}`);
+          expect(item.header).not.toHaveProperty('metricCurve');
+          const body = await home.openNotice(item.artifactId);
+          const points = Array.from({ length: 12 }, (_, index) => {
+            const offsetForPoint = offset - 12 + index;
+            return {
+              value: scenario.observed.find(([observedOffset]) => observedOffset === offsetForPoint)?.[1]
+                ?? (10 + (60 + offsetForPoint) % 2),
+              periodStart: jump + offsetForPoint * unit,
+              periodEnd: jump + (offsetForPoint + 1) * unit,
+            };
+          });
+          expect(body.metricCurve).toEqual({ points, pointIndex: 11 });
+          capturedNotices.set(item.artifactId, body.metricCurve);
           const receipt = await notify.mock.results.at(-1)?.value;
           expect(receipt).toMatchObject({
             attemptedChannels: expect.any(Number), deliveredChannels: 0,
@@ -420,8 +441,24 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     expect(inbox.items.filter(item => item.header.title === 'Back to normal: Orders alert')).toHaveLength(1);
     expect(email.sent).toEqual([]);
     if (mode === 'e2ee') {
-      expect(JSON.stringify([...home.rows.values()])).not.toContain('Daily orders changed');
+      const retainedRows = JSON.stringify([...home.rows.values()]);
+      expect(retainedRows).not.toContain('Daily orders changed');
+      expect(retainedRows).not.toContain('metricCurve');
+    } else {
+      workbench.recordPeriod(period(0), 999, 8);
+      for (const [id, curve] of capturedNotices) {
+        expect((await home.openNotice(id)).metricCurve).toEqual(curve);
+      }
     }
+
+    const context = { surface: 'cli' as const, authority: 'account_automation' as const,
+      runtimeAccountId: accountId, serverId: serverIdentityId, actionCaller: { kind: 'host' as const }, bypassApprovals: true };
+    const ordinary = await runWithServerHttpBaseUrl(serverHttpBaseUrl,
+      () => executor.execute(NOTIFICATION_NOTIFY_ME_ACTION_ID, { title: 'Coffee ready', message: 'Break time' }, context));
+    expect(ordinary.ok).toBe(true);
+    const ordinaryNotice = (await home.readInbox()).items.find(item => item.header.title === 'Coffee ready');
+    if (!ordinaryNotice) throw new Error('Missing ordinary Inbox notice');
+    expect(await home.openNotice(ordinaryNotice.artifactId)).not.toHaveProperty('metricCurve');
   } finally {
     await runtime.dispose();
     await views.dispose();

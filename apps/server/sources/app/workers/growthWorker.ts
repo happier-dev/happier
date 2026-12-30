@@ -351,7 +351,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                             accountId: claim.requesterAccountId, automationId: claim.automationId, triggerId: claim.triggerId,
                             runId: claim.runId, artifactId: view.viewArtifactId, revision: view.revision,
                             periodEnd: outcome.alertObservation.lastObservedPeriodTo, kind: noticeKind,
-                            plainName: delivery.plainName, facts: result.privateAlertFacts,
+                            plainName: delivery.plainName, facts: result.privateAlertFacts, metricCurve: result.privateAlertMetricCurve,
                         });
                         const inboxErrorCode = 'hosted_data_view_alert_inbox_not_delivered';
                         if (notice === 'inbox_retry') {

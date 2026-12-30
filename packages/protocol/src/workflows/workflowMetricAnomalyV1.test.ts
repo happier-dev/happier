@@ -3,7 +3,7 @@ import { test } from 'vitest';
 import { metricAlertScenarios, metricAlertSeriesFixture } from '../../../tests/src/testkit/metricAlertSeriesFixture.js';
 import { WorkflowAnomalyBacktestInputV1Schema } from './workflowAnomalyBacktestV1.js';
 import {
-  formatWorkflowMetricAlertPeriod, formatWorkflowMetricNotice,
+  buildWorkflowMetricNoticeCurveV1, formatWorkflowMetricAlertPeriod, formatWorkflowMetricNotice,
   backtestMetricAnomaly, foldWorkflowMetricAlertObservations, readWorkflowMetricAlertSeries, deriveMetricSeriesRange, evaluateMetricAnomaly, evaluateWorkflowMetricSeries, planMetricAlertSeries,
 } from './workflowMetricAnomalyV1';
 import { AutomationObservationOnlyDraftV1Schema } from '../automations/automationWorkflowRecipeSchemaV2.js';
@@ -29,6 +29,19 @@ test('a weekly notice dates the last three earlier readings by their starting da
     title: 'Orders is below 50',
     body: "It's 41. You wanted to know below 50. Also 40 on Dec 7, 41 on Dec 14, 42 on Dec 21 and 5 more.",
   });
+});
+
+test('a relative check captures recent readings through the reported point without a limit', () => {
+  const hour = 3_600_000;
+  const readings = Array.from({ length: 16 }, (_, index) => ({
+    value: 30 + index, period: { from: index * hour, to: (index + 1) * hour },
+  }));
+  const curve = buildWorkflowMetricNoticeCurveV1(readings, 14 * hour);
+  assert.ok(curve);
+  assert.equal(curve.points.length, 12);
+  assert.deepEqual(curve.points.at(0), { value: 32, periodStart: 2 * hour, periodEnd: 3 * hour });
+  assert.deepEqual(curve.points[curve.pointIndex], { value: 43, periodStart: 13 * hour, periodEnd: 14 * hour });
+  assert.equal('limit' in curve, false);
 });
 
 test('a computer labels same-day hours in its local time', () => {

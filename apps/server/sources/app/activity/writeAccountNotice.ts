@@ -10,6 +10,7 @@ import {
     AccountNoticeArtifactHeaderV1Schema,
 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ArtifactBodyEnvelopeV1Schema } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 
 import { resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -21,7 +22,8 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
 
 type AccountNoticeInput = Readonly<{
-    accountId: string; title: string; body: ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>; logModule: string;
+    accountId: string; title: string; logModule: string;
+    body: Omit<ReturnType<typeof AccountNoticeArtifactBodyV1Schema.parse>, 'metricCurve'>;
 }>;
 
 /** Seal server-originated Inbox items to the recipient through the ordinary Artifact writer. */
@@ -35,6 +37,7 @@ export async function writeAccountNoticeInTx(tx: Tx, input: AccountNoticeInput):
 
 type AccountNoticeWithPlainPresentation = AccountNoticeInput & {
     plainPresentation?: Readonly<{ title: string; body?: string }>;
+    plainMetricCurve?: WorkflowMetricNoticeCurveV1;
 };
 
 export async function writeAccountNoticeOnce(
@@ -63,7 +66,10 @@ async function publishAccountNoticeInTx(
     const title = plainPresentation?.title ?? input.title;
     const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title, status: 'open' });
     const kind = deriveArtifactStoredKindV1(header);
-    const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({ body: JSON.stringify(body) });
+    const metricCurve = recipient.kind === 'plain' ? input.plainMetricCurve : undefined;
+    const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({
+        body: JSON.stringify(metricCurve ? AccountNoticeArtifactBodyV1Schema.parse({ ...body, metricCurve }) : body),
+    });
     const key = recipient.kind === 'plain' ? null : new Uint8Array(randomBytes(32));
     try {
         const written = await createArtifactTx(tx, {

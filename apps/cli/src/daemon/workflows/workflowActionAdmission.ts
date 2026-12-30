@@ -1,4 +1,5 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { WorkflowMetricNoticeCurveV1 } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import type { PluginInvocationCaller, PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { WorkflowAcceptedSnapshotV1, WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } from '@happier-dev/protocol/actions/externalActionLimits';
@@ -27,6 +28,24 @@ import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol
 import type { WorkflowCanvasDiscussionCreationV1 } from '@happier-dev/protocol/workflows/workflowDiscussionPublicationV1';
 
 const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+const workflowMetricNoticeCurve = Symbol('workflowMetricNoticeCurve');
+type WorkflowMetricNoticeContext = Readonly<{
+  [workflowMetricNoticeCurve]?: Readonly<{ actionRequestId: string; curve: WorkflowMetricNoticeCurveV1 }>;
+}>;
+
+export function withWorkflowMetricNoticeCurve<T extends ActionExecutorContext>(
+  context: T,
+  actionRequestId: string,
+  curve: WorkflowMetricNoticeCurveV1,
+): T & WorkflowMetricNoticeContext {
+  return { ...context, [workflowMetricNoticeCurve]: { actionRequestId, curve } };
+}
+
+export function readWorkflowMetricNoticeCurve(context: ActionExecutorContext): WorkflowMetricNoticeCurveV1 | undefined {
+  const snapshot = (context as ActionExecutorContext & WorkflowMetricNoticeContext)[workflowMetricNoticeCurve];
+  if (snapshot?.actionRequestId === context.actionRequestId) return snapshot?.curve;
+  return undefined;
+}
 
 export type WorkflowCanvasDiscussionAdmission = Readonly<{
   machineId: string;

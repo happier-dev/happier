@@ -302,7 +302,14 @@ requires a current Channels grant. The phone alert opens the saved View. The
 Inbox can show the measured value, limit and signed threshold direction for a
 plain Account. A grouped notice leads with the newest reading and can include
 earlier readings that were past the limit.
-For an encrypted Account, the Inbox and phone messages are neutral. The Broker
+In 0.3 development, the Inbox body also stores up to twelve readings from the
+check, with the reported point and any fixed limit. Opening the stored notice
+uses those readings without contacting the source. A check on your computer
+keeps the curve in the same sealed notice body for an encrypted Account. The
+curve is held only in the Inbox body. An older Inbox reader ignores that field
+and still shows the entry.
+For an encrypted Account, the Home's Inbox and phone messages are neutral and
+the Home's notice has no curve. The Broker
 sends the measured value only to the chosen chat. With current
 signed approval, the Broker also returns the Telegram alert Run projection for
 a plain Account. Older approvals for Telegram alerts need to be renewed for

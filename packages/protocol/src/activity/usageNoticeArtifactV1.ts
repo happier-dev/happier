@@ -2,6 +2,7 @@ import { NotificationsNotifyMeOpenV1Schema } from '../account/notifications/noti
 import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdentity.js';
 import { z } from '../zodRuntimePolicy.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
+import { WorkflowMetricNoticeCurveV1Schema, type WorkflowMetricNoticeCurveV1 } from '../workflows/workflowMetricAnomalyV1.js';
 import { lazyDefinition, lazyZodSchema } from '../lazyZodSchema.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { SessionIdSchema } from '../sessions/idsV1.js';
@@ -268,7 +269,12 @@ function matchingHealthPage(source: ServiceHealthNoticeSourceV1, page: z.infer<t
     default: return page.page === 'machine_service' && sameStrictJsonValue(subject, page.service);
   }
 }
-export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => noticeContentSchema().check(z.refine(validNoticeContent)));
+const AccountNoticeArtifactBodyCoreV1Schema = lazyZodSchema(() => noticeContentSchema().check(z.refine(validNoticeContent)));
+const AccountNoticeMetricCurveV1Schema = lazyZodSchema(() => z.object({ metricCurve: WorkflowMetricNoticeCurveV1Schema }));
+export const AccountNoticeArtifactBodyV1Schema = lazyZodSchema(() => z.strictObject({
+  ...accountNoticeContent, metricCurve: z.optional(WorkflowMetricNoticeCurveV1Schema),
+}).check(z.refine(value => validNoticeContent(value) && (value.metricCurve === undefined
+  || isNotifyMeNotice(value)))));
 export const AccountNoticeArtifactHeaderV1Schema = lazyZodSchema(() => z.strictObject({
   ...accountNoticeContent, kind: z.literal(ACCOUNT_NOTICE_ARTIFACT_KIND_V1), title: z.string().check(z.minLength(1)),
   status: z.enum(['open', 'dismissed']), readAt: z.optional(z.number().check(z.int(), z.nonnegative())), excerpt: z.optional(z.string()),
@@ -373,15 +379,25 @@ export function readAccountNoticeArtifactHeaderV1(raw: unknown): AccountNoticeAr
   const parsed = createStoredReadSchema(AccountNoticeArtifactHeaderV1Schema).safeParse(raw);
   return parsed.success ? parsed.data : null;
 }
-export function readAccountNoticeArtifactV1(input: Readonly<{ header: unknown; body: unknown }>): AccountNoticeArtifactHeaderV1 | null {
+function isNotifyMeNotice(notice: Pick<AccountNoticeArtifactHeaderV1, 'source'>): boolean {
+  return notice.source.kind === 'host' && notice.source.topic === 'notify_me';
+}
+
+function readAccountNoticeArtifactContentV1(input: Readonly<{ header?: unknown; body?: unknown }>) {
   const header = readAccountNoticeArtifactHeaderV1(input.header);
   if (!header || typeof input.body !== 'string') return null;
   try {
-    const body = createStoredReadSchema(AccountNoticeArtifactBodyV1Schema).safeParse(JSON.parse(input.body));
-    const expected = AccountNoticeArtifactBodyV1Schema.parse(Object.fromEntries(Object.keys(accountNoticeContent)
+    const raw: unknown = JSON.parse(input.body);
+    // Compare the shared header and body fields. Body-only presentation does not take part in admission.
+    const body = createStoredReadSchema(AccountNoticeArtifactBodyCoreV1Schema).safeParse(raw);
+    const expected = AccountNoticeArtifactBodyCoreV1Schema.parse(Object.fromEntries(Object.keys(accountNoticeContent)
       .filter(key => Reflect.get(header, key) !== undefined).map(key => [key, Reflect.get(header, key)])));
-    return body.success && sameStrictJsonValue(body.data, expected) ? header : null;
+    return body.success && sameStrictJsonValue(body.data, expected) ? { header, raw } : null;
   } catch { return null; }
+}
+
+export function readAccountNoticeArtifactV1(input: Readonly<{ header: unknown; body: unknown }>): AccountNoticeArtifactHeaderV1 | null {
+  return readAccountNoticeArtifactContentV1(input)?.header ?? null;
 }
 
 /** Content validation is not audience admission; readers retain Artifact access/mode checks. */
@@ -421,6 +437,15 @@ type OwnedNoticeArtifact = Readonly<{
 
 function isPrivateNoticeOwner(artifact: OwnedNoticeArtifact, accountId: string | null | undefined): boolean {
   return Boolean(accountId) && artifact.ownerAccountId === accountId && artifact.access === 'owner' && artifact.publicAudience === 'none';
+}
+
+/** Read optional curve data only for an opened, private Notify me notice. */
+export function readOwnedNoticeMetricCurveV1(artifact: OwnedNoticeArtifact,
+  accountId: string | null | undefined): WorkflowMetricNoticeCurveV1 | undefined {
+  if (!isPrivateNoticeOwner(artifact, accountId)) return undefined;
+  const opened = readAccountNoticeArtifactContentV1(artifact);
+  if (!opened || !isNotifyMeNotice(opened.header)) return undefined;
+  return AccountNoticeMetricCurveV1Schema.safeParse(opened.raw).data?.metricCurve;
 }
 
 function recoveryChoicesAddressNotice(notice: AccountNoticeArtifactHeaderV1, artifact: OwnedNoticeArtifact): boolean {

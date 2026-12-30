@@ -46,11 +46,12 @@ export async function publishHomeMonitorNotice(
 }
 
 export async function publishHomeDataViewCrossing({
-    accountId, automationId, triggerId, runId, artifactId, revision, periodEnd, kind, plainName, facts,
+    accountId, automationId, triggerId, runId, artifactId, revision, periodEnd, kind, plainName, facts, metricCurve,
 }: Readonly<{
     accountId: string; automationId: string; triggerId: string; runId: string;
     artifactId: string; revision: number; periodEnd: number; kind: 'deliver' | 'deliverRecovery';
     plainName?: string; facts?: BrokerDataViewPrivateAlertResultV1['facts'];
+    metricCurve?: BrokerDataViewPrivateAlertResultV1['metricCurve'];
 }>): Promise<'delivered' | 'inbox_retry' | 'inbox_refused' | 'phone_failed'> {
     const recovered = kind === 'deliverRecovery';
     const identity = [accountId, automationId, triggerId, String(periodEnd)];
@@ -62,6 +63,7 @@ export async function publishHomeDataViewCrossing({
     const title = recovered ? formatWorkflowRecoveryNoticeTitle() : 'Your alert was reached';
     const plainPresentation = facts ? formatHostedDataViewAlertNotice(facts, plainName) : undefined;
     const notice = await writeAccountNoticeOnce({ accountId, title, logModule: 'home-monitor', plainPresentation,
+        plainMetricCurve: metricCurve,
         body: { v: 1, type: 'update', resolved: false,
             source: { kind: 'host', topic: 'notify_me', actionRequestId: noticeId, open: { kind: 'data_view', ...dataView } },
         },
