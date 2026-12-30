@@ -304,8 +304,8 @@ export function useApprovalDecisionHandler(
                 });
             }
             let outcome: unknown = result.ok ? result.result : null;
-            if (!result.ok && result.effectAttempted !== false
-                && readApprovalDecisionAvailability(result.errorCode, result.failureCause).uncertain) {
+            const availability = result.ok ? null : readApprovalDecisionAvailability(result.errorCode, result.failureCause);
+            if (!result.ok && result.effectAttempted !== false && availability?.uncertain) {
                 // Another execution or a lost acknowledgement can leave the decision's
                 // immediate answer behind its durable receipt. Read the exact approval
                 // through the existing executor; never replay an uncertain effect.
@@ -317,6 +317,13 @@ export function useApprovalDecisionHandler(
                     else if (status === 'executing' || status === 'approved'
                         && resolveApprovalExecutor(approval).kind !== 'app') outcome = await awaitObservedSettlement();
                 }
+            }
+            else if (!result.ok && decision === 'approve' && !availability?.transient) {
+                // The approved work itself refused: its owner answers with that refusal and keeps it on the
+                // recorded decision. Only a refusal the record doesn't hold means the decision wasn't saved.
+                const receipt = await readCurrentApproval();
+                if (receipt?.status === 'failed' && receipt.execution?.ok === false
+                    && receipt.execution.errorCode === result.errorCode) outcome = { status: receipt.status, execution: receipt.execution };
             }
             if (!result.ok && outcome === null) requireActionSuccess(result);
             // A decision can be recorded successfully while its execution was refused.

@@ -9,7 +9,8 @@ import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/appro
 import { ApprovalExecutionV1Schema, ApprovalRequestSchema, ApprovalRequestV2Schema} from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { API_TOKEN_FULL_GRANT_V1} from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { TargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1, buildTargetActionApprovalArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ExternalActionRequestEnvelopeV1Schema, ExternalActionResponseEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { t } from '@/text';
 import { HappyError } from '@/utils/errors/errors';
@@ -60,8 +61,12 @@ describe('built-in approval decisions through the canonical owner', () => {
         expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
         expect(presentApprovalFailure(failure, failure.error)).toEqual({ reason: t('approvals.conflictFailure'), code: null });
     });
-    it.each(['coach_remedy_unavailable', 'coach_evidence_not_current'])(
-        'says a Coach fix changed after it was reviewed, never that no reason was recorded (%s)', errorCode => {
+    it('never promises that nothing was written when a file refused after others were', () => {
+        const failure = { errorCode: 'hash_mismatch', error: 'hash_mismatch', effectAttempted: true };
+        expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.failureNoReason'), code: 'hash_mismatch' });
+    });
+    it.each(['coach_remedy_unavailable', 'coach_evidence_not_current', 'hash_mismatch'])(
+        'says a Coach fix or a file changed after it was reviewed, never that no reason was recorded (%s)', errorCode => {
             const failure = { errorCode, error: errorCode };
             expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
             expect(presentApprovalFailure(failure, errorCode)).toEqual({ reason: t('approvals.conflictFailure'), code: errorCode });
@@ -342,6 +347,66 @@ describe('built-in approval decisions through the canonical owner', () => {
             }
             expect(harness.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
             expect(harness.artifacts(serverId).readPlainBody(artifact.id)).toContain('synthetic-private-daemon-authorization');
+        } finally { await hook.unmount(); }
+    });
+    it.each([
+        { name: 'recorded on the approval', recorded: true },
+        { name: 'recorded after a choice about automatic checks', recorded: true, triggerConsent: { automationId: 'automation', triggerId: 'trigger', decision: 'skip' as const } },
+        { name: 'that never reached the approval', recorded: false },
+    ])('settles a plugin Action on its card for a refusal $name', async ({ recorded, triggerConsent }) => {
+        const serverId = await harness.addHome({ name: 'Approval Home', serverUrl: 'https://plugin-refusal.test',
+            serverIdentityId: 'srv_plugin-refusal', accountId: 'bob', currentAccount: true });
+        await installOwnMachineApprovalReplayBoundary({ harness, serverId, accountId: 'bob', machineId: 'machine' });
+        const origin = 'srv_plugin-refusal';
+        const request = TargetActionApprovalRequestV1Schema.parse({
+            v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 'source' }, requestedSurface: 'agent',
+            qualifiedActionId: 'com.acme.files/actions/edit', input: { path: 'prices.xlsx' }, secretInputPaths: [],
+            sourceCustody: { kind: 'development', registeredRootId: '/plugins/files' },
+            policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64),
+            replayPlacement: { serverId: origin, machineId: 'machine' },
+            executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
+                caller: { kind: 'session', sessionId: 'source', starterDepth: 0, turnDepth: 0 },
+                serverId: origin, serverIdentityId: origin, accountId: 'bob', machineId: 'machine', sessionId: 'source',
+                target: { kind: 'machine', machineId: 'machine' }, actionId: 'action.invoke', requestId: 'edit-prices' },
+            summary: 'Change prices',
+        });
+        const artifact = { id: 'plugin-refusal', header: buildTargetActionApprovalArtifactHeaderV1(request) };
+        await harness.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({
+            ...artifact, header: encodePlainArtifactStoredContent(artifact.header),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(request) }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        }) });
+        // The computer ran the plugin's Action: it answers with the plugin's refusal, beside the record it settled.
+        const refusal = { ok: false as const, errorCode: 'hash_mismatch', error: 'hash_mismatch' };
+        harness.answer(serverId, '/v1/actions/approval.request.decide', { select: async input => {
+            const envelope = ExternalActionRequestEnvelopeV1Schema.parse(input);
+            if (recorded) {
+                const settled = TargetActionApprovalRequestV1Schema.parse({ ...request, status: 'failed', updatedAtMs: 3,
+                    decision: { kind: 'approve', decidedAtMs: 2 }, execution: { executedAtMs: 3, ...refusal } });
+                const context = await captureActionAccountContext(serverId);
+                try {
+                    const basis = await context.fetchArtifact(artifact.id);
+                    if (!basis) throw new Error('Expected the approval before its settlement');
+                    await context.updateArtifact(artifact.id, buildTargetActionApprovalArtifactHeaderV1(settled), JSON.stringify(settled), basis);
+                } finally { context.dispose(); }
+            }
+            return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                requestId: envelope.requestId, execution: refusal }) };
+        } });
+        const hook = await renderHook(() => useApprovalDecisionHandler(artifact, request, 'source', serverId));
+        try {
+            const onExecution = vi.fn();
+            const answer: unknown = await hook.getCurrent()('approve', { onExecution, ...(triggerConsent ? { triggerConsent } : {}) }).catch((error: unknown) => error);
+            // After such a choice the card is the only answer, as for the App's own Actions.
+            if (triggerConsent) expect(answer).toBe(true);
+            else {
+                expect(answer).toMatchObject({ code: 'hash_mismatch' });
+                expect(presentApprovalFailure(answer).reason).toBe(t('approvals.conflictFailure'));
+            }
+            // A card that got its execution says it by itself; without one the person still needs the window.
+            if (recorded) expect(onExecution).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(refusal));
+            else expect(onExecution).not.toHaveBeenCalled();
+            expect(harness.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1);
         } finally { await hook.unmount(); }
     });
     it.each(['executed', 'outcome_unknown', 'unmounted'] as const)('follows the Artifact observer after a non-terminal readback until %s', async status => {

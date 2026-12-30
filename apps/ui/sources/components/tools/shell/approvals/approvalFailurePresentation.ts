@@ -4,6 +4,7 @@ import { isActionOutcomeUnknownErrorCodeV1, readActionFailureCauseV1, readAction
 import { readDatabaseChangeNotAppliedV1 } from '@happier-dev/protocol/actions/databaseActionMetadata';
 import { LIVE_CLI_APPROVAL_DECIDE_METHOD, type ApprovalExecutionV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { ApprovalStaleFailureDetailsSchema } from '@happier-dev/protocol/approvals/approvalStaleReason';
+import { FILESYSTEM_WRITE_GUARD_ERROR_CODES } from '@happier-dev/protocol/machines/filesystemFailure';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { HappyError } from '@/utils/errors/errors';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
@@ -124,6 +125,11 @@ export function presentApprovalFailure(
     if (code === 'cancelled') return { reason: t('approvals.failureUnworded'), code };
     if (code === 'conflict') return { reason: t('approvals.conflictFailure'), code: null };
     if (code === 'review_comment_conflict') return { reason: t('approvals.conflictFailure'), code };
+    // The file guard refused before writing; work that already wrote something says so and keeps its own words.
+    if (FILESYSTEM_WRITE_GUARD_ERROR_CODES.some(guard => guard === code)
+        && !(typeof error === 'object' && error !== null && 'effectAttempted' in error && error.effectAttempted === true)) {
+        return { reason: t('approvals.conflictFailure'), code: diagnosticCode };
+    }
     if (code === 'database_edit_conflict') return { reason: t('approvals.databaseConflictFailure'), code };
     // The database's own words, with the recorded transaction outcome.
     if (typeof error === 'object' && error !== null && 'error' in error && typeof error.error === 'string'
