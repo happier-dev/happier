@@ -11,7 +11,7 @@ import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { presentNewRecoveryKey } from '@/auth/presentNewRecoveryKey';
 import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/features/payload/capabilities/serverIdentityCapabilities';
 import { OpenedAccountDirectoryHomeEntryV1Schema, type OpenedAccountDirectoryHomeEntryV1 } from '@happier-dev/protocol/auth/openedAccountDirectoryHome';
-import type { AccountDirectoryHomeEntryV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
+import type { AccountDirectoryHomeEntryV1, HomeConnectionDescriptorV1, HomeSignInServicePolicyV1 } from '@happier-dev/protocol';
 import {
   observeAccountServiceHomeApproval,
   openDirectoryHomeLoginToken,
@@ -29,6 +29,7 @@ import {
   type ProjectedAuthenticationCatalog,
 } from '@happier-dev/cli-common/authentication/authMethodCatalog';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type HomeTargetInput } from '@happier-dev/cli-common/homeTarget';
+import { resolveDescriptorApplicationOrigin } from '@happier-dev/cli-common/homeEnrollment';
 import { normalizeAccountServiceEndpoint } from '@happier-dev/protocol/auth/accountServiceEndpoint';
 import { HomeClientCertificateUnavailableError, readHomeHttpsOrigin } from '@/server/homeClientCertificateFiles';
 import { createAccountServiceTransportFetch, fetchWithConfiguredHomeTransport, prepareConfiguredManagedCertificateForUrl } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -44,7 +45,7 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readAccountEncryptionModeOnce } from '@/api/client/accountEncryptionMode';
 import { admitCliReportedAccountMode, CliAccountModeDowngradeUnverifiedError } from '@/api/client/accountModeAdmission';
 import { acquireTerminalAuthEnrollmentRuntime, closeTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
+import { verifyTerminalAuthEnrollmentFirstContact, verifyTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentClient';
 import {
   adoptServerProfileHomeConnectionDescriptor,
   useServerProfile,
@@ -55,7 +56,7 @@ import {
   type AccountEncryptionCredentials,
 } from '@/persistence';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
-import { resolveCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeEnrollmentSelection, resolveCliHomeTarget, type CliKeptHomeEnrollment } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
@@ -334,6 +335,7 @@ async function discoverService(
     requestOrigin: string;
     fetchImpl: typeof fetch;
     expectedAuthority?: CliAccountServiceSelectionAuthority;
+    redirect?: 'error';
     selfTarget?: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
     selfRuntime?: CliHomeEnrollmentTransport['runtime'];
   }>,
@@ -366,6 +368,7 @@ async function discoverService(
   const entry = await fetchCliHomeAuthEntry({
     serverUrl: input.requestOrigin,
     purpose: 'account_service',
+    redirect: input.redirect,
     fetchImpl: input.fetchImpl,
     signal: input.signal,
     timeoutMs: input.timeoutMs,
@@ -500,6 +503,10 @@ export async function runCliAccountServiceSetupEntry(
     && context.target.kind === 'https_url'
     && isPrivateHttpHomeApplicationUrl(context.target.url);
   let contextPolicy = context.kind === 'none' ? undefined : context.policy;
+  let keptEnrollment: CliKeptHomeEnrollment | null = null;
+  const acquireContextTransport = (target: NonNullable<typeof contextTarget>) => keptEnrollment?.kind === 'https'
+    ? acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, input.signal, 'standard_only', keptEnrollment.redirect)
+    : acquireTerminalAuthEnrollmentRuntime(target.descriptor ?? target, target.preferredTransport, input.signal);
   let selfTransport: CliHomeEnrollmentTransport | null = null;
   let freshRecoveryKey: Uint8Array | undefined;
   let setupProgress: ReturnType<typeof createStepPrinter> | undefined;
@@ -507,37 +514,39 @@ export async function runCliAccountServiceSetupEntry(
   let selfTarget: Awaited<ReturnType<typeof resolveCliHomeTarget>> | null = null;
   if (context.kind !== 'none') {
     try {
-      contextTarget = await resolveCliHomeTarget(context.target);
+      const selection = await resolveCliHomeEnrollmentSelection(context.target);
+      contextTarget = selection.target;
+      keptEnrollment = selection.keptEnrollment;
       if (contextPolicy === undefined) {
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(
-          contextTarget.descriptor ?? contextTarget,
-          contextTarget.preferredTransport,
-          input.signal,
-        );
-        if (!acquired.ok) {
+        const publicOrigin = keptEnrollment?.kind === 'public_only' ? keptEnrollment.applicationUrl : undefined;
+        const acquired = publicOrigin ? null : await acquireContextTransport(contextTarget);
+        if (acquired && !acquired.ok) {
+          if (keptEnrollment && acquired.error instanceof CredentialRequestRedirectError) throw acquired.error;
           return input.signal?.aborted
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
         selfTransport = acquired;
-        const snapshot = acquired.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
-          serverUrl: acquired.runtime.runtimeOrigin,
+        const origin = publicOrigin ?? acquired?.runtime.runtimeOrigin;
+        if (!origin) return { kind: 'account_service_unavailable' };
+        const snapshot = acquired?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+          serverUrl: origin,
+          redirect: keptEnrollment?.redirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
         });
         if (snapshot.status !== 'ready') {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
           return input.signal?.aborted
             ? { kind: 'cancelled' }
             : { kind: 'account_service_unavailable' };
         }
-        const verified = verifyTerminalAuthEnrollmentRuntime({
-          target: contextTarget, runtime: acquired.runtime, snapshot, phase: 'first_contact',
-        });
+        const homeServerIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target: contextTarget, runtime: acquired?.runtime, snapshot });
         const entry = await fetchCliHomeAuthEntry({
-          serverUrl: acquired.runtime.runtimeOrigin,
+          serverUrl: origin,
           purpose: 'home',
+          redirect: keptEnrollment?.redirect,
           signal: input.signal,
           timeoutMs: input.timeoutMs,
         });
@@ -552,7 +561,7 @@ export async function runCliAccountServiceSetupEntry(
             if (canCreateEncryptedAccount) {
               const { canonicalServerUrl } = snapshot.features.capabilities.server;
               input.onPrivateHomeKeySignup?.({
-                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: verified.homeServerIdentityId,
+                serverApiUrl: contextTarget.applicationUrl, serverIdentityId: homeServerIdentityId,
                 ...(canonicalServerUrl ? { canonicalServerUrl } : {}),
               });
             }
@@ -560,12 +569,12 @@ export async function runCliAccountServiceSetupEntry(
         } else if (entry.kind === 'unsupported') {
           contextPolicy = snapshot.features.signInService;
         } else {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
           return { kind: 'account_service_unavailable' };
         }
         if (contextPolicy?.mode !== 'self') {
-          await acquired.close();
+          await acquired?.close();
           selfTransport = null;
         }
       }
@@ -593,9 +602,12 @@ export async function runCliAccountServiceSetupEntry(
           ...(contextPolicy ? { policy: contextPolicy } : {}),
         },
   });
+  if (keptEnrollment?.kind === 'public_only' && effectiveService.kind === 'self') {
+    return { kind: 'direct_home_selected' };
+  }
   if (effectiveService.kind === 'not_offered') {
     if (selfTransport) await selfTransport.close().catch(() => undefined);
-    if (namedPrivateHome || contextPolicy?.mode === 'self') return { kind: 'direct_home_selected' };
+    if (namedPrivateHome || contextPolicy?.mode === 'self' || keptEnrollment?.kind === 'public_only') return { kind: 'direct_home_selected' };
     return { kind: context.kind === 'none' ? 'home_unavailable' : 'account_service_unavailable' };
   }
   if (context.kind !== 'none') {
@@ -623,11 +635,7 @@ export async function runCliAccountServiceSetupEntry(
     try {
       selfTarget = contextTarget ?? await resolveCliHomeTarget(effectiveService.target);
       if (!selfTransport) {
-        const acquired = await acquireTerminalAuthEnrollmentRuntime(
-          selfTarget.descriptor ?? selfTarget,
-          selfTarget.preferredTransport,
-          input.signal,
-        );
+        const acquired = await acquireContextTransport(selfTarget);
         if (!acquired.ok) {
           return input.signal?.aborted
             ? { kind: 'cancelled' }
@@ -668,6 +676,7 @@ export async function runCliAccountServiceSetupEntry(
       endpoint: canonicalEndpoint,
       requestOrigin,
       fetchImpl: accountServiceFetch,
+      redirect: requestOrigin === keptEnrollment?.applicationUrl ? keptEnrollment.redirect : undefined,
       ...(expectedAuthority ? { expectedAuthority } : {}),
       ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
       ...(selfTarget && selfTransport
@@ -921,12 +930,22 @@ export async function runCliAccountServiceSetupEntry(
           announce("Some Homes are listed by address because their names can't be read here.");
         }
         const directory = { ...rawDirectory, homes };
+        const acquireDirectoryHomeTransport = (
+          descriptor: HomeConnectionDescriptorV1,
+          kept: CliKeptHomeEnrollment | null,
+          signal?: AbortSignal,
+          preferredTransport?: Parameters<typeof acquireTerminalAuthEnrollmentRuntime>[1],
+        ) => acquireTerminalAuthEnrollmentRuntime(
+          descriptor, preferredTransport, signal, undefined,
+          resolveDescriptorApplicationOrigin(descriptor) === kept?.applicationUrl ? kept.redirect : undefined,
+        );
         const completeCommittedHomeCredential = async (inputValue: Readonly<{
           homeServerIdentityId: string;
           runtimeOrigin: string;
           profileId: string;
           credential: CliHomeEnrollmentCredential;
           materialConflict: boolean;
+          redirect?: 'error';
           signal?: AbortSignal;
         }>): Promise<CliHomeEnrollmentCommit> => {
           let mode: Awaited<ReturnType<typeof readAccountEncryptionModeOnce>>;
@@ -970,6 +989,7 @@ export async function runCliAccountServiceSetupEntry(
               secret,
               serverApiUrl: inputValue.runtimeOrigin,
               serverIdentityId: inputValue.homeServerIdentityId,
+              redirect: inputValue.redirect,
             }, inputValue.signal));
             if (!failure) {
               await signOutUnusedSignIn(inputValue.runtimeOrigin, committed.token);
@@ -1001,20 +1021,19 @@ export async function runCliAccountServiceSetupEntry(
           credential: CliHomeEnrollmentCredential;
           materialConflict: boolean;
         }>): Promise<CliHomeEnrollmentCommit> => {
-          const target = await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: inputValue.profileId });
+          const { target, keptEnrollment: kept } = await resolveCliHomeEnrollmentSelection({
+            kind: 'saved_profile', profileRef: inputValue.profileId,
+          });
           if (target.homeServerIdentityId !== inputValue.homeServerIdentityId || !target.descriptor) {
             throw new Error('Committed Home target identity is unavailable');
           }
-          const acquired = await acquireTerminalAuthEnrollmentRuntime(
-            target.descriptor,
-            target.preferredTransport,
-            signal,
-          );
+          const acquired = await acquireDirectoryHomeTransport(target.descriptor, kept, signal, target.preferredTransport);
           if (!acquired.ok) throw acquired.error;
           try {
             const snapshot = await fetchServerFeaturesSnapshot({
               serverUrl: acquired.runtime.runtimeOrigin,
               token: inputValue.credential.token,
+              redirect: acquired.runtime.featuresRedirect,
               signal,
             });
             verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });
@@ -1025,6 +1044,7 @@ export async function runCliAccountServiceSetupEntry(
                 profileId: inputValue.profileId,
                 credential: inputValue.credential,
                 materialConflict: inputValue.materialConflict,
+                redirect: acquired.runtime.featuresRedirect,
                 ...(signal ? { signal } : {}),
               });
             } catch (cause) {
@@ -1053,16 +1073,18 @@ export async function runCliAccountServiceSetupEntry(
               accountServiceFetch,
             )),
             openHomeTransport: async (home) => {
-              const acquired = await acquireTerminalAuthEnrollmentRuntime(
-                home.connectionDescriptor,
-                undefined,
-                operationSignal,
-              );
+              const profileId = profileIds.get(home.homeServerIdentityId);
+              const kept = profileId
+                ? (await resolveCliHomeEnrollmentSelection({ kind: 'saved_profile', profileRef: profileId })).keptEnrollment
+                : null;
+              const acquired = await acquireDirectoryHomeTransport(home.connectionDescriptor, kept, operationSignal);
               if (!acquired.ok) throw acquired.error;
               return { transport: acquired, authenticatedCredentialDestination: acquired.runtime.authenticatedCredentialDestination! };
             },
             observeHomeBeforeRedemption: async ({ transport, home }) => {
-              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, signal: operationSignal });
+              const observed = transport.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+                serverUrl: transport.runtime.runtimeOrigin, redirect: transport.runtime.featuresRedirect, signal: operationSignal,
+              });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -1077,7 +1099,10 @@ export async function runCliAccountServiceSetupEntry(
             )),
             decodeHomeCredential: openDirectoryHomeLoginToken,
             observeAuthenticatedHome: async ({ transport, credential }) => {
-              const observed = await fetchServerFeaturesSnapshot({ serverUrl: transport.runtime.runtimeOrigin, token: credential.token, signal: operationSignal });
+              const observed = await fetchServerFeaturesSnapshot({
+                serverUrl: transport.runtime.runtimeOrigin, token: credential.token,
+                redirect: transport.runtime.featuresRedirect, signal: operationSignal,
+              });
               if (observed.status !== 'ready' || !observed.features.homeConnectionDescriptor) throw new Error('Authenticated Home observation unavailable');
               return {
                 homeServerIdentityId: observed.features.capabilities.serverIdentity.serverIdentityId!,
@@ -1114,6 +1139,7 @@ export async function runCliAccountServiceSetupEntry(
                   profileId,
                   credential,
                   materialConflict,
+                  redirect: transport.runtime.featuresRedirect,
                   ...(operationSignal ? { signal: operationSignal } : {}),
                 });
               } catch (cause) {

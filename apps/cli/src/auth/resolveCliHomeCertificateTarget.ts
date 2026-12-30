@@ -1,5 +1,7 @@
 import { assertResolvedHomeTargetIdentity, HomeTargetResolutionError, resolveHomeCertificateTarget, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
-import { resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
+import { assertOrganizationPolicyEndpointAllowed, OrganizationPolicyActionError } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
+import { resolveObservedServerProfileUrls, resolveRetainedHttpsProfileUrl } from '@/server/serverProfileObservationsFile';
 import { normalizeBaseUrl } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot, readServerIdentityIdFromFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readSettingsWithServerProfileObservations } from '@/persistence';
@@ -9,6 +11,11 @@ type CliHomeCertificateTarget =
   | Readonly<{ status: 'unavailable'; gatewayUrl?: string }>;
 
 const unavailable = { status: 'unavailable' } as const;
+
+export const certificateAddressUnavailable = 'Certificate sign-in needs a verified HTTPS address for this Home. Choose another way to continue.';
+export const certificateGatewayNeeded = (gateway?: string) => gateway
+  ? `This Home accepts certificates at ${gateway}, not at the address you use. Choose another way to continue.`
+  : certificateAddressUnavailable;
 
 /** Uses the selected profile without changing ordinary Home transport. */
 export async function resolveCliHomeCertificateTarget(input: Readonly<{
@@ -26,7 +33,8 @@ export async function resolveCliHomeCertificateTarget(input: Readonly<{
   if (descriptor && (descriptor.homeServerIdentityId !== input.serverIdentityId
       || (profile && profile.homeConnectionDescriptorAuthority !== 'exact'))) return unavailable;
   const retained = profile && descriptor
-    ? resolveRetainedHttpsProfileUrl(profile.serverUrl, descriptor.canonicalServerUrl)
+    ? resolveObservedServerProfileUrls(profile, descriptor).keptApplicationUrl
+      ?? resolveRetainedHttpsProfileUrl(profile.serverUrl, descriptor.canonicalServerUrl)
     : undefined;
   const target = resolveHomeCertificateTarget({
     applicationUrl: retained || (resolved?.applicationUrl ?? profile?.serverUrl),
@@ -36,8 +44,16 @@ export async function resolveCliHomeCertificateTarget(input: Readonly<{
   });
   if (target.status === 'unavailable') return unavailable;
   input.signal?.throwIfAborted();
-  if (target.status === 'confirmation_required' && !await input.confirmGateway?.(target.applicationUrl)) {
-    return { status: 'unavailable', gatewayUrl: target.applicationUrl };
+  if (target.status === 'confirmation_required') {
+    const refusal = { status: 'unavailable', gatewayUrl: target.applicationUrl } as const;
+    if (!input.confirmGateway) return refusal;
+    try {
+      assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', target.applicationUrl);
+    } catch (error) {
+      if (error instanceof OrganizationPolicyActionError && error.code === 'organization_policy_locked') return refusal;
+      throw error;
+    }
+    if (!await input.confirmGateway(target.applicationUrl)) return refusal;
   }
   input.signal?.throwIfAborted();
   if (input.verifiedEndpointUrl && normalizeBaseUrl(input.verifiedEndpointUrl) === target.applicationUrl) {

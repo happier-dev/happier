@@ -18,6 +18,7 @@ export async function readKeyChallengeRefusal(input: Readonly<{
   serverUrl: string;
   /** Where that Home is reached now. */
   endpointUrl: string;
+  redirect?: 'error';
   signal?: AbortSignal;
 }>): Promise<'home-identity-mismatch' | 'home-address-mismatch' | 'challenge_unavailable' | null> {
   const { origin, serverIdentityId } = input.challenge.audience;
@@ -26,7 +27,7 @@ export async function readKeyChallengeRefusal(input: Readonly<{
     return origin === canonicalizeKeyChallengeV2AudienceOrigin(input.serverUrl) ? null : 'home-address-mismatch';
   }
   const reported = await observeServerFeaturesSnapshot({
-    serverUrl: input.endpointUrl, ...(input.signal ? { signal: input.signal } : {}),
+    serverUrl: input.endpointUrl, redirect: input.redirect, ...(input.signal ? { signal: input.signal } : {}),
   });
   return reported.status === 'ready' && !reported.features.capabilities.server.canonicalServerUrl
     ? null : 'challenge_unavailable';

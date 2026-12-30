@@ -23,6 +23,7 @@ import { onTerminalEnter } from '@/ui/onTerminalEnter';
 import { openBrowser, BROWSER_NOT_OPENED_NOTE, COPY_LINK_INTO_BROWSER_PROMPT } from '@/ui/openBrowser';
 import type { AuthMethod } from "./ink/AuthSelector";
 import type { CliHomeCertificateMethod } from "@/auth/cliHomeCertificateSignIn";
+import { certificateAddressUnavailable, certificateGatewayNeeded } from '@/auth/resolveCliHomeCertificateTarget';
 import { activeMachineRegistrationServerId, ensureLocalMachineId, readMachineRegistration, resolveRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { logger } from './logger';
 import { projectSafeAuthError } from '@/cli/commands/auth/errorDiagnostic';
@@ -48,8 +49,8 @@ import {
 } from '@/auth/terminalProvisioningResponse';
 import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
-import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
+import { assertResolvedHomeTargetIdentity, CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, HomeTargetResolutionError } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyForUrl';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -75,10 +76,11 @@ import {
     readTerminalAuthRequestStatus,
     resolveAuthenticatedExactHomeConnectionDescriptorObservation,
     verifyTerminalAuthEnrollmentRuntime,
+    verifyTerminalAuthEnrollmentFirstContact,
     type TerminalAuthEnrollmentRuntime,
 } from '@/auth/terminalAuthEnrollmentClient';
 import { acquireTerminalAuthEnrollmentRuntime } from '@/auth/terminalAuthEnrollmentRuntime';
-import { resolveTerminalAuthHomeTarget } from './authHomeTarget';
+import { resolveTerminalAuthHomeSelection } from './authHomeTarget';
 import type { ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
@@ -260,60 +262,62 @@ export async function doAuth(options: Readonly<{
         throw new AuthenticationCancelledError();
     };
 
-    const target = await resolveTerminalAuthHomeTarget();
+    const selection = await resolveTerminalAuthHomeSelection();
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    if (!target) return null;
+    if (!selection) return null;
+    const { target, keptEnrollment } = selection;
+    const keptDiscoveryOrigin = keptEnrollment?.kind === 'public_only' ? keptEnrollment.applicationUrl : undefined;
     // Serve discovery supplies a route for URL-only pairing links. Configuration
     // owns the selected Home and credential scope, and descriptors own their routes.
     const inferredPublicUrl = target.descriptor ? undefined : await inferPublicPairingUrlFromTailscaleServe(serverId);
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    const acquiredRuntime = await acquireTerminalAuthEnrollmentRuntime(
-        target, target.preferredTransport, options.signal,
+    const acquiredRuntime = keptDiscoveryOrigin ? null : await acquireTerminalAuthEnrollmentRuntime(
+        target, target.preferredTransport, options.signal, keptEnrollment?.kind === 'https' ? 'standard_only' : undefined,
+        keptEnrollment?.redirect,
     );
-    if (!acquiredRuntime.ok) {
+    if (acquiredRuntime && !acquiredRuntime.ok) {
+        if (keptEnrollment && acquiredRuntime.error instanceof CredentialRequestRedirectError) throw acquiredRuntime.error;
         if (!authMethod && options.signal?.aborted) return cancelAuthentication();
         console.log(`Unable to open the selected Home's authenticated enrollment carrier (${acquiredRuntime.carrierFailure.reason}).`);
         return null;
     }
-    const authRuntimeOrigin = acquiredRuntime.runtime.runtimeOrigin;
+    const runtime = acquiredRuntime?.runtime;
+    const discoveryOrigin = keptDiscoveryOrigin ?? runtime?.runtimeOrigin;
+    if (!discoveryOrigin) return null;
     try {
-    const featuresSnapshot = acquiredRuntime.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
-        serverUrl: authRuntimeOrigin,
+    const featuresSnapshot = acquiredRuntime?.publicFeaturesSnapshot ?? await fetchServerFeaturesSnapshot({
+        serverUrl: discoveryOrigin,
+        redirect: keptEnrollment?.redirect,
         ...(options.signal ? { signal: options.signal } : {}),
     });
     if (!authMethod && options.signal?.aborted) return cancelAuthentication();
-    let verifiedRuntime;
+    let serverIdentityId;
     try {
-        verifiedRuntime = verifyTerminalAuthEnrollmentRuntime({
-            target,
-            runtime: acquiredRuntime.runtime,
-            snapshot: featuresSnapshot,
-            phase: 'first_contact',
-        });
+        serverIdentityId = verifyTerminalAuthEnrollmentFirstContact({ target, runtime, snapshot: featuresSnapshot });
     } catch (error) {
         console.log(
-            error instanceof TerminalAuthEnrollmentVerificationError
+            error instanceof TerminalAuthEnrollmentVerificationError || error instanceof HomeTargetResolutionError
                 ? `${error.code}: ${error.message} The authentication request was not created.`
                 : 'Unable to verify the selected Home identity due to an unexpected verification failure; '
                     + 'the authentication request was not created.',
         );
         return null;
     }
-    const serverIdentityId = verifiedRuntime.homeServerIdentityId;
     // The person signs in to the Home that just identified itself here, so its new sign-in may be sent to it.
-    if (!target.descriptor) acceptSignInHome(authRuntimeOrigin);
+    if (!target.descriptor) acceptSignInHome(discoveryOrigin);
 
     // Handle authentication based on selected method
     const authenticatedExactDescriptorObservation: {
         current: ReturnType<typeof resolveAuthenticatedExactHomeConnectionDescriptorObservation> | null;
     } = { current: null };
-    const verifyClaimDestination = async (token: string, signal = options.signal) => {
+    const verifyClaimDestination = async (claimRuntime: TerminalAuthEnrollmentRuntime, token: string, signal = options.signal) => {
         const snapshot = await fetchServerFeaturesSnapshot({
-            serverUrl: authRuntimeOrigin,
+            serverUrl: claimRuntime.runtimeOrigin,
             token,
+            redirect: claimRuntime.featuresRedirect,
             signal,
         });
-        verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquiredRuntime.runtime, snapshot });
+        verifyTerminalAuthEnrollmentRuntime({ target, runtime: claimRuntime, snapshot });
         const exactDescriptorObservation = resolveAuthenticatedExactHomeConnectionDescriptorObservation({
             snapshot,
             expectedHomeServerIdentityId: serverIdentityId,
@@ -321,7 +325,7 @@ export async function doAuth(options: Readonly<{
         authenticatedExactDescriptorObservation.current = exactDescriptorObservation;
         return snapshot;
     };
-    const finishAuthentication = async (claim: TerminalClaim, approvedByPerson = true): Promise<StoredCredentials> => {
+    const finishAuthentication = async (claim: TerminalClaim, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson = true): Promise<StoredCredentials> => {
         let credentials = claim.credentials;
         const exactDescriptorObservation = authenticatedExactDescriptorObservation.current
             ?? { kind: 'unavailable' as const };
@@ -339,19 +343,19 @@ export async function doAuth(options: Readonly<{
                 observation: 'exact',
             });
         }
-        await options.beforePersistCredential?.({ credentials, runtime: acquiredRuntime.runtime, approvedByPerson });
+        await options.beforePersistCredential?.({ credentials, runtime: claimRuntime, approvedByPerson });
         if (claim.persist) credentials = await claim.persist();
         if (!target.descriptor) {
             // Signing in here is the person's choice of Home for this address, including a reinstalled one.
             // A profile that now has its own descriptor keeps using that instead.
             await saveHttpHomeIdentityId({
-                serverId, serverUrl: authRuntimeOrigin, homeServerIdentityId: serverIdentityId, replace: true,
+                serverId, serverUrl: claimRuntime.runtimeOrigin, homeServerIdentityId: serverIdentityId, replace: true,
             });
         }
         if (options.onAuthenticated) {
             await options.onAuthenticated({
                 credentials,
-                runtime: acquiredRuntime.runtime,
+                runtime: claimRuntime,
                 approvedByPerson,
             });
         }
@@ -364,37 +368,41 @@ export async function doAuth(options: Readonly<{
         const offered: Awaited<ReturnType<typeof certificate.readCliHomeCertificateMethods>> =
             !isInteractive || options.beforePersistCredential || options.retainedCredentialForMaterialRecovery || configuration.isDaemonProcess
             ? { methods: [], automatic: null }
-            : await certificate.readCliHomeCertificateMethods({ target, runtime: acquiredRuntime.runtime, signal: options.signal })
+            : await certificate.readCliHomeCertificateMethods({
+                target,
+                runtime: { runtimeOrigin: discoveryOrigin },
+                redirect: keptEnrollment?.redirect,
+                signal: options.signal,
+            })
                 .catch(error => {
                     if (options.signal?.aborted) return cancelAuthentication();
                     throw error;
                 });
-        const certificateAddressUnavailable = 'Certificate sign-in needs a verified HTTPS address for this Home. Choose another way to continue.';
         if (isInteractive && offered.unavailable === 'destination_unavailable') console.log(certificateAddressUnavailable);
         const selectedApiUrl = configuration.apiServerUrl;
         const current = () => configuration.activeServerId === serverId && configuration.apiServerUrl === selectedApiUrl;
-        const canonicalServerUrl = featuresSnapshot.status === 'ready'
+        const canonicalServerUrl = !keptDiscoveryOrigin && featuresSnapshot.status === 'ready'
             ? featuresSnapshot.features.capabilities.server.canonicalServerUrl ?? target.canonicalAuthUrl
             : target.canonicalAuthUrl;
         const finishHomeSignIn = async (result: Readonly<{
             token: string;
             opened: OpenTerminalProvisioningResponseResult;
             createdWith?: Uint8Array;
-        }>, approvedByPerson: boolean): Promise<StoredCredentials | null> => {
+        }>, claimRuntime: TerminalAuthEnrollmentRuntime, approvedByPerson: boolean): Promise<StoredCredentials | null> => {
             const { token, opened, createdWith } = result;
             try {
                 options.signal?.throwIfAborted();
                 if (!current()) return null;
-                await verifyClaimDestination(token);
+                await verifyClaimDestination(claimRuntime, token);
                 if (!current()) return null;
                 const { prepareTerminalEnrollmentCredential } = await import('@/auth/persistTerminalEnrollmentCredential');
                 const prepared = await prepareTerminalEnrollmentCredential({
-                    token, opened, runtimeOrigin: authRuntimeOrigin, signal: options.signal,
+                    token, opened, runtimeOrigin: claimRuntime.runtimeOrigin, signal: options.signal,
                 });
-                const credentials = await finishAuthentication(prepared, approvedByPerson);
+                const credentials = await finishAuthentication(prepared, claimRuntime, approvedByPerson);
                 if (createdWith) await certificate.finishCreatedHomeAccountSetup({
-                    token: credentials.token, secret: createdWith, runtimeOrigin: authRuntimeOrigin,
-                    canonicalServerUrl, serverIdentityId, signal: options.signal,
+                    token: credentials.token, secret: createdWith, runtimeOrigin: claimRuntime.runtimeOrigin,
+                    canonicalServerUrl, serverIdentityId, redirect: claimRuntime.featuresRedirect, signal: options.signal,
                 });
                 return credentials;
             } finally {
@@ -402,13 +410,13 @@ export async function doAuth(options: Readonly<{
             }
         };
         const automaticAllowed = !options.requireManualSignIn && (offered.automatic || offered.oauthAutomatic);
-        if (automaticAllowed && offered.oauthAutomatic) {
+        if (automaticAllowed && offered.oauthAutomatic && runtime) {
             const { signInWithAutomaticCliHomeOAuth } = await import('@/auth/cliHomeOAuthSignIn');
             const result = await signInWithAutomaticCliHomeOAuth({
-                method: offered.oauthAutomatic, runtimeOrigin: authRuntimeOrigin, canonicalServerUrl,
+                method: offered.oauthAutomatic, runtimeOrigin: runtime.runtimeOrigin, canonicalServerUrl,
                 serverId, serverIdentityId, current, isInteractive, signal: options.signal,
             });
-            if (result.kind === 'authenticated') return await finishHomeSignIn(result, false);
+            if (result.kind === 'authenticated') return await finishHomeSignIn(result, runtime, false);
             if (options.signal?.aborted) return cancelAuthentication();
             if (!current()) return null;
             if (result.kind === 'restore') {
@@ -429,7 +437,7 @@ export async function doAuth(options: Readonly<{
         while (authMethod === 'certificate' || authMethod === 'certificate-enroll') {
             if (!offered.methods.includes(authMethod)) return cancelAuthentication();
             const result = await certificate.signInWithCliHomeCertificate({
-                method: authMethod, target, runtime: acquiredRuntime.runtime, serverId, serverIdentityId, canonicalServerUrl,
+                method: authMethod, target, runtime, serverId, serverIdentityId, canonicalServerUrl,
                 automatic: automatic !== null, current, signal: options.signal,
                 ...(isInteractive && automatic === null ? {
                     confirmGateway: async (address: string) => {
@@ -446,15 +454,17 @@ export async function doAuth(options: Readonly<{
                     || (code !== null && isNativeHomeTlsErrorCode(code, true))) return { kind: 'refused' as const };
                 throw error;
             });
-            if (result.kind === 'authenticated') return await finishHomeSignIn(result.response, automatic === null);
+            if (result.kind === 'authenticated') return await finishHomeSignIn(result.response, result.runtime, automatic === null);
             if (result.kind === 'cancelled') return cancelAuthentication();
+            if (result.kind === 'destination_unavailable' && result.gatewayUrl) {
+                console.log(certificateGatewayNeeded(result.gatewayUrl));
+                return null;
+            }
             if (result.kind !== 'declined') {
                 console.log(result.kind === 'restore'
                     ? `This certificate already has an encrypted account. Approve this computer from another device or a browser below, or stop here and use your recovery key with \`${readCliToolName()} auth recovery-key login\`.`
                     : result.kind === 'destination_unavailable'
-                        ? result.gatewayUrl
-                            ? `This Home accepts certificates at ${result.gatewayUrl}, not at the address you use. Choose another way to continue.`
-                            : certificateAddressUnavailable
+                        ? certificateAddressUnavailable
                         : result.kind === 'connection_unavailable'
                             ? 'Can’t reach the Home for certificate sign-in. Try again or choose another way to continue.'
                             : 'This certificate can’t sign you in. Try again or choose another way to continue.');
@@ -465,6 +475,11 @@ export async function doAuth(options: Readonly<{
         }
     }
 
+    if (!runtime) {
+        console.log(certificateGatewayNeeded(keptEnrollment?.kind === 'public_only' ? keptEnrollment.gatewayUrl : undefined));
+        return null;
+    }
+    const authRuntimeOrigin = runtime.runtimeOrigin;
     // Generating ephemeral key
     const secret = new Uint8Array(randomBytes(32));
     const keypair = tweetnacl.box.keyPair.fromSecretKey(secret);
@@ -484,7 +499,7 @@ export async function doAuth(options: Readonly<{
             console.log(`[AUTH DEBUG] Public key: ${publicKey.substring(0, 20)}...`);
         }
         const response = await createTerminalAuthRequest({
-            runtime: acquiredRuntime.runtime,
+            runtime,
             publicKey,
             supportsV2: true,
             claimSecretHash,
@@ -514,7 +529,7 @@ export async function doAuth(options: Readonly<{
         keypair,
         claimSecret: claimSecretB64Url,
         pairing,
-        serverIdentityId: verifiedRuntime.homeServerIdentityId,
+        serverIdentityId,
         target,
         linkUrls: {
             serverUrl: inferredPublicUrl ?? configuration.publicServerUrl,
@@ -524,22 +539,22 @@ export async function doAuth(options: Readonly<{
                 ? resolveDefaultWebappUrl(inferredPublicUrl, configuration.buildDefaultProfile)
                 : configuration.webappUrl,
         },
-        runtime: acquiredRuntime.runtime,
+        runtime,
         ...(options.beforePersistCredential ? { deferCredentialPersistence: true } : {}),
         ...(options.signal ? { signal: options.signal } : {}),
         ...(options.retainedCredentialForMaterialRecovery
             ? { retainedCredentialForMaterialRecovery: options.retainedCredentialForMaterialRecovery }
             : {}),
-        verifyClaimDestination,
+        verifyClaimDestination: (token, signal) => verifyClaimDestination(runtime, token, signal),
     };
     const claim = authMethod === 'mobile'
         ? await doMobileAuth(authContext)
         : authMethod === 'web'
             ? await doWebAuth(authContext)
             : await doBothAuth(authContext);
-    return claim ? await finishAuthentication(claim) : null;
+    return claim ? await finishAuthentication(claim, runtime) : null;
     } finally {
-        await acquiredRuntime.close();
+        await acquiredRuntime?.close();
     }
 }
 
@@ -1202,14 +1217,28 @@ async function authAndPrepareMachineIfNeeded(
         return { credentials, ...await ensureMachineIdForCredentials(credentials) };
     }
 
-    if (credentials && (opts.requireAccountMaterial === true || machineRegistrationMode === 'immediate')) {
+    const usesAuthenticatedRuntime = opts.requireAccountMaterial === true || machineRegistrationMode === 'immediate';
+    const selection = credentials && usesAuthenticatedRuntime
+        ? await resolveCurrentCliHomeTargetWithProfile().catch(error => {
+            if (opts.requireAccountMaterial === true) throw error;
+            return null;
+        }) : null;
+    const keptEnrollment = selection?.keptEnrollment;
+    if (keptEnrollment?.kind === 'public_only') {
+        if (!opts.explicitSignIn || opts.requireAccountMaterial === true) {
+            throw new TerminalAuthEnrollmentVerificationError(
+                'HOME_CREDENTIAL_DESTINATION_UNVERIFIED', certificateGatewayNeeded(keptEnrollment.gatewayUrl),
+            );
+        }
+        // Keep the on-disk sign-in until the person completes a new sign-in.
+        credentials = null;
+    } else if (credentials && usesAuthenticatedRuntime) {
         const authenticatedCredentials = credentials;
-        const target = opts.requireAccountMaterial === true
-            ? await resolveCurrentCliHomeTarget()
-            : await resolveCurrentCliHomeTarget().catch(() => null);
-        const acquired = target?.descriptor
-            ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, opts.signal)
-            : null;
+        const target = selection?.target;
+        const acquired = target?.descriptor ? await acquireTerminalAuthEnrollmentRuntime(
+            target, target.preferredTransport, opts.signal, keptEnrollment?.kind === 'https' ? 'standard_only' : undefined,
+            keptEnrollment?.redirect,
+        ) : null;
         if (acquired && !acquired.ok) {
             throw new Error('Unable to reach the selected Home through an authenticated enrollment carrier');
         }
@@ -1219,6 +1248,7 @@ async function authAndPrepareMachineIfNeeded(
                 const snapshot = await fetchServerFeaturesSnapshot({
                     serverUrl: runtimeOrigin,
                     token: authenticatedCredentials.token,
+                    redirect: acquired.runtime.featuresRedirect,
                     ...(opts.signal ? { signal: opts.signal } : {}),
                 });
                 verifyTerminalAuthEnrollmentRuntime({ target, runtime: acquired.runtime, snapshot });

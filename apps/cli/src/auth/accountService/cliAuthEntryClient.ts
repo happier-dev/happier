@@ -38,6 +38,7 @@ export async function fetchCliHomeAuthEntry(input: Readonly<{
   serverUrl: string;
   fetchImpl?: typeof fetch;
   purpose?: 'home' | 'account_service';
+  redirect?: 'error';
   signal?: AbortSignal;
   timeoutMs?: number;
 }>): Promise<CliAuthEntryFetchResult> {
@@ -53,6 +54,7 @@ export async function fetchCliAuthEntry(input: Readonly<{
   scope: AuthEntryRequestV1['scope'];
   fetchImpl?: typeof fetch;
   purpose?: 'home' | 'account_service';
+  redirect?: 'error';
   signal?: AbortSignal;
   timeoutMs?: number;
 }>): Promise<CliAuthEntryFetchResult<AuthEntryProjectionV1>> {
@@ -67,6 +69,7 @@ export async function fetchCliAuthEntry(input: Readonly<{
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
+        ...(input.redirect ? { redirect: input.redirect } : {}),
         signal,
       }, input.fetchImpl ?? fetchWithConfiguredHomeTransport);
       if (isUnsupportedStatus(response.status)) return { kind: 'unsupported' };

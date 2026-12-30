@@ -29,6 +29,7 @@ import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
 import { isLoopbackServerHost } from '@/server/serverUrlClassification';
 import { readSettings, readStoredCredentials } from '@/persistence';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
+import { certificateGatewayNeeded } from '@/auth/resolveCliHomeCertificateTarget';
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
     applyResolvedServerSelectionNonFocusing,
@@ -37,7 +38,7 @@ import {
     resolveServerSelectionFromArgs,
     runWithResolvedServerSelection,
 } from '@/server/serverSelection';
-import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { readSavedCliHomeProfile, resolveCliHomeTarget, resolveCurrentCliHomeTarget, resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import {
     parseCliHomeTargetArgs,
     projectCliHomeTargetToServerSelectionArgs,
@@ -753,13 +754,7 @@ export async function handleSetupCommand(
             ...(signal ? { signal } : {}),
         })
         : null;
-    let initialDecision = readiness
-        ? decideSetupReadiness({
-            credentialState: readiness.credentialState,
-            machineRegistrationState: readiness.machineRegistrationState,
-            hasExplicitTarget: false,
-        })
-        : null;
+    let initialDecision = readiness ? decideSetupReadiness({ ...readiness, hasExplicitTarget: false }) : null;
     // Setup identifies the Home it is acting on. A run that will not ask which
     // Home to use must not open with the "choose or create a Home" subtitle.
     const activeHomeLabel = !planMode && initialDecision !== null && initialDecision.kind !== 'select-home'
@@ -818,11 +813,7 @@ export async function handleSetupCommand(
                 readMachineRegistrationFn: deps.readMachineRegistrationFn,
                 ...(signal ? { signal } : {}),
             });
-            initialDecision = decideSetupReadiness({
-                credentialState: readiness.credentialState,
-                machineRegistrationState: readiness.machineRegistrationState,
-                hasExplicitTarget: false,
-            });
+            initialDecision = decideSetupReadiness({ ...readiness, hasExplicitTarget: false });
             if (initialDecision.kind === 'home-unavailable') {
                 const retryOut = createOutputBuilder();
                 retryOut.line(warn(`Home at ${currentRelayUrl} still did not answer.`));
@@ -1324,11 +1315,7 @@ export async function handleSetupCommand(
             ? await runWithResolvedServerSelection(plannedSelection, readSelectedHomeReadiness)
             : await readSelectedHomeReadiness();
     if (readiness === null) throw new Error('Setup readiness was not resolved for the selected Home.');
-    const readinessDecision = decideSetupReadiness({
-        credentialState: readiness.credentialState,
-        machineRegistrationState: readiness.machineRegistrationState,
-        hasExplicitTarget: hasSelectedHomeTarget,
-    });
+    const readinessDecision = decideSetupReadiness({ ...readiness, hasExplicitTarget: hasSelectedHomeTarget });
     if (readinessDecision.kind === 'home-unavailable') {
         if (authenticatedHomeCreateContinuation) {
             throw Object.assign(new Error(`Created Home at ${relayUrl} did not answer during service reconciliation.`), {
@@ -1396,16 +1383,23 @@ export async function handleSetupCommand(
 
     // Registering this computer needs no one; signing in does.
     if (yesFlag && !authenticatedHomeCreateContinuation && readiness.credentialState !== 'valid') {
+        const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
+        const gateway = selection?.keptEnrollment?.kind === 'public_only' ? selection.keptEnrollment.gatewayUrl : undefined;
         const continuation = `${readCliToolName()} setup ${argsForRun.filter((argument) => argument !== '--yes' && argument !== '--json').join(' ')}`;
         if (json) {
             await printJsonEnvelope({
                 ok: false,
                 kind,
-                error: { code: 'interactive_approval_required', state: 'incomplete', targetApplied: true, continuation },
+                error: {
+                    code: 'interactive_approval_required', state: 'incomplete', targetApplied: true, continuation,
+                    ...(gateway ? { message: certificateGatewayNeeded(gateway) } : {}),
+                },
             });
         } else {
             const out = createOutputBuilder();
-            out.line(warn('Setup needs you for the last step — signing in has to be approved on a device.'));
+            out.line(warn(gateway
+                ? certificateGatewayNeeded(gateway)
+                : 'Setup needs you for the last step — signing in has to be approved on a device.'));
             out.blank();
             out.line(`  ${cmd(continuation)}`);
             console.log(out.render());

@@ -3,6 +3,7 @@ import { dirname, join } from 'node:path';
 
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol';
 import { isHomeApplicationTransportDowngrade } from '@happier-dev/protocol/auth/homeApplicationOriginV1';
+import { readHomeHttpsOrigin } from './homeClientCertificateFiles';
 import { isLocalishServerUrl } from './serverUrlClassification';
 
 export type SavedProfileObservation = Readonly<{
@@ -68,12 +69,12 @@ export function resolveRetainedHttpsProfileUrl(serverUrl: string, canonicalServe
   return isHomeApplicationTransportDowngrade(serverUrl, canonicalServerUrl) ? serverUrl : undefined;
 }
 
-/** Resolve the saved address and the explicit or legacy carrier. */
+/** Resolve the saved address and the chosen carrier. */
 export function resolveObservedServerProfileUrls(
   profile: Readonly<Record<string, unknown>>,
   descriptor: HomeConnectionDescriptorV1 | undefined,
   normalize = (value: string) => value.trim(),
-): Readonly<{ serverUrl: string; localServerUrl?: string }> {
+): Readonly<{ serverUrl: string; localServerUrl?: string; keptApplicationUrl?: string }> {
   const asUrl = (value: unknown) => typeof value === 'string' ? normalize(value) : '';
   const savedServerUrl = asUrl(profile.serverUrl);
   const publicServerUrl = asUrl(profile.publicServerUrl);
@@ -81,10 +82,13 @@ export function resolveObservedServerProfileUrls(
     ? savedServerUrl : '';
   const localServerUrl = asUrl(profile.localServerUrl) || legacyCarrier;
   const canonicalServerUrl = asUrl(descriptor?.canonicalServerUrl);
+  const keptApplicationUrl = descriptor && profile.homeConnectionDescriptorAuthority !== 'advisory'
+    && publicServerUrl === savedServerUrl && readHomeHttpsOrigin(savedServerUrl) ? savedServerUrl : undefined;
   return {
-    serverUrl: publicServerUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)
+    serverUrl: publicServerUrl || keptApplicationUrl || resolveRetainedHttpsProfileUrl(savedServerUrl, canonicalServerUrl)
       || canonicalServerUrl || savedServerUrl,
     ...(localServerUrl ? { localServerUrl } : {}),
+    ...(keptApplicationUrl ? { keptApplicationUrl } : {}),
   };
 }
 

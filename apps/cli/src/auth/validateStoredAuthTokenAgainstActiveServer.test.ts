@@ -15,7 +15,7 @@ vi.mock('@/auth/terminalAuthEnrollmentRuntime', () => ({
   acquireTerminalAuthEnrollmentRuntime: descriptorRuntimeMock.acquire,
 }));
 vi.mock('@/server/homeTarget', () => ({
-  resolveCurrentCliHomeTarget: descriptorRuntimeMock.resolveTarget,
+  resolveCurrentCliHomeTargetWithProfile: async () => ({ target: await descriptorRuntimeMock.resolveTarget(), keptEnrollment: null }),
 }));
 
 describe('validateStoredAuthTokenAgainstActiveServer', () => {

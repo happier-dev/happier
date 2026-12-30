@@ -23,6 +23,7 @@ import type { EphemeralResolvedServerSelection } from '@/server/serverSelection'
 import { probeServerVersion, type ProbeServerVersionResult } from '@/server/serverTest';
 import {
   prepareHomeClientCertificateFiles,
+  readHomeHttpsOrigin,
 } from '@/server/homeClientCertificateFiles';
 import { prepareHomeCertificateTrial } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { logger } from '@/ui/logger';
@@ -382,6 +383,7 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
   const discoveryUrl = localServerUrl || serverUrl;
   const trial = await prepareHomeCertificateTrial(discoveryUrl, clientCertificate);
   const requiresCertificate = Boolean(trial);
+  let keepServerUrl = false;
 
   try {
     let verifiedCertificateTrial = false;
@@ -403,6 +405,8 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
             localServerUrl = serverUrl;
           }
           serverUrl = advertisedCanonical;
+        } else if (!localServerUrl && readHomeHttpsOrigin(serverUrl)) {
+          keepServerUrl = true;
         }
       }
 
@@ -432,7 +436,9 @@ async function cmdAdd(args: string[], options: ServerSubcommandOptions): Promise
 
   warnAboutPrivateHomeHttp(localServerUrl || serverUrl);
   const previous = json && shouldUse ? await getActiveServerProfile({ required: false }) : null;
-  const created = await addServerProfile({ name, serverUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate });
+  const created = await addServerProfile({
+    name, serverUrl, keepServerUrl, ...(localServerUrl ? { localServerUrl } : {}), webappUrl, use: shouldUse, clientCertificate,
+  });
   if (shouldUse) reloadConfiguration();
 
   if (json) {

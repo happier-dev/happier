@@ -100,6 +100,7 @@ export type ServerProfile = Readonly<{
   name: string;
   serverUrl: string;
   localServerUrl?: string;
+  keptApplicationUrl?: string;
   webappUrl: string;
   createdAt: number;
   updatedAt: number;
@@ -209,9 +210,9 @@ function coerceProfile(value: any): ServerProfile | null {
     throw new ServerProfileDescriptorInvalidError(idRaw);
   }
 
-  const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(value, homeConnectionDescriptorResult.data);
+  const urls = resolveObservedServerProfileUrls(value, homeConnectionDescriptorResult.data);
 
-  if (!id || !serverUrl || !webappUrl) return null;
+  if (!id || !urls.serverUrl || !webappUrl) return null;
   const displayName = id === 'cloud'
     ? 'Happier Cloud'
     : name;
@@ -220,8 +221,7 @@ function coerceProfile(value: any): ServerProfile | null {
   return {
     id,
     name: displayName,
-    serverUrl,
-    ...(localServerUrl ? { localServerUrl } : {}),
+    ...urls,
     webappUrl,
     createdAt,
     updatedAt,
@@ -644,6 +644,7 @@ function resolveNewServerProfileBaseId(name: string, serverUrl: string): string 
 export async function addServerProfile(opts: Readonly<{
   name: string;
   serverUrl: string;
+  keepServerUrl?: boolean;
   localServerUrl?: string;
   webappUrl: string;
   use?: boolean;
@@ -673,6 +674,7 @@ export async function addServerProfile(opts: Readonly<{
       id,
       name,
       serverUrl,
+      ...(opts.keepServerUrl || existing?.publicServerUrl === serverUrl ? { publicServerUrl: serverUrl } : {}),
       ...(localServerUrl && localServerUrl !== serverUrl ? { localServerUrl } : {}),
       webappUrl,
       createdAt,

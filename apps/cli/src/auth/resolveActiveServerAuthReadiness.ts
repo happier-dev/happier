@@ -132,7 +132,8 @@ export async function resolveActiveServerAuthReadiness(
   ) {
     const { fetchAccountEncryptionCurrentness } = await import('@/api/client/connectedServiceCredentialApi');
     await fetchAccountEncryptionCurrentness({
-      credentials: credentials, token: credentials.token,
+      credentials, token: credentials.token,
+      ...(validation.state === 'valid' && validation.keptApplicationUrl ? { serverBaseUrl: validation.keptApplicationUrl } : {}),
       ...(deps.signal ? { signal: deps.signal } : {}),
     }).catch(() => {
       deps.signal?.throwIfAborted();

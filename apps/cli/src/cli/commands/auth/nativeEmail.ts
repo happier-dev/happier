@@ -36,8 +36,9 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { configuration } from '@/configuration';
 import { CLI_HOME_UNREACHABLE_MESSAGE } from '@/auth/terminalAuthEnrollmentClient';
-import { parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, parseApplicationUrl } from '@happier-dev/cli-common/homeTarget';
 import { warnAboutPrivateHomeHttp } from '@/server/warnAboutPrivateHomeHttp';
+import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_CODE, OLDER_HOME_MESSAGE, readMissingHomeIdentityCause } from '@/features/serverFeaturesClient';
@@ -147,7 +148,7 @@ function throwAccountSecurityResponseFailure(data: unknown, fallback = 'authenti
 
 function projectNativeCommandFailure(error: unknown, fallback: string): Readonly<{ code: string; message: string }> {
   if (error instanceof NativeEmailCommandError || error instanceof StoredSignInAddressConflictError
-    || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)) return { code: error.code, message: error.message };
+    || error instanceof CredentialRequestRedirectError || isMachineSignInRefusedError(error) || isMachineLimitReachedError(error)) return { code: error.code, message: error.message };
   if (
     (error instanceof Error && error.name === 'AbortError')
     || (typeof error === 'object' && error !== null && 'code' in error && error.code === 'ERR_CANCELED')
@@ -183,6 +184,7 @@ type CapturedNativeAttempt = Readonly<{
   serverApiUrl: string;
   serverIdentityId: string;
   normalizedEmail: string;
+  redirect?: 'error';
   invitationToken: string | null;
   /** Configuration still names the saved route until a moved Home signs in. */
   startingAddress?: RecoveryHomeAddress;
@@ -236,7 +238,9 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
   const serverId = configuration.activeServerId;
   const serverUrl = configuration.serverUrl;
   const serverApiUrl = resolveServerHttpBaseUrl();
-  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl });
+  const { keptEnrollment } = await resolveCurrentCliHomeTargetWithProfile();
+  const redirect = serverApiUrl === keptEnrollment?.applicationUrl ? keptEnrollment.redirect : undefined;
+  const snapshot = await fetchServerFeaturesSnapshot({ serverUrl: serverApiUrl, redirect });
   const serverIdentityId =
     snapshot.status === 'ready' ? snapshot.features.capabilities.serverIdentity.serverIdentityId?.trim() ?? '' : '';
   if (!serverIdentityId) throw new NativeEmailCommandError(readMissingHomeIdentityCause(serverUrl, snapshot));
@@ -250,6 +254,7 @@ async function captureNativeAttempt(args: readonly string[], email: string): Pro
     serverApiUrl,
     serverIdentityId,
     normalizedEmail: normalized.normalizedEmail,
+    redirect,
     invitationToken: invitationToken && invitationToken.length > 0 ? invitationToken : null,
   };
 }
@@ -323,6 +328,7 @@ async function assertNativeChallengeSignable(input: Readonly<{
     serverIdentityId: input.captured.serverIdentityId,
     serverUrl: input.captured.serverUrl,
     endpointUrl: input.captured.serverApiUrl,
+    redirect: input.captured.redirect,
     ...(input.signal ? { signal: input.signal } : {}),
   });
   if (refusal) throw new NativeEmailCommandError(refusal);
@@ -450,6 +456,7 @@ type SelectedRecoveryHome = Readonly<{
   serverIdentityId: string;
   /** The Home's own address, when this computer selected it by another one. */
   canonicalServerUrl?: string;
+  redirect?: 'error';
 }>;
 
 function captureSelectedRecoveryHome(input: SelectedRecoveryHome): CapturedNativeAttempt {
@@ -459,6 +466,7 @@ function captureSelectedRecoveryHome(input: SelectedRecoveryHome): CapturedNativ
     startingAddress: { serverUrl: configuration.serverUrl, apiServerUrl: input.serverApiUrl },
     serverApiUrl: input.serverApiUrl,
     serverIdentityId: input.serverIdentityId,
+    redirect: input.redirect,
     normalizedEmail: '',
     invitationToken: null,
   };
@@ -879,7 +887,7 @@ async function chooseNewAccountMode(input: Readonly<{
 }>): Promise<'plain' | 'e2ee'> {
   const { captured, admission, interactive, signal } = input;
   const serverUrl = captured.serverApiUrl;
-  const entry = await fetchCliAuthEntry({ serverUrl, scope: admission, signal });
+  const entry = await fetchCliAuthEntry({ serverUrl, scope: admission, signal, redirect: captured.redirect });
   let offered: Readonly<{ mode: 'keyed' | 'keyless' | 'either'; recommendedProvisionMode?: 'plain' | 'e2ee' | null }> | undefined;
   if (entry.kind === 'ready') {
     const { projection } = entry;
@@ -891,7 +899,9 @@ async function chooseNewAccountMode(input: Readonly<{
     }
   } else {
     // A Home without this route lists what it allows among its features, without a recommendation.
-    const snapshot = entry.kind === 'unsupported' ? await fetchServerFeaturesSnapshot({ serverUrl, signal }) : null;
+    const snapshot = entry.kind === 'unsupported'
+      ? await fetchServerFeaturesSnapshot({ serverUrl, signal, redirect: captured.redirect })
+      : null;
     if (snapshot?.status !== 'ready') {
       throw new NativeEmailCommandError('invalid_arguments',
         'This Home did not say which kind of account it creates. Try again, or choose with --mode e2ee or --mode plain.');
@@ -1443,10 +1453,12 @@ async function handleRecoveryKey(
           apiServerUrl: freshAccount.serverApiUrl,
           serverIdentityId: freshAccount.serverIdentityId,
           addressChanged: false,
+          redirect: freshAccount.redirect,
         } : await resolveRecoveryHomeSelection({
           serverId,
           address: startingAddress,
           suppliedAddress: configuration.recoveryHomeAddressOverride,
+          keptEnrollment: (await resolveCurrentCliHomeTargetWithProfile()).keptEnrollment,
           organizationPolicy: configuration.organizationPolicy,
           ...(signal ? { signal } : {}),
         });
@@ -1454,7 +1466,7 @@ async function handleRecoveryKey(
           throw new NativeEmailCommandError(selected.code, selected.code === 'home-identity-mismatch'
             ? formatDifferentHomeRefusal(await getServerProfile(serverId)) : undefined);
         }
-        const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged } = selected;
+        const { serverUrl, apiServerUrl: serverApiUrl, serverIdentityId, addressChanged, redirect } = selected;
         parseApplicationUrl(serverApiUrl);
         if (!freshAccount) warnAboutPrivateHomeHttp(serverApiUrl);
         const captured: CapturedNativeAttempt = {
@@ -1463,6 +1475,7 @@ async function handleRecoveryKey(
           serverApiUrl,
           serverIdentityId,
           startingAddress,
+          redirect,
           normalizedEmail: '',
           invitationToken: null,
         };
@@ -1507,7 +1520,7 @@ async function handleRecoveryKey(
         phase = 'home_features';
         const { observeAuthenticatedHomeConnection } = await import('@/server/profileObservation');
         const { observation } = await observeAuthenticatedHomeConnection({
-          serverUrl: serverApiUrl, token, ...(signal ? { signal } : {}),
+          serverUrl: serverApiUrl, token, redirect, ...(signal ? { signal } : {}),
         }, serverIdentityId);
         if (addressChanged && (observation.kind !== 'available'
           || new URL(observation.descriptor.canonicalServerUrl).href !== new URL(serverUrl).href)) {

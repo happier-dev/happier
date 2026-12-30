@@ -22,6 +22,7 @@ import { readSettingsFileSnapshotSync } from './settingsFileSnapshot';
 type ServerProfileApplicationRoute = Readonly<{
   serverUrl: string;
   localServerUrl?: string | null;
+  keptApplicationUrl?: string;
   homeConnectionDescriptor?: HomeConnectionDescriptorV1;
   homeConnectionDescriptorAuthority?: 'advisory' | 'exact';
 }>;
@@ -64,8 +65,8 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
       const server = projectServerProfileObservation(observations?.[sid], value);
       const webappUrl = normalizeUrl(server.webappUrl);
       const homeConnectionDescriptor = HomeConnectionDescriptorV1Schema.safeParse(server.homeConnectionDescriptor);
-      const { serverUrl, localServerUrl } = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
-      if (!sid || !serverUrl || !webappUrl) continue;
+      const urls = resolveObservedServerProfileUrls(server, homeConnectionDescriptor.data, normalizeUrl);
+      if (!sid || !urls.serverUrl || !webappUrl) continue;
       // Exact descriptors project the Home's current URL over the address saved for this profile.
       const exactDescriptor = server.homeConnectionDescriptorAuthority !== 'advisory' ? homeConnectionDescriptor.data : undefined;
       const pairingServerUrl = exactDescriptor
@@ -74,8 +75,7 @@ export function readActiveServerFromSettingsFile(path: string): PersistedServerS
 
       servers[sid] = {
         id: sid,
-        serverUrl,
-        ...(localServerUrl ? { localServerUrl } : {}),
+        ...urls,
         ...(exactDescriptor ? { homeConnectionDescriptor: exactDescriptor } : {}),
         ...(pairingServerUrl ? { pairingServerUrl } : {}),
         webappUrl,
@@ -150,24 +150,25 @@ export function resolveServerProfileApiUrl(
 ): string {
   const localServerUrl = normalizeServerUrl(profile.localServerUrl ?? '');
   const serverUrl = normalizeServerUrl(profile.serverUrl);
+  const kept = profile.keptApplicationUrl;
   // A same-Home forward changes reachability, never descriptor authority or
   // the credential audience. A route saved for another canonical URL cannot follow it.
   if (target) {
     const retained = resolveRetainedHttpsProfileUrl(serverUrl, target.canonicalAuthUrl);
-    const forwardHomeUrl = retained && profile.homeConnectionDescriptorAuthority === 'exact'
+    const forwardHomeUrl = (retained || kept) && profile.homeConnectionDescriptorAuthority === 'exact'
       ? profile.homeConnectionDescriptor?.canonicalServerUrl ?? profile.serverUrl
       : profile.serverUrl;
     return localServerUrl
       && createServerAddressComparableKey(forwardHomeUrl) === createServerAddressComparableKey(target.canonicalAuthUrl)
       ? localServerUrl
-      : retained ?? normalizeServerUrl(target.applicationUrl);
+      : kept ?? retained ?? normalizeServerUrl(target.applicationUrl);
   }
   if (localServerUrl) return localServerUrl;
   // An exact observation can supply the HTTPS route while the sign-in address stays fixed.
   const descriptor = profile.homeConnectionDescriptorAuthority !== 'advisory' ? profile.homeConnectionDescriptor : undefined;
   const retained = descriptor && resolveRetainedHttpsProfileUrl(serverUrl, descriptor.canonicalServerUrl);
   const announcedUrl = descriptor && resolveDescriptorApplicationOrigin(descriptor);
-  return retained ?? (announcedUrl?.startsWith('https://') ? announcedUrl : serverUrl);
+  return kept ?? retained ?? (announcedUrl?.startsWith('https://') ? announcedUrl : serverUrl);
 }
 
 function safeCreateComparableServerUrlKey(url: string | null | undefined): string {
@@ -422,7 +423,7 @@ export function resolveServerSelection(params: Readonly<{
 }
 
 type RecoveryHomeSelection =
-  | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean }>)
+  | (RecoveryHomeAddress & Readonly<{ ok: true; serverIdentityId: string; addressChanged: boolean; redirect?: 'error' }>)
   | Readonly<{ ok: false; code: 'home-identity-mismatch' | 'home-address-mismatch' | 'home_not_selected' | 'home_unreachable' | 'unsupported' | 'home_too_old' }>;
 
 /** Select one destination for a recovery proof while its persisted profile stays selected. */
@@ -430,6 +431,7 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   serverId: string;
   address: RecoveryHomeAddress;
   suppliedAddress?: RecoveryHomeAddress;
+  keptEnrollment?: Pick<import('@/server/homeTarget').CliKeptHomeEnrollment, 'applicationUrl' | 'redirect'> | null;
   organizationPolicy: OrganizationPolicyLoadResult;
   signal?: AbortSignal;
 }>): Promise<RecoveryHomeSelection> {
@@ -448,8 +450,10 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
   const supplied = params.suppliedAddress;
   if (supplied && !savedIdentity) return { ok: false, code: 'home-address-mismatch' };
 
+  const readRedirect = (apiServerUrl: string) =>
+    apiServerUrl === params.keptEnrollment?.applicationUrl ? params.keptEnrollment.redirect : undefined;
   const readHome = (apiServerUrl: string) => observeServerFeaturesSnapshot({
-    serverUrl: apiServerUrl, ...(params.signal ? { signal: params.signal } : {}),
+    serverUrl: apiServerUrl, redirect: readRedirect(apiServerUrl), ...(params.signal ? { signal: params.signal } : {}),
   });
   const assertAddressAllowed = (serverUrl: string) =>
     assertOrganizationPolicyEndpointAllowed(params.organizationPolicy, 'home', serverUrl);
@@ -483,5 +487,8 @@ export async function resolveRecoveryHomeSelection(params: Readonly<{
     return { ok: true, serverUrl, apiServerUrl, serverIdentityId: savedIdentity, addressChanged: true };
   }
 
-  return { ok: true, ...selected, serverIdentityId: savedIdentity ?? reachedIdentity, addressChanged: !!supplied };
+  return {
+    ok: true, ...selected, serverIdentityId: savedIdentity ?? reachedIdentity, addressChanged: !!supplied,
+    redirect: readRedirect(selected.apiServerUrl),
+  };
 }

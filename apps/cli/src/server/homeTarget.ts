@@ -41,11 +41,28 @@ export async function resolveCliHomeTarget(input: HomeTargetInput): Promise<Reso
   return await resolveHomeTarget({ input, readSavedProfile: readSavedCliHomeProfile });
 }
 
+export type CliKeptHomeEnrollment = Readonly<{ applicationUrl: string; redirect: 'error' }> & (
+  | Readonly<{ kind: 'https' }>
+  | Readonly<{ kind: 'public_only'; gatewayUrl?: string }>
+);
+
 type CliHomeTargetWithProfile = Readonly<{
   target: ResolvedHomeTarget;
   profile: ServerProfile | null;
   applicationUrl: string;
+  keptEnrollment: CliKeptHomeEnrollment | null;
 }>;
+
+export async function resolveCliHomeEnrollmentSelection(input: HomeTargetInput): Promise<Readonly<{
+  target: ResolvedHomeTarget;
+  keptEnrollment: CliKeptHomeEnrollment | null;
+}>> {
+  if (input.kind === 'saved_profile') {
+    const profile = await readSavedCliHomeProfile(input.profileRef);
+    if (profile) return await resolveCliHomeTargetWithProfile(profile, null);
+  }
+  return { target: await resolveCliHomeTarget(input), keptEnrollment: null };
+}
 
 async function resolveCliHomeTargetWithProfile(
   saved: ServerProfile | null,
@@ -66,10 +83,19 @@ async function resolveCliHomeTargetWithProfile(
     && savedDescriptor.homeServerIdentityId === target.homeServerIdentityId
     && savedDescriptor.canonicalServerUrl === target.canonicalAuthUrl
     && resolveRetainedHttpsProfileUrl(profile.serverUrl, target.canonicalAuthUrl);
-  const enrollmentTarget = retainedHttps || !target.credentialDestination || isHomeCredentialDestinationAllowedV1(
+  const applicationAllowed = !target.credentialDestination || isHomeCredentialDestinationAllowedV1(
     target.credentialDestination, { kind: 'https', applicationUrl },
-  ) ? { ...target, applicationUrl: retainedHttps || applicationUrl } : target;
-  return { target: enrollmentTarget, profile, applicationUrl };
+  );
+  const enrollmentTarget = retainedHttps || applicationAllowed
+    ? { ...target, applicationUrl: retainedHttps || applicationUrl } : target;
+  const declaredOrigin = target.descriptor ? resolveDescriptorApplicationOrigin(target.descriptor) : null;
+  const keptEnrollment: CliKeptHomeEnrollment | null = profile?.keptApplicationUrl !== applicationUrl ? null : {
+    applicationUrl,
+    redirect: 'error',
+    ...(applicationAllowed ? { kind: 'https' }
+      : { kind: 'public_only', ...(declaredOrigin?.startsWith('https:') ? { gatewayUrl: declaredOrigin } : {}) }),
+  };
+  return { target: enrollmentTarget, profile, applicationUrl, keptEnrollment };
 }
 
 export async function resolveCurrentCliHomeTargetWithProfile(): Promise<CliHomeTargetWithProfile> {

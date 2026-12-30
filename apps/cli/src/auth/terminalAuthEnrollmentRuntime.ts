@@ -76,6 +76,7 @@ async function observeHttpsHome(
   runtimeOrigin: string,
   descriptor: HomeConnectionDescriptorV1,
   signal?: AbortSignal,
+  redirect?: 'error',
 ): Promise<HomeApplicationObservation> {
   if (!HomeApplicationOriginV1Schema.safeParse(runtimeOrigin).success) {
     return { error: new HomeCarrierPolicyError('unavailable', 'Selected Home application origin is unavailable') };
@@ -85,6 +86,7 @@ async function observeHttpsHome(
     snapshot = await observeServerFeaturesSnapshot({
       serverUrl: runtimeOrigin,
       readHomeRefusal: true,
+      redirect,
       ...(signal ? { signal } : {}),
     });
     if (snapshot.status === 'unsupported' && snapshot.homeRefused) readTerminalAuthHomeIdentity(snapshot, 'https');
@@ -121,6 +123,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   preferredTransportOrDeps: HomeCarrierPreferredTransport | TerminalAuthEnrollmentRuntimeDeps = DEFAULT_DEPS,
   signal?: AbortSignal,
   applicationCarrierEligibility?: HomeApplicationCarrierEligibility,
+  redirect?: 'error',
 ): Promise<AcquiredTerminalAuthEnrollmentRuntime> {
   if ('descriptor' in descriptorOrTarget && !descriptorOrTarget.descriptor) {
     // Released URL-only profiles retain their explicitly selected HTTPS or
@@ -164,7 +167,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
     // Home takes QUIC's whole handshake limit. The public read still needs to distinguish an outage from a refusal.
     ...(probesDeclaredOrigin ? { probeApplicationOrigin: async (applicationOrigin: string) => {
       attemptedCarrier = 'https';
-      observedHome = await observeHttpsHome(selectApplicationOrigin(applicationOrigin), descriptor, signal);
+      observedHome = await observeHttpsHome(selectApplicationOrigin(applicationOrigin), descriptor, signal, redirect);
       if ('error' in observedHome) throw observedHome.error;
     } } : {}),
     acquireIroh: async ({ descriptor: requestedDescriptor, endpoint }) => {
@@ -233,7 +236,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
   if (result.kind === 'https') {
     await shutdownCreatedSession().catch(() => undefined);
     const runtimeOrigin = selectApplicationOrigin(result.runtimeOrigin);
-    const observation = observedHome ?? await observeHttpsHome(runtimeOrigin, descriptor, signal);
+    const observation = observedHome ?? await observeHttpsHome(runtimeOrigin, descriptor, signal, redirect);
     if ('error' in observation) return refuseDeclaredOrigin(observation);
     return {
       ok: true,
@@ -241,6 +244,7 @@ export async function acquireTerminalAuthEnrollmentRuntime(
       runtime: {
         runtimeOrigin,
         carrier: 'https',
+        ...(redirect ? { featuresRedirect: redirect } : {}),
         authenticatedCredentialDestination: {
           kind: 'https',
           applicationUrl: runtimeOrigin,

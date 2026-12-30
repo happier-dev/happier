@@ -1,18 +1,25 @@
 import { HomeTargetResolutionError, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 
 import { configuration } from '@/configuration';
-import { resolveCliHomeTarget, resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCliHomeTarget, resolveCurrentCliHomeTargetWithProfile, type CliKeptHomeEnrollment } from '@/server/homeTarget';
 
-export async function resolveTerminalAuthHomeTarget(): Promise<ResolvedHomeTarget | null> {
+export async function resolveTerminalAuthHomeSelection(): Promise<Readonly<{
+    target: ResolvedHomeTarget;
+    keptEnrollment: CliKeptHomeEnrollment | null;
+}> | null> {
     try {
-        const selectedTarget = await resolveCurrentCliHomeTarget();
-        return selectedTarget.descriptor
-            ? selectedTarget
-            : await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl });
+        const { target, keptEnrollment } = await resolveCurrentCliHomeTargetWithProfile();
+        return target.descriptor
+            ? { target, keptEnrollment }
+            : { target: await resolveCliHomeTarget({ kind: 'https_url', url: configuration.apiServerUrl }), keptEnrollment: null };
     } catch (error) {
         console.log(error instanceof HomeTargetResolutionError
             ? `${error.code}: ${error.message}`
             : 'The selected Home address is invalid. Use HTTPS or HTTP on this computer or a private network.');
         return null;
     }
+}
+
+export async function resolveTerminalAuthHomeTarget(): Promise<ResolvedHomeTarget | null> {
+    return (await resolveTerminalAuthHomeSelection())?.target ?? null;
 }

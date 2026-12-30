@@ -73,8 +73,8 @@ async function withCertificateHome(run: (home: Readonly<{
   closeSavedGateway(): Promise<void>;
   removeCertificate(): Promise<void>;
   siblingCertificate: NonNullable<Awaited<ReturnType<typeof getServerProfile>>['clientCertificate']>;
-}>) => Promise<void>, options: Readonly<{ requireBothCertificates?: boolean; localSignIn?: boolean }> = {}): Promise<void> {
-  const { requireBothCertificates, localSignIn } = options;
+}>) => Promise<void>, options: Readonly<{ requireBothCertificates?: boolean; localSignIn?: boolean; inferredSavedAddress?: boolean }> = {}): Promise<void> {
+  const { requireBothCertificates, localSignIn, inferredSavedAddress } = options;
   await withTempDir('happier-two-address-certificate-home-', async homeDir => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL',
       'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'NO_PROXY']);
@@ -124,7 +124,9 @@ async function withCertificateHome(run: (home: Readonly<{
         response.writeHead(400).end();
         return;
       }
-      if (requireBothCertificates && certificate !== (route === 'announced' ? 'original' : 'replacement')) {
+      // The inferred route may recover at the declared HTTPS gateway without a client certificate there.
+      const requiresCertificate = requireBothCertificates && (route === 'saved' || !inferredSavedAddress);
+      if (requiresCertificate && certificate !== (route === 'announced' ? 'original' : 'replacement')) {
         response.writeHead(400).end();
         return;
       }
@@ -156,19 +158,31 @@ async function withCertificateHome(run: (home: Readonly<{
         NO_PROXY: '127.0.0.1' });
       setDefaultCACertificates([...trusted, serverCA]);
       reloadConfiguration();
-      if (requireBothCertificates) {
+      if (requireBothCertificates && !inferredSavedAddress) {
         await handleServerCommand(['add', '--name', 'Announced Home', '--server-url', announced, '--no-use', '--yes', '--json',
           '--client-certificate', original.leafCertificatePath, '--client-key', original.privateKeyPath]);
         expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
         output.logs.length = 0;
       }
       const savedFiles = requireBothCertificates ? replacement : original;
-      const addressArgs = localSignIn
-        ? ['--server-url', announced, '--local-server-url', saved]
-        : ['--server-url', saved];
-      await handleServerCommand(['add', '--name', 'Certificate Home', ...addressArgs, '--use', '--yes', '--json',
-        '--client-certificate', savedFiles.leafCertificatePath, '--client-key', savedFiles.privateKeyPath]);
-      expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
+      if (inferredSavedAddress) {
+        const profile = await addServerProfile({ name: 'Certificate Home', serverUrl: saved, webappUrl: announced, use: true,
+          clientCertificate: { origin: saved, certificatePath: savedFiles.leafCertificatePath, keyPath: savedFiles.privateKeyPath } });
+        await updateSettings(current => ({
+          ...current,
+          servers: {
+            ...current.servers,
+            [profile.id]: { ...current.servers?.[profile.id], publicServerUrl: announced, localServerUrl: announced },
+          },
+        }));
+      } else {
+        const addressArgs = localSignIn
+          ? ['--server-url', announced, '--local-server-url', saved]
+          : ['--server-url', saved];
+        await handleServerCommand(['add', '--name', 'Certificate Home', ...addressArgs, '--use', '--yes', '--json',
+          '--client-certificate', savedFiles.leafCertificatePath, '--client-key', savedFiles.privateKeyPath]);
+        expect(JSON.parse(output.logs.join('\n'))).toMatchObject({ ok: true, kind: 'server_add' });
+      }
       const { id: profileId } = await getServerProfile('Certificate Home');
       reloadConfiguration();
       await run({ saved, announced, profileId, output, requests,
@@ -370,9 +384,9 @@ describe('certificate Home saved at a second HTTPS address', () => {
     },
   );
 
-  it.each(['reset', 'terminal refusal', 401, 403] as const)(
-    'handles saved gateway failure %s without confusing refusal with an outage',
-    async failure => {
+  it.each([['reset', 'inferred'], ['reset', 'named'], ['terminal refusal', 'named'], [401, 'named'], [403, 'named']] as const)(
+    'handles saved gateway failure %s for a %s address',
+    async (failure, address) => {
       await withCertificateHome(async ({ saved, announced, profileId, requests, failSavedGateway }) => {
         const token = 'fixture-daemon-sign-in';
         await writeCredentialsTokenOnlyForServerId(profileId, { token });
@@ -391,20 +405,22 @@ describe('certificate Home saved at a second HTTPS address', () => {
           expect(resolveServerHttpBaseUrl()).toBe(saved);
           const before = requests.length;
           failSavedGateway(failure);
-          if (failure === 'reset') {
+          if (failure === 'reset' && address === 'inferred') {
             await expect(transport.reacquire()).resolves.toEqual({ status: 'ready' });
             expect(resolveServerHttpBaseUrl()).toBe(announced);
             expect(requests.slice(before).filter(request => request.path?.startsWith('/v1/features')).map(request => request.route))
               .toEqual(['saved', 'announced']);
           } else {
-            const refusal = failure === 'terminal refusal'
+            const refusal = failure === 'reset'
+              ? { status: 'server_unreachable', failure: { retryable: true } }
+              : failure === 'terminal refusal'
               ? { status: 'server_unreachable', failure: { code: 'home_readiness_refused', status: 403, retryable: false } }
               : { status: 'auth_failed', statusCode: failure, ...(failure === 401 ? { reasonCode: 'account_access_revoked' } : {}) };
             for (let attempt = 0; attempt < 2; attempt++) {
               await expect(transport.reacquire()).resolves.toMatchObject(refusal);
               expect(resolveServerHttpBaseUrl()).toBe(saved);
             }
-            const refusedRequests = failure === 'terminal refusal' ? ['saved:/v1/features'] : ['saved:/v1/features', 'saved:/v1/auth/ping'];
+            const refusedRequests = failure === 'reset' || failure === 'terminal refusal' ? ['saved:/v1/features'] : ['saved:/v1/features', 'saved:/v1/auth/ping'];
             expect(requests.slice(before).map(request => `${request.route}:${request.path?.split('?')[0]}`))
               .toEqual([...refusedRequests, ...refusedRequests]);
 
@@ -418,7 +434,7 @@ describe('certificate Home saved at a second HTTPS address', () => {
         } finally {
           await transport.release();
         }
-      }, { requireBothCertificates: true });
+      }, { requireBothCertificates: true, inferredSavedAddress: address === 'inferred' });
     },
   );
 

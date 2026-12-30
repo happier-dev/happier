@@ -1,6 +1,6 @@
 import { isAuthenticationStatus } from '@/api/client/httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
-import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
+import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal, type ResolvedHomeTarget } from '@happier-dev/cli-common/homeTarget';
 import { fetchWithConfiguredHomeTransport, readConfiguredHomeGatewayRefusal } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
@@ -10,7 +10,7 @@ import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
-import { resolveCurrentCliHomeTarget } from '@/server/homeTarget';
+import { resolveCurrentCliHomeTargetWithProfile } from '@/server/homeTarget';
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
@@ -42,7 +42,7 @@ export type StoredTokenValidationReason =
 
 export type ActiveServerStoredTokenValidationResult = Readonly<
   /** `accountLabel`: a readable name for the validated account (username, else display name), never an email. */
-  | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null }
+  | { state: 'valid'; httpStatus: number; accountId: string; accountLabel?: string | null; keptApplicationUrl?: string }
   | { state: 'invalid'; httpStatus: number; reasonCode: StoredTokenValidationReason }
   | { state: 'unknown'; httpStatus: number | null; reasonCode: StoredTokenValidationReason }
 >;
@@ -171,8 +171,13 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   prepareToken?: (serverHttpBaseUrl: string) => Promise<string>,
 ): Promise<ActiveServerStoredTokenValidationResult> {
   signal?.throwIfAborted();
-  const target = await resolveCurrentCliHomeTarget().catch(() => null);
+  const selection = await resolveCurrentCliHomeTargetWithProfile().catch(() => null);
   signal?.throwIfAborted();
+  if (selection?.keptEnrollment?.kind === 'public_only') {
+    return { state: 'unknown', httpStatus: null, reasonCode: 'HOME_CREDENTIAL_DESTINATION_UNVERIFIED' };
+  }
+  const target = selection?.target;
+  const keptHttps = selection?.keptEnrollment?.kind === 'https';
   if (!target?.descriptor) {
     const baseUrl = resolveServerHttpBaseUrl();
     return validateStoredAuthTokenAgainstServer({
@@ -184,7 +189,9 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
   let acquired: Awaited<ReturnType<typeof acquireTerminalAuthEnrollmentRuntime>>;
   try {
-    acquired = await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
+    acquired = keptHttps
+      ? await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal, 'standard_only', selection?.keptEnrollment?.redirect)
+      : await acquireTerminalAuthEnrollmentRuntime(target, target.preferredTransport, signal);
   } catch (error) {
     signal?.throwIfAborted();
     const failure = readProtectedHomeValidationFailure(error);
@@ -200,7 +207,8 @@ export async function validateStoredAuthTokenAgainstActiveServer(
   try {
     if (prepareToken) token = await prepareToken(baseUrl);
     signal?.throwIfAborted();
-    return await validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, signal);
+    const validation = await validateStoredAuthTokenOnEnrollmentRuntime(token, target, acquired.runtime, signal);
+    return keptHttps && validation.state === 'valid' ? { ...validation, keptApplicationUrl: baseUrl } : validation;
   } finally {
     await acquired.close().catch(() => undefined);
   }
@@ -208,7 +216,7 @@ export async function validateStoredAuthTokenAgainstActiveServer(
 
 async function validateStoredAuthTokenOnEnrollmentRuntime(
   token: string,
-  target: NonNullable<Awaited<ReturnType<typeof resolveCurrentCliHomeTarget>>>,
+  target: ResolvedHomeTarget,
   runtime: TerminalAuthEnrollmentRuntime,
   signal?: AbortSignal,
 ): Promise<ActiveServerStoredTokenValidationResult> {
@@ -221,6 +229,7 @@ async function validateStoredAuthTokenOnEnrollmentRuntime(
       serverUrl: baseUrl,
       token,
       readHomeRefusal: true,
+      redirect: runtime.featuresRedirect,
       ...(signal ? { signal } : {}),
     });
     if (snapshot.status === 'error' && snapshot.httpStatus !== undefined) {

@@ -183,11 +183,13 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
     webappUrl: string;
     activeServerId: string;
     localServerUrl?: string | null;
+    keptApplicationUrl?: string;
   }>) => {
     applySelectionEnv({
       homeTarget: params.homeTarget,
       serverUrl: normalizeUrlOrThrow(params.serverUrl, '--server-url'),
       localServerUrl: params.localServerUrl ? normalizeUrlOrThrow(params.localServerUrl, '--local-server-url') : null,
+      keptApplicationUrl: params.keptApplicationUrl,
       webappUrl: normalizeUrlOrThrow(params.webappUrl, '--webapp-url'),
       activeServerId: params.activeServerId,
     });
@@ -201,6 +203,7 @@ export async function applyEphemeralServerSelectionFromPrefixArgs(
       webappUrl: profile.webappUrl,
       activeServerId: profile.id,
       localServerUrl: profile.localServerUrl ?? null,
+      keptApplicationUrl: profile.keptApplicationUrl,
       application: { kind: 'ephemeralEnv' },
     };
     applyEphemeralSelectionEnv(selection);
@@ -247,6 +250,7 @@ export type ResolvedServerSelection = Readonly<{
   homeTarget: ResolvedHomeTarget;
   /** Canonical relay URL — what `configuration.serverUrl` becomes once applied. */
   serverUrl: string;
+  keptApplicationUrl?: string;
   /** Loopback/LAN API URL when it differs from the canonical URL. */
   localServerUrl: string | null;
   webappUrl: string;
@@ -272,10 +276,16 @@ function applySelectionEnv(selection: Readonly<{
   localServerUrl: string | null;
   webappUrl: string;
   activeServerId: string;
+  keptApplicationUrl?: string;
 }>): void {
-  const serverUrl = selection.homeTarget.canonicalAuthUrl;
+  const serverUrl = selection.keptApplicationUrl ?? selection.homeTarget.canonicalAuthUrl;
   assertOrganizationPolicyEndpointAllowed(configuration.organizationPolicy, 'home', serverUrl);
-  const local = resolveServerProfileApiUrl(selection, selection.homeTarget);
+  const local = resolveServerProfileApiUrl({
+    ...selection,
+    ...(selection.keptApplicationUrl && selection.homeTarget.descriptor ? {
+      homeConnectionDescriptor: selection.homeTarget.descriptor, homeConnectionDescriptorAuthority: 'exact',
+    } : {}),
+  }, selection.homeTarget);
   if (local !== serverUrl) {
     process.env.HAPPIER_PUBLIC_SERVER_URL = serverUrl;
     process.env.HAPPIER_LOCAL_SERVER_URL = local;
@@ -350,6 +360,7 @@ export async function resolveServerSelectionFromArgs(argsRaw: string[]): Promise
         homeTarget,
         serverUrl: profile.serverUrl,
         localServerUrl: local ? local : null,
+        keptApplicationUrl: profile.keptApplicationUrl,
         webappUrl: profile.webappUrl,
         activeServerId: profile.id,
         application: shouldPersistProfileSelection
@@ -444,13 +455,7 @@ export async function applyResolvedServerSelectionNonFocusing(
     })).id;
   }
 
-  applySelectionEnv({
-    homeTarget: selection.homeTarget,
-    serverUrl: selection.serverUrl,
-    localServerUrl: selection.localServerUrl,
-    webappUrl: selection.webappUrl,
-    activeServerId: profileId ?? selection.activeServerId,
-  });
+  applySelectionEnv({ ...selection, activeServerId: profileId ?? selection.activeServerId });
   reloadConfiguration();
   return { profileId };
 }
@@ -486,6 +491,7 @@ export async function runWithServerProfileSelection<T>(
     homeTarget: await resolveCliHomeTarget({ kind: 'saved_profile', profileRef: profile.id }),
     serverUrl: profile.serverUrl,
     localServerUrl: profile.localServerUrl ?? null,
+    keptApplicationUrl: profile.keptApplicationUrl,
     webappUrl: profile.webappUrl,
     activeServerId: profile.id,
   }, run);

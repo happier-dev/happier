@@ -231,13 +231,10 @@ export function resolveHomeCertificateTarget(input: Readonly<{
       ? applicationUrl : null;
   };
   const selected = readApprovedOrigin(input.applicationUrl);
+  if (selected) return { status: 'ready', applicationUrl: selected };
   const gateway = descriptor ? readApprovedOrigin(resolveDescriptorApplicationOrigin(descriptor)) : null;
-  if (input.applicationUrlWasKept && descriptor) {
-    if (!gateway) return unavailable;
-    if (selected !== gateway) return { status: 'confirmation_required', applicationUrl: gateway };
-  }
-  const applicationUrl = selected ?? gateway;
-  return applicationUrl === null ? unavailable : { status: 'ready', applicationUrl };
+  if (!gateway) return unavailable;
+  return { status: input.applicationUrlWasKept ? 'confirmation_required' : 'ready', applicationUrl: gateway };
 }
 
 export async function resolveHomeTarget(params: Readonly<{
