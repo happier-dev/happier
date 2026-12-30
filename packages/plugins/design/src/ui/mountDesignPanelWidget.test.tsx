@@ -4124,6 +4124,8 @@ describe('Design Panel journeys from the mounted card', () => {
         { width: 1440, scenario: 'replaced while waiting' }, { width: 390, scenario: 'local drawing without storage' },
         { width: 390, scenario: 'drawing read rejects on reopen' }, { width: 1440, scenario: 'drawing read unavailable on reopen with approval' },
         { width: 390, scenario: 'drawing read rejects before send' }, { width: 1440, scenario: 'drawing read unavailable before send' },
+        { width: 1440, scenario: 'clear succeeds' },
+        { width: 1440, scenario: 'clear unavailable' }, { width: 390, scenario: 'clear rejects' },
         { width: 1440, scenario: 'receipt could not be saved' },
         { width: 1440, scenario: 'adopts receipt after redraw' }, { width: 390, scenario: 'matches receipt after redraw' },
         { width: 1440, scenario: 'redraw before direct send' }, { width: 390, scenario: 'redraw before direct refusal' },
@@ -4174,6 +4176,9 @@ describe('Design Panel journeys from the mounted card', () => {
         const secondApprovalId = 'drawing-approval-b';
         const reopenWithReadFailure = scenario.includes('on reopen');
         const preSendReadFailure = scenario.startsWith('drawing read') && scenario.endsWith('before send');
+        const clearsDrawing = scenario.startsWith('clear ');
+        const clearFails = clearsDrawing && scenario !== 'clear succeeds';
+        let failClear = clearFails;
         let unreadableDrawingKey: string | undefined;
         function failDrawingRead() {
             unreadableDrawingKey = [...values.keys()].find(key => key.startsWith('designMarkup:'));
@@ -4194,6 +4199,12 @@ describe('Design Panel journeys from the mounted card', () => {
                 if (request.operation === 'read' && request.key === unreadableDrawingKey) {
                     unreadableDrawingKey = undefined;
                     if (scenario.includes('rejects')) throw new Error('Drawing storage could not be read');
+                    return { status: 'unavailable', reason: 'storage_unavailable' };
+                }
+                if (failClear && request.operation === 'update' && request.key.startsWith('designMarkup:')
+                    && Array.isArray(request.set?.strokes) && request.set.strokes.length === 0) {
+                    failClear = false;
+                    if (scenario === 'clear rejects') throw new Error('Drawing could not be cleared');
                     return { status: 'unavailable', reason: 'storage_unavailable' };
                 }
                 if (scenario === 'receipt could not be saved' && request.operation === 'update' && request.set?.approvalPending) {
@@ -4252,7 +4263,7 @@ describe('Design Panel journeys from the mounted card', () => {
                         }
                         submittedText = request.input.text;
                         if (scenario !== 'unsent' && scenario !== 'local drawing without storage'
-                            && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
+                            && !clearsDrawing && !directAfterRedraw && !(replacesDrawing && pendingRequests === 1)) {
                             pendingRequests += 1;
                             if (delaysReceipt) await initialReceipt.promise;
                             return { kind: 'approval_request_created',
@@ -4305,6 +4316,38 @@ describe('Design Panel journeys from the mounted card', () => {
             });
         }
         await draw(10, 20, 'Give this more room');
+        if (clearsDrawing) {
+            const countMarks = () => drawing().querySelectorAll('path.mark').length;
+            expect(countMarks()).toBe(1);
+            await details.click('Clear');
+            expect(failClear).toBe(false);
+            expect.soft(countMarks()).toBe(clearFails ? 1 : 0);
+            if (clearFails) expect(details.element.querySelector('#status')?.textContent).toContain('Could not save this drawing');
+
+            await draw(120, 110, 'Move the second label');
+            const shown = countMarks();
+            expect.soft(shown).toBe(clearFails ? 2 : 1);
+            await act(async () => details.close());
+            await card.click('More');
+            await card.click('Feedback');
+            refused = false;
+            await card.click('Send');
+            expect(staged).toEqual([expect.objectContaining({ session: targetSession, content: expect.objectContaining({
+                text: expect.stringContaining('Move the second label'), mediaSource: expect.objectContaining({ pngBase64 }),
+            }) })]);
+            const regions = submittedText?.split('\n').find(line => line.startsWith('Marked areas'));
+            const sentRegions = regions?.match(/\d+,\d+ \d+×\d+/gu);
+            expect.soft(sentRegions).toEqual(clearFails ? ['10,20 70×40', '120,110 70×40'] : ['120,110 70×40']);
+            expect(sentRegions).toHaveLength(shown);
+
+            details = await mountJourney(runId, hostApi, launch, surface);
+            expect(countMarks()).toBe(shown);
+            if (clearFails) {
+                await details.click('Clear');
+                expect(countMarks()).toBe(0);
+            }
+            return;
+        }
         if (scenario === 'local drawing without storage') {
             refused = false;
             await details.click('Tell the agent');

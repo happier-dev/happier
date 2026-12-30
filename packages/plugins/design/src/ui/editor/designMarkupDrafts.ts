@@ -197,6 +197,17 @@ export function createDesignMarkupDrafts(device: DesignDraftDevice | undefined, 
   function editDraft(scene: string, edit: MarkupEdit) {
     const entry = open(scene);
     if (entry.value.status !== 'ready') return;
+    if (edit === 'clear' && device) {
+      const previous = entry.value.draft;
+      publish(entry, { status: 'loading', draft: previous });
+      const finish = (saved: boolean) => {
+        const draft = saved ? EMPTY_DESIGN_MARKUP_DRAFT : entry.value.draft ?? previous;
+        publish(entry, { status: 'ready', draft });
+        if (!saved) onSaveFailure();
+      };
+      void persistMarkupEdit(device, scene, edit).then(result => finish(result.status === 'ready'), () => finish(false));
+      return;
+    }
     projectEdit(entry, edit);
     if (!device) return;
     void persistMarkupEdit(device, scene, edit).then(result => {
