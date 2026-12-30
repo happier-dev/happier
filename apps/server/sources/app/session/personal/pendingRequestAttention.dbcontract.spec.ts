@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { SessionActionConfirmationsV1 } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { PENDING_NATIVE_ANSWER_REQUESTED_ACTION } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -107,6 +108,80 @@ describe('Native request Inbox attention across database providers', () => {
         // The answer belongs to a Happier Action's confirmation, so the Agent's own request still waits.
         expect(await open({ permission: request('Bash', 'permission') }, 'confirmation', 1)).toContain('permission_required');
         expect(await open({ question: request('AskUserQuestion', 'user_action') }, 'confirmation', 1)).toContain('user_action_required');
+        if (mode === 'e2ee') {
+            // An AgentState revision cannot prove which occurrence was answered in encrypted metadata.
+            expect(await open({}, 'confirmation', 1)).toContain('permission_required');
+        }
+    });
+
+    it('counts shared Action confirmations by their matching kept answer occurrence', async () => {
+        const { id: accountId } = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const sessionId = randomUUID();
+        const homeId = randomUUID();
+        const installationId = randomUUID();
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId, installationId, metadata: '{}', active: false } });
+        const target = { homeId, machineId: machine.id, accountId, sessionId, installationId };
+        const lastActiveAt = new Date();
+        const request = (requestId: string): SessionActionConfirmationsV1['requests'][string] => ({
+            tool: 'Happier Action confirmation', kind: 'user_action', source: 'happier_action',
+            arguments: { actionId: 'session.activity.get', sessionId, turnId: 'turn', preview: {} },
+            createdAt: 2, turnId: 'turn',
+            responseTarget: { kind: 'happier_action_confirmation_v1', requestId, actionId: 'session.activity.get',
+                inputDigestV1: 'sha256:' + '0'.repeat(64), runtimeAccountId: accountId, sessionId, turnId: 'turn' },
+        });
+        await db.session.create({ data: {
+            id: sessionId, accountId, tag: randomUUID(), encryptionMode: 'plain', metadataLayoutVersion: 1,
+            metadata: JSON.stringify({ v: 1, actionConfirmationsV1: {
+                v: 1, requests: { first: request('first'), second: request('second') }, completedRequests: {},
+            } }),
+            agentState: JSON.stringify({}), pendingSharedActionConfirmationCount: 2, active: false, lastActiveAt,
+            publisherGeneration: 1, publisherGenerationLastActiveAt: lastActiveAt, runtimeMachineTarget: target,
+        } });
+        const authentication = createPresentUserSessionAccessAuthentication();
+        const count = () => inTx(tx => countSessionPersonalAttentionRowsInTx(tx, { accountId, authentication, where: {} }));
+        const exact = () => loadSessionViewerProjection({ accountId, sessionId, authentication });
+        let position = 0;
+        const keepAnswer = (id: string, turnId: string, requestCreatedAt: number) => db.sessionPendingMessage.create({ data: {
+            sessionId, position: ++position, localId: randomUUID(), authorAccountId: accountId,
+            requestedAction: PENDING_NATIVE_ANSWER_REQUESTED_ACTION,
+            content: { t: 'plain', v: { id, turnId, requestCreatedAt, approved: true } },
+            inputAdmissionReceipt: { v: 1, kind: 'native_answer', method: RPC_METHODS.SESSION_PERMISSION_RESPOND,
+                authorization: { kind: 'session.permission.respond', sessionId,
+                    actor: { kind: 'accountUser', accountId, relationship: 'owner' } }, target },
+        } });
+
+        expect(await count()).toBe(1);
+        await keepAnswer('first', 'turn', 1);
+        await keepAnswer('second', 'old-turn', 2);
+        await keepAnswer('other', 'turn', 2);
+        expect((await exact())?.remainingNativeRequestCountsV1).toMatchObject({ sharedActionConfirmation: 2 });
+
+        await keepAnswer('first', 'turn', 2);
+        await keepAnswer('first', 'turn', 2);
+        expect(await count()).toBe(1);
+        expect.soft((await exact())?.remainingNativeRequestCountsV1).toMatchObject({ permission: 0, userAction: 0, sharedActionConfirmation: 1 });
+
+        await db.session.update({ where: { id: sessionId }, data: {
+            pendingPermissionRequestCount: 1,
+            agentState: JSON.stringify({ requests: {
+                nativePermission: { tool: 'Bash', kind: 'permission', arguments: {}, turnId: 'turn', createdAt: 2 },
+            } }),
+        } });
+        await keepAnswer('second', 'turn', 2);
+        expect.soft(await count()).toBe(1);
+        const permissionStillOpen = await exact();
+        expect.soft(permissionStillOpen?.attention.reasons).toContain('permission_required');
+        expect.soft(permissionStillOpen?.remainingNativeRequestCountsV1).toMatchObject({
+            permission: 1, userAction: 0, sharedActionConfirmation: 0,
+        });
+
+        await keepAnswer('nativePermission', 'turn', 2);
+        expect.soft(await count()).toBe(0);
+        const answered = await exact();
+        expect.soft(answered?.attention.reasons).not.toContain('permission_required');
+        expect(answered?.remainingNativeRequestCountsV1).toMatchObject({
+            permission: 0, userAction: 0, sharedActionConfirmation: 0,
+        });
     });
 
     it.each(['earlier handover', 'legacy answer'] as const)('keeps asking when a queued answer is stale: %s', async scenario => {

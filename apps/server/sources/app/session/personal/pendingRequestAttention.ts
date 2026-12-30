@@ -1,9 +1,12 @@
 import { isAgentStateRequestCoveredByCompletedRequests } from '@happier-dev/agents/runtime/agent-state-request-coverage';
+import { maybeParseJson } from '@happier-dev/protocol';
 import { resolveAgentRequestKind } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { StrictSessionStoredMessageContentEnvelopeSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readSessionQuestionHandoverV1 } from '@happier-dev/protocol/sessions/permissions/questionV1';
 import { SessionPermissionRespondRpcParamsV1Schema } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
-import { AgentStateSchema, type AgentState } from '@happier-dev/session-core';
+import { AgentStateSchema } from '@happier-dev/session-core';
+import { matchesPendingRequestOccurrence, pendingRequestOccurrenceFacts, readSharedMetadataActionConfirmationState } from '@happier-dev/session-core/pending';
 import type { RemainingNativeRequestCountsV1 } from '@happier-dev/protocol/sessions/personal/viewer';
 import { resolveCanonicalMachineId, normalizeMachineIdentityString } from '@happier-dev/protocol/machines/identity/canonicalMachineId';
 import { isSessionRuntimeRunningV1 } from '@happier-dev/protocol/sessions/awareness/runtime';
@@ -32,10 +35,12 @@ type OpenRequestCounts = Readonly<{
     pendingVersion?: number;
 }>;
 
+type RequestCounts = Pick<RemainingNativeRequestCountsV1, 'permission' | 'userAction' | 'sharedActionConfirmation'>;
+
 export type NativeRequestAttentionFacts = Readonly<{
     unansweredNativeRequestHeldByAwayMachine?: boolean;
     openQuestionOfLostProcess?: boolean;
-    retainedNativeAnswerCounts?: Readonly<{ permission: number; userAction: number }>;
+    retainedNativeAnswerCounts?: Readonly<RequestCounts>;
 }>;
 
 // The retained fence can still designate the publisher after a presence timeout.
@@ -119,9 +124,9 @@ export async function attachNativeRequestAttentionFactsInTx<Row extends OpenRequ
         // A lost process keeps asking until it resumes or is archived.
         if (lost.has(row.id)) return [];
         const open = readLiveNativeRequestCounts(row, hasSessionTranscriptPublicationLiveFacts(row));
-        return open.permission + open.userAction > 0 ? [[row.id, { row, open }] as const] : [];
+        return open.permission + open.userAction + open.sharedActionConfirmation > 0 ? [[row.id, { row, open }] as const] : [];
     }));
-    const retained = new Map<string, { permission: number; userAction: number }>();
+    const retained = new Map<string, RequestCounts>();
     const coveredPlainRequests = new Map<string, Set<string>>();
     for (const chunk of portableQueryChunks({ values: [...answerCandidates.keys()], bindingsPerValue: 1, fixedBindings: 5 })) {
         const queued = await tx.sessionPendingMessage.findMany({
@@ -130,23 +135,23 @@ export async function attachNativeRequestAttentionFactsInTx<Row extends OpenRequ
         });
         const answers = queued.map(answer => ({ ...answer, envelope: StrictSessionStoredMessageContentEnvelopeSchema.safeParse(answer.content).data }));
         const plainSessions = [...new Set(answers.flatMap(answer => answer.envelope?.t === 'plain' ? [answer.sessionId] : []))];
-        const plainStates = new Map<string, AgentState>();
-        if (plainSessions.length > 0) {
-            const rows = await tx.session.findMany({
-                where: { id: { in: plainSessions }, encryptionMode: 'plain' },
-                select: withSessionContentSelect({ id: true, agentState: true }),
-            }).then(decodeSessionStoredContent);
-            for (const row of rows) {
-                const state = AgentStateSchema.safeParse(row.agentState);
-                if (state.success) plainStates.set(row.id, state.data);
-            }
-        }
+        const readSharedMetadata = plainSessions.some(id => answerCandidates.get(id)?.open.sharedActionConfirmation);
+        const plainRows = plainSessions.length === 0 ? [] : await tx.session.findMany({
+            where: { id: { in: plainSessions }, encryptionMode: 'plain' },
+            select: withSessionContentSelect({
+                id: true, agentState: true, metadata: readSharedMetadata, metadataLayoutVersion: readSharedMetadata,
+            }),
+        }).then(decodeSessionStoredContent);
+        const plainStates = new Map(plainRows.map(row => [row.id, {
+            agentState: AgentStateSchema.safeParse(row.agentState).data,
+            confirmations: answerCandidates.get(row.id)?.open.sharedActionConfirmation
+                ? readSharedMetadataActionConfirmationState(maybeParseJson(row.metadata), row.metadataLayoutVersion) : null,
+        }]));
         for (const answer of answers) {
             const receipt = readRetainedPendingNativeAnswerReceipt(answer.inputAdmissionReceipt);
             const candidate = answerCandidates.get(answer.sessionId);
             if (!receipt || receipt.authorization.sessionId !== answer.sessionId || !candidate) continue;
-            // The request says what it asks for, not the call that answered it: a plan is answered like a permission.
-            const counts = retained.get(answer.sessionId) ?? { permission: 0, userAction: 0 };
+            const counts = retained.get(answer.sessionId) ?? { permission: 0, userAction: 0, sharedActionConfirmation: 0 };
             const { envelope } = answer;
             if (!envelope) continue;
             if (envelope.t === 'plain') {
@@ -155,25 +160,39 @@ export async function attachNativeRequestAttentionFactsInTx<Row extends OpenRequ
                 const state = plainStates.get(answer.sessionId);
                 if (!response.success || !state) continue;
                 const { id, turnId, requestCreatedAt, handoverLocalId } = response.data;
-                const request = Object.hasOwn(state.requests ?? {}, id) ? state.requests?.[id] : undefined;
-                if (!request || request.turnId !== turnId
-                    || (request.createdAt != null && requestCreatedAt !== undefined && request.createdAt !== requestCreatedAt)
-                    || (requestCreatedAt === undefined && request.replacedRequestCreatedAt !== undefined
-                        && request.replacedRequestCreatedAt !== request.createdAt)
-                    || (handoverLocalId !== undefined && readSessionQuestionHandoverV1(request.currentHandler)?.localId !== handoverLocalId)
-                    || isAgentStateRequestCoveredByCompletedRequests({ requestId: id, request, completedRequests: state.completedRequests })) continue;
                 const covered = coveredPlainRequests.get(answer.sessionId) ?? new Set<string>();
                 if (covered.has(id)) continue;
+                const confirmation = receipt.method === RPC_METHODS.SESSION_PERMISSION_RESPOND
+                    && state.confirmations && Object.hasOwn(state.confirmations.requests, id)
+                    ? state.confirmations.requests[id] : undefined;
+                if (confirmation) {
+                    if (!matchesPendingRequestOccurrence(
+                        { sessionId: confirmation.responseTarget.sessionId, requestId: id, ...pendingRequestOccurrenceFacts(confirmation) },
+                        { sessionId: answer.sessionId, requestId: id, turnId, requestCreatedAt },
+                    ) || isAgentStateRequestCoveredByCompletedRequests({
+                        requestId: id, request: confirmation, completedRequests: state.confirmations?.completedRequests,
+                    })) continue;
+                    counts.sharedActionConfirmation++;
+                } else {
+                    const agentState = state.agentState;
+                    const request = Object.hasOwn(agentState?.requests ?? {}, id) ? agentState?.requests?.[id] : undefined;
+                    if (!request || request.turnId !== turnId
+                        || (request.createdAt != null && requestCreatedAt !== undefined && request.createdAt !== requestCreatedAt)
+                        || (requestCreatedAt === undefined && request.replacedRequestCreatedAt !== undefined
+                            && request.replacedRequestCreatedAt !== request.createdAt)
+                        || (handoverLocalId !== undefined && readSessionQuestionHandoverV1(request.currentHandler)?.localId !== handoverLocalId)
+                        || isAgentStateRequestCoveredByCompletedRequests({ requestId: id, request, completedRequests: agentState?.completedRequests })) continue;
+                    // A plan is answered through the permission call but counts as a question.
+                    counts[resolveAgentRequestKind({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })
+                        === 'permission' ? 'permission' : 'userAction']++;
+                }
                 covered.add(id);
                 coveredPlainRequests.set(answer.sessionId, covered);
-                counts[resolveAgentRequestKind({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })
-                    === 'permission' ? 'permission' : 'userAction']++;
             } else {
-                // Encrypted answers cannot be matched to individual requests. Multiple kept answers may
-                // all target the same request, so only the single open request, confirmations included, can be suppressed.
-                // A receipt retained before the current Agent-state revision cannot cover its request.
+                // The receipt can identify a sole native request at the observed AgentState revision.
+                // Shared confirmations are stored in encrypted metadata with a separate revision.
                 const { permission, userAction, sharedActionConfirmation } = candidate.open;
-                if (permission + userAction + sharedActionConfirmation === 1 && receipt.observedAgentStateVersion !== undefined
+                if (sharedActionConfirmation === 0 && permission + userAction === 1 && receipt.observedAgentStateVersion !== undefined
                     && receipt.observedAgentStateVersion === candidate.row.agentStateVersion
                     && (!receipt.observedTurnId || !candidate.row.latestTurnId || receipt.observedTurnId === candidate.row.latestTurnId)) {
                     counts[permission === 1 ? 'permission' : 'userAction'] = 1;
@@ -192,14 +211,15 @@ function retainedNativeAnswersWhere(sessionId: string | { in: string[] }) {
         ...pendingNativeAnswerWhere(), OR: [{ deliveryState: null }, { deliveryState: 'delivering' }] };
 }
 
-export function readLiveNativeRequestCounts(row: OpenRequestCounts & NativeRequestAttentionFacts, hasLiveFacts: boolean) {
+export function readLiveNativeRequestCounts(row: OpenRequestCounts & NativeRequestAttentionFacts, hasLiveFacts: boolean): RequestCounts {
     const nativeOpen = hasLiveFacts && row.archivedAt == null && (row.unansweredNativeRequestHeldByAwayMachine === true
         || isSessionRuntimeRunningV1({ active: row.active, presence: 'unknown' }, false));
     const questionsOpen = nativeOpen || (hasLiveFacts && row.openQuestionOfLostProcess === true);
     return {
         permission: nativeOpen ? Math.max(0, (row.pendingPermissionRequestCount ?? 0) - (row.retainedNativeAnswerCounts?.permission ?? 0)) : 0,
         userAction: questionsOpen ? Math.max(0, (row.pendingUserActionRequestCount ?? 0) - (row.retainedNativeAnswerCounts?.userAction ?? 0)) : 0,
-        sharedActionConfirmation: hasLiveFacts ? row.pendingSharedActionConfirmationCount ?? 0 : 0,
+        sharedActionConfirmation: hasLiveFacts
+            ? Math.max(0, (row.pendingSharedActionConfirmationCount ?? 0) - (row.retainedNativeAnswerCounts?.sharedActionConfirmation ?? 0)) : 0,
     };
 }
 
