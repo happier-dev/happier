@@ -250,8 +250,8 @@ function isNewPersonInput(row: PendingInvocationCandidate, retryAfter: Date): bo
     if (!row.createdAt || row.createdAt <= retryAfter || row.deliveryState != null || row.deliveryBlockedReason
         || row.messageRole !== 'user') return false;
     const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
-    if (receipt?.issuer !== 'authenticatedAccount' || receipt.verifiedPresentUser !== true
-        || receipt.sentByEmbedVisitor || receipt.nextTurnNote || receipt.eventKind || receipt.followDeliveryV1) return false;
+    if (receipt?.verifiedPresentUser !== true
+        || receipt.sentByEmbedVisitor || receipt.nextTurnNote || ('eventKind' in receipt && receipt.eventKind) || receipt.followDeliveryV1) return false;
     try {
         const action = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
         return action.kind === 'enqueue' || action.kind === 'steer_if_active';

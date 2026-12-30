@@ -4503,6 +4503,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         const refuse = new Set(['quota-input', 'more-questions', 'waiting-next-1']);
         const presentReceipt = { v: 1, issuer: 'authenticatedAccount', actorAccountId: 'session-guest',
           sessionRelationship: 'sharedEditor', verifiedPresentUser: true } as const;
+        const appReceipt = { v: 1, issuer: 'authenticatedMachine', verifiedPresentUser: true,
+          actorAccountId: 'session-owner', sessionRelationship: 'owner',
+          admittedTarget: { homeId: 'home', accountId: 'session-owner', sessionId,
+            machineId: 'machine', installationId: 'installation' } } as const;
         const nextWaitingInputs = [
           { text: 'Next question 1', localId: 'waiting-next-1', userMessageSeq: 6 },
           { text: 'Next question 2', localId: 'waiting-next-2', userMessageSeq: 7 },
@@ -4518,7 +4522,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               issue: SessionRuntimeIssueV1 | null): Readonly<{ retryAfter: Date | null }> | null;
             selectPendingProviderInvocation(input: {
               rows: readonly { localId: string; position: number; messageRole: 'user'; createdAt: Date;
-                inputAdmissionReceipt: typeof presentReceipt; requestedAction: { v: 1; kind: 'enqueue' } }[];
+                inputAdmissionReceipt: typeof presentReceipt | typeof appReceipt; requestedAction: { v: 1; kind: 'enqueue' } }[];
               foregroundState: 'ready'; deliveryTiming: 'after_foreground_ready'; readRuntimeActivity: () => 'idle';
               explicitActionsOnly?: 'waiting_for_quota_reset'; quotaRetryAfter?: Date;
             }): Readonly<{ localId: string }> | Readonly<{ deferredReason: string }>;
@@ -4554,7 +4558,8 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
               const selection = selectPendingProviderInvocation({
                 rows: pendingAtHome.map((input, position) => ({ ...input, position, messageRole: 'user',
                   createdAt: arrival.get(input.localId) ?? arrivedBeforeWait,
-                  inputAdmissionReceipt: presentReceipt, requestedAction: { v: 1, kind: 'enqueue' },
+                  inputAdmissionReceipt: input.localId === 'after-credit' ? appReceipt : presentReceipt,
+                  requestedAction: { v: 1, kind: 'enqueue' },
                 })),
                 foregroundState: 'ready', deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle',
                 explicitActionsOnly: quotaWait ? 'waiting_for_quota_reset' : undefined,

@@ -6542,6 +6542,20 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
+    const armUntimedAccountWait = async (sessionId: string, accountId: string, occurredAt: number) => {
+        await db.session.update({ where: { id: sessionId }, data: { lastRuntimeIssue: JSON.stringify({
+            v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "usage_limit", occurredAt,
+            agentId: "claude",
+            usageLimit: {
+                v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: "account", recoverability: "manual",
+                connectedService: { serviceId: "happier.agent.claude/anthropic", profileId: "selected-profile", groupId: null },
+            },
+        }) } });
+        await db.sessionUsageLimitWait.create({ data: {
+            sessionId, accountId, armed: true, intentRevision: 1, dueAtMs: null,
+        } });
+    };
+
     it("uses a new present-user send to retry the oldest input during an untimed account wait", async () => {
         const owner = await createAccount("untimed-account-wait-owner");
         const session = await createSession(owner.id);
@@ -6564,17 +6578,7 @@ describe("pendingMessageService (shared sessions)", () => {
             await enqueue("second-waiting");
             const occurredAt = Date.now() - 1;
             await db.sessionPendingMessage.updateMany({ where: { sessionId: session.id }, data: { createdAt: new Date(occurredAt - 1) } });
-            await db.session.update({ where: { id: session.id }, data: { lastRuntimeIssue: JSON.stringify({
-                v: 1, scope: "primary_session", status: "failed", source: "usage_limit", code: "usage_limit", occurredAt,
-                agentId: "claude",
-                usageLimit: {
-                    v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: "account", recoverability: "manual",
-                    connectedService: { serviceId: "happier.agent.claude/anthropic", profileId: "selected-profile", groupId: null },
-                },
-            }) } });
-            await db.sessionUsageLimitWait.create({ data: {
-                sessionId: session.id, accountId: owner.id, armed: true, intentRevision: 1, dueAtMs: null,
-            } });
+            await armUntimedAccountWait(session.id, owner.id, occurredAt);
             const claim = () => materializeNextPendingMessage({
                 ...scope, publisherAuthority: publisher, deliveryState: "provider", deliveryTiming: "after_foreground_ready",
                 foregroundState: "ready",
@@ -11270,11 +11274,26 @@ describe("pendingMessageService (shared sessions)", () => {
         "automation", "signed-automation", "unsigned-machine", "signed-old", "approval-result", "approval-result-edit",
         "cli-continuation", "cli-manager", "cli-follow", "legacy-continuation", "legacy-follow", "cli-terminal"] as const;
     it.each([
-        ...runPendingSenderCases.map(sender => ["Run", sender] as const),
-        ...mainPendingSenderCases.map(sender => ["Session", sender] as const),
+        ...runPendingSenderCases.map(sender => ({
+            destination: "Run" as const, sender, name: `materializes the verified Run sender through Home for ${sender}`,
+        })),
+        ...mainPendingSenderCases.map(sender => ({
+            destination: "Session" as const, sender, name: `materializes the verified Session sender through Home for ${sender}`,
+        })),
+        ...([
+            ["signed-owner", "after refusal", "reopens the wait in FIFO order after the owner's signed Send"],
+            ["signed-owner", "before refusal", "holds the owner's signed Send queued before refusal"],
+            ["signed-owner", "guest after refusal", "reopens the wait in FIFO order after the guest's signed Send"],
+            ["automation", "automation after refusal", "holds an automatic input queued after refusal"],
+        ] as const).map(([sender, quotaCase, name]) => ({ destination: "Session" as const, sender, quotaCase, name })),
     ])(
-        "materializes the verified %s sender through Home for %s",
-        async (destination, sender) => {
+        "$name",
+        async ({ destination, sender, quotaCase }: {
+            destination: "Run" | "Session";
+            sender: typeof runPendingSenderCases[number] | typeof mainPendingSenderCases[number];
+            quotaCase?: "after refusal" | "before refusal" | "guest after refusal" | "automation after refusal";
+        }) => {
+            const guestQuotaSend = quotaCase === "guest after refusal";
             const teamSignInEditor = sender === "team-sign-in-editor";
             harness.resetEnv({
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
@@ -11293,7 +11312,7 @@ describe("pendingMessageService (shared sessions)", () => {
             const approvalResult = sender === "approval-result" || sender === "approval-result-edit";
             const ownerOnForeignCarrier = sender === "owner-foreign-carrier" || sender === "signed-owner-foreign-carrier";
             const terminal = sender === "cli-terminal";
-            const foreignCarrier = ownerOnForeignCarrier || (cliSend && !terminal);
+            const foreignCarrier = guestQuotaSend || ownerOnForeignCarrier || (cliSend && !terminal);
             const installedAccountId = foreignCarrier
                 ? (await db.account.create({ data: { publicKey: `pending-custodian-${randomUUID()}`, encryptionMode: "plain" } })).id : accountId;
             const standardMachine = foreignCarrier || terminal || sender === "signed-agent" || sender === "signed-other-person";
@@ -11412,6 +11431,31 @@ describe("pendingMessageService (shared sessions)", () => {
                     }))).resolves.toMatchObject({ kind: "saved" });
                 }
             }
+            if (guestQuotaSend) {
+                await shareSession({ sessionId, ownerId: accountId, participantId: installedAccountId, accessLevel: "edit" });
+                expectedAccountId = installedAccountId;
+                token = await auth.createToken(expectedAccountId, undefined, {
+                    signIn: { none: "readiness" }, kind: "account", authority: "present_user",
+                });
+            }
+
+            const oldLocalId = "queued-before-quota-refusal";
+            if (quotaCase === "after refusal" || guestQuotaSend) {
+                await withAuthenticatedTestApp(sessionPendingRoutes, async app => {
+                    const response = await app.inject({
+                        method: "POST", url: `/v2/sessions/${sessionId}/pending`,
+                        headers: { authorization: `Bearer ${fixture.accountToken}` },
+                        payload: { ...body, localId: oldLocalId, requestedAction: { v: 1, kind: "enqueue" } },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                }, { authentication: "real" });
+                const older = await db.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId, localId: oldLocalId } }, select: { createdAt: true },
+                });
+                await armUntimedAccountWait(sessionId, accountId, older.createdAt.getTime());
+            } else if (quotaCase === "automation after refusal") {
+                await armUntimedAccountWait(sessionId, accountId, Date.now() - 1);
+            }
 
             const viaMachine = sender === "unsigned-machine" || sender.startsWith("signed-");
             if (viaMachine) {
@@ -11445,7 +11489,7 @@ describe("pendingMessageService (shared sessions)", () => {
                         const requestId = randomUUID();
                         const { SESSION_MESSAGE_SEND_ACTION_ID_V1: actionId } = await import("@happier-dev/protocol/actions/actionIds");
                         const envelope = { v: 1 as const, requestId,
-                            target: sender === "signed-agent" ? { kind: "machine" as const, machineId } : target,
+                            target: sender === "signed-agent" || quotaCase !== undefined ? { kind: "machine" as const, machineId } : target,
                             input: { sessionId, ...(recipient ? { recipient } : {}), message: "Run input" } };
                         let authorization: ReturnType<typeof protocol.ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
                         if (sender === "signed-old") {
@@ -11458,7 +11502,7 @@ describe("pendingMessageService (shared sessions)", () => {
                         } else {
                             const { registerExternalActionRoutes } = await import("@/app/api/routes/actions/registerExternalActionRoutes");
                             const { createExternalActionDaemonDispatcher } = await import("@/app/api/socket/externalActionDispatcher");
-                            const appSend = sender === "signed-owner-foreign-carrier" || sender === "signed-automation";
+                            const appSend = quotaCase !== undefined || sender === "signed-owner-foreign-carrier" || sender === "signed-automation";
                             let agentOrigin;
                             if (sender === "signed-agent") {
                                 const { SessionActionRpcOriginV1Schema } = await import("@happier-dev/protocol/socketRpc");
@@ -11663,6 +11707,39 @@ describe("pendingMessageService (shared sessions)", () => {
             const { materializeNextPendingExecutionRunMessage, resolveAcceptedPendingQueueV2Delivery } =
                 await import("../../../../../cli/src/api/session/pendingQueueV2Transport");
             const claim = { socket: runner, sessionId, foregroundState: "ready" as const, deliveryTiming: "after_runtime_idle" as const };
+            if (quotaCase) {
+                const stored = await db.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId, localId } },
+                    select: { createdAt: true, inputAdmissionReceipt: true },
+                });
+                if (quotaCase === "automation after refusal") {
+                    expect(stored.inputAdmissionReceipt).not.toHaveProperty("verifiedPresentUser");
+                } else {
+                    expect(stored.inputAdmissionReceipt).toMatchObject({
+                        issuer: "authenticatedMachine", verifiedPresentUser: true, actorAccountId: expectedAccountId,
+                        sessionRelationship: guestQuotaSend ? "nonOwner" : "owner",
+                    });
+                }
+                if (quotaCase === "before refusal") await armUntimedAccountWait(sessionId, accountId, stored.createdAt.getTime() + 1);
+                const claimNext = () => materializeNextPendingQueueV2Message({ ...claim, deliveryStateOptIn: true, token: fixture.accountToken });
+                if (quotaCase === "before refusal" || quotaCase === "automation after refusal") {
+                    await expect(claimNext()).resolves.toMatchObject({
+                        didMaterialize: false, message: null, deferredReason: "waiting_for_quota_reset",
+                    });
+                    return;
+                }
+                for (const expected of [oldLocalId, localId]) {
+                    const next = await claimNext();
+                    expect(next, JSON.stringify(next)).toMatchObject({
+                        didMaterialize: true, message: { localId: expected, providerAction: "send" },
+                    });
+                    if (expected === localId) expect(next.message?.inputAdmissionReceipt).toEqual(stored.inputAdmissionReceipt);
+                    await expect(resolveAcceptedPendingQueueV2Delivery({ socket: runner, sessionId, localId: expected }))
+                        .resolves.toMatchObject({ didResolve: true });
+                }
+                await expect(claimNext()).resolves.toMatchObject({ didMaterialize: false, message: null });
+                return;
+            }
             const response = recipient
                 ? await materializeNextPendingExecutionRunMessage({ ...claim, recipient, sidechainId: "sidechain-sender" })
                 : await materializeNextPendingQueueV2Message({ ...claim, deliveryStateOptIn: true, token: fixture.accountToken });
