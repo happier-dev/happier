@@ -14,7 +14,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { t } from '@/text';
 
 import { changeUsageLimitAccounts, readUsageLimitAccountWindow, type UsageLimitAccountChoice, type UsageLimitAccountChange, type UsageLimitAccountWorker } from './usageLimitAccountWindow';
-import { readUsageLimitCrew } from './usageLimitWays';
+import { readUsageLimitCrew } from './usageLimitCrew';
 import type { UsageLimitLinkedInput } from './usageLimitLinkedTurn';
 
 const EMPTY_ACCOUNTS: readonly UsageLimitAccountChoice[] = [];

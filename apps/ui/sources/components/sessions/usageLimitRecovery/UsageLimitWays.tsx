@@ -7,7 +7,7 @@ import type { WorkProjection } from '@/components/sessions/work/workProjection';
 import { t } from '@/text';
 import { formatMoment } from '@/utils/datetime/formatMoment';
 
-import { buildUsageLimitWayPictures } from './usageLimitWays';
+import { buildUsageLimitWayPictures } from './usageLimitCrew';
 
 /** An account the ones that stand still can go on with. `leftRatio` only where the account reports it. */
 export type UsageLimitOtherAccount = Readonly<{ key: string; label: string; leftRatio: number | null }>;

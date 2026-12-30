@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { FIXTURE_NOW, FIXTURE_RESET_AT, stayInChargeWorkSources } from '@/components/dev/stayInCharge/stayInChargeFixture';
 
-import { buildUsageLimitWayPictures } from './usageLimitWays';
+import { buildUsageLimitWayPictures } from './usageLimitCrew';
 
 const { projection } = stayInChargeWorkSources({ limited: true });
 const build = (resetAtMs: number | null) => buildUsageLimitWayPictures({ projection, leadAgentId: 'claude', nowMs: FIXTURE_NOW, resetAtMs });

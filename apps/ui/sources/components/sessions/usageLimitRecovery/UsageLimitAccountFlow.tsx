@@ -17,7 +17,7 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 
 import { UsageLimitWays } from './UsageLimitWays';
 import { UsageLimitWentOn } from './UsageLimitWentOn';
-import { readUsageLimitCrew } from './usageLimitWays';
+import { readUsageLimitCrew } from './usageLimitCrew';
 import { observeUsageLimitWentOn, readUsageLimitStandstill, type UsageLimitStandstill } from './usageLimitWentOn';
 import { useUsageLimitAccountChange } from './useUsageLimitAccountChange';
 import { watchUsageLimitLinkedTurn, type UsageLimitLinkedInput, type UsageLimitLinkedTurnResult } from './usageLimitLinkedTurn';
