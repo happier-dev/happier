@@ -7887,6 +7887,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         nativePluginRetired: "有一個外掛已無法使用，請再試一次。",
         nativePluginResponseMismatch: "有一個外掛傳回了與請求不符的資訊。",
         machineNativeEffectFailed: "提權原生操作失敗。請查看此機器的設定診斷，解決回報的故障後重試。",
+        machineProgramsMissing: ({ packages }: { count: number; packages: string }) => `請在此機器上安裝缺少的套件，然後重試：${packages}`,
         permissionDeniedReadOnlyMode: '被唯讀模式拒絕（寫入操作被拒絕）。',
         permissionCanceled: '權限已取消',
         permissionCanceledSessionInactive: '工作階段處於非使用中狀態 — 無法核准此權限請求。',

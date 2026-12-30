@@ -87,6 +87,58 @@ describe('separate users reviewed setup', () => {
             expect(change.phase).toMatchObject({ kind: 'offer' });
         } finally { await screen.unmount(); }
     });
+    const missing = { outcome: 'not_applied', reasonCode: 'native_effect_failed', failure: { kind: 'native_effect_failed',
+        reason: 'required_fact_unavailable', requiredFact: 'commandExecutable', missingPrograms: ['getfacl', 'setfacl', 'git'],
+        remedy: 'Install the acl package on this Machine, then try again.' } } as const;
+    const unready = { status: { kind: 'unavailable', code: 'workspace_not_ready' }, workspacePath: '/home/ana/shop' } as const;
+    const reviewed = { kind: 'ready', policy: { enabled: true }, metadataVersion: 1, status: { kind: 'disabled' },
+        plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;
+    it.each([
+        { problem: 'missing programs', stage: 'preview', says: 'acl, git', result: { kind: 'unavailable', status: { kind: 'unavailable', code: 'provisioning_unavailable' }, setup: missing } },
+        { problem: 'missing programs', stage: 'apply', says: 'acl, git', result: { kind: 'failed', operationId: 'setup', code: 'unavailable', setup: missing } },
+        { problem: 'a folder that is not ready', stage: 'preview', says: '/home/ana/shop', result: { ...reviewed, ...unready, plan: { ...reviewed.plan, requiresAdmin: false } } },
+        { problem: 'a folder that is not ready', stage: 'apply', says: '/home/ana/shop', result: { kind: 'accepted', operationId: 'setup', metadataVersion: 2, ...unready } },
+    ])('names $problem after $stage and checks again on request', async ({ stage, says, result }) => {
+        const asked: string[] = [];
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
+            machineAgentIsolationAction: async ({ actionId }) => {
+                asked.push(actionId);
+                return stage === 'apply' && actionId === 'machines.agentIsolation.preview' ? reviewed : result;
+            } }));
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope: { serverId: 'home', accountId: 'owner' },
+                canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'member' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            if (stage === 'apply') await screen.pressByTestIdAsync('machine-security-separate-users-confirm');
+            expect(screen.getTextContent()).toContain(says);
+            asked.length = 0;
+            await screen.pressByTestIdAsync('machine-security-separate-users-result-action');
+            expect(asked).toEqual(['machines.agentIsolation.preview']);
+        } finally { await screen.unmount(); }
+    });
+    it('names the unready folder over a review that still has changes to apply', async () => {
+        const execute = createFrontDoorActionExecute(createReviewedActionExecutor({ presentUserActionConfirmation: async () => true,
+            machineAgentIsolationAction: async () => ({ ...reviewed, ...unready }) }));
+        let change!: ReturnType<typeof useSeparateUsersChange>;
+        function Surface() {
+            const guestExecution = useMachineGuestExecution({ machineId: 'machine', scope: { serverId: 'home', accountId: 'owner' },
+                canManage: true, execute });
+            change = useSeparateUsersChange({ machine: 'Devbox', guestExecution, target: 'member' });
+            return <SeparateUsersChangeStep change={change} machine="Devbox" testID="machine-security-separate-users" />;
+        }
+        const screen = await renderScreen(<Surface />);
+        try {
+            await act(async () => { await change.review(); });
+            expect(screen.getTextContent()).toContain('/home/ana/shop');
+            expect(screen.findAllByTestId('machine-security-separate-users-confirm').length).toBeGreaterThan(0);
+        } finally { await screen.unmount(); }
+    });
     it.each(['preview', 'apply'] as const)('preserves a Machine admission refusal through the mounted $0', async (stage) => {
         const preview = { kind: 'ready', policy: { enabled: false }, metadataVersion: 1, status: { kind: 'disabled' },
             plan: { roots: [], ancestorAcls: [], sessionsToReplace: 0, requiresAdmin: true, planDigest: 'reviewed' } } as const;

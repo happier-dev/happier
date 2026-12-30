@@ -9,6 +9,7 @@ import { REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/ca
 import { isMachineDaemonRpcUnsupportedError, KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
+import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
 import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
@@ -147,6 +148,8 @@ export function describeMachineNativeFailureCode(code: unknown, details?: unknow
     const wrapped = asRecord(details);
     const elevation = MachineElevationFailureV1Schema.safeParse(failure
         ?? (wrapped?.kind === 'machineSetup' ? wrapped.failure : undefined));
+    const missing = elevation.success ? describeMissingMachinePrograms(elevation.data.missingPrograms) : null;
+    if (missing) return missing;
     if (elevation.success && elevation.data.remedy) return elevation.data.remedy;
     switch (code) {
         case 'invalid_machine_recipe_inputs': return t('machinePresets.setup.recipeInputsInvalid');

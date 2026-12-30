@@ -9358,6 +9358,7 @@ const enErrors = {
   nativePluginRetired: "A plugin is no longer available. Try again.",
   nativePluginResponseMismatch: "A plugin returned information that didn’t match the request.",
   machineNativeEffectFailed: "The elevated native operation failed. Review this machine’s setup diagnostics, resolve the reported failure, then retry.",
+  machineProgramsMissing: ({ count, packages }: { count: number; packages: string }) => count === 1 ? `Install this missing package on this Machine, then try again: ${packages}` : `Install these missing packages on this Machine, then try again: ${packages}`,
   permissionDeniedReadOnlyMode:
     'Denied by Read Only mode (write actions are denied).',
   permissionCanceled: 'Permission canceled',

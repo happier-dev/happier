@@ -40,6 +40,11 @@ type ReadyPreview = Extract<
   { kind: 'ready' }
 >;
 
+/** The folder a finished check could not use, in words; null while nothing says so. */
+function unreadyWorkspace({ status, workspacePath }: ReadyPreview): string | null {
+  return workspacePath && status.kind === 'unavailable' ? describeAgentIsolationUnavailable(status, workspacePath) : null;
+}
+
 function setupFailureMessage(setup: MachineElevatedNotAppliedResultV1 | undefined, fallback: string): string {
   if (setup?.reasonCode === 'mode_none') return t('machines.sharing.fallback.adminDisabled');
   if (setup?.reasonCode === 'managed_cli_unavailable') return t('machines.sharing.fallback.managedCliRequired');
@@ -137,8 +142,11 @@ export function useSeparateUsersChange(
     const preview = result?.ok
       ? MachineAgentIsolationPreviewResultV1Schema.safeParse(result.result)
       : null;
-    if (preview?.success && preview.data.kind === 'ready')
-      setPhase({ kind: 'review', preview: preview.data });
+    const ready = preview?.success && preview.data.kind === 'ready' ? preview.data : null;
+    const notReady = ready && unreadyWorkspace(ready);
+    // With the setup itself complete only the folder is left, and a review would have nothing to apply.
+    if (ready) setPhase(notReady && !ready.plan.requiresAdmin ? { kind: 'settled', tone: 'unavailable', message: notReady }
+      : { kind: 'review', preview: ready });
     else if (preview?.success && preview.data.kind === 'unavailable') {
       const { status, setup, workspaceFailure } = preview.data;
       const fallback = describeAgentIsolationUnavailable(status);
@@ -201,7 +209,7 @@ export function useSeparateUsersChange(
         setPhase({
           kind: 'settled',
           tone: 'unavailable',
-          message: describeAgentIsolationUnavailable(value.status),
+          message: describeAgentIsolationUnavailable(value.status, value.kind === 'accepted' ? value.workspacePath : undefined),
           ...(canReviewAgain ? { reviewAgain: true } : {}),
         });
       } else if (value.kind === 'accepted')
@@ -321,8 +329,10 @@ export function SeparateUsersChangeStep(
     const preview = phase.preview;
     const applying = phase.kind === 'applying';
     const { question } = change;
+    const notReady = unreadyWorkspace(preview);
     return (
       <View testID={`${testID}-review`}>
+        {notReady ? wrap(<SurfaceStateCard kind="warning" size="line" testID={`${testID}-workspace`} title={notReady} />) : null}
         {/* It waits for the person, not the other way round: the question leads and the pressed button is gone. */}
         {change.asking && question ? (
           <ActionOperationSudoQuestion key={question.id} operation={change.asking} machineName={machine} />

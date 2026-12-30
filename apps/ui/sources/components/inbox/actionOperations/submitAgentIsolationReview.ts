@@ -1,4 +1,5 @@
 import { MachineAgentIsolationSetResultV1Schema, type MachineAgentIsolationSetInputV1, type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
+import type { MachineElevatedNotAppliedResultV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { MACHINE_AGENT_ISOLATION_SET_ACTION_ID_V1 as SET_ACTION_ID } from '@happier-dev/protocol/actions/specs/machine/agentIsolationActionIdsV1';
 import { ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
@@ -12,7 +13,7 @@ import type { AgentIsolationReviewDetail } from './actionOperationDetailPresenta
 export type AgentIsolationReviewSubmission =
   /** The set was accepted (or already true); the operation's own progress reports the rest. */
   | Readonly<{ kind: 'applying' }>
-  | Readonly<{ kind: 'accepted_unavailable'; status: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }> }>
+  | Readonly<{ kind: 'accepted_unavailable'; status: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>; workspacePath?: string }>
   /** The reviewed effects no longer match. Never retried here; the person reviews the current ones. */
   | Readonly<{ kind: 'review_changed' }>
   /** The Account's own setting asked first; the set runs once someone approves it. */
@@ -23,6 +24,7 @@ export type AgentIsolationReviewSubmission =
       kind: 'refused';
       code: 'denied' | 'cancelled' | 'locked' | 'invalid' | 'unavailable';
       status?: Extract<MachineAgentIsolationStatusV1, { kind: 'unavailable' }>;
+      setup?: MachineElevatedNotAppliedResultV1;
     }>
   | Readonly<{ kind: 'failed'; errorCode: string }>;
 
@@ -86,7 +88,8 @@ export async function submitAgentIsolationReview(
     case 'accepted':
     case 'unchanged':
       return parsed.data.status.kind === 'unavailable'
-        ? { kind: 'accepted_unavailable', status: parsed.data.status }
+        ? { kind: 'accepted_unavailable', status: parsed.data.status,
+            ...(parsed.data.kind === 'accepted' && parsed.data.workspacePath ? { workspacePath: parsed.data.workspacePath } : {}) }
         : { kind: 'applying' };
     case 'plan_changed':
     case 'conflict':
@@ -94,7 +97,8 @@ export async function submitAgentIsolationReview(
     case 'failed':
       return parsed.data.code === 'outcome_unknown'
         ? { kind: 'outcome_unknown' }
-        : { kind: 'refused', code: parsed.data.code, ...(parsed.data.status ? { status: parsed.data.status } : {}) };
+        : { kind: 'refused', code: parsed.data.code, ...(parsed.data.status ? { status: parsed.data.status } : {}),
+            ...(parsed.data.setup ? { setup: parsed.data.setup } : {}) };
   }
 }
 

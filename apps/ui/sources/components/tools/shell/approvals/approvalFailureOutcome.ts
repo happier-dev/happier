@@ -25,6 +25,7 @@ import { DeploymentMissingRequiredSecretsV1Schema } from '@happier-dev/protocol/
 import { FiniteCommandFailureDetailsV1Schema, MachineSetupFailureDetailsV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 import { OpenProjectRefusalV1Schema } from '@happier-dev/protocol/projects/openProjectV1';
+import { describeMissingMachinePrograms } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeMachineSetupStoppedCommand } from '@/components/machines/setup/machineSetupReasonText';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
@@ -197,6 +198,9 @@ function buildActionFailureTechnicalDetails(
         authoredRecovery,
     } = parsed;
     const setupFailure = machineSetup?.success ? machineSetup.data.failure : undefined;
+    // Missing programs are said as the packages to install; every other setup failure keeps its own remedy.
+    const setupRemedy = setupFailure && (('missingPrograms' in setupFailure && describeMissingMachinePrograms(setupFailure.missingPrograms))
+        || ('remedy' in setupFailure ? setupFailure.remedy : undefined));
     const receiptFailure = execution?.success ? execution.data.failure : null;
     const sourceAdmission = directSourceAdmission?.success ? directSourceAdmission.data : receiptFailure?.sourceAdmission;
     const domainFailure = domain?.success && 'failure' in domain.data ? domain.data.failure : undefined;
@@ -240,7 +244,7 @@ function buildActionFailureTechnicalDetails(
     add('failure-domain', t('projects.deployments.domainFieldHost'),
         domain?.success && 'step' in domain.data && domain.data.step === 'removeDomain' ? domain.data.domainHostname ?? domain.data.domainId : undefined);
     add('failure-current-revision', t('approvals.failureTechnicalLabels.currentEnvironmentRevision'), conflict?.success ? conflict.data.currentEnvironmentRevision : undefined);
-    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupFailure && 'remedy' in setupFailure ? setupFailure.remedy : projectOpen?.success ? projectOpen.data.remediation?.label : recoveryRemedy);
+    add('failure-remedy', t('approvals.failureTechnicalLabels.remedy'), setupRemedy ?? (projectOpen?.success ? projectOpen.data.remediation?.label : recoveryRemedy));
     return lines;
 }
 

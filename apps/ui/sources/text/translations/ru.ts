@@ -8771,6 +8771,7 @@ export const ru: TranslationStructure = {
     nativePluginRetired: "Плагин больше недоступен. Попробуйте ещё раз.",
     nativePluginResponseMismatch: "Плагин вернул данные, не соответствующие запросу.",
     machineNativeEffectFailed: "Системная операция с повышенными правами завершилась ошибкой. Изучите диагностику настройки этой машины, устраните указанную ошибку и повторите попытку.",
+    machineProgramsMissing: ({ count, packages }: { count: number; packages: string }) => count === 1 ? `Установите на этой машине недостающий пакет и повторите попытку: ${packages}` : `Установите на этой машине недостающие пакеты и повторите попытку: ${packages}`,
     permissionDeniedReadOnlyMode: "Отклонено режимом «Только чтение» (операции записи запрещены).",
     permissionCanceled: "Разрешение отменено",
     permissionCanceledSessionInactive: "Сессия неактивна — этот запрос разрешения нельзя подтвердить.",

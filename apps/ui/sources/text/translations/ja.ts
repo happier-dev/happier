@@ -9345,6 +9345,7 @@ localTailscale: {
     nativePluginRetired: "プラグインが利用できなくなりました。もう一度お試しください。",
     nativePluginResponseMismatch: "プラグインから、リクエストと一致しない情報が返されました。",
     machineNativeEffectFailed: "権限を昇格したネイティブ操作に失敗しました。このマシンのセットアップ診断を確認し、報告された問題を解決してから、もう一度お試しください。",
+    machineProgramsMissing: ({ packages }: { count: number; packages: string }) => `不足しているパッケージをこのマシンにインストールしてから、もう一度お試しください: ${packages}`,
     permissionDeniedReadOnlyMode: "読み取り専用モードにより拒否されました（書き込み操作は拒否されます）。",
     permissionCanceled: "権限がキャンセルされました",
     permissionCanceledSessionInactive: "セッションが非アクティブのため、この権限リクエストは承認できません。",

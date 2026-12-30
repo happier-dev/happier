@@ -8755,6 +8755,7 @@ export const zhHans: TranslationStructure = {
     nativePluginRetired: "有一个插件已不可用，请重试。",
     nativePluginResponseMismatch: "有一个插件返回了与请求不符的信息。",
     machineNativeEffectFailed: "提权原生操作失败。请查看此机器的设置诊断，解决报告的故障后重试。",
+    machineProgramsMissing: ({ packages }: { count: number; packages: string }) => `请在此机器上安装缺少的软件包，然后重试：${packages}`,
     permissionDeniedReadOnlyMode: "被只读模式拒绝（写入操作被拒绝）。",
     permissionCanceled: "权限已取消",
     permissionCanceledSessionInactive: "会话处于非活动状态 — 无法批准此权限请求。",

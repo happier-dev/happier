@@ -19,6 +19,7 @@ import {
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { randomUUID } from '@/platform/randomUUID';
 import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
+import { describeMachineNativeFailureCode } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
 import {
@@ -179,7 +180,7 @@ function describeNotice(
       return {
         tone: 'warning',
         title: t('inbox.actionOperations.isolationReview.unavailable'),
-        description: describeAgentIsolationUnavailable(outcome.status),
+        description: describeAgentIsolationUnavailable(outcome.status, outcome.workspacePath),
       };
     case 'review_changed':
       return {
@@ -203,7 +204,9 @@ function describeNotice(
           'inbox.actionOperations.isolationReview.unknownDescription',
         ),
       };
-    case 'refused':
+    case 'refused': {
+      const description = outcome.status ? describeAgentIsolationUnavailable(outcome.status)
+        : describeMachineNativeFailureCode(outcome.setup?.reasonCode, undefined, outcome.setup?.failure);
       return {
         tone: 'danger',
         title:
@@ -212,8 +215,9 @@ function describeNotice(
             : outcome.code === 'cancelled'
               ? t('inbox.actionOperations.isolationReview.cancelled')
               : t('inbox.actionOperations.isolationReview.unavailable'),
-        ...(outcome.status ? { description: describeAgentIsolationUnavailable(outcome.status) } : {}),
+        ...(description ? { description } : {}),
       };
+    }
     case 'failed':
       return {
         tone: 'danger',

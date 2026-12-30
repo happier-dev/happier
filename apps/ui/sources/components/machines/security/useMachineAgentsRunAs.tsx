@@ -89,7 +89,7 @@ function useRunAsGuestExecution(input: RunAsInput) {
 }
 
 /** The review of one run-as choice, as a dialog: it reads the change on open and closes when it returns to the offer. */
-function AgentsRunAsReviewDialog(props: Readonly<{
+export function AgentsRunAsReviewDialog(props: Readonly<{
   machineName: string;
   testID: string;
   onOpenApproval?: (artifactId: string) => void;

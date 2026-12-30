@@ -448,7 +448,8 @@ const DETAIL_PROJECTORS_BY_ACTION_ID: Readonly<Record<string, DetailProjector>> 
             warning: {
                 code: parsed.data.status.code,
                 message: '',
-                description: describeAgentIsolationUnavailable(parsed.data.status),
+                description: describeAgentIsolationUnavailable(parsed.data.status,
+                    parsed.data.kind === 'accepted' ? parsed.data.workspacePath : undefined),
                 title: t('inbox.actionOperations.isolationReview.unavailable'),
             },
         };

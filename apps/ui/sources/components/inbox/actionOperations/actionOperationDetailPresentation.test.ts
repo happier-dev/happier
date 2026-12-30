@@ -250,6 +250,20 @@ describe('action operation detail presentation', () => {
             machineReboot: { task: { id: 'reboot-task' } }, nextAction: null, resultSummary: [] });
         expect(dispatched).not.toMatchObject({ machineReboot: { task: { prompt: expect.anything() } } });
     });
+    it('names in Activity the packages and the folder that stopped separate users', () => {
+        const setup = { outcome: 'not_applied', reasonCode: 'native_effect_failed', failure: { kind: 'native_effect_failed',
+            reason: 'required_fact_unavailable', requiredFact: 'commandExecutable', missingPrograms: ['setfacl', 'git'],
+            remedy: 'Install the acl package on this Machine, then try again.' } };
+        const failed = ActionOperationSnapshotV1Schema.parse({ ...operation(), actionId: 'machines.agentIsolation.set', state: 'failed', settledAt: 2_000,
+            result: { kind: 'failed', operationId: 'operation-1', code: 'unavailable', setup },
+            error: { errorCode: 'native_effect_failed', error: 'native_effect_failed', details: { kind: 'machineSetup', failure: setup.failure } } });
+        expect(presentFailure(failed)?.reason).toBe(t('errors.machineProgramsMissing', { count: 2, packages: 'acl, git' }));
+        const accepted = ActionOperationSnapshotV1Schema.parse(operation({ actionId: 'machines.agentIsolation.set', state: 'succeeded', settledAt: 2_000,
+            result: { kind: 'accepted', operationId: 'operation-1', metadataVersion: 2,
+                status: { kind: 'unavailable', code: 'workspace_not_ready' }, workspacePath: '/home/ana/shop' } }));
+        expect(projectActionOperationDetail(accepted, 'available').warning?.description)
+            .toBe(t('errors.machineIsolationWorkspaceUnavailable', { path: '/home/ana/shop' }));
+    });
     it('says in Activity what held a restart back', () => {
         const snapshot = ActionOperationSnapshotV1Schema.parse(operation({ actionId: 'machines.reboot', state: 'failed', settledAt: 2_000,
             result: { kind: 'blocked', reasons: ['terminal'] },

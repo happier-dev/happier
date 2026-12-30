@@ -202,6 +202,14 @@ describe('submitAgentIsolationReview', () => {
         result: { kind: 'failed', operationId: 'operation-1', code: 'denied' },
       }).result,
     ).resolves.toEqual({ kind: 'refused', code: 'denied' });
+    const setup = { outcome: 'not_applied', reasonCode: 'native_effect_failed', failure: { kind: 'native_effect_failed', missingPrograms: ['git'] } };
+    await expect(submit(heldReview(), { ok: true,
+      result: { kind: 'failed', operationId: 'operation-1', code: 'unavailable', setup } }).result,
+    ).resolves.toEqual({ kind: 'refused', code: 'unavailable', setup });
+    const status = { kind: 'unavailable', code: 'workspace_not_ready' };
+    await expect(submit(heldReview(), { ok: true,
+      result: { kind: 'accepted', operationId: 'operation-1', metadataVersion: 2, status, workspacePath: '/home/ana/shop' } }).result,
+    ).resolves.toEqual({ kind: 'accepted_unavailable', status, workspacePath: '/home/ana/shop' });
     await expect(
       submit(heldReview(), {
         ok: true,
