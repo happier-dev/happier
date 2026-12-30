@@ -1140,6 +1140,34 @@ describe('session.spawn_new canonical execution', () => {
     },
   );
 
+  it('opens a deferred Workflow Preset before using its fallback Session Agent', async () => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+    const claudeKey = buildBackendTargetKeyV2(claude);
+    const sessionSpawnNew = vi.fn<NonNullable<ActionExecutorDeps['sessionSpawnNew']>>(async () => ({
+      type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted',
+    }));
+    const executor = createActionExecutor({
+      sessionSpawnNew,
+      readSessionStartAgentRouting: key => key === claudeKey ? { key, target: claude } : readSessionStartAgentRouting(key),
+      profileActionExecute: async () => ({ ok: true, result: { status: 'present', location: { kind: 'builtin' }, profile: {
+        v: SESSION_PRESET_BODY_VERSION, id: 'later', name: 'Later', enabled: true,
+        createdAt: 1, updatedAt: 1, preferredAgentTargetKey: claudeKey,
+      } } }),
+    });
+    const context = {
+      surface: 'agent', authority: 'account_automation', serverId: 'server-1',
+      actionCaller: { kind: 'workflowRun', runId: 'workflow-run', authorization: {
+        principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+      } },
+      executionRunWorkflowRunId: 'workflow-run', agentStartWorkDepth: 0, callerPermissionMode: 'default',
+      workflowAgentDefault: { actionId: 'session.spawn_new', fields: ['agentTarget'] },
+    } as const;
+
+    const result = await executor.execute('session.spawn_new', { ...canonicalInput, profileId: 'later' }, context);
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    expect(sessionSpawnNew.mock.calls[0]?.[0].admittedInput?.agentTarget).toEqual(claude);
+  });
+
   it('refuses API-token attestation even with a valid spawn grant', async () => {
     const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>();
     const executor = createActionExecutor({ sessionSpawnNew } as unknown as ActionExecutorDeps);

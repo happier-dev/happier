@@ -1,5 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
-import { WorkflowStepExecutionSelectionSchema, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowStepExecutionSelectionSchema, type WorkflowDefinitionV1, type WorkflowStepExecutionSelection } from '@happier-dev/protocol/workflows/workflowV1';
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { expect, vi } from 'vitest';
 import { Modal } from '@/modal';
@@ -116,6 +116,35 @@ export const captureUiSavedSecretUpdate: typeof import('./actionClientIntegratio
     };
 
 export { mountUiWorkflowActionCatalog, readUiBundledClaudeDeclaration } from './workflowAuthoringIntegrationTestkit';
+
+/** Press Workflow Start through the controller on the restored Person's UI Account. */
+export async function pressUiWorkflowStart({
+    definition,
+    definitionId,
+    ...request
+}: Omit<import('@/components/workflows/run/useWorkflowRunNowController').WorkflowRunNowRequest, 'source' | 'reviewedDefinition'> & Readonly<{
+    definition: WorkflowDefinitionV1;
+    definitionId: string;
+}>) {
+    const [{ act, renderHook }, { useWorkflowRunNowController }, { toWorkflowRunDefinition }, { ModalProvider }] = await Promise.all([
+        import('./hooks/renderHook'),
+        import('@/components/workflows/run/useWorkflowRunNowController'),
+        import('@/sync/domains/workflows/workflowAuthoring'),
+        import('@/modal'),
+    ]);
+    const mounted = await renderHook(() => useWorkflowRunNowController(), { wrapper: ModalProvider });
+    try {
+        let run!: Awaited<ReturnType<ReturnType<typeof useWorkflowRunNowController>['runNow']>>;
+        await act(async () => {
+            run = await mounted.getCurrent().runNow({
+                ...request,
+                source: { kind: 'inline', sourceArtifactId: definitionId, definition: toWorkflowRunDefinition(definition) },
+                reviewedDefinition: definition,
+            });
+        });
+        return { run, refusal: mounted.getCurrent().refusal };
+    } finally { await mounted.unmount(); }
+}
 
 type ModelRow = Readonly<{ disabled: boolean; selected: boolean }>;
 
@@ -709,6 +738,17 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                 const scope = getActiveServerAccountScope();
                 if (!scope || scope.serverId !== serverId) throw new Error('Voice requires the signed-in Home Account');
                 return new DaemonVoiceAgentClient(scope);
+            },
+            async openSessionPresetCatalog(presetId: string): Promise<string | null> {
+                const scope = getActiveServerAccountScope();
+                if (!scope || scope.serverId !== serverId) throw new Error('Preset catalog requires the signed-in Home Account');
+                const [{ refreshProfileCatalog }, { getProfileCatalogSnapshot }, { readSessionPresetName }] = await Promise.all([
+                    import('@/sync/engine/settings/profileCatalogEngine'),
+                    import('@/sync/store/settings/profileCatalogSnapshot'),
+                    import('@/sync/store/useAiLaunchProfiles'),
+                ]);
+                await refreshProfileCatalog(scope);
+                return readSessionPresetName(getProfileCatalogSnapshot(scope), presetId);
             },
             isAccountReady: () => Boolean(getActiveServerAccountScope()),
             async waitForConnectedAccountProfile(ref: QualifiedConnectedAccountRef): Promise<void> {

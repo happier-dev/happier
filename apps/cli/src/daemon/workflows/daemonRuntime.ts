@@ -538,11 +538,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         ? async target => ({ ...await resolveRestrictedMaterializer(target),
           agentStartPolicySnapshot: savedLaunchFacts ?? projectWorkflowMaterializationLaunchFacts(accountSettingsParse({})) })
         : resolveMaterializer;
+      const runStartMaterial = params.credentials.heldWorkflowRun ?? (pressed && params.credentials.pressedWorkflowRun
+        ? { runId: pressed.runId, birth: params.credentials.pressedWorkflowRun } : undefined);
       const resolveWorkflowActionContext = createWorkflowActionContextResolver(resolveActionPolicyMaterializer, requesterWorkAttributionV1,
         input.resolveActionRequesterContext, input.installationIdentity && input.serverIdentityId
           ? { ...input.installationIdentity, serverId, serverIdentityId: input.serverIdentityId,
             serverHttpBaseUrl: resolveServerHttpBaseUrl() }
-          : undefined);
+          : undefined, runStartMaterial);
       const resolveConversation = async ({ sessionId, machineId, signal, onUnavailable }: Readonly<{
         sessionId: string;
         machineId: string;

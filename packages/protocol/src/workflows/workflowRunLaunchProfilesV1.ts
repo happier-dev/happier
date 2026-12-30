@@ -5,12 +5,12 @@ import type { prepareRestrictedStartContentOmissionsV1 } from '../sessions/creat
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings } from '../account/settings/connectedServicesSettings.js';
 import type { MaterializedWorkflowLeafV1 } from '../account/settings/admitAgentStartV1.js';
 import type { ReadKeptWorkflowSignInsV1 } from '../automations/automationArmedWorkflowMaterialV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isReviewAgentRunActionIdV1, isSessionSpawnNewActionIdV1 } from '../actions/actionIds.js';
 import { projectActionWorkflowSelectionInputV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
 import { AgentExecutionTargetV1Schema, type AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { backendTargetKeysMatch, buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV2 } from '../backends/targets/backendTargetRefV2.js';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '../connect/connectedServiceBindings.js';
-import { ReviewReviewerSelectionV1Schema } from '../reviews/reviewStart.js';
+import { readReviewEnginePresetIdV1, readReviewReviewerListsV1, ReviewReviewerSelectionV1Schema } from '../reviews/reviewStart.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { parseQualifiedPluginContributionKey } from '../plugins/contributionIdentity.js';
 import { readRoleEngineSessionModelSelectionV1 } from '../prompts/roles/roleArtifactV1.js';
@@ -68,7 +68,10 @@ function resolveWorkflowActionStart(choice: Extract<WorkflowStartChoice, { kind:
 }
 
 function readEffectiveReviewRoster(input: Readonly<Record<string, unknown>>) {
-  return Array.isArray(input.reviewers) ? input.reviewers.map(readRecord) : [];
+  const reviewersFrom = (source: Readonly<Record<string, unknown>>) =>
+    Array.isArray(source.reviewers) ? source.reviewers.map(readRecord) : [];
+  return readReviewReviewerListsV1({ reviewers: reviewersFrom(input),
+    steps: Array.isArray(input.steps) ? input.steps.map(step => ({ reviewers: reviewersFrom(readRecord(step)) })) : undefined }).flat();
 }
 
 function readSavedReviewAgent(reviewer: Readonly<Record<string, unknown>>) {
@@ -315,13 +318,15 @@ export function readWorkflowDefinitionLaunchSelectionsV1(input: WorkflowDefiniti
           if (request.kind === 'execution_run' || request.kind === 'spawn_new') add(readSpawnLaunchFields(request.facts));
         }
         if (start.knownFacts) add(readSpawnLaunchFields(start.knownFacts));
-      } else {
-        for (const reviewer of readEffectiveReviewRoster(start.effectiveInput)) {
-          add(reviewer.kind === 'engine' ? readSpawnLaunchFields({ ...reviewer, profileId: reviewer.launchProfileId })
-            : reviewer.kind === 'model' ? readSpawnLaunchFields(readRecord(reviewer.launch)) : readParticipantLaunch(readSavedReviewAgent(reviewer)));
-        }
       }
-    } else if (isExecutionRunStartActionIdV1(choice.actionId)) {
+      const fields = start.ok ? start.effectiveInput : choice.input;
+      for (const reviewer of readEffectiveReviewRoster(fields)) {
+        const profileId = readReviewEnginePresetIdV1({ launchProfileId: fields.launchProfileId }, { launchProfileId: reviewer.launchProfileId });
+        add(reviewer.kind === 'engine' ? readSpawnLaunchFields({ ...reviewer, profileId,
+          secretReferenceOverlay: reviewer.secretReferenceOverlay ?? fields.secretReferenceOverlay })
+          : reviewer.kind === 'model' ? readSpawnLaunchFields(readRecord(reviewer.launch)) : readParticipantLaunch(readSavedReviewAgent(reviewer)));
+      }
+    } else if (isExecutionRunStartActionIdV1(choice.actionId) || choice.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1) {
       const { selection } = resolveWorkflowStepSelectionV1({ ...choice.selection, purpose: 'authoring' });
       const fields = projectActionWorkflowSelectionInputV1(choice.actionId, choice.input, selection);
       const launch = readSpawnLaunchFields({ ...fields, profileId: fields.presetId ?? fields.launchProfileId });
@@ -480,6 +485,7 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
           needs.agentTargets.forEach((target, key) => addAgent(target, true, needs.defaultServiceIdsByAgentTargetKey?.get(key)));
           needs.providerConnectionIds.forEach(id => providerConnectionIds.add(id));
           connectedServices.push(...needs.connectedServices);
+          if (typeof resolved.effectiveInput.presetId === 'string') addStart(definition, request.facts);
         } else {
           const target = addStart(definition, { ...request.facts, roleId: roleId ?? request.roleId }, selectedRoleId);
           if (target && request.kind === 'spawn_new' && isSessionSpawnNewActionIdV1(choice.actionId)
@@ -490,6 +496,16 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
         for (const reviewer of readEffectiveReviewRoster(resolved.effectiveInput)) {
           const saved = readSavedReviewAgent(reviewer);
           if (saved) addParticipant(definition, saved);
+          if (reviewer.kind === 'engine') {
+            const parsed = ReviewReviewerSelectionV1Schema.safeParse(reviewer).data;
+            if (parsed?.kind !== 'engine') continue;
+            const profileId = readReviewEnginePresetIdV1({ launchProfileId: resolved.effectiveInput.launchProfileId }, parsed);
+            const target = parsed.runnerAgentTarget ?? readTargetKey(parsed.engineId);
+            if (profileId !== undefined && (parsed.launchProfileId !== undefined || target?.kind === 'agent')) {
+              addStart(definition, { ...parsed, profileId, agentTarget: target,
+                roleId: parsed.roleId ?? (typeof resolved.effectiveInput.roleId === 'string' ? resolved.effectiveInput.roleId : undefined) });
+            }
+          }
         }
       } else if (!resolved.ok && resolved.knownFacts) addStart(definition, { ...resolved.knownFacts, roleId }, selectedRoleId);
     } catch (error) {

@@ -22,8 +22,8 @@ import { type DelegateStartInputSchema, ExecutionRunActionInputSchema, Execution
 import { resolveDetachedRunTargetMachineId, resolveExecutionRunScope, resolveSessionControlTarget } from './sessionScope.js';
 import type { AgentExecutionTargetV1 } from '../../agents/executionTargetV1.js';
 import { SavedSecretReferenceV1Schema, SecretReferenceOverlayV1Schema, type AdmittedPresetSecretBindingsV1,
-  type SavedSecretReferenceV1 } from '../../profiles/secretReferenceOverlayV1.js';
-import { ReviewReviewerSelectionV1Schema, type ReviewStartInput } from '../../reviews/reviewStart.js';
+  type SavedSecretReferenceV1, type SecretReferenceOverlayV1 } from '../../profiles/secretReferenceOverlayV1.js';
+import { readReviewEnginePresetIdV1, readReviewReviewerListsV1, ReviewReviewerSelectionV1Schema, type ReviewStartInput } from '../../reviews/reviewStart.js';
 import { readSessionStartConnectedAccountLayersV1, type SessionStartConnectedAccountLayersV1 } from '../../sessions/creation/sessionStartConnectedServicesV1.js';
 import { carryActionFailureDiagnostic } from './actionFailureDiagnostic.js';
 import { isApiTokenGrantActionAllowedV1, isModelRefGrantedByConstraintsV1, isPermissionModeGrantedV1, type CallerInputConstraintsV1 } from '../../auth/apiTokenGrant.js';
@@ -33,7 +33,7 @@ import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSe
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { readInitiatingActionCallerV1 } from '../invocationAuthority.js';
-import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
+import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, resolveWorkflowAgentDefaultV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
 import { defaultExecutionRunPermissionMode, executionRunPermissionModeFromSessionModeV1, executionRunPermissionIntentV1 } from '../executionRunActionPermissionMode.js';
@@ -47,15 +47,22 @@ type RunPresetAuthoredV1 = Pick<ReturnType<typeof ExecutionRunStartInputSchema.p
   & Readonly<{ connectedServices?: unknown; connectedServicesByBackendTargetKey?: unknown; connectedServicesDefaultServiceIds?: unknown; childSelection?: unknown;
     sessionConfigOptionOverrides?: unknown; configOptions?: unknown }>;
 
+type OpenedRunPresetV1 = Extract<Awaited<ReturnType<typeof openPersonAgentStartV1>>, { ok: true }>;
+
+function openRunPresetV1(presetId: string, authored: RunPresetAuthoredV1, context: ActionExecutorContext, deps: ActionExecutorDeps) {
+  return openPersonAgentStartV1({ profileId: presetId, roleId: authored.roleId,
+    secretReferenceOverlay: authored.secretReferenceOverlay }, deps, context, 'background_run');
+}
+
 /** The one start decision for a Run's Preset: what the caller names, then the Preset, then the Role. */
 async function selectRunPresetV1(
   presetId: string,
   authored: RunPresetAuthoredV1,
   context: ActionExecutorContext,
   deps: ActionExecutorDeps,
+  setup?: OpenedRunPresetV1,
 ) {
-  const opened = await openPersonAgentStartV1({ profileId: presetId, roleId: authored.roleId,
-    secretReferenceOverlay: authored.secretReferenceOverlay }, deps, context, 'background_run');
+  const opened = setup ?? await openRunPresetV1(presetId, authored, context, deps);
   if (!opened.ok) return opened;
   const { preset, role } = opened.documents;
   const secrets = projectRunPresetSecretsV1(opened.context.admittedPresetSecretBindingsV1);
@@ -129,17 +136,18 @@ async function readRunPresetAccountFactsV1(choices: SessionStartConnectedAccount
  * Like a Session start, a Run carries only the references its Preset names. The launch opens the current secrets as the
  * person who starts, so nobody's list is read here.
  */
-function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV1 | undefined) {
-  const exact: Record<string, SavedSecretReferenceV1> = {};
+function projectRunPresetSecretsV1(admitted: AdmittedPresetSecretBindingsV1 | undefined, override?: SecretReferenceOverlayV1) {
+  const exact: Record<string, SavedSecretReferenceV1> = { ...override?.bindings };
   const presetSecretReferences: Record<string, string> = {};
   for (const [name, binding] of Object.entries(admitted?.bindings ?? {})) {
+    if (Object.hasOwn(exact, name)) continue;
     const reference = SavedSecretReferenceV1Schema.safeParse(binding);
     if (reference.success) exact[name] = reference.data;
     else presetSecretReferences[name] = binding.ref;
   }
   // Only the launch knows the Machine's environment, so it settles what no Saved Secret supplies.
   const requiredMachineSecretNames = admitted?.requirements.flatMap(({ name, required }) =>
-    required && !Object.hasOwn(admitted.bindings, name) ? [name] : []) ?? [];
+    required && !Object.hasOwn(admitted.bindings, name) && !Object.hasOwn(exact, name) ? [name] : []) ?? [];
   return {
     ...(requiredMachineSecretNames.length > 0 ? { requiredMachineSecretNames } : {}),
     ...(Object.keys(exact).length > 0 ? { secretReferenceOverlay: SecretReferenceOverlayV1Schema.parse({ v: 1, bindings: exact }) } : {}),
@@ -167,11 +175,30 @@ export async function prepareRunStartPresetV1(
   input: Readonly<Record<string, unknown>>,
   context: ActionExecutorContext,
   deps: ActionExecutorDeps,
+  admittedDefaultSessionPresetId?: string,
 ) {
-  if (actionId === REVIEW_START_ACTION_ID_V1) return prepareReviewPresetsV1(input as ReviewStartInput, context, deps);
+  let setup: OpenedRunPresetV1 | undefined;
+  if (context.workflowAgentDefault?.actionId === actionId) {
+    const presetId = actionId === 'execution.run.start' ? input.presetId : input.launchProfileId;
+    if (typeof presetId === 'string' && presetId !== admittedDefaultSessionPresetId) {
+      const opened = await openRunPresetV1(presetId, input as RunPresetAuthoredV1, context, deps);
+      if (!opened.ok) return opened;
+      setup = opened;
+      input = resolveWorkflowAgentDefaultV1(input, context.workflowAgentDefault, opened.documents);
+    }
+  }
+  if (actionId === REVIEW_START_ACTION_ID_V1) {
+    return prepareReviewPresetsV1(input as ReviewStartInput, context, deps, setup, admittedDefaultSessionPresetId);
+  }
+  if (actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 && admittedDefaultSessionPresetId !== undefined
+    && input.launchProfileId === admittedDefaultSessionPresetId && input.permissionMode !== undefined && input.roleId === undefined) {
+    const secrets = projectRunPresetSecretsV1(context.admittedPresetSecretBindingsV1,
+      SecretReferenceOverlayV1Schema.safeParse(input.secretReferenceOverlay).data);
+    return { ok: true as const, input: { ...input, ...secrets } };
+  }
   return actionId === 'execution.run.start'
-    ? prepareExecutionRunPresetV1(input as ReturnType<typeof ExecutionRunStartInputSchema.parse>, context, deps)
-    : prepareIntentRunPresetV1(actionId === 'voice_agent.start' ? 'voice_agent' : 'delegate', input as IntentRunStartInputV1, context, deps);
+    ? prepareExecutionRunPresetV1(input as ReturnType<typeof ExecutionRunStartInputSchema.parse>, context, deps, setup)
+    : prepareIntentRunPresetV1(actionId === 'voice_agent.start' ? 'voice_agent' : 'delegate', input as IntentRunStartInputV1, context, deps, setup);
 }
 
 /**
@@ -183,7 +210,7 @@ export function hasUnresolvedRunPresetV1(actionId: string, input: Readonly<Recor
   if (actionId === 'execution.run.start') return input.presetId !== undefined;
   // A bound round carries the reviewers its Review start already resolved.
   if (actionId === REVIEW_START_ACTION_ID_V1) return !admitted && input.reviewRound === undefined
-    && reviewReviewerListsV1(input as ReviewStartInput).flat().some(reviewer => reviewer.kind === 'engine' && reviewerPresetIdV1(input as ReviewStartInput, reviewer));
+    && readReviewReviewerListsV1(input as ReviewStartInput).flat().some(reviewer => reviewer.kind === 'engine' && readReviewEnginePresetIdV1(input as ReviewStartInput, reviewer));
   return (actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 || actionId === 'voice_agent.start')
     && typeof input.launchProfileId === 'string'
     && !(admitted && input.permissionMode !== undefined);
@@ -193,10 +220,11 @@ async function prepareExecutionRunPresetV1(
   input: ReturnType<typeof ExecutionRunStartInputSchema.parse>,
   context: ActionExecutorContext,
   deps: ActionExecutorDeps,
+  setup?: OpenedRunPresetV1,
 ) {
   const { presetId, ...authored } = input;
   if (!presetId) return { ok: true as const, input: authored };
-  const selected = await selectRunPresetV1(presetId, authored, context, deps);
+  const selected = await selectRunPresetV1(presetId, authored, context, deps, setup);
   if (!selected.ok) return selected;
   const { fields, role } = selected;
   const promptBehavior = authored.codingPromptBehaviorOverrides ?? fields?.codingPromptBehaviorOverrides;
@@ -221,18 +249,23 @@ async function prepareExecutionRunPresetV1(
   return admitted.success ? { ok: true as const, input: admitted.data } : actionInputValidationFailure(admitted.error);
 }
 
-type ReviewEngineReviewerV1 = Extract<ReviewStartInput['reviewers'][number], { kind: 'engine' }>;
-const reviewReviewerListsV1 = (input: ReviewStartInput) => [input.reviewers, ...(input.steps ?? []).map(step => step.reviewers)];
-const reviewerPresetIdV1 = (input: ReviewStartInput, reviewer: ReviewEngineReviewerV1) => reviewer.launchProfileId ?? input.launchProfileId;
-
 /** Each reviewer runs on the model, accounts and secrets its own Preset names; the Review keeps its own permission. */
-async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionExecutorContext, deps: ActionExecutorDeps) {
+async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionExecutorContext, deps: ActionExecutorDeps,
+  setup?: OpenedRunPresetV1, admittedDefaultSessionPresetId?: string) {
   const lists: ReviewStartInput['reviewers'][] = [];
-  for (const list of reviewReviewerListsV1(input)) {
+  for (const list of readReviewReviewerListsV1(input)) {
     const reviewers: ReviewStartInput['reviewers'] = [];
     for (const reviewer of list) {
-      const presetId = reviewer.kind === 'engine' ? reviewerPresetIdV1(input, reviewer) : undefined;
+      const presetId = reviewer.kind === 'engine' ? readReviewEnginePresetIdV1(input, reviewer) : undefined;
       if (reviewer.kind !== 'engine' || !presetId) { reviewers.push(reviewer); continue; }
+      // The inherited Session Role stays out of the Run. Its admitted secret references still reach the Run host.
+      if (presetId === admittedDefaultSessionPresetId && reviewer.launchProfileId === undefined
+        && reviewer.roleId === undefined && input.roleId === undefined) {
+        const secrets = projectRunPresetSecretsV1(context.admittedPresetSecretBindingsV1,
+          reviewer.secretReferenceOverlay ?? input.secretReferenceOverlay);
+        reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...secrets }));
+        continue;
+      }
       // The Agent that runs a review engine is the one its model and accounts belong to.
       const backendTarget = normalizeExecutionBackendTargetValue(reviewer.runnerAgentTarget
         ? resolveBackendTargetKeyV2(reviewer.runnerAgentTarget) : reviewer.engineId);
@@ -247,11 +280,12 @@ async function prepareReviewPresetsV1(input: ReviewStartInput, context: ActionEx
         backendTarget, modelId, modelSelection, teamCredentialModel, approvalProfileId,
         childSelection, connectedServices, connectedServicesByBackendTargetKey: input.connectedServicesByBackendTargetKey, secretReferenceOverlay,
         sessionConfigOptionOverrides, configOptions: input.configOptions, capabilitySelection,
-      }, context, deps);
+      }, context, deps, list === input.reviewers ? setup : undefined);
       if (!selected.ok) return selected;
       const tools = capabilitySelection ?? selected.fields?.capabilitySelection;
       const promptBehavior = codingPromptBehaviorOverrides ?? selected.fields?.codingPromptBehaviorOverrides;
       reviewers.push(ReviewReviewerSelectionV1Schema.parse({ ...reviewer, ...selected.model, ...selected.secrets, ...selected.options,
+        ...(selected.role ? { roleId: selected.role.roleId } : {}),
         ...(tools === undefined ? {} : { capabilitySelection: tools }),
         ...(promptBehavior === undefined ? {} : { codingPromptBehaviorOverrides: promptBehavior }),
         ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),
@@ -268,17 +302,18 @@ type IntentRunStartInputV1 = ReturnType<typeof DelegateStartInputSchema.parse> &
 
 /** Delegation and voice name their Agent themselves; the Preset decides what the caller left out. */
 async function prepareIntentRunPresetV1(intent: 'delegate' | 'voice_agent', input: IntentRunStartInputV1, context: ActionExecutorContext,
-  deps: ActionExecutorDeps) {
+  deps: ActionExecutorDeps, setup?: OpenedRunPresetV1) {
   const keys = input.backendTargetKeys ?? [];
   // A Preset sets up one Agent.
   if (keys.length > 1) return { ok: false as const, errorCode: 'execution_run_profile_requires_single_engine',
     error: 'execution_run_profile_requires_single_engine' };
   const selected = await selectRunPresetV1(input.launchProfileId!, { ...input,
-    backendTarget: keys[0] === undefined ? undefined : normalizeExecutionBackendTargetValue(keys[0]) }, context, deps);
+    backendTarget: keys[0] === undefined ? undefined : normalizeExecutionBackendTargetValue(keys[0]) }, context, deps, setup);
   if (!selected.ok) return selected;
   const { fields } = selected;
   return { ok: true as const, input: { ...input,
     ...(keys.length === 0 && fields ? { backendTargetKeys: [buildBackendTargetKeyV2(fields.agentTarget)] } : {}),
+    ...(selected.role ? { roleId: selected.role.roleId } : {}),
     permissionMode: selected.permissionMode ?? defaultExecutionRunPermissionMode(intent),
     ...(selected.model && input.childSelection === undefined ? selected.model : {}),
     ...(selected.connectedServices ? { connectedServices: selected.connectedServices } : {}),

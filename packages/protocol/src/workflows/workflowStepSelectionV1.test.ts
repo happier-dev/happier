@@ -186,6 +186,35 @@ describe('workflow step selection', () => {
       .toEqual(resolvedRole);
   });
 
+  it('keeps the Workflow account, mode and options on an empty step with an input-bound default Agent', () => {
+    const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'codex-work' },
+    } });
+    const inherited = {
+      connectedServices, acpSessionModeId: 'plan',
+      sessionConfigOptionOverrides: { v: 1 as const, updatedAt: 1, overrides: { indexing: { value: false, updatedAt: 1 } } },
+    };
+    const { selection } = selectionOwner.resolveWorkflowStepSelectionV1({
+      defaults: { engine: { kind: 'input', name: 'engine' }, ...inherited },
+      step: {}, inputs: { engine: { agentTarget: otherAgent } },
+    });
+    expect(selection).toEqual({ agentTarget: otherAgent, ...inherited });
+  });
+
+  it('keeps the selected Agent’s Workflow account when a step names a different Agent', () => {
+    const claude = { source: 'connected', selection: 'profile', profileId: 'claude-work' };
+    const connectedServices = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+      'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'codex-work' },
+      'happier.agent.claude/anthropic': claude,
+    } });
+    const { selection } = selectionOwner.resolveWorkflowStepSelectionV1({
+      defaults: { agentTarget: otherAgent, connectedServices }, step: { agentTarget: agent },
+    });
+    expect(selection).toMatchObject({ agentTarget: agent, connectedServices: { bindingsByServiceId: {
+      'happier.agent.claude/anthropic': claude,
+    } } });
+  });
+
   it('preserves the existing flat selection contract during consumer migration', () => {
     expect(selectionOwner.resolveWorkflowStepSelectionV1({ defaults: { agentTarget: agent, modelSelection: model }, step: { modelSelection: null } }).selection)
       .toEqual({ agentTarget: agent, modelSelection: null });

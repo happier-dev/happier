@@ -724,7 +724,7 @@ import {
 import { sessionProjectFilesOpenChildrenV1 } from '../sessions/creation/sessionProjectFilesOpenV1.js';
 import {
   admitActionAgentStartV1, isAgentStartActionV1, isAgentStartActionInvocationV1, requiresActionAgentStartDepthV1, resolveActionAgentStartRequestsV1, openPersonSessionStartV1, openSessionStartPresetV1, openStartRoleV1, hasConflictingCrewSessionStartV1, createCrewStartDocumentPortsV1, isCallerEngineV1, captureRowPresetSecretBindingsV1, prepareSessionStartActionInvocationV1, readSessionStartPresetV1,
-  resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1, isTeamPresetStartDecidedByRequesterV1,
+  resolveWorkflowAgentDefaultV1, resolveActionAgentStartContextV1, resolveRunStartModelAndConfig, stampAgentStartSelectionV1, limitAgentStartToCallerV1, projectAgentStartSelectionV1, readAdmittedAgentStartV1, isTeamPresetStartDecidedByRequesterV1,
   admitActionAgentMachineReachV1, resolveActionAgentMachineReachTargetV1, isSourceAdmittedForwardedRootV1,
 } from './executor/agentStartAdmission.js';
 import { readActionNamedMachinesV1, readCrewRunRowSelectorV1, readAgentMachineDriveActionV1, startsOrDrivesMachineV1 } from './agentStartActions.js';
@@ -3851,7 +3851,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const directSessionStart = actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
     const parsedStart = startOperand.input;
     const authoredSession = directSessionStart ? parsedStart as SessionSpawnNewActionInputV2 : undefined;
-    const freshSessionSelection = authoredSession?.agentTarget && readSessionSpawnConfigurationSource(authoredSession) !== 'retained'
+    const workflowDefault = ctx.actionCaller?.kind === 'workflowRun' && ctx.workflowAgentDefault?.actionId === actionId
+      ? ctx.workflowAgentDefault : undefined;
+    const freshSessionSelection = !workflowDefault && authoredSession?.agentTarget && readSessionSpawnConfigurationSource(authoredSession) !== 'retained'
       ? {
           freshSessionTarget: authoredSession.agentTarget,
           ...(readSessionSpawnModelChoice(authoredSession, authoredSession.agentTarget) !== undefined
@@ -3874,7 +3876,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       return openedRoleOverride ? { ...selection, ...openedRoleOverride } : selection;
     };
     const admittedAgentStart = readAdmittedAgentStartV1(actionId, ctx, readRecord(input));
-    const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart
+    const carriesWorkflowSessionStart = ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart && !workflowDefault
       && parsedStart.agentTarget && parsedStart.executionTarget;
     // An admitted Workflow step never opens a Crew row, so it says so instead of starting without the row's setup.
     if (directSessionStart && parsedStart.crewRowId && ctx.actionCaller?.kind === 'workflowRun' && admittedAgentStart) {
@@ -3894,7 +3896,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         : ctx.admittedSessionRolesV1 !== undefined
           && (parsedStart.crewId !== undefined || ctx.admittedSessionRolesV1.startedCrewRow !== undefined));
     const needsSessionStart = includesSessionStart && !approvalReplay && !carriesReviewedPresetStart && !carriesReviewedCrewStart
-      && !carriesOpenedCrewStart && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && !admittedAgentStart;
+      && !carriesOpenedCrewStart && !scopedStart && !ctx.admittedPresetSecretBindingsV1 && (!admittedAgentStart || workflowDefault !== undefined);
     const sessionStartCaller = needsSessionStart && isAgentCaller(ctx) ? resolveAgentEffectivePermission(ctx) : undefined;
     if (sessionStartCaller && !sessionStartCaller.ok) return sessionStartCaller.error;
     let preparedSessionStart: ActionExecutorContext['agentStartContext'];
@@ -4008,7 +4010,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const prepare = ctx.requesterReviewRequired || startsReviewedPreparation(ctx, actionId, input)
         ? undefined : deps.prepareSessionSpawnNewInput;
       try {
-        const input = readStartInput();
+        const requested = readStartInput();
+        const input = startDocuments && workflowDefault
+          ? resolveWorkflowAgentDefaultV1(requested, workflowDefault, startDocuments) : requested;
         if (!prepare && startDocuments) {
           const routingFor = deps.readSessionStartAgentRouting;
           if (routingFor) {
@@ -4653,14 +4657,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       freshSessionSelection = prepared.freshSessionSelection;
     }
     const admittedRunStart = options?.approvalReplay === true || Boolean(readAdmittedAgentStartV1(actionId, ctx, readRecord(parsed.data)));
+    const carriesRunPreset = options?.approvalReplay === true || admittedRunStart && ctx.actionCaller?.kind !== 'workflowRun';
     // A Crew row's start already took its Preset's choices when the row was opened.
-    if (!existingAdmission && !ctx.startedCrewRunRow && hasUnresolvedRunPresetV1(actionId, readRecord(parsed.data), admittedRunStart)) {
+    if (!existingAdmission && !ctx.startedCrewRunRow && hasUnresolvedRunPresetV1(actionId, readRecord(parsed.data), carriesRunPreset)) {
       // A Workflow's start depth admits the Action's placement. First dispatch still opens its authored Preset.
       if (options?.approvalReplay || (admittedRunStart && actionId === EXECUTION_RUN_START_ACTION_ID_V1
         && ctx.actionCaller?.kind !== 'workflowRun')) {
         return classifyExecutionRunStartPreDispatchFailure(actionId, { ok: false, errorCode: 'approval_stale', error: 'approval_stale' });
       }
-      const prepared = await prepareRunStartPresetV1(actionId, readRecord(parsed.data), ctx, deps);
+      const prepared = await prepareRunStartPresetV1(actionId, readRecord(parsed.data), ctx, deps,
+        admittedRunStart ? ctx.workflowDefaultSessionPresetId : undefined);
       if (!prepared.ok) return classifyExecutionRunStartPreDispatchFailure(actionId, prepared);
       parsed = { success: true as const, data: prepared.input };
     }

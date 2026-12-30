@@ -529,6 +529,16 @@ export const ReviewStartInputFieldsSchema = lazyZodSchema(() => z.looseObject({
 export const ReviewStartInputSchema = ReviewStartInputFieldsSchema;
 export type ReviewStartInput = z.infer<typeof ReviewStartInputSchema>;
 
+export function readReviewReviewerListsV1<T>(input: Readonly<{
+  reviewers: readonly T[]; steps?: readonly Readonly<{ reviewers: readonly T[] }>[];
+}>): readonly (readonly T[])[] {
+  return [input.reviewers, ...(input.steps ?? []).map(step => step.reviewers)];
+}
+
+export function readReviewEnginePresetIdV1<T>(input: { launchProfileId?: T }, reviewer: { launchProfileId?: T }): T | undefined {
+  return reviewer.launchProfileId ?? input.launchProfileId;
+}
+
 /** Normalize a new Review recipe without rewriting older inputs or approval artifacts. */
 export function omitLegacyReviewCostFieldsV1(input: ReviewStartInput): ReviewStartInput {
   const { costConsent: _legacyConsent, newRoundCostConsent: _legacyRoundConsent, ...review } = input;

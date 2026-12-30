@@ -36,3 +36,41 @@ describe('the transcript storage of a new Session', () => {
     expect(saysHome).toEqual({ ok: true, admitted: { requirements: [], bindings: {} } });
   });
 });
+
+describe('Preset starts without Workflow defaults', () => {
+  const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+  const claudeRouting = { target: claude, key: buildBackendTargetKeyV2(claude) };
+  const unset = { value: null, updatedAtMs: 0 };
+  const capabilitySelection = {
+    skills: { v: 1 as const, forceIncludeSkillIds: [], forceExcludeSkillIds: ['deploy'], excludeNativeSkillNames: [] },
+  };
+  const configuration = {
+    mode: { value: 'plan', updatedAtMs: 1 }, model: unset, permissionIntent: { value: 'yolo' as const, updatedAtMs: 1 },
+    options: { reasoning_effort: { value: 'high', updatedAtMs: 1 } }, allowedTools: ['Read'],
+  };
+  const deny = { unlistedTools: 'deny' as const };
+  const limitsOnly = { mode: unset, model: unset, permissionIntent: unset, options: {}, allowedTools: ['Read'], ...deny };
+
+  it.each([
+    { name: 'Claude with deny', selected: claudeRouting, policy: deny, permission: 'yolo', expected: { ...configuration, ...deny } },
+    { name: 'Codex with deny', selected: routing, policy: deny, permission: 'default', expected: limitsOnly },
+    { name: 'Claude with only an allow list', selected: claudeRouting, policy: {}, permission: 'yolo', expected: configuration },
+    { name: 'Codex with only an allow list', selected: routing, policy: {}, permission: 'default', expected: undefined },
+  ])('keeps the existing permission and tool choices for $name', ({ selected, policy, permission, expected }) => {
+    const approvalProfileId = 'profile:setup';
+    const preset = projectSessionStartPresetV1(LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION, id: 'claude-preset', name: 'Claude Preset', createdAt: 1, updatedAt: 1,
+      preferredAgentTargetKey: claudeRouting.key, defaultPermissionModeByTargetKey: { [claudeRouting.key]: 'yolo' },
+      approvalProfileId, configuration: { ...configuration, ...policy }, capabilitySelection,
+    }));
+    const start = resolveSessionStartV1({
+      composer: { target: selected }, account: { permissionMode: 'default' }, managed: {}, preset,
+      routingFor: key => [routing, claudeRouting].find(candidate => candidate.key === key),
+    });
+    if (!start.ok) throw new Error(JSON.stringify(start.refusal));
+    expect(start.fields).toMatchObject({
+      agentTarget: selected.target, permissionMode: permission, approvalProfileId, capabilitySelection,
+    });
+    expect(start.fields.configuration).toStrictEqual(expected);
+  });
+});

@@ -14,7 +14,7 @@ import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessRes
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { InternalTaskMutationOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 } from '@happier-dev/protocol/connect/pluginConnectedAccountAuthenticationV2';
@@ -31,11 +31,14 @@ import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schem
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contributionIdentity';
 import { PluginManifestV2LoadSchema } from '@happier-dev/protocol/plugins/manifest';
 import { PluginTargetedContributionSelectionV1Schema } from '@happier-dev/protocol/plugins/ui/targetedContributions';
+import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { ProviderConnectionIdSchema, normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
-import { WorkflowDefinitionCreateResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowDefinitionCreateResultV1Schema, WorkflowDefinitionGetResultV1Schema, WorkflowInvocationGetResultV1Schema, WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, WorkflowRunListResultV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../../plugins/triage/src/internalTasks/configuration';
 import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
@@ -274,6 +277,136 @@ it.each(['restricted', 'full'] as const)('finishes a pressed encrypted guest Wor
   });
   if (cliWorkflowRunId) {
     expect(await owner.executeAsPerson('workflow.run.get', { runId: cliWorkflowRunId })).toMatchObject({ ok: false });
+  }
+});
+
+it('finishes a three-Account Workflow with its accepted Preset after the author withdraws access', async () => {
+  const { owner: author, guest, stranger: computerOwner } = people.encrypted;
+  const marker = `three-account-${randomUUID()}`;
+  const agent = await createIsolatedFakeClaudeControlShim({ testDir: join(testDir, marker),
+    captureEnvironmentKeys: ['ANTHROPIC_API_KEY'], logFullStdin: true, scenario: 'echo-user-text' });
+  const machine = await fixture.enrollDaemon(computerOwner, { env: { ...FEATURES, HAPPIER_CLAUDE_PATH: agent.executablePath } });
+  const guestSignIn = await connectAccount(guest);
+  const computerOwnerSignIn = await connectAccount(computerOwner);
+  await accept(computerOwner, 'connectedServices.accounts.default.set', {
+    account: computerOwnerSignIn.ref, agentId: 'claude', makeDefault: true, machineId: machine.target.machineId,
+  });
+  const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
+  await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(computerOwner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+
+  const share = async (artifactId: string) => {
+    const result = await author.executeReviewed('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+  };
+  const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(await accept(author, 'roles.create', {
+    role: { ...BUILT_IN_ROLES_V1.scout, name: marker, workspaceWrites: 'deny',
+      instructions: roleInstructionsFromTextV1('Read the evidence without changing the workspace.') },
+  }));
+  await share(roleId);
+  // This Preset contributes a Role. It leaves the Agent choice to the Workflow or Action.
+  const preset = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: marker,
+    startsAs: { kind: 'role', roleId }, createdAt: Date.now(), updatedAt: Date.now() });
+  await accept(author, 'launch_profiles.create', { profile: preset, expectedRevision: 'absent' });
+  const published = await author.executeReviewed('launch_profiles.publish', { profileId: preset.id });
+  if (!published.ok) throw new Error(`Preset publication refused: ${published.errorCode}`);
+  const { artifactId } = LaunchProfileArtifactReferenceV1Schema.parse(published.result);
+  await share(artifactId);
+
+  const literal = <T>(value: T) => ({ kind: 'literal', value });
+  const startRun = (id: string, selection: Readonly<Record<string, unknown>> = {}) => ({
+    kind: 'action', id, actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
+      sessionId: literal(null), cwd: literal(machine.workspaceDir), intent: literal('agent'),
+      connectedServices: literal(guestSignIn.choice), permissionMode: literal('read_only'),
+      instructions: literal(`${marker}-${id}`), retentionPolicy: literal('resumable'), runClass: literal('bounded'),
+      ioMode: literal('request_response'), waitForCompletion: literal(true), ...selection,
+    },
+  });
+  const { definitionId, revision } = WorkflowDefinitionCreateResultV1Schema.parse(await accept(author, 'workflow.definition.create', {
+    definitionId: randomUUID(), metadata: { title: marker }, definition: {
+      version: 1, inputs: [], defaults: { agentTarget }, blocks: [
+        startRun('control'),
+        { kind: 'wait', id: 'withdrawal', document: document('Continue after the Preset grant changes') },
+        startRun('default-agent', { presetId: literal(preset.id), roleId: literal(roleId), retentionPolicy: literal('ephemeral') }),
+        startRun('preset-role', { presetId: literal(preset.id), backendTarget: literal(agentTarget), retentionPolicy: literal('ephemeral') }),
+      ],
+    },
+  }));
+  await share(definitionId);
+  // Read the shared sources through their ordinary owners before the recipient opens them.
+  await accept(author, 'workflow.definition.get', { definitionId });
+  await accept(author, 'roles.get', { roleId });
+  await accept(author, 'launch_profiles.read', { id: preset.id });
+
+  const { machineId } = machine.target;
+  const project = { machineId, directory: machine.workspaceDir };
+  const onMachine = { executionRunTargetMachineId: machineId, externalActionTarget: { kind: 'machine', machineId, project } } as const;
+  const start = (execute: Execute, runId: string) => execute('workflow.run.start', {
+    runId, source: { kind: 'saved', definitionId, revision }, executionTarget: { kind: 'session' },
+  }, onMachine);
+  const runId = randomUUID();
+  const invocations = async (execute: Execute) => {
+    const history = await execute('workflow.run.invocations.list', { runId, includeContent: true });
+    if (!history.ok) throw new Error(`Cannot read Workflow history: ${history.errorCode}`);
+    return WorkflowInvocationListResultV1Schema.parse(history.result).invocationDetails ?? [];
+  };
+  const wait = (execute: Execute) => execute('workflow.run.wait', { runId, timeoutSeconds: 180, conditions: ['terminal', 'attention'] });
+  const assertStarted = async (step: Awaited<ReturnType<typeof invocations>>[number] | undefined, id: string) => {
+    const started = DetachedRunStartResponseSchema.parse(step?.progress.result);
+    expect(started.wait).toMatchObject({ ok: true, status: 'succeeded', result: { run: { runId: started.runId } } });
+    const text = `${marker}-${id}`;
+    await waitForFakeClaudeUserText(agent.logPath, prompt => prompt.includes(text));
+    const events = await readFakeClaudeLogEvents(agent.logPath);
+    const prompt = events.find(event => event.type === 'sdk_stdin' && String(event.userText).includes(text));
+    const launch = events.find(event => event.type === 'invocation' && event.invocationId === prompt?.invocationId);
+    expect(launch?.environmentAttestation?.ANTHROPIC_API_KEY).toMatchObject({ sha256: sha256(guestSignIn.key) });
+  };
+  const gate = await guest.withPersonActionClient(async execute => {
+    const visible = await execute('launch_profiles.read', { id: preset.id });
+    expect(visible, JSON.stringify(visible)).toMatchObject({
+      ok: true, result: { status: 'present', profile: { name: preset.name }, location: { kind: 'artifact', artifactId } },
+    });
+    const accepted = await start(execute, runId);
+    expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { run: { id: runId } } });
+    const paused = await wait(execute);
+    const rows = await invocations(execute);
+    expect(paused, JSON.stringify(rows.map(row => row.progress.reason))).toMatchObject({
+      ok: true, result: { observation: 'needs_attention', run: { id: runId } },
+    });
+    await assertStarted(rows.find(row => row.progress.invocationPath.blockId === 'control'), 'control');
+    const waiting = rows.find(row => row.progress.invocationPath.blockId === 'withdrawal');
+    if (!waiting) throw new Error('The Workflow did not reach its Wait');
+    return waiting.index;
+  });
+
+  expect(await author.executeReviewed('artifact.access.grants.remove', { artifactId, principal }))
+    .toMatchObject({ ok: true, result: { artifactId, changed: true } });
+
+  await guest.withPersonActionClient(async execute => {
+    const continued = await execute('workflow.run.invocations.complete_review', {
+      runId, invocation: { recordId: gate.id }, expectedContentRevision: gate.contentRevision, mode: 'use_result',
+    });
+    expect(continued, JSON.stringify(continued)).toMatchObject({ ok: true });
+    const observed = await wait(execute);
+    const rows = await invocations(execute);
+    expect(observed, JSON.stringify(rows.map(row => ({ blockId: row.progress.invocationPath.blockId, reason: row.progress.reason })))).toMatchObject({
+      ok: true, result: { observation: 'terminal', run: { id: runId, state: 'succeeded' } },
+    });
+    for (const id of ['default-agent', 'preset-role']) {
+      await assertStarted(rows.find(row => row.progress.invocationPath.blockId === id), id);
+    }
+    const reopened = await execute('workflow.run.get', { runId });
+    expect(reopened).toMatchObject({ ok: true, result: { run: { id: runId, state: 'succeeded' } } });
+
+    const refusedRunId = randomUUID();
+    const refused = await start(execute, refusedRunId);
+    expect(refused, JSON.stringify(refused)).toMatchObject({
+      ok: false, errorCode: 'profile_launch_unavailable', effectAttempted: false, details: { profileId: preset.id },
+    });
+    expect(await execute('workflow.run.get', { runId: refusedRunId })).toMatchObject({ ok: false });
+  });
+  for (const other of [author, computerOwner]) {
+    expect(await other.executeAsPerson('workflow.run.get', { runId })).toMatchObject({ ok: false });
   }
 });
 
@@ -1231,6 +1364,82 @@ it("runs an encrypted guest's schedule with a shared Preset on its owner's Full 
     expect(run, (await inspectDaemonAdmission(machine.homeDir, run?.id)).join('\n')).toMatchObject({ state: 'succeeded' });
     expect(await agent.starts()).toEqual(['guest fixture']);
   } finally { database.close(); }
+}, 900_000);
+
+it("explains a withdrawn Preset when the recipient reopens a shared Workflow on a third Account's Full computer", async () => {
+  const [{ connectUiSignedInActionClient, pressUiWorkflowStart }, { BUILT_IN_ROLES_V1 }, { RoleActionOutputSchemasV1 }] = await Promise.all([
+    import('@happier-tests/ui-action-client'),
+    import('@happier-dev/protocol/prompts/roles/builtInRolesV1'),
+    import('@happier-dev/protocol/prompts/roles/roleActionsV1'),
+  ]);
+  const { owner, guest, stranger: computerOwner } = people.encrypted;
+  const machine = await fixture.enrollDaemon(computerOwner, { env: FEATURES });
+  await setUsername(fixture.server.baseUrl, owner.credentials.token, 'withdrawn_preset_owner');
+  await setUsername(fixture.server.baseUrl, guest.credentials.token, 'withdrawn_preset_guest');
+  await addFriend(fixture.server.baseUrl, owner.credentials.token, accountIdOf(guest));
+  await addFriend(fixture.server.baseUrl, guest.credentials.token, accountIdOf(owner));
+  const principal = { kind: 'account', accountId: accountIdOf(guest) } as const;
+  await accept(computerOwner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full', principal });
+  expect(await accept(computerOwner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+
+  const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: randomUUID(), name: 'Shared Workflow Preset',
+    preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget), createdAt: Date.now(), updatedAt: Date.now() });
+  await accept(owner, 'launch_profiles.create', { profile, expectedRevision: 'absent' });
+  const published = await owner.executeReviewed('launch_profiles.publish', { profileId: profile.id });
+  if (!published.ok) throw new Error(`Preset publication refused: ${published.errorCode}`);
+  const { artifactId } = LaunchProfileArtifactReferenceV1Schema.parse(published.result);
+  const { roleId } = RoleActionOutputSchemasV1['roles.create'].parse(await accept(owner, 'roles.create', {
+    role: { ...BUILT_IN_ROLES_V1.builder, name: 'Shared Workflow Role' },
+  }));
+  const { definitionId } = WorkflowDefinitionCreateResultV1Schema.parse(await accept(owner, 'workflow.definition.create', {
+    definitionId: randomUUID(), metadata: { title: 'Workflow for a shared Preset' },
+    definition: { version: 1, inputs: [], defaults: { profileId: profile.id, roleId }, blocks: [{
+      kind: 'step', id: 'guest-work', document: document('Do one thing.'), input: [],
+      execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' },
+    }] },
+  }));
+  for (const id of [artifactId, roleId, definitionId]) {
+    expect(await owner.executeReviewed('artifact.access.grants.set', { artifactId: id, principal, accessLevel: 'view' }))
+      .toMatchObject({ ok: true });
+  }
+  // Existing artifact reads prepare the encrypted recipient envelopes.
+  await accept(owner, 'workflow.definition.get', { definitionId });
+  await accept(owner, 'roles.get', { roleId });
+  await accept(owner, 'launch_profiles.read', { id: profile.id });
+  expect(await guest.execute('roles.get', { roleId })).toMatchObject({ ok: true, result: { roleId } });
+
+  const ui = await connectUiSignedInActionClient({ ...fixture.personActionConnection, accountSecret: guest.auth.accountSigningSeed });
+  try {
+    const machineId = machine.target.machineId;
+    await waitFor(() => ui.isAccountReady() && ui.isMachineActive(machineId), { context: 'the recipient’s Full computer' });
+    // The recipient opened their Presets before the owner withdrew the share.
+    expect(await ui.openSessionPresetCatalog(profile.id)).toBe(profile.name);
+    expect(await owner.executeAsPerson('artifact.access.grants.remove', { artifactId, principal })).toMatchObject({ ok: true });
+    const reopened = await ui.execute('workflow.definition.get', { definitionId }, { serverId: ui.serverId, authority: 'present_user',
+      surface: 'ui', actionCaller: { kind: 'host' } });
+    if (!reopened.ok) throw new Error(`Workflow reopen refused: ${reopened.errorCode}`);
+    const { definition } = WorkflowDefinitionGetResultV1Schema.parse(reopened.result);
+    const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+    try {
+      const press = async () => {
+        const runId = randomUUID();
+        const pressed = await pressUiWorkflowStart({
+          definitionId, definition, runId, project: { machineId, directory: machine.workspaceDir },
+          confirmed: true, refusal: 'inline',
+        });
+        expect(pressed.run).toBeNull();
+        expect(database.prepare('SELECT id FROM AutomationRun WHERE id = ?').get(runId)).toBeUndefined();
+        expect(pressed.refusal?.technicalDetails).toContainEqual(expect.objectContaining({ value: 'profile_launch_unavailable' }));
+        expect(pressed.refusal?.message).not.toContain(profile.id);
+        return pressed.refusal?.message;
+      };
+      expect(await press()).toContain(profile.name);
+      expect(await ui.openSessionPresetCatalog(profile.id)).toBeNull();
+      const refreshedRefusal = await press();
+      expect(refreshedRefusal).toMatch(/\bPreset\b.*\bshar/i);
+      expect(refreshedRefusal).not.toContain(profile.name);
+    } finally { database.close(); }
+  } finally { await ui.close(); }
 }, 900_000);
 
 async function inspectDaemonAdmission(homeDir: string, runId: string | undefined) {

@@ -22,6 +22,7 @@ import {
 import { isWorkflowStepOfOwner, type createWorkflowActionAdmissionReader, type WorkflowActionAdmission } from './workflowActionAdmission';
 import { readAutomaticDeploymentOwnersForWorkflowAction } from './workflowAutomaticDeploymentOwner';
 import type { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { readWorkflowRunLaunchProfileV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization, readAcceptedWorkflowRunId } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
@@ -338,6 +339,7 @@ export function createWorkflowActionContextResolver(
   resolveRequesterContext?: ReturnType<typeof createWorkflowRunMachineTransport>['resolveActionRequesterContext'],
   requesterHttpHost?: Pick<Parameters<typeof projectExternalActionRequesterHttpAuthorization>[0],
     'serverId' | 'serverIdentityId' | 'serverHttpBaseUrl' | 'installationId' | 'privateKey'>,
+  runStartMaterial?: Readonly<{ runId: string; birth: NonNullable<Parameters<typeof readWorkflowRunLaunchProfileV1>[0]> }>,
 ): (execution: Readonly<{
   runId: string;
   source?: WorkflowAcceptedSnapshotV1['source'];
@@ -433,7 +435,11 @@ export function createWorkflowActionContextResolver(
       }) : null;
     const { callerLimits } = execution.authorization;
     const { runId, readFinishedSteps } = execution;
+    const heldRun = runStartMaterial ?? requester?.requesterSessionBootstrap?.credentials.heldWorkflowRun;
     return { ...context, ...requester,
+      ...(heldRun?.runId === runId ? {
+        readHeldWorkflowRunStartPreset: (id: string) => readWorkflowRunLaunchProfileV1(heldRun.birth, id),
+      } : {}),
       ...(requesterHttpAuthorization ? { externalActionExecutionAuthorization: requesterHttpAuthorization } : {}),
       ...(requester?.machineAdmission && !context.runtimeAccountId
         ? { runtimeAccountId: requester.machineAdmission.actorAccountId } : {}),

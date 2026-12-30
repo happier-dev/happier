@@ -33,8 +33,8 @@ import { listWorkflowActionFieldReferencesV1, readWorkflowActionFieldTextEncodin
 import { readWorkflowActionOutputSchemaV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { completeActionSchemaConditionalInput } from '@happier-dev/protocol/actions/schemaInputHints';
 import { freezeWorkflowLoopLimitsV1, hasUnresolvedWorkflowValueV1, projectWorkflowFiniteActionInputV1, readWorkflowAcceptedActionStartDepthV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
-import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
-import { isAgentStartActionV1, resolveActionAgentStartRequestsV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { readWorkflowEngineChoiceV1, resolveWorkflowAcceptedStepSelectionV1, resolveWorkflowEngineSelectionV1, workflowActionSelectionOverridesEngineV1, WorkflowStepSelectionErrorV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
+import { isAgentStartActionV1, resolveActionAgentStartRequestsV1, workflowActionAwaitsAgentV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { ReviewRoundBindingV1Schema, ReviewBoundVerificationScopeV1Schema, type ReviewBoundVerificationScopeV1 } from '@happier-dev/protocol/reviews/reviewRoundBindingV1';
@@ -89,7 +89,7 @@ import { SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionPrepareResult, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1 } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createReviewEngineAdmissionReadsV1 } from '@happier-dev/protocol/actions/executor/review/engineAdmission';
-import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, ActionIdSchema, isWorkflowReviewSessionScopeAction, REVIEW_PREPARE_ROUND_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { deriveWorkflowSessionInputAskRequestIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { workflowActionApprovalIdV1, type WorkflowActionApprovalFactsV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -4887,9 +4887,21 @@ async function executeActionBlock(
       if (channelDestinations) input.channelDestinations = channelDestinations;
       if (channels) input.channels = channels;
     }
-    const projectsAgentSelection = !heldInput && isAgentStartActionV1(actionId);
+    const startsAgent = isAgentStartActionV1(actionId);
+    const projectsAgentSelection = !heldInput && startsAgent;
     const selected = projectsAgentSelection
       ? resolveWorkflowAcceptedStepSelectionV1(frozen, frame.item?.value, context.inputs) : frozen;
+    const authored = startsAgent ? readAuthoredActionLeaf(context.authoredDefinition, leaf.id) : undefined;
+    const defaults = context.authoredDefinition.defaults;
+    let workflowDefaultSessionPresetId: string | undefined;
+    if ((actionId === REVIEW_START_ACTION_ID_V1 || actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1)
+      && authored && authored.execution?.profileId === undefined && !Object.hasOwn(authored.input, 'launchProfileId')
+      && typeof defaults.profileId === 'string' && selected.selection.profileId === defaults.profileId
+      && selected.role?.runsAs.kind === 'session') {
+      const engine = resolveWorkflowEngineSelectionV1({ defaults, step: authored.execution, inputs: context.inputs, itemValue: frame.item?.value });
+      if (!engine || !('role' in engine)) workflowDefaultSessionPresetId = defaults.profileId;
+    }
+    let workflowAgentDefault: WorkflowActionApprovalContext['workflowAgentDefault'];
     if (projectsAgentSelection) {
       const resolvedBaseline = workspace
         ? { workspace, publishWithAdmission: undefined }
@@ -4897,16 +4909,18 @@ async function executeActionBlock(
       const baseline = resolvedBaseline.workspace;
       workspace = baseline;
       if (resolvedBaseline.publishWithAdmission) workspaceForAdmission = { descriptor: baseline };
-      const authored = readAuthoredActionLeaf(context.authoredDefinition, leaf.id);
       if (!authored) return await fail('target_unavailable');
       const projected = resolveActionAgentStartRequestsV1({ actionId, input,
-        context: { executionRunTargetMachineId: baseline.machineId }, baseline,
+        context: { executionRunTargetMachineId: baseline.machineId, workflowDefaultSessionPresetId }, baseline,
         effectiveSelection: { selection: selected.selection,
           overrideEngine: workflowActionSelectionOverridesEngineV1(context.authoredDefinition.defaults,
             authored.execution, selected.role !== undefined) } });
       if (!projected.ok) return await fail(projected.errorCode, 'failed', true);
       const effective = StrictJsonValueSchema.safeParse(projected.effectiveInput);
       if (!effective.success || !isWorkflowJsonObject(effective.data)) return await fail('invalid_input', 'failed', true);
+      if (workflowActionAwaitsAgentV1(actionId, input, selected.selection)) {
+        workflowAgentDefault = { actionId, fields: Object.keys(effective.data).filter(key => !Object.hasOwn(input, key)) };
+      }
       input = effective.data;
     }
     const actionRequestId = createWorkflowActionRequestIdV1({ runId: context.runId,
@@ -5096,6 +5110,8 @@ async function executeActionBlock(
         },
       } } : {}),
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
+      ...(workflowAgentDefault ? { workflowAgentDefault } : {}),
+      ...(workflowDefaultSessionPresetId === undefined ? {} : { workflowDefaultSessionPresetId }),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
     // Review preparation proves the exact invocation even for a named Review without Session bindings.

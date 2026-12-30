@@ -770,6 +770,8 @@ export type ActionExecutorContext = Readonly<{
   /** Host-local tool adaptation. The placement owner supplies its current declaration. */
   prepareContributedToolInput?: (definition: Pick<import('../actionDefinitionV1.js').ActionDefinitionV1,
     'id' | 'surfaces' | 'contextualDefaults'>) => Readonly<{ ok: true; input: unknown }> | ActionExecuteFailure;
+  /** Presets carried by this held Workflow Run's requester. Never Action/RPC input. */
+  readHeldWorkflowRunStartPreset?: (id: string) => import('../../profiles/read.js').AiLaunchProfile | null;
   /** The computer this executor runs on, set by its host. Never Action/RPC input. */
   runtimeActionMachineId?: string;
   /** Host-admitted transcript mode of the originating Session, never supplied in Action input. */
@@ -1398,6 +1400,10 @@ export type ActionExecutorContext = Readonly<{
   /** Available places reserved by the initiating Session host. */
   agentStartWorkCapacityV1?: AgentStartContextV1['workCapacityV1'];
   agentStartWorkDepth?: number;
+  /** Native fields filled only to validate a Workflow start before its setup opens. */
+  workflowAgentDefault?: Readonly<{ actionId: string; fields: readonly string[] }>;
+  /** Workflow default Session Preset projected into this background start. */
+  workflowDefaultSessionPresetId?: string;
   agentStartWorkCapacityShareV1?: StampedStartV1['workCapacityShareV1'];
   /** Current-Session Crew assignment opened by the Action owner, outside authored Run input. */
   startedCrewRunRow?: StartedCrewRowV1;

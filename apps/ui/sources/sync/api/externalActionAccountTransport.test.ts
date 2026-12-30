@@ -4034,7 +4034,7 @@ describe('captured Account Action response decoding', () => {
         'encrypted occurrence replay', 'encrypted occurrence replay with new Roles', 'exact encrypted Test step', 'encrypted replay with new input', 'encrypted replay with a participant Preset', 'encrypted Review replay', 'encrypted replay with a replacement engine', 'unreadable encrypted replay',
         'replay away from the computer that ran it', 'signed plain', 'other installation key', 'another Run answered',
         'Workflow with a chosen Preset', 'Workflow with a typed secret Preset', 'Workflow with an own saved secret Preset',
-        'Workflow with an own saved secret only', 'Run again with an own saved secret Preset', 'Workflow with a deleted secret Preset',
+        'Workflow with an own saved secret only', 'Run again with a shared Preset', 'Workflow with a deleted secret Preset',
         'Workflow with a borrowed secret Preset', 'Review child with a chosen Preset',
         'Review round with an authored environment and Preset', 'Workflow with a forbidden Preset',
         'Review child offered a different record'] as const)(
@@ -4147,7 +4147,7 @@ describe('captured Account Action response decoding', () => {
         const borrowed = variant === 'Workflow with a borrowed secret Preset';
         const reviewRoundWithEnvironment = variant === 'Review round with an authored environment and Preset';
         const reviewWithReceipt = variant === 'Review child with a chosen Preset' || reviewRoundWithEnvironment;
-        const replaysPreset = variant === 'Run again with an own saved secret Preset';
+        const replaysPreset = variant === 'Run again with a shared Preset';
         const environmentVariables = replaysPreset || reviewRoundWithEnvironment ? { REGION: 'eu-west' } : undefined;
         const usesSaved = replaysPreset || standalone || deleted || borrowed || reviewWithReceipt || variant === 'Workflow with an own saved secret Preset';
         const savedRef = formatSharedSavedSecretRefV1('preset-launch-secret');
@@ -4173,15 +4173,35 @@ describe('captured Account Action response decoding', () => {
             const { sealProfileTransferContentV1 } = await import('@happier-dev/protocol/profiles/profileTransferV1');
             const { buildReviewStepsWorkflowV1 } = await import('@happier-dev/protocol/workflows/builtins/reviewAndConverge');
             const { ReviewStartInputSchema } = await import('@happier-dev/protocol/reviews/reviewStart');
+            const preset = { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest reviewer',
+                ...(usesSaved ? { envVarRequirements: [{ name: 'START_TOKEN', kind: 'secret', required: true }] } : {}),
+                createdAt: 1, updatedAt: 2, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
+                ...(typedSecret ? { extraEnvironmentVariables: [{ name: 'START_TOKEN', value: typedSecret, isSecret: true }] } : {}),
+                ...(replayWithReplacement ? {} : { connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account',
+                    account: { service: ownCodex.service, accountId: replay ? 'newly-selected-account' : 'own-account' } } } }] }),
+            };
+            const artifactId = 'cddc7f1f-e1db-4e8f-a142-03f46d536f54';
+            if (replaysPreset) {
+                const { createArtifactStoreBoundary, createPlainArtifactHttpFixture } = await import('@/dev/testkit/harness/artifactStoreBoundary');
+                const { LaunchProfileArtifactV1Schema, buildLaunchProfileArtifactHeaderV1 } = await import('@happier-dev/protocol/launchProfiles/launchProfileArtifactV1');
+                const content = LaunchProfileArtifactV1Schema.parse({ kind: 'launch-profile.v1', profile: preset });
+                const ownerAccountId = 'preset-owner';
+                const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => captured.accountId, encryptionMode: 'e2ee' });
+                artifacts.replaceStoredRow(createPlainArtifactHttpFixture({
+                    id: artifactId, isDecrypted: true, rawHeader: buildLaunchProfileArtifactHeaderV1(content),
+                    body: JSON.stringify(content), title: preset.name, seq: 1, headerVersion: 1, createdAt: 1, updatedAt: 1,
+                }, ownerAccountId));
+                artifacts.seedAccountGrant(artifactId, captured.accountId, 'view');
+                homes.answer(serverId, 'POST /v1/artifacts/read', { select: async body => ({
+                    body: await (await artifacts.handle('/v1/artifacts/read', {
+                        method: 'POST', body: JSON.stringify(body),
+                    }))!.json(),
+                }) });
+            }
             const profile = ProfileRecordV1Schema.parse({ v: 1, id: presetId, enabled: true, promptStack: [],
                 secretBindings: usesSaved ? { START_TOKEN: savedRef } : {},
-                definition: { kind: 'inline', profile: { v: SESSION_PRESET_BODY_VERSION, id: presetId, name: 'Guest reviewer',
-                    ...(usesSaved ? { envVarRequirements: [{ name: 'START_TOKEN', kind: 'secret', required: true }] } : {}),
-                    createdAt: 1, updatedAt: 2, preferredAgentTargetKey: 'agent:happier.agent.codex/codex',
-                    ...(typedSecret ? { extraEnvironmentVariables: [{ name: 'START_TOKEN', value: typedSecret, isSecret: true }] } : {}),
-                    ...(replayWithReplacement ? {} : { connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account',
-                        account: { service: ownCodex.service, accountId: replay ? 'newly-selected-account' : 'own-account' } } } }] }),
-                } } });
+                definition: replaysPreset ? { kind: 'artifact', artifactId } : { kind: 'inline', profile: preset },
+            });
             const sealing = { mode: 'e2ee' as const, randomBytes: getRandomBytes,
                 writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                 material: { type: 'contentRoot' as const, contentRoot: deriveAccountContentRootV2(secret) } };
@@ -4683,17 +4703,28 @@ describe('captured Account Action response decoding', () => {
                 } });
                 savedSecretVersion = { value: 'fixture-rotated-token', revision: 3 };
                 const nextRunId = 'ada793c2-d4ee-4ee9-8938-d4619c526ee0';
+                const { prepareWorkflowRunStartV1 } = await import('@happier-dev/protocol/workflows/workflowStartPreparationV1');
+                const { readWorkflowRunStartForNewComputer } = await import('@/components/workflows/run/useWorkflowRunNowController');
+                const rerunStart = prepareWorkflowRunStartV1({
+                    definition: accepted.snapshot.authoredDefinition,
+                    acceptedContext: accepted.snapshot,
+                    replay: { runId, ...(reviewWithReceipt ? { intent: 'another_round' } : {}) },
+                });
                 const runAgain = (nextId: string) => executeOriginalAccountActionTransport({ account: captured, accountMode: 'e2ee', binding: root,
-                    input: { runId: nextId, source: { kind: 'inline', definition: { blocks: ['replay'] },
-                        replay: { runId, ...(reviewWithReceipt ? { intent: 'another_round' } : {}) } } },
+                    input: readWorkflowRunStartForNewComputer({ runId: nextId, ...rerunStart }),
                     authority: 'present_user', workflowRequesterDisclosure: requesterDisclosure,
                     ...(reviewWithReceipt ? { reviewDiscussionId: reviewId } : {}),
                     machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian },
                 });
-                await runAgain(nextRunId);
-                expect(received).toHaveBeenCalledTimes(2);
+                const rerunResult = await runAgain(nextRunId);
+                expect(received, JSON.stringify(rerunResult)).toHaveBeenCalledTimes(2);
                 const nextBirth = openExternalActionRequesterAccountContextV1({ ...address,
                     authorization: received.mock.calls[1]![0] })?.workflowRunBirth;
+                if (replaysPreset) {
+                    const { prepareRestrictedStartLaunchProfileV1 } = await import('@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1');
+                    await expect(prepareRestrictedStartLaunchProfileV1(presetId, async id => readWorkflowRunLaunchProfileV1(nextBirth, id)))
+                        .resolves.toMatchObject({ ok: true, launchProfile: { id: presetId, preferredAgentTargetKey: 'agent:happier.agent.codex/codex' } });
+                }
                 const nextEnvironment = nextBirth?.signIns?.startEnvironments;
                 const nextEnvironments = typeof nextEnvironment === 'string' ? await openWorkflowStartEnvironmentsV1({
                     sealedContent: nextEnvironment, scope: { ...scope, runId: nextRunId }, recipientXWingSeed,

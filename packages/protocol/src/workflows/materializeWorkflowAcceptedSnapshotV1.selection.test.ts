@@ -3,6 +3,7 @@ import { buildSessionSpawnNewArgs } from '../actions/executor/sessionSpawn.js';
 import { roleInstructionsFromTextV1 } from '../prompts/roles/roleInstructionsV1.js';
 import { describe, expect, it, vi } from 'vitest';
 import { ActionSessionAddressV1Schema } from '../actions/sessionAddressV1.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '../actions/approvalProfiles.js';
 import { materializeWorkflowAcceptedSnapshotV1, type MaterializeWorkflowAcceptedSnapshotV1Input } from './materializeWorkflowAcceptedSnapshotV1.js';
 import { WorkflowAcceptedSnapshotV1Schema } from './workflowDefinitionV1.js';
 import { resolveWorkflowAcceptedStepSelectionV1 } from './workflowStepSelectionV1.js';
@@ -21,7 +22,7 @@ import { getActionSpec } from '../actions/actionSpecs.js';
 import { buildWorkflowSelectionFromServerStartSpawnDraftV1 } from './workflowSessionAuthoringV1.js';
 import { WorkflowDefinitionV1Schema } from './workflowV1.js';
 import { readWorkflowDefinitionLaunchSelectionsV1 } from './workflowRunLaunchProfilesV1.js';
-import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ActionIdSchema, EXECUTION_RUN_START_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '../actions/actionCatalog.js';
 import { projectDiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { TeamCredentialResourceCatalogEntryV1Schema } from '../teams/credentials/resourceV1.js';
@@ -633,6 +634,94 @@ describe('accepted Workflow selection bindings', () => {
     expect(transported).toMatchObject([{ id: selectedId, extraEnvironmentVariables: [{ name: 'WORKFLOW_PRESET', value: selectedId }] }]);
   });
 
+  it('carries the Role of a Run Preset when the Action selects its own Agent', async () => {
+    const roleId = 'preset-worker';
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('run-preset'), startsAs: { kind: 'role', roleId } });
+    const role = RoleArtifactV1Schema.parse({ name: 'Preset worker', enabled: true, workspaceWrites: 'deny',
+      secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      runsAs: { kind: 'background_run', intent: 'agent' } });
+    const request = {
+      definition: { ...definition, blocks: [{ kind: 'action' as const, id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+        input: { presetId: { kind: 'literal', value: preset.id }, backendTarget: { kind: 'literal', value: agentTarget },
+          intent: { kind: 'literal', value: 'agent' }, instructions: { kind: 'literal', value: 'Check the docs.' },
+          retentionPolicy: { kind: 'literal', value: 'ephemeral' }, runClass: { kind: 'literal', value: 'bounded' },
+          ioMode: { kind: 'literal', value: 'request_response' } } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    } satisfies Partial<MaterializeWorkflowAcceptedSnapshotV1Input>;
+    const accepted = await materialize(request);
+    expect(accepted).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{
+      inputRoles: { [roleId]: { roleId, name: role.name, workspaceWrites: 'deny' } },
+    }] } });
+    expect(await materialize({ ...request, admission: { kind: 'agent', admitLeaf: async (leaf, facts) => admitAgentStartV1(
+      DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf },
+      { caller: { kind: 'session', sessionId: 'origin', starterDepth: 1, turnDepth: 1 },
+        baseline: { machineId: 'machine', directory: '/project', configuration: { agentTarget, permissionMode: 'default' } },
+        ledSubtreeSessionIds: [], workDepthLimit: 4, roles: facts.role ? { [facts.role.roleId]: facts.role } : {},
+        allowLists: { v: 1, allowedAgentTargetKeys: null, allowedRoleIds: [] }, callerPermissionCeiling: 'default' }) } }))
+      .toMatchObject({ ok: false, error: {
+        code: 'definition_exceeds_authority', blockId: 'check', cause: { code: 'policy_denied_field', field: 'roleId' },
+      } });
+  });
+
+  it('freezes a composed Review reviewer\'s Preset Role without admitting the child in the parent', async () => {
+    const roleId = 'nested-reviewer';
+    const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('review-preset'), startsAs: { kind: 'role', roleId } });
+    const role = RoleArtifactV1Schema.parse({ name: 'Nested reviewer', enabled: true, workspaceWrites: 'deny',
+      secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the docs.'),
+      runsAs: { kind: 'background_run', intent: 'review' } });
+    const reviewer = { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) };
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'check', actionId: REVIEW_START_ACTION_ID_V1, input: {
+        target: { kind: 'literal', value: { kind: 'detached' } },
+        instructions: { kind: 'literal', value: 'Check the docs.' },
+        reviewers: { kind: 'literal', value: [reviewer] },
+        steps: { kind: 'literal', value: [{ kind: 'review', instructions: 'Check the docs.',
+          reviewers: [{ ...reviewer, launchProfileId: preset.id }] }] },
+      } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async id => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted).toMatchObject({ ok: true, agentStartLeaves: [], snapshot: { materializedLeaves: [{
+      inputRoles: { [roleId]: { roleId, name: role.name, workspaceWrites: 'deny' } },
+    }] } });
+  });
+
+  it('carries Presets for a Delegate and each Review step', () => {
+    const reviewer = { kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) };
+    const authored = WorkflowDefinitionV1Schema.parse({ ...definition, blocks: [
+      { kind: 'action', id: 'delegate', actionId: SUBAGENTS_DELEGATE_START_ACTION_ID_V1,
+        input: { launchProfileId: { kind: 'literal', value: 'delegate-preset' },
+          backendTargetKeys: { kind: 'literal', value: [reviewer.engineId] },
+          instructions: { kind: 'literal', value: 'Check the docs.' } } },
+      { kind: 'action', id: 'review', actionId: REVIEW_START_ACTION_ID_V1,
+        input: { instructions: { kind: 'literal', value: 'Check the changes.' },
+          reviewers: { kind: 'literal', value: [reviewer] },
+          steps: { kind: 'literal', value: [{ kind: 'review', instructions: 'Check the changes.',
+          reviewers: [{ ...reviewer, launchProfileId: 'review-preset' }] }] } } },
+    ] });
+    expect(readWorkflowDefinitionLaunchSelectionsV1({ root: authored, read: () => undefined }).map(launch => launch.profileId))
+      .toEqual(['delegate-preset', 'review-preset']);
+  });
+
+  it('refuses a missing Session Preset during Workflow acceptance even with a default Agent', async () => {
+    const presetId = 'withdrawn-preset';
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'start', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
+        input: { profileId: { kind: 'literal', value: presetId },
+          executionTarget: { kind: 'literal', value: { serverId: 'home', machineId: 'machine' } },
+          directory: { kind: 'literal', value: { kind: 'path', path: '/project' } } } }] },
+      effects: { resolveTargetAvailability: available, readLaunchProfile: async () => null,
+        readActionContract: async id => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))) },
+    });
+    expect(accepted).toMatchObject({ ok: false, error: {
+      code: 'target_unavailable', reason: 'profile_unavailable', blockId: 'start',
+    } });
+  });
+
   it('opens only the Preset a detached Run Action names, not the Workflow default', async () => {
     const authored = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: { profileId: 'workflow-preset' }, blocks: [{
       kind: 'action', id: 'check', actionId: EXECUTION_RUN_START_ACTION_ID_V1, input: {
@@ -712,6 +801,13 @@ describe('accepted Workflow selection bindings', () => {
     expect(StoredContentEnvelopeV1Schema.safeParse({ t: 'plain', v: accepted.snapshot }).error?.issues).toBeUndefined();
     expect(reads).toEqual([preset.id]);
 
+    const withDefault = await materialize({ definition: { ...authored, defaults: { agentTarget: chosen,
+      acpSessionModeId: 'plan', permissionMode: 'read-only' } }, context: chosenContext, effects });
+    if (!withDefault.ok) throw new Error(JSON.stringify(withDefault.error));
+    const started = withDefault.snapshot.materializedLeaves[1]!.actionInput;
+    expect(started).toMatchObject({ agentTarget, modelSelection, permissionMode: 'read-only', roleId });
+    if (source === 'its Preset') expect(started).not.toHaveProperty('agentModeId');
+
     // Admission measures the start with the Preset's own choices, before anything runs.
     expect(await materialize({ definition: authored, context: chosenContext, effects, admission: { kind: 'agent', admitLeaf: async start => admitAgentStartV1(
       DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, { kind: 'workflow_run_leaf', leaf: start }, {
@@ -731,6 +827,18 @@ describe('accepted Workflow selection bindings', () => {
     const strict = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' } }, context: chosenContext, effects });
     expect(strict).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, { selection: { approvalProfileId: 'profile:strict' },
       actionInput: { approvalProfileId: 'profile:strict' } }] } });
+    const trigger = { ...chosenContext, origin: { kind: 'direct' as const, actionPolicy: {
+      authority: 'account_automation' as const, approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
+      approvalProfileSource: 'trigger' as const,
+    } } };
+    expect(await materialize({
+      definition: { ...authored, defaults: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID } },
+      context: trigger, effects,
+    })).toMatchObject({ ok: true, snapshot: { materializedLeaves: [{}, {
+      approvalProfileSource: 'workflow',
+      selection: { approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID },
+      actionInput: { profileId: preset.id, approvalProfileId: READ_ONLY_APPROVAL_PROFILE_ID },
+    }] } });
     // A start that opens a Project takes no profile from its Run, so the chosen one must be in its input.
     const inProject = await materialize({ definition: { ...authored, defaults: { approvalProfileId: 'profile:strict' }, blocks: [authored.blocks[0],
       { ...authored.blocks[1], input: { ...authored.blocks[1]!.input, projectContext: { kind: 'literal', value: { projectRef: { serverId: 'home', projectKey: 'docs' } } } } }] },
@@ -1001,10 +1109,77 @@ describe('accepted Workflow selection bindings', () => {
       fresh: ['builtin:external_restricted', 'trigger'], looser: ['builtin:external_restricted', 'trigger'], deliver: ['custom:own', 'workflow'],
     });
   });
+  it.each(['trigger', 'outside_start'] as const)('freezes the %s approval on a Run start that names a private Preset', async approvalProfileSource => {
+    const approvalProfileId = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+    const presetId = 'private-preset';
+    const accepted = await materialize({
+      definition: { ...definition, blocks: [{ kind: 'action', id: 'start', actionId: EXECUTION_RUN_START_ACTION_ID_V1,
+        input: { presetId: { kind: 'literal', value: presetId }, intent: { kind: 'literal', value: 'agent' },
+          instructions: { kind: 'literal', value: 'Check the release' },
+          retentionPolicy: { kind: 'literal', value: 'ephemeral' }, runClass: { kind: 'literal', value: 'bounded' },
+          ioMode: { kind: 'literal', value: 'request_response' } } }] },
+      context: { ...context, origin: { kind: 'direct', actionPolicy: {
+        authority: 'account_automation', approvalProfileId, approvalProfileSource,
+      } } },
+      effects: { resolveTargetAvailability: available, readActionContract: async actionId =>
+        freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves).toMatchObject([{
+      approvalProfileSource, selection: { approvalProfileId }, actionInput: { presetId },
+    }]);
+  });
+
+  it('keeps capabilities switched off in the Workflow when a step chooses another Agent', async () => {
+    const claude = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+    const accepted = await materialize({ definition: { ...definition,
+      defaults: { agentTarget, capabilitySelection: { skills: { forceExcludeSkillIds: ['deploy'] } } },
+      blocks: [{ ...definition.blocks[0], execution: { agentTarget: claude } }],
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves).toMatchObject([{ selection: {
+      agentTarget: claude, capabilitySelection: { skills: { forceExcludeSkillIds: ['deploy'] } },
+    } }]);
+  });
+
   describe('for a nested Workflow', () => {
     const childId = '22222222-2222-4222-8222-222222222222';
     const child = { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' } };
     const nesting = { ...definition, blocks: [{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} }] };
+    it('keeps a default Session Preset inherited by a called Workflow Review on replay', async () => {
+      const roleId = 'release-role';
+      const preset = LaunchProfileV2Schema.parse({ ...emptyProfile('release-preset'),
+        startsAs: { kind: 'role', roleId }, preferredAgentTargetKey: buildBackendTargetKeyV2(agentTarget) });
+      const role = RoleArtifactV1Schema.parse({ name: 'Release Role', enabled: true, workspaceWrites: 'deny',
+        secondOpinion: 'off', instructions: roleInstructionsFromTextV1('Check the release.'), runsAs: { kind: 'session' } });
+      const childReview = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: { profileId: preset.id }, blocks: [{
+        kind: 'action', id: 'check', actionId: REVIEW_START_ACTION_ID_V1, input: {
+          target: { kind: 'literal', value: { kind: 'detached' } },
+          permissionMode: { kind: 'literal', value: 'read_only' },
+          instructions: { kind: 'literal', value: 'Review the release.' },
+          reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: buildBackendTargetKeyV2(agentTarget) }] },
+        },
+      }] });
+      const effects = { resolveTargetAvailability: available,
+        readWorkflowDefinition: async () => ({ definition: childReview, sourceKey: childId }),
+        readLaunchProfile: async (id: string) => id === preset.id ? preset : null,
+        readRoleSelection: async () => ({ settingsRoles: { [roleId]: role } }),
+        readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+      };
+      const first = await materialize({ definition: nesting, effects });
+      if (!first.ok) throw new Error(JSON.stringify(first.error));
+      const replay = await materialize({ definition: nesting, effects: { resolveTargetAvailability: available },
+        replay: { snapshot: first.snapshot } });
+      if (!replay.ok) throw new Error(JSON.stringify(replay.error));
+      for (const { snapshot, agentStartLeaves } of [first, replay]) {
+        const frozenReview = snapshot.frozenChildren[childId]?.blocks[0];
+        expect(frozenReview).toMatchObject({ kind: 'action', actionId: REVIEW_START_ACTION_ID_V1 });
+        expect(frozenReview?.kind === 'action' && frozenReview.execution?.profileId).toBeUndefined();
+        expect(snapshot.materializedLeaves.find(leaf => leaf.sourceKey === childId && leaf.blockId === 'check'))
+          .toMatchObject({ selection: { profileId: preset.id }, role: { roleId, runsAs: { kind: 'session' } } });
+        expect(agentStartLeaves).toMatchObject([{ actionId: REVIEW_START_ACTION_ID_V1, facts: { profileId: preset.id } }]);
+      }
+    });
     it('runs a nested Workflow under the profile saved in it and keeps who saved it', async () => {
       const savedBy = { kind: 'agent', accountId: 'account' };
       const accepted = await materialize({ definition: nesting, effects: { resolveTargetAvailability: available,

@@ -12,12 +12,12 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2, readBackendTargetKeyV
 import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { capturePresetSecretBindingsV1, readLaunchValuesPresetIdV1, type AdmittedPresetSecretBindingsV1, type SecretReferenceOverlayV1 } from '../profiles/secretReferenceOverlayV1.js';
 import type { AgentStartAdmissionV1, AgentStartRefusalV1, AgentStartRequestV1, MaterializedWorkflowLeafV1, Unresolved } from '../account/settings/admitAgentStartV1.js';
-import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1 } from '../actions/executor/agentStartAdmission.js';
+import { isAgentStartActionV1, projectActionWorkflowSelectionInputV1, projectAgentStartSelectionV1, resolveActionAgentStartRequestsV1, resolveWorkflowAgentDefaultV1, workflowActionAwaitsAgentV1 } from '../actions/executor/agentStartAdmission.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { WorkspaceAddressV1Schema } from '../workspaces/workspaceRefV1.js';
 import type { ActionCaller } from '../actions/executor/types.js';
-import { isExecutionRunStartActionIdV1, isSessionSpawnNewActionIdV1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1,
+import { EXECUTION_RUN_START_ACTION_ID_V1, isExecutionRunStartActionIdV1, isSessionSpawnNewActionIdV1, SUBAGENTS_DELEGATE_START_ACTION_ID_V1, REVIEW_APPLY_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1,
   REVIEW_PREPARE_ROUND_ACTION_ID_V1, WORKSPACE_FILES_EXEC_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '../actions/workflowTriggerActionIds.js';
 import { describePluginJsonSchemaValueIssues } from '../plugins/actions/jsonSchemaValidation.js';
@@ -69,7 +69,8 @@ import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } 
 import { readSessionStartConnectedAccountLayersV1 } from '../sessions/creation/sessionStartConnectedServicesV1.js';
 import { workflowStepAcceptsExistingSessionV1 } from './workflowInputSessionV1.js';
 import { resolveWorkflowContextInputsV1, workflowInputErrorV1, WorkflowInputErrorV1, type ResolveWorkflowSessionTargetV1, type WorkflowResolvedSessionTargetV1 } from './workflowStartPreparationV1.js';
-import { requiresReviewWorkflowCompositionV1, readReviewSessionScopeAddressesV1 } from '../reviews/reviewStart.js';
+import { requiresReviewWorkflowCompositionV1, readReviewEnginePresetIdV1, readReviewReviewerListsV1,
+  readReviewSessionScopeAddressesV1, ReviewStartInputSchema } from '../reviews/reviewStart.js';
 import { readReviewFixWorkspaceWriteRefusalV1 } from '../reviews/reviewApplyV1.js';
 import { normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { ReviewSessionInputV1Schema } from '../reviews/reviewRoundActionsV1.js';
@@ -408,6 +409,7 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
   const selection = leaf.selection;
   const baseline = { machineId: snapshot.machineId, directory: snapshot.workspaceTarget.project.directory };
   const actionInput = { ...leaf.actionInput };
+  const pendingAgent = workflowActionAwaitsAgentV1(leaf.actionId, actionInput, selection);
   const requested = resolveActionAgentStartRequestsV1({ actionId: leaf.actionId, input: actionInput,
     context: { executionRunTargetMachineId: snapshot.machineId }, baseline,
     effectiveSelection: { selection, overrideEngine } });
@@ -418,8 +420,15 @@ function projectActionStart(snapshot: Pick<WorkflowAcceptedSnapshotV1, 'machineI
       machineId: request.facts.machineId ?? baseline.machineId, directory: request.facts.directory ?? baseline.directory,
       permissionMode: request.facts.permissionMode ?? (request.kind === 'spawn_new' ? admittedPermission : undefined) ?? 'default',
     };
+    if (pendingAgent) {
+      facts.agentTarget = { kind: 'unresolved' };
+      if (actionInput.modelSelection === undefined && actionInput.modelId === undefined && actionInput.teamCredentialModel === undefined) delete facts.modelSelection;
+      if (actionInput.connectedServices === undefined) delete facts.connectedServices;
+      if (actionInput.agentModeId === undefined && actionInput.acpSessionModeId === undefined) delete facts.agentModeId;
+      if (actionInput.sessionConfigOptionOverrides === undefined && actionInput.configOptions === undefined) delete facts.configOptions;
+    }
     const target = facts.agentTarget;
-    if ((!target || target.kind === 'unresolved') && !deferAuthorityErrors && !(requested.ok && requested.deferredTarget)) {
+    if (!pendingAgent && (!target || target.kind === 'unresolved') && !deferAuthorityErrors && !(requested.ok && requested.deferredTarget)) {
       throw new WorkflowMaterializationFailureV1({ code: 'target_unavailable', reason: 'selection_unavailable', blockId: leaf.blockId });
     }
     const model = facts.modelSelection;
@@ -1185,6 +1194,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
   /** Completes a Session start Action with the Preset its own input names, as a direct start does. */
   const completeActionPreset = async (actionInput: Record<string, unknown>, blockId: string,
     workflowRoles: WorkflowDefinitionV1['roles'], selectedRole?: ResolvedRoleV1,
+    fallback?: Readonly<{ actionId: string; fields: readonly string[] }>,
   ): Promise<WorkflowMaterializationFailure | { ok: true; input: Record<string, unknown>; modelSelection?: SessionSpawnNewSelectionV2['modelSelection'];
     admittedPresetSecretBindingsV1?: AdmittedPresetSecretBindingsV1 }> => {
     // What an earlier step decides stays open, and the Preset completes the rest around it.
@@ -1192,18 +1202,19 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     const known = SessionSpawnNewMachineActionInputV2Schema.safeParse(
       Object.fromEntries(Object.entries(actionInput).filter(([field]) => !Object.hasOwn(deferred, field))));
     if (!known.success) return invalidInput(blockId);
-    const start = known.data;
+    let start = known.data;
     let role = selectedRole;
     if (!role && start.roleId) {
       const result = resolveRoleSelectionV1({ ...await readRoleSelection(start.roleId), roleId: start.roleId, workflowRoles,
         runOverrides: overrides.data,
-        ...(start.agentTarget ? { availableAgentTargetKeys: undefined, defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(start.agentTarget) } } : {}) });
+        ...(start.agentTarget && !fallback ? { availableAgentTargetKeys: undefined, defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(start.agentTarget) } } : {}) });
       if (!result.ok) return { ok: false, error: { ...result.refusal, blockId } };
       role = result.selection;
     }
     const opened = await openPreset(start.profileId ?? undefined, { kind: 'session' }, blockId, workflowRoles, role, start.secretReferenceOverlay);
     if (!opened.ok) return opened;
     const documents = { preset: opened.profile, role: opened.role };
+    start = resolveWorkflowAgentDefaultV1(start, fallback, documents);
     const managed: ManagedSessionDefaultsContext = await readManagedStartDefaults();
     const permissionDefaults = purpose === 'run' ? input.effects.sessionActionPermissionDefaults : undefined;
     const prepared = prepareSessionSpawnStartV1(start, { documents, routingFor: readWorkflowStartRouting,
@@ -2093,6 +2104,17 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
             // The accepted model came from the name the person now edited.
             sidecar.actionInput = { ...kept, ...(modelSelection === undefined || Object.hasOwn(edited, 'modelSelectionInput') ? {} : { modelSelection }), ...edited };
           }
+          if (frozen?.actionInput && sidecar.actionInput && sourceKey === '$root') {
+            const prior = frozen.actionInput;
+            const current = sidecar.actionInput;
+            const presetField = leaf.actionId === EXECUTION_RUN_START_ACTION_ID_V1 ? 'presetId'
+              : leaf.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 ? 'launchProfileId' : undefined;
+            const samePreset = presetField
+              ? typeof prior[presetField] === 'string' && prior[presetField] === current[presetField]
+              : leaf.actionId === REVIEW_START_ACTION_ID_V1 && !requiresReviewWorkflowCompositionV1(prior)
+                && prior.launchProfileId === current.launchProfileId && sameStrictJsonValue(prior.reviewers, current.reviewers);
+            if (samePreset && prior.roleId !== undefined && current.roleId === undefined) current.roleId = prior.roleId;
+          }
           const workflow = input.context.source.kind === 'automation'
             ? input.context.source.definitionId : input.context.triggerWorkflowRef;
           if (sidecar.actionInput !== undefined && workflow !== undefined && sourceKey === '$root'
@@ -2104,22 +2126,39 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error };
           throw error;
         }
+        let pendingInput: WorkflowMaterializedLeafV1['actionInput'];
+        let withoutDefault: WorkflowMaterializedLeafV1['selection'] | undefined;
+        if (sidecar.actionInput && !selectedRole && !agentOverride && !workflowActionSelectionOverridesEngineV1({}, leaf.execution)
+          && workflowActionAwaitsAgentV1(leaf.actionId, sidecar.actionInput, selection)) {
+          withoutDefault = { ...selection };
+          for (const field of ['agentTarget', 'modelSelection', 'teamCredentialBindings', 'acpSessionModeId', 'connectedServices', 'sessionConfigOptionOverrides'] as const) {
+            if (leaf.execution?.[field] === undefined) delete withoutDefault[field];
+          }
+          pendingInput = WorkflowMaterializedLeafV1Schema.shape.actionInput.parse(
+            projectActionWorkflowSelectionInputV1(leaf.actionId, sidecar.actionInput, withoutDefault));
+        }
         try {
           // A Role, an engine binding or the step's own Agent replaces the Action's authored target;
           // a workflow default Agent only fills a target the Action leaves open.
           const overrideEngine = workflowActionSelectionOverridesEngineV1((sourceKey === '$root' ? root : authored).defaults,
             leaf.execution, frozen?.role !== undefined);
           if (!frozen && !boundEngines && leaf.actionId === 'session.spawn_new' && typeof sidecar.actionInput?.profileId === 'string'
-            && !hasUnresolvedValue(sidecar.actionInput.roleId)) {
+            && !hasUnresolvedValue(sidecar.actionInput.roleId)
+            && (!pendingInput || input.effects.readLaunchProfile !== undefined)) {
             // Without an Agent from the Action or the Workflow, the Preset or its Role names it.
             const chosen = sidecar.actionInput.agentTarget === undefined && !selection.agentTarget
               ? projectActionWorkflowSelectionInputV1(leaf.actionId, sidecar.actionInput, selection)
               : projectActionStart(input.context, sidecar, overrideEngine, true).effectiveInput ?? sidecar.actionInput;
-            const completed = await completeActionPreset(chosen, leaf.id, definition.roles, selectedRole);
+            const fallback = pendingInput && { actionId: leaf.actionId, fields: Object.keys(chosen).filter(key => !Object.hasOwn(pendingInput!, key)) };
+            const completed = await completeActionPreset(chosen, leaf.id, definition.roles, selectedRole, fallback);
             if (!completed.ok) return completed;
             const completedInput = WorkflowMaterializedLeafV1Schema.shape.actionInput.safeParse(projectNativeJsonValueForTransport(completed.input));
             if (!completedInput.success) return invalidInput(leaf.id);
             sidecar.actionInput = completedInput.data;
+            if (withoutDefault) {
+              sidecar.selection = selection = withoutDefault;
+              pendingInput = undefined;
+            }
             // The approval profile chosen for this step comes before the Preset's.
             if (chosen.approvalProfileId === undefined && selection.approvalProfileId !== undefined) completedInput.data!.approvalProfileId = selection.approvalProfileId;
             sidecar.admittedPresetSecretBindingsV1 = completed.admittedPresetSecretBindingsV1;
@@ -2147,6 +2186,8 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
               code: issue.keyword === 'additionalProperties' ? 'unknown_field' : 'invalid_input', blockId: leaf.id,
               path: `/blocks/${leaf.id}/input${issue.pointer}`, message: issue.message, severity: 'error' })));
         }
+        // The native schema checks the default too, but the start has not chosen it.
+        if (pendingInput) sidecar.actionInput = pendingInput;
       }
       if (leaf.kind === 'action' && leaf.actionId === 'review.start' && (purpose === 'run' || input.effects.admitSessionAuthority)) {
         const targets: NonNullable<WorkflowMaterializedLeafV1['sessionAuthorityBindings']>[number]['targets'] = [];
@@ -2181,8 +2222,14 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       // Every executable leaf carries concrete authoring fields. Mutable roles
       // and profile catalogs cannot influence dispatch or recovery after this pass.
       const { workspaceWrites: _workspaceWrites, helperQuietReport: _helperQuietReport, ...execution } = selection;
-      if (leaf.kind === 'action' && execution.teamCredentialBindings !== undefined) {
+      if (leaf.kind === 'action') {
         const { teamCredentialBindings: _bindings, ...actionSelection } = execution;
+        if (sourceKey !== '$root' && (leaf.actionId === REVIEW_START_ACTION_ID_V1 || leaf.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1)
+          && selectedRole?.runsAs.kind === 'session' && (frozen || !resolved.role || boundEngines)
+          && leaf.execution?.profileId === undefined && actionSelection.profileId === definition.defaults.profileId) {
+          // A called Workflow uses this definition as its authored leaf. The inherited Preset stays in the admitted selection.
+          delete actionSelection.profileId;
+        }
         leaf.execution = actionSelection;
       } else leaf.execution = execution;
       retainLeaf(sidecar);
@@ -2194,12 +2241,12 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ...defaults } = definition.defaults;
     concrete.set(sourceKey, { ...definition, defaults });
   }
-  let agentStartLeaves: readonly MaterializedWorkflowLeafV1[];
+  let agentStartLeaves: MaterializedWorkflowLeafV1[];
   const frozenChildren = Object.fromEntries([...concrete].filter(([key]) => key !== '$root'));
-  try { agentStartLeaves = await readWorkflowAcceptedAgentStartLeavesV1({
+  try { agentStartLeaves = [...await readWorkflowAcceptedAgentStartLeavesV1({
     machineId: input.context.machineId, workspaceTarget: input.context.workspaceTarget, materializedLeaves,
     authoredDefinition: root, frozenChildren, inputs: input.context.inputs, origin: input.context.origin,
-  }); }
+  })]; }
   catch (error) { if (error instanceof WorkflowMaterializationFailureV1) return { ok: false, error: error.error }; throw error; }
   // No step can start an Agent with a key its computer has to ask the provider for: say so before a computer is made.
   // One that continues a Session keeps that Session's own model.
@@ -2210,19 +2257,57 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       return unavailable(blockId, { code: 'target_unavailable', reason: 'team_key_own_start_only' });
     }
   }
-  // An Action can name a Role in its own input. Freeze that definition with the leaf, so dispatch and
-  // approval replay use what was accepted. A replayed snapshot already carries its own.
-  if (!replay) for (const start of agentStartLeaves) {
+  // Freeze the Role chosen by the Action input or its Run Preset for dispatch and approval replay.
+  const freezeActionRole = async (owner: WorkflowMaterializedLeafV1, roleId: string,
+    startKind: ResolvedRoleV1['runsAs']['kind'], engine?: RoleEngineV1): Promise<WorkflowMaterializationErrorV1 | undefined> => {
+    if (owner.role?.roleId === roleId || owner.inputRoles?.[roleId]) return undefined;
+    // The Action can name its own Agent, so the Role's engine need not be available.
+    const resolved = resolveRoleSelectionV1({ ...await readRoleSelection(roleId), roleId,
+      workflowRoles: concrete.get(owner.sourceKey)?.roles, runOverrides: overrides.data,
+      availableAgentTargetKeys: undefined, ...(engine ? { defaultEngine: engine } : {}) });
+    if (!resolved.ok) return { ...resolved.refusal, blockId: owner.blockId };
+    const refusal = readRoleStartKindRefusalV1(resolved.selection, startKind);
+    if (refusal) return { ...refusal, blockId: owner.blockId };
+    owner.inputRoles = { ...owner.inputRoles, [roleId]: structuredClone(resolved.selection) };
+  };
+  if (!replay) for (const [index, start] of agentStartLeaves.entries()) {
     const owner = start.kind === 'action' ? materializedLeafByKey.get(`${start.sourceKey}\u0000${start.blockId}`) : undefined;
-    if (!owner || start.sourceKey === undefined || start.roleId === undefined || owner.role?.roleId === start.roleId || owner.inputRoles?.[start.roleId]) continue;
-    // The Action names its own Agent, so the Role's engine need not be available.
-    const resolved = resolveRoleSelectionV1({ ...await readRoleSelection(start.roleId), roleId: start.roleId,
-      workflowRoles: concrete.get(start.sourceKey)?.roles,
-      runOverrides: overrides.data, availableAgentTargetKeys: undefined, ...(start.engine ? { defaultEngine: start.engine } : {}) });
-    if (!resolved.ok) return { ok: false, error: { ...resolved.refusal, blockId: start.blockId } };
-    const kindRefusal = readRoleStartKindRefusalV1(resolved.selection, start.runsAs.kind);
-    if (kindRefusal) return { ok: false, error: { ...kindRefusal, blockId: start.blockId } };
-    owner.inputRoles = { ...owner.inputRoles, [start.roleId]: structuredClone(resolved.selection) };
+    if (!owner || start.sourceKey === undefined) continue;
+    let roleId = start.roleId;
+    if (roleId === undefined && start.runsAs.kind === 'background_run' && typeof start.facts.profileId === 'string') {
+      const startsAs = (await readPreset(start.facts.profileId))?.startsAs;
+      if (startsAs?.kind === 'role') roleId = startsAs.roleId;
+    }
+    if (roleId === undefined) continue;
+    if (roleId !== start.roleId) {
+      agentStartLeaves[index] = { ...start, roleId };
+      const fields = owner.actionInput;
+      if (fields && (owner.actionId === EXECUTION_RUN_START_ACTION_ID_V1 && fields.presetId === start.facts.profileId
+        || owner.actionId === SUBAGENTS_DELEGATE_START_ACTION_ID_V1 && fields.launchProfileId === start.facts.profileId
+        || owner.actionId === REVIEW_START_ACTION_ID_V1 && !hasUnresolvedValue(fields.reviewers))) fields.roleId = roleId;
+    }
+    const error = await freezeActionRole(owner, roleId, start.runsAs.kind, start.engine);
+    if (error) return { ok: false, error };
+  }
+  if (!replay) for (const owner of materializedLeaves) {
+    if (owner.actionId !== REVIEW_START_ACTION_ID_V1 || !owner.actionInput
+      || !requiresReviewWorkflowCompositionV1(owner.actionInput)) continue;
+    const review = ReviewStartInputSchema.safeParse(owner.actionInput).data;
+    if (!review) continue;
+    // Review preparation opens these Presets before their child Workflow is admitted.
+    for (const reviewers of readReviewReviewerListsV1(review)) for (const reviewer of reviewers) {
+      if (reviewer.kind !== 'engine') continue;
+      const engine = reviewer.runnerAgentTarget ?? readBackendTargetKeyV2(reviewer.engineId);
+      const agent = typeof engine === 'string' ? parseBackendTargetKeyV2(engine) : engine;
+      const id = readReviewEnginePresetIdV1(review, reviewer);
+      if (id === undefined || reviewer.launchProfileId === undefined && agent?.kind !== 'agent') continue;
+      const startsAs = (await readPreset(id))?.startsAs;
+      const roleId = reviewer.roleId ?? review.roleId ?? (startsAs?.kind === 'role' ? startsAs.roleId : undefined);
+      if (roleId === undefined) continue;
+      const error = await freezeActionRole(owner, roleId, 'background_run', agent?.kind === 'agent'
+        ? { agentTargetKey: buildBackendTargetKeyV2(agent) } : undefined);
+      if (error) return { ok: false, error };
+    }
   }
   if (purpose === 'run' && input.context.workspaceTarget.sessionPlacement?.kind === 'in_place') {
     const detached = agentStartLeaves.find(leaf => leaf.runsAs.kind === 'background_run');

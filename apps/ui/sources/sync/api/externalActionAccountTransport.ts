@@ -2768,7 +2768,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                             const launch = await prepareForeignRunLaunch(account, selector, params.signal, cache, expectedSources);
                             if (!launch.ok) return launch;
                             launchChoices.push({ selector: launch.selection, sources: launch.sources });
-                            if (launch.launchProfile && (!reuseOriginalChoices || originalReview)) {
+                            if (launch.launchProfile) {
                                 launchProfiles.set(launch.launchProfile.id, launch.launchProfile);
                             }
                             if (Object.keys(launch.values).length) startEnvironments.push({ selection: launch.selection, values: launch.values });
