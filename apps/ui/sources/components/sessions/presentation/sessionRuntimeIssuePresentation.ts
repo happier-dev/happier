@@ -1095,6 +1095,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')
         || issue?.teamCredential?.reasonCode === 'access_removed'
+        || (issue?.source === 'auth_error' && issue.teamCredential !== undefined)
         || modelReconciliationReason === 'model_selection_required'
         || modelReconciliationReason === 'model_selection_invalid'
         ? 'choose_model' as const : null;

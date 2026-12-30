@@ -4397,6 +4397,7 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401 },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 429 },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'own', structuredStatus: 401 },
+    { connected: false, acceptsFailure: true, recoveryUnavailable: false, signInRefusal: 'scoped', structuredStatus: 401, directShare: true },
     // The refused account sits behind the model source, so the Agent can't name it.
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true },
     { connected: false, acceptsFailure: true, recoveryUnavailable: false, unnamed: true, wrappedBilling: true, gateway: true },
@@ -4409,9 +4410,9 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
     ...(['claude', 'codex'] as const).flatMap(singleAccount => (['plain', 'e2ee'] as const).map(encryptionMode =>
       ({ connected: false, acceptsFailure: true, recoveryUnavailable: false, waiting: true, singleAccount, encryptionMode }))),
   ] as const)('reports valid quota evidence only after the host accepts its failed turn (%j)', async (scenario) => {
-    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, singleAccount, encryptionMode } =
+    const { connected, acceptsFailure, recoveryUnavailable, unnamed, wrappedBilling, gateway, waiting, foreground, deferredRestart, signInRefusal, structuredStatus, directShare, singleAccount, encryptionMode } =
       { unnamed: false, wrappedBilling: false, gateway: false, waiting: false, foreground: false, deferredRestart: false, signInRefusal: undefined,
-        structuredStatus: undefined, singleAccount: undefined, encryptionMode: 'plain' as const, ...scenario };
+        structuredStatus: undefined, directShare: false, singleAccount: undefined, encryptionMode: 'plain' as const, ...scenario };
     const serviceId = singleAccount === 'claude' ? 'happier.agent.claude/claude-subscription'
       : singleAccount === 'codex' ? 'happier.agent.codex/openai-codex' : 'happier.agent.antigravity/antigravity-account';
     const sessionId = singleAccount ? 'c123456789012345678901234' : 'session-1';
@@ -4592,6 +4593,11 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
                   code: 'unclassified_provider_error', phase: 'turn', failureReason: 'unclassified_provider_error',
                   httpStatus: 400, providerErrorCode: 'invalid_request_error',
                 } },
+              } : directShare ? {
+                code: 'provider_endpoint_auth_required', severity: 'error',
+                details: { v: 1, source: 'auth_error', failureCause: {
+                  phase: 'turn', failureReason: 'authentication_required', httpStatus: 401,
+                } },
               } : structuredStatus ? createPublicAcpDiagnostic('acp_prompt_failure', undefined, {
                 failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus: structuredStatus },
               }) : {
@@ -4652,7 +4658,10 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         const catalogTemplate = readAgentCatalogSnapshot().catalogEntriesById.codex;
         if (structuredStatus && !catalogTemplate) throw new Error('Missing fixture Agent catalog entry');
         const run = runSessionLoopLifecycle({
-          ...base, runtime, hookRuntime: runtime,
+          ...base, runtime, hookRuntime: directShare ? Object.assign(runtime, { readAppliedTeamCredentialModel: () => ({
+            kind: 'team_credential_provider_model' as const, teamId: 'team-1', resourceId: 'shared-resource', expectedResourceRevision: 1,
+            deliveryMode: 'direct' as const, agentTargetKey: 'agent:happier.agent.antigravity/antigravity', modelId: 'fixture-model',
+          }) }) : runtime,
           ...(foreground ? { opts: { ...base.opts, startedBy: 'terminal' as const } } : {}),
           // An installed ACP Agent may declare a single direct model account.
           ...(structuredStatus && catalogTemplate ? { agentCatalogEntry: {
@@ -4732,6 +4741,15 @@ describe('runSessionLoopLifecycle runtime transcript projection', () => {
         }
         expect(vi.mocked(base.session.enqueueSessionTurnMutation!).mock.calls.some(([mutation]) => mutation.action === 'fail')).toBe(true);
         expect(failedTurnAccepted).toBe(acceptsFailure);
+        if (directShare) {
+          expect(rawSession.lastRuntimeIssue).toMatchObject({ source: 'auth_error', teamCredential: {
+            resourceId: 'shared-resource', reasonCode: 'connected_service_credential_reconnect_required',
+          } });
+          expect(vi.mocked(base.session.enqueueAgentMessageCommitted!).mock.calls.map(([, body]) => body)).toContainEqual({
+            type: 'message', message: expect.stringContaining('Ask the person who shared it to reconnect it.'),
+          });
+          return;
+        }
         // The daemon's request-auth owner can have evidence even when the Agent has no named Account.
         const expectNamedReport = acceptsFailure && (structuredStatus
           ? structuredStatus === 401 && signInRefusal === 'scoped'

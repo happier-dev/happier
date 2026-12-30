@@ -50,8 +50,10 @@ export function presentSessionTeamCredentialRefusalPreview(
   if (reason === 'request_constraint_unsupported') {
     return 'This shared connection can’t apply its reasoning limits to the request’s reasoning settings.';
   }
-  const bindingPreview = reason === 'resource_changed'
-    ? describeTeamCredentialRefusal('session_team_credential_binding_rejected', { reason })
+  const bindingReason = reason === 'resource_forbidden' ? 'access_removed' : reason;
+  const bindingPreview = bindingReason === 'resource_changed' || bindingReason === 'access_removed'
+    || bindingReason === 'connected_service_credential_reconnect_required'
+    ? describeTeamCredentialRefusal('session_team_credential_binding_rejected', { reason: bindingReason })
     : undefined;
   const preview = bindingPreview ?? readSessionStartupFailurePreview(reason);
   return preview && preview !== TEAM_CREDENTIAL_FAILURE_PREVIEW

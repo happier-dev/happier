@@ -1074,7 +1074,7 @@ function TranscriptTextNoticeRow(props: Readonly<{
     ? <SessionProviderKeyRecovery error={keyError} sessionId={props.sessionId} serverId={transcriptSource.serverId}
         navigate={transcriptSource.navigate} /> : null;
   const offerResend = runtimeIssue?.failureCause?.phase === 'turn' || isAgentsAtOnceLimitIssue(runtimeIssue);
-  const recovery = runtimeIssue?.source === 'team_credential'
+  const recovery = runtimeIssue?.source === 'team_credential' || runtimeIssue?.teamCredential
     ? <TeamCredentialDenialRecovery issue={runtimeIssue} address={sessionAddress} />
     : runtimeIssue?.source === 'auth_error' && !keyError ? <AgentAuthRequiredRecovery issue={runtimeIssue} />
       : runtimeIssue && (offerResend || providerRecovery) ? <TurnFailureRecovery issue={runtimeIssue} address={sessionAddress}

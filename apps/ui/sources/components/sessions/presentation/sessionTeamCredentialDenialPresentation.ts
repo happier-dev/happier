@@ -44,13 +44,16 @@ export function presentSessionTeamCredentialDenial(input: Readonly<{
     resolveSourceOwnerName?: (resourceId: string) => string | null;
 }>): SessionTeamCredentialDenialPresentation | null {
     const issue = input.issue;
-    if (!issue || issue.source !== 'team_credential') return null;
+    if (!issue || issue.source !== 'team_credential' && !issue.teamCredential) return null;
     const denial = issue.teamCredential ?? null;
     const resourceId = denial?.resourceId ?? null;
     const usageLimit = denial?.usageLimit ?? null;
     const reason = denial?.reasonCode
-        ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.failureCause?.code).data;
-    const bindingReason = reason === 'access_removed' ? reason
+        ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.failureCause?.code).data
+        // Shared history keeps only the closed code, without the lender's own state.
+        ?? ProviderBrokerAdmissionFailureCodeV1Schema.safeParse(issue.code).data;
+    // A refused message means this person can no longer use the credential, whoever manages it.
+    const bindingReason = reason === 'access_removed' || reason === 'resource_forbidden' ? 'access_removed'
         : reason === undefined
             ? readExecutionRunTeamCredentialRejection(issue.failureCause?.code, issue.failureCause?.providerErrorCode)?.reason
             : undefined;

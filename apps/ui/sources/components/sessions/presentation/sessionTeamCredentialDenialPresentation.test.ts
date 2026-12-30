@@ -104,8 +104,7 @@ describe('presentSessionTeamCredentialDenial', () => {
         });
         expect(presentation).toMatchObject({ kind: 'team-credential-denied', resourceId: 'resource-acme',
             action: 'choose-model', actionLabel: 'Choose another credential' });
-        expect(presentation?.body).toContain('Acme OpenAI');
-        expect(presentation?.body).toContain('managed by this Team');
+        expect(presentation?.body).toBe(`Acme OpenAI · ${t('session.startFailure.teamCredentialBinding.access_removed')}`);
     });
 
     it('shows access removed for a withdrawn broker credential in the retained transcript', () => {
@@ -217,7 +216,13 @@ describe('presentSessionTeamCredentialDenial', () => {
         });
 
         expect(presentation?.body).not.toContain('resource-unknown');
-        expect(presentation?.body).toContain('managed by this Team');
+        expect(presentation?.body).toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
+    });
+
+    it('tells a member that access ended when shared history keeps only the closed code', () => {
+        const { sanitizedPreview: _preview, ...issue } = runtimeIssue({ code: 'resource_forbidden' });
+        expect(presentSessionTeamCredentialDenial({ issue, resolveResourceDisplayName })?.body)
+            .toBe(t('session.startFailure.teamCredentialBinding.access_removed'));
     });
 
     it('answers nothing for a runtime issue another owner presents', () => {

@@ -353,7 +353,7 @@ describe('MessageView runtime failure rows', () => {
         const { MarkdownView } = await import('@/components/markdown/MarkdownView');
         expect(screen.findAllByType(MarkdownView)).toHaveLength(0);
         expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
-        expect(screen.getTextContent()).toContain('Teams.credentials.forbidden');
+        expect(screen.getTextContent()).toContain('Session.startFailure.teamCredentialBinding.access_removed');
         expect(screen.getTextContent()).not.toContain('codex turn failed:');
     });
 

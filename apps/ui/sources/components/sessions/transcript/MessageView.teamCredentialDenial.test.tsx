@@ -263,6 +263,17 @@ describe('MessageView Team credential denial row', () => {
     },
   );
 
+  it('asks the borrower to have the lender sign a directly shared account in again', async () => {
+    const meta = { ...teamIssueMeta, runtimeIssueV1: { ...teamIssueMeta.runtimeIssueV1,
+      code: 'provider_endpoint_auth_required', source: 'auth_error', agentId: 'claude',
+      failureCause: { phase: 'turn', failureReason: 'authentication_required', httpStatus: 401 },
+      teamCredential: { ...teamIssueMeta.runtimeIssueV1.teamCredential, reasonCode: 'connected_service_credential_reconnect_required' },
+    } };
+    const screen = await renderRow(projectFailure(meta), 'shared-editor');
+    expect(screen.getTextContent()).toMatch(/teams\.credentials\.recovery\.ownerHandoff/i);
+    expect(screen.getTextContent()).not.toContain('session.agentAuthRequired');
+  });
+
   it('keeps the lender’s disabled state out of shared history', async () => {
     const meta = {
       ...teamIssueMeta,
@@ -273,6 +284,8 @@ describe('MessageView Team credential denial row', () => {
     };
     const screen = await renderRow(projectFailure(meta), 'shared-editor');
     expect(screen.getTextContent()).toContain('teams.credentials.sessionDeniedTitle');
+    expect(screen.getTextContent()).toMatch(/session\.startFailure\.teamCredentialBinding\.access_removed/i);
+    expect(screen.getTextContent()).not.toContain('teams.credentials.unnamedCredential');
   });
 
   it('states that a withdrawn model is unavailable and opens the Session model picker', async () => {

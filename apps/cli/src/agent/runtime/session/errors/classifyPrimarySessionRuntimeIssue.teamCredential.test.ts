@@ -96,6 +96,7 @@ describe('classifyPrimarySessionRuntimeIssue — Team credential broker refusals
       error: { error: { type: 'permission_error', code, resourceId: 'resource-xyz' } },
     }));
     expect(published.code).toBe('resource_forbidden');
+    expect(published.sanitizedPreview).toBe('You no longer have access to this Team model. Choose another model.');
     expect(JSON.stringify(published)).not.toMatch(/turned off|resource-xyz|shared_connection_off|disabled/);
   });
 

@@ -1080,6 +1080,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         return deferredRestart;
       };
       const nativeSignInRefused = !brokeredModel && !connectedModel && signInFailure;
+      // Only its lender can sign a directly shared account in again.
+      if (nativeSignInRefused && teamModel) {
+        issue = { ...issue, teamCredential: { v: 1, resourceId: teamModel.resourceId,
+          reasonCode: 'connected_service_credential_reconnect_required' } };
+      }
       return {
         issue,
         ...(nativeSignInRefused ? { nativeSignInRefused: true as const } : {}),

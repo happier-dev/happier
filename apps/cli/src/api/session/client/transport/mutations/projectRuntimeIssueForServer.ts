@@ -71,7 +71,8 @@ export function projectRuntimeIssueForServer(runtimeIssue: SessionRuntimeIssueV1
         ?? (source === 'team_credential'
             && (unscopedTeamReason === 'team_credential_usage_limit' || unscopedTeamReason === 'share_again_required'
                 || unscopedTeamReason === 'resource_changed')
-            ? unscopedTeamReason : undefined);
+            ? unscopedTeamReason
+            : source === 'team_credential' && issue.code === 'resource_forbidden' ? issue.code : undefined);
     const staticPreview = (teamReason ? presentSessionTeamCredentialRefusalPreview(teamReason, issue.teamCredential?.usageLimit?.resetsAtUtc) : null)
         ?? (readSessionModelTransitionFailureStatus(issue.code) === 'team_account_not_restored' ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW : null)
         ?? (issue.code === AGENT_TURN_OUTPUT_LIMIT ? AGENT_TURN_OUTPUT_LIMIT_PREVIEW : null)
@@ -85,13 +86,13 @@ export function projectRuntimeIssueForServer(runtimeIssue: SessionRuntimeIssueV1
     // Readers localize the closed line from this fact, so it travels only with that line.
     const refusal = inputRejected && staticPreview === INPUT_REFUSED_PREVIEW ? { inputRejected } : {};
     if (source === issue.source && !issue.agentProcessExitAfterSwitch && !issue.failureCause?.providerErrorMessage
-        && (issue.sanitizedPreview === staticPreview || (!inputRejected && !issue.sanitizedPreview))) return { ...issue, ...refusal };
+        && (issue.sanitizedPreview === staticPreview || (!inputRejected && !runtimeIssue.sanitizedPreview))) return { ...issue, ...refusal };
     const { agentProcessExitAfterSwitch: _nativeExit, failureCause, ...publicIssue } = issue;
     const projected = {
         ...publicIssue,
         source,
         ...refusal,
-        ...(inputRejected || issue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
+        ...(inputRejected || runtimeIssue.sanitizedPreview || source !== issue.source ? { sanitizedPreview: staticPreview } : {}),
     };
     if (!failureCause) return projected;
     const { providerErrorMessage: _nativeMessage, ...publicCause } = failureCause;
