@@ -26,7 +26,8 @@ vi.mock('@/sync/api/plugins/availability/activePluginAccountHostedArtifactRead',
     ),
 }));
 
-vi.mock('@/sync/domains/plugins/availability/bundledAppExactArtifactSource', () => ({
+vi.mock('@/sync/domains/plugins/availability/bundledAppExactArtifactSource', async importOriginal => ({
+    ...await importOriginal<typeof import('@/sync/domains/plugins/availability/bundledAppExactArtifactSource')>(),
     createBundledPluginUiAppExactArtifactSource: () => bundledAppExactArtifactSource.create(),
 }));
 
