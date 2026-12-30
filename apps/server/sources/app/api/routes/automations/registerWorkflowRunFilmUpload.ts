@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream';
 import { rm } from 'node:fs/promises';
+import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod/mini';
 import { bindWorkflowRunFilmHttpPathV1, WORKFLOW_RUN_FILM_CAPABILITY_HTTP_PATH, WORKFLOW_RUN_FILM_CONTENT_TYPE_V1, WORKFLOW_RUN_FILM_HTTP_PATH, WorkflowRunFilmUploadV1Schema,
     WORKFLOW_RUN_FILE_CANCEL_CONVERSION_HTTP_PATH, WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH,
@@ -19,7 +20,9 @@ import { resolveWorkflowAutomationWorkerPublisher, type AutomationWorkerPublishe
 type StagedBytes = Readonly<{ tempPath: string; sizeBytes: number; sha256: string }>;
 
 export function registerWorkflowRunFilmUpload(app: Fastify, dependencies: AutomationWorkerPublisherDependencies): void {
-    app.register(async scoped => {
+    app.register(async plugin => {
+        // A registered scope does not inherit the parent's schema type provider.
+        const scoped = plugin.withTypeProvider<ZodTypeProvider>();
         const { ttlMs, chunkSizeBytes } = readFiniteTransferConfig(process.env);
         const store = new TransferSessionStore({ ttlMs });
         const lifecycle = createTransferSessionLifecycle({ store, chunkSizeBytes });

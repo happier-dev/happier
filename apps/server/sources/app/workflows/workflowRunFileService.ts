@@ -59,7 +59,7 @@ type FilmUploadCheck = 'admitted' | 'replayed' | 'quota_exceeded' | 'storage_una
 export type WorkflowRunFilmWriteResult = 'saved' | 'quota_exceeded' | 'storage_unavailable' | 'invalid_input';
 
 async function checkWorkflowRunFilmUploadInTx(tx: Tx, input: FilmUpload, mode: 'plain' | 'e2ee',
-    accountMode: 'plain' | 'e2ee' | undefined, storedBytes: number | undefined): Promise<FilmUploadCheck> {
+    accountMode: string | undefined, storedBytes: number | undefined): Promise<FilmUploadCheck> {
     const { accountId, runId, invocationId, upload } = input;
     if (accountMode !== mode) return 'storage_unavailable';
     const row = await tx.workflowRunInvocation.findFirst({
