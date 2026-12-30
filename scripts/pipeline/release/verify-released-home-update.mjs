@@ -16,12 +16,12 @@ import { signHomeKeyChallenge } from '../../release/release-assets-e2e/bin/homeK
 const exec = promisify(execFile);
 
 // The immutable Server release contains both Darwin architectures.
-const RELEASE = 'https://github.com/happier-dev/happier/releases/download/server-v0.2.29';
+const RELEASE = 'https://github.com/happier-dev/happier/releases/download/server-v0.2.30';
 const RELEASE_SHA256 = Object.freeze({
-  'darwin-arm64': '79d7c41af409f2d2b374ccf9f92cf0402c07039823280fe3cbc971c3cb0d5bb8',
-  'darwin-x64': 'e4102e0822d766fe6bdf36d51516592d5bf9d67d4a8e01b64acead463b0cab56',
-  'linux-arm64': 'd76a5f3e8ae867ffc6a78e9f0d5e4e633930e1f819ea871ef727c8b4f40b32c8',
-  'linux-x64': '80c5f32b0ec8a80a6662d845e9fe6ae0055f8725faae5fe0853e84d57b09d347',
+  'darwin-arm64': 'c93b1a148f60e2d21af9a4c418511f33f183b2be201559ba6f318c3a26805976',
+  'darwin-x64': '3c7c102cddaf41aaf2c7b9e7812348c4ec17e38ef2f02f319a79209b76d9ecf0',
+  'linux-arm64': '43dd6db07245a5de0264d8ac5987c0a7b060087ab4bc1f46fb6bdb271b68e5da',
+  'linux-x64': '21d7c5ffbaecc956cdec54fd9b1a2ac2285d2fd74b27218ef59ab7a15e58295a',
 });
 
 // Same installation/startup budget as verify-artifacts.mjs.
@@ -30,7 +30,7 @@ const SMOKE_TIMEOUT_MS = Number.parseInt(process.env.HAPPIER_RELEASE_SERVER_SMOK
   : 120_000;
 
 async function downloadReleasedServer(target, expectedDigest, scratch) {
-  const name = `happier-server-v0.2.29-${target}.tar.gz`;
+  const name = `happier-server-v0.2.30-${target}.tar.gz`;
   const path = join(scratch, name);
   const response = await fetch(`${RELEASE}/${name}`, { signal: AbortSignal.timeout(SMOKE_TIMEOUT_MS) });
   if (!response.ok || !response.body) {
@@ -84,7 +84,7 @@ function startHome(program, { env, label, receiptPath }) {
     stream.setEncoding('utf8');
     stream.on('data', (chunk) => {
       const recent = tail + chunk;
-      // The 0.2.29 receipt lacks the bound port. Fastify logs its ephemeral port.
+      // The 0.2.30 receipt lacks the bound port. Fastify logs its ephemeral port.
       releasedPort ??= /Server listening at http:\/\/127\.0\.0\.1:(\d+)/u.exec(recent)?.[1];
       tail = recent.slice(-24_000);
     });
@@ -250,7 +250,7 @@ async function verifyPluginSummary(origin, token) {
 
 /** Prove a packaged Server can open a Home produced by the released Server. */
 export async function verifyReleasedHomeUpdate(candidatePath, target) {
-  assert(Object.hasOwn(RELEASE_SHA256, target), `No pinned 0.2.29 Home update archive for ${target}`);
+  assert(Object.hasOwn(RELEASE_SHA256, target), `No pinned 0.2.30 Home update archive for ${target}`);
   const scratch = await mkdtemp(join(tmpdir(), 'happier-released-home-update-'));
   const redactions = [];
   let failed = false;
@@ -274,7 +274,7 @@ export async function verifyReleasedHomeUpdate(candidatePath, target) {
     };
     await printSqliteVersion(candidate, target, env);
     const signIn = createSignIn(redactions);
-    const previous = await withHome(released, { env, label: 'Server 0.2.29' }, redactions, async (origin) => {
+    const previous = await withHome(released, { env, label: 'Server 0.2.30' }, redactions, async (origin) => {
       const account = await signIn(origin);
       const tag = randomUUID();
       const metadata = Buffer.from(JSON.stringify({ tag })).toString('base64');
@@ -282,7 +282,7 @@ export async function verifyReleasedHomeUpdate(candidatePath, target) {
         token: account.token, body: { tag, metadata, agentState: null },
       });
       const sessionId = created.session?.id;
-      assert(typeof sessionId === 'string' && sessionId.length > 0, 'Server 0.2.29 did not create a Session');
+      assert(typeof sessionId === 'string' && sessionId.length > 0, 'Server 0.2.30 did not create a Session');
       return { accountId: account.id, sessionId, metadata };
     });
 
@@ -313,7 +313,7 @@ export async function verifyReleasedHomeUpdate(candidatePath, target) {
       console.error('[release] Temporary Home cleanup failed:', error.message);
     }
   }
-  console.log('[release] 0.2.29 Home update retained the Account and Session and read the plugin declaration summary');
+  console.log('[release] 0.2.30 Home update retained the Account and Session and read the plugin declaration summary');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
