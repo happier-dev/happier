@@ -17,7 +17,7 @@ const POTS: Readonly<Record<string, string>> = { Mia: '#e8cf8a', Ole: '#c8b7a4',
 const pot = (paper: string) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="208" height="156" viewBox="0 0 208 156"><rect width="208" height="156" fill="${paper}"/><path d="M60 70h84v28a28 28 0 0 1-28 28H88a28 28 0 0 1-28-28Z" fill="#fffdf8"/><path d="M144 78l24-14-14 44" fill="none" stroke="#fffdf8" stroke-width="10"/><path d="M76 60h22l4-10 8 10h18" fill="none" stroke="#fffdf8" stroke-width="9"/></svg>`)}`;
 const drawPicture = (source: InvestigationSource) => source.picture ? <QuestionPicture role="mark" testID={`picture.${source.name}`}
   picture={{ description: source.picture.description, phase: 'ready', uri: pot(POTS[source.name] ?? '#ccc') }} /> : null;
-const letter = (name: string, evidence: string): InvestigationSource => ({ kind: 'question', id: name, name, evidence, picture: { artifactId: name, description: `What ${name} sent` }, route: '/inbox',
+const letter = (name: string, evidence: string): InvestigationSource => ({ kind: 'question', id: name, name, evidence, picture: { artifactId: name, bodyVersion: 1, description: `What ${name} sent` }, route: '/inbox',
   sessionId: name, requestId: name, facts: {} });
 const LETTERS = [letter('Mia', 'Mia’s teapot arrived with a broken lid. What should I say?'), letter('Ole', 'The lid of Ole’s butter dish is in two pieces. What should I say?'),
   letter('Frida', 'Frida’s teapot has a crack in its lid, and it’s a present. What should I say?')];
