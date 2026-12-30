@@ -11229,11 +11229,11 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
       savedPlanChanged: 'Este plano mudou desde que o guardou',
       savedJobDeleted: 'O trabalho guardado deste plano foi eliminado',
       saveWorkAsTasks: 'Guardar como tarefas',
-      workGoesOn: 'O que está em curso continua. Depois podes pausar trabalho novo',
+      workGoesOn: ({ job }: { job: boolean }) => `O que está em curso continua${job ? '. Depois podes pausar trabalho novo ou definir um limite' : ''}`,
       workAlreadySaved: 'Tudo isto já está guardado como tarefas. Nada foi adicionado.',
       workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
           const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} precisa de ti` : `${needsYou} precisam de ti`), review > 0 && `${review} por rever`, working > 0 && `${working} em curso`, open > 0 && `${open} por começar`].filter(Boolean).join(', ');
-          return `Guardado como ${count === 1 ? '1 tarefa' : `${count} tarefas`}, tal como está: ${stands}. Nada recomeça.${job ? ' Agora podes pausar trabalho novo.' : ''}`;
+          return `Guardado como ${count === 1 ? '1 tarefa' : `${count} tarefas`}, tal como está: ${stands}. Nada recomeça.${job ? ' Agora podes pausar trabalho novo ou definir um limite.' : ''}`;
       },
       savedWorkJobDeleted: 'O trabalho guardado a partir daqui foi eliminado',
       checkSave: 'Verificar gravação',

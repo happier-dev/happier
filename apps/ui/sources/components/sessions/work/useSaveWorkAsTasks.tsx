@@ -105,6 +105,9 @@ export function useSaveWorkAsTasks(input: Readonly<{
     const offered = React.useMemo(() => work !== null && (hasWorkTasksToSave(work)
         || work.projection.pieces.some(piece => piece.ref.kind === 'task' && piece.workerKeys.length > 0)), [work]);
 
+    // Several become a job, which can be paused and carry a limit; one becomes a Task of its own.
+    const makesJob = React.useMemo(() => work !== null && hasWorkTasksToSave(work, 2), [work]);
+
     const save = React.useCallback(() => {
         if (!work || !account?.isCurrent() || !setPress || !finished) return;
         const transcript = readStoredSessionTranscriptForAddress(storage.getState(), normalizeSessionAddress(serverId, sessionId));
@@ -118,10 +121,10 @@ export function useSaveWorkAsTasks(input: Readonly<{
         });
     }, [account, finished, place, serverId, sessionId, setPress, work]);
     const action = React.useMemo<ItemAction | null>(() => !work || !offered || !account ? null : {
-        id: 'work.saveAsTasks', icon: 'list-checks', title: t('session.planOutput.saveWorkAsTasks'), subtitle: t('session.planOutput.workGoesOn'),
+        id: 'work.saveAsTasks', icon: 'list-checks', title: t('session.planOutput.saveWorkAsTasks'), subtitle: t('session.planOutput.workGoesOn', { job: makesJob }),
         inlineTestID: 'session-work-more.work.saveAsTasks',
         onPress: save,
-    }, [account, offered, save, work]);
+    }, [account, makesJob, offered, save, work]);
 
     const settle = React.useCallback(() => { if (finished) finished.current = true; }, [finished]);
     const close = React.useCallback(() => { settle(); setPress?.(null); }, [setPress, settle]);

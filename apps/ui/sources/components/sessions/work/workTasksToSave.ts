@@ -83,9 +83,11 @@ function* readCandidates(input: WorkTasksToSaveInput) {
     }
 }
 
-/** The closed menu only needs the first candidate from existing Work facts. */
-export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>): boolean {
-    return readCandidates(input).next().done === false;
+/** The closed menu asks only for as many candidates as its words need, from existing Work facts. */
+export function hasWorkTasksToSave(input: Pick<WorkTasksToSaveInput, 'sessionId' | 'projection' | 'isSideQuestion'>, atLeast = 1): boolean {
+    const candidates = readCandidates(input);
+    for (let found = 0; found < atLeast; found += 1) if (candidates.next().done) return false;
+    return true;
 }
 
 /** Read the open sheet's existing sources by exact worker identity. No subscription or Task request here. */

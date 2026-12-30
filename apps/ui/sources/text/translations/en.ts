@@ -11886,11 +11886,11 @@ const enSession = {
     savedPlanChanged: 'This plan changed since you saved it',
     savedJobDeleted: 'The job saved from this plan was deleted',
     saveWorkAsTasks: 'Save as tasks',
-    workGoesOn: 'What is under way goes on. Then you can pause new work',
+    workGoesOn: ({ job }: { job: boolean }) => `What is under way goes on${job ? '. Then you can pause new work or set a limit' : ''}`,
     workAlreadySaved: 'All of this is saved as tasks already. Nothing was added.',
     workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
         const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} needs you` : `${needsYou} need you`), review > 0 && `${review} ready for review`, working > 0 && `${working} being made`, open > 0 && `${open} open`].filter(Boolean).join(', ');
-        return `Saved as ${count === 1 ? '1 task' : `${count} tasks, each`} as it stands: ${stands}. Nothing starts again.${job ? ' Now you can pause new work.' : ''}`;
+        return `Saved as ${count === 1 ? '1 task' : `${count} tasks, each`} as it stands: ${stands}. Nothing starts again.${job ? ' Now you can pause new work or set a limit.' : ''}`;
     },
     savedWorkJobDeleted: 'The job saved from this work was deleted',
     checkSave: 'Check save',

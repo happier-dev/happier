@@ -108,7 +108,7 @@ function WorkPane({ session, projection, waitingForSaveBinding, taskItems, own =
         sessionId, serverId: serverId ?? null, own, sources: { projection, agentActivity, operationBinding, taskItems }, place: 'pane',
     });
     return <>
-        {action ? <Pressable testID={action.inlineTestID} accessibilityLabel={action.title} onPress={action.onPress} /> : null}
+        {action ? <Pressable testID={action.inlineTestID} accessibilityLabel={action.title} accessibilityHint={action.subtitle ?? undefined} onPress={action.onPress} /> : null}
         <ServerCredentialAccountScopeBindingProvider serverId={serverId ?? null} state={waitingForSaveBinding ? resolving : credential}>
             {line}
         </ServerCredentialAccountScopeBindingProvider>
@@ -198,6 +198,17 @@ it('writes all Work parts as they stand and shows the counts, including the wait
             ],
         },
     }, 'owner']]);
+});
+
+it('says what a job offers in the menu only when several helpers would become Tasks', async () => {
+    const { mount } = await setup();
+    const words = (job: boolean) => t('session.planOutput.workGoesOn', { job });
+    expect(words(true)).not.toBe(words(false));
+    const screen = await mount();
+    const hint = () => screen.findHostByTestId(SAVE)?.props.accessibilityHint;
+    expect(hint()).toBe(words(false));
+    await screen.show(work('lead', { reportSessions: [report('build', 'Build', 'in_progress', 1), report('deploy', 'Deploy', 'in_progress', 2)] }));
+    expect(hint()).toBe(words(true));
 });
 
 it('checks a lost reply using the original offer without writing a second time', async () => {

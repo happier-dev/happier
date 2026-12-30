@@ -11680,11 +11680,11 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       savedPlanChanged: 'Этот план изменился с момента сохранения',
       savedJobDeleted: 'Работа, сохранённая из этого плана, удалена',
       saveWorkAsTasks: 'Сохранить как задачи',
-      workGoesOn: 'То, что уже идёт, продолжается. Затем можно приостановить новую работу',
+      workGoesOn: ({ job }: { job: boolean }) => `То, что уже идёт, продолжается${job ? '. Затем можно приостановить новую работу или задать лимит' : ''}`,
       workAlreadySaved: 'Всё это уже сохранено как задачи. Ничего не добавлено.',
       workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
           const stands = [needsYou > 0 && `ждут вас: ${needsYou}`, review > 0 && `готовы к проверке: ${review}`, working > 0 && `в работе: ${working}`, open > 0 && `не начаты: ${open}`].filter(Boolean).join(', ');
-          return `Сохранено как есть, задач: ${count} (${stands}). Ничего не начинается заново.${job ? ' Теперь можно приостановить новую работу.' : ''}`;
+          return `Сохранено как есть, задач: ${count} (${stands}). Ничего не начинается заново.${job ? ' Теперь можно приостановить новую работу или задать лимит.' : ''}`;
       },
       savedWorkJobDeleted: 'Работа, сохранённая отсюда, удалена',
       checkSave: 'Проверить сохранение',

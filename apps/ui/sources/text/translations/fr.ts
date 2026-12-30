@@ -10974,11 +10974,11 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
       savedPlanChanged: 'Ce plan a changé depuis son enregistrement',
       savedJobDeleted: 'Le travail enregistré depuis ce plan a été supprimé',
       saveWorkAsTasks: 'Enregistrer comme tâches',
-      workGoesOn: 'Ce qui est en cours continue. Ensuite, tu peux mettre le nouveau travail en pause',
+      workGoesOn: ({ job }: { job: boolean }) => `Ce qui est en cours continue${job ? '. Ensuite, tu peux mettre le nouveau travail en pause ou fixer une limite' : ''}`,
       workAlreadySaved: 'Tout cela est déjà enregistré comme tâches. Rien n’a été ajouté.',
       workSaved: ({ count, needsYou, review, working, open, job }: { count: number; needsYou: number; review: number; working: number; open: number; job: boolean }) => {
           const stands = [needsYou > 0 && (needsYou === 1 ? `${needsYou} a besoin de toi` : `${needsYou} ont besoin de toi`), review > 0 && `${review} à relire`, working > 0 && `${working} en cours`, open > 0 && `${open} à commencer`].filter(Boolean).join(', ');
-          return `Enregistré en ${count === 1 ? '1 tâche' : `${count} tâches`}, en l’état : ${stands}. Rien ne recommence.${job ? ' Tu peux maintenant mettre le nouveau travail en pause.' : ''}`;
+          return `Enregistré en ${count === 1 ? '1 tâche' : `${count} tâches`}, en l’état : ${stands}. Rien ne recommence.${job ? ' Tu peux maintenant mettre le nouveau travail en pause ou fixer une limite.' : ''}`;
       },
       savedWorkJobDeleted: 'Le travail enregistré à partir de celui-ci a été supprimé',
       checkSave: 'Vérifier l’enregistrement',
