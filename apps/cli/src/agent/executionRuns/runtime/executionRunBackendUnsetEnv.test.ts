@@ -1,10 +1,7 @@
-import { chmod, readFile } from 'node:fs/promises';
+import { chmod, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AcpBackendCapabilitiesV1Schema } from '@happier-dev/protocol';
 
-import { createConfiguredAcpBackend } from '@/agent/acp/catalog/configured/createConfiguredAcpBackend';
-import type { ResolvedConfiguredAcpBackend } from '@/agent/acp/catalog/configured/resolveConfiguredAcpBackendFromAccountSettings';
 import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { prepareClaudeSubprocessEnv } from '@/backends/claude/spawn/buildClaudeSubprocessEnv';
 import { createCodexAcpBackend } from '@/backends/codex/acp/backend';
@@ -13,9 +10,13 @@ import { createGeminiBackend } from '@/backends/gemini/acp/backend';
 import { createOpenCodeBackend } from '@/backends/opencode/acp/backend';
 import { createPiBackend } from '@/backends/pi/acp/backend';
 import { PiRpcBackend } from '@/backends/pi/rpc/PiRpcBackend';
+import * as persistence from '@/persistence';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 
 async function writeEnvRecorderAcpScript(dir: string, fileName: string, outFile: string): Promise<string> {
   const script = writeAcpTestAgentScript({
@@ -79,44 +80,63 @@ describe('non-catalog backend unsetEnv propagation', () => {
     });
   });
 
-  it.skipIf(process.platform === 'win32')('strips inherited env keys in spawned configured ACP, codex ACP, gemini ACP, and opencode ACP backends', async () => {
+  it.each(['execution_run', 'ephemeral_task'] as const)('uses the admitted account in a spawned configured ACP %s', async (isolationScope) => {
+    await withTempDir('configured-acp-run-', async (dir) => {
+      vi.spyOn(persistence, 'readCredentials').mockResolvedValue({
+        token: 'test-token', encryption: { type: 'legacy', secret: new Uint8Array(32) },
+      });
+      vi.stubEnv('HAPPIER_CONNECTED_SERVICE_SELECTIONS_JSON', '[]');
+      vi.stubEnv('HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON', JSON.stringify(['PARENT_CS_SECRET', 'CHILD_OVERRIDE']));
+      vi.stubEnv('PARENT_CS_SECRET', 'parent-secret');
+      vi.stubEnv('CHILD_OVERRIDE', 'parent-value');
+      vi.stubEnv('UNRELATED_KEEP', 'keep-value');
+
+      const output = join(dir, 'configured.json');
+      const script = await writeEnvRecorderAcpScript(dir, 'configured-acp.cjs', output);
+      const materialized = join(dir, 'run-account');
+      await writeFile(materialized, 'test material');
+      const release = vi.fn(async () => { await rm(materialized); });
+      const backendId = 'review-bot';
+      const ephemeral = isolationScope === 'ephemeral_task';
+      const { createExecutionRunBackend } = await import('./createExecutionRunBackend');
+      const backend = createExecutionRunBackend({
+        cwd: dir,
+        backendId: 'customAcp',
+        backendTarget: { kind: 'configuredAcpBackend', backendId },
+        permissionMode: 'read_only',
+        isolationScope,
+        connectedServicesEnv: ephemeral ? undefined : { CHILD_OVERRIDE: 'selected-account' },
+        connectedServicesCleanup: release,
+        accountSettings: {
+          acpCatalogSettingsV1: { v: 2, backends: [{
+            id: backendId, name: backendId, title: 'Review bot',
+            command: process.execPath, args: [script], createdAt: 0, updatedAt: 0,
+          }] },
+        },
+      });
+      try {
+        await backend.startSession();
+        expect(JSON.parse(await readFile(output, 'utf8'))).toEqual({
+          PARENT_CS_SECRET: ephemeral ? 'parent-secret' : null,
+          CHILD_OVERRIDE: ephemeral ? 'parent-value' : 'selected-account',
+          UNRELATED_KEEP: 'keep-value',
+        });
+      } finally {
+        await Promise.all([backend.dispose(), backend.dispose()]);
+      }
+      expect(release).toHaveBeenCalledTimes(1);
+      await expect(readFile(materialized)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it.skipIf(process.platform === 'win32')('strips inherited env keys in native ACP backends', async () => {
     await withTempDir('backends-unset-env-', async (dir) => {
       vi.stubEnv('PARENT_CS_SECRET', 'parent-secret-value');
       vi.stubEnv('UNRELATED_KEEP', 'keep-value');
       vi.stubEnv('OPENAI_API_KEY', 'parent-openai-key');
       vi.stubEnv('GEMINI_API_KEY', 'parent-gemini-key');
 
-      // 1. Configured ACP backend
-      const configuredOut = join(dir, 'configured.json');
-      const configuredScript = await writeEnvRecorderAcpScript(dir, 'configured-acp', configuredOut);
-      const configuredBackendDef: ResolvedConfiguredAcpBackend = {
-        backendId: 'review-bot',
-        name: 'review-bot',
-        title: 'Review Bot',
-        command: configuredScript,
-        args: [],
-        env: {},
-        transportProfile: 'generic',
-        capabilities: AcpBackendCapabilitiesV1Schema.parse({}),
-      };
-      const configuredBackend = createConfiguredAcpBackend({
-        cwd: dir,
-        backend: configuredBackendDef,
-        launchEnv: { CHILD_OVERRIDE: 'configured-child' },
-        unsetEnv: ['PARENT_CS_SECRET'],
-      });
-      try {
-        await configuredBackend.startSession();
-        expect(JSON.parse(await readFile(configuredOut, 'utf8'))).toEqual({
-          PARENT_CS_SECRET: null,
-          CHILD_OVERRIDE: 'configured-child',
-          UNRELATED_KEEP: 'keep-value',
-        });
-      } finally {
-        await configuredBackend.dispose();
-      }
-
-      // 2. Codex ACP backend: strips inherited OPENAI_API_KEY from auth detection and forwards unsetEnv
+      // Codex ACP backend: strips inherited OPENAI_API_KEY from auth detection and forwards unsetEnv
       const codexOut = join(dir, 'codex.json');
       const codexScript = await writeEnvRecorderAcpScript(dir, 'codex-acp', codexOut);
       const { backend: codexBackend } = createCodexAcpBackend({
@@ -130,7 +150,7 @@ describe('non-catalog backend unsetEnv propagation', () => {
       expect((codexBackend as unknown as { options: { authentication?: unknown } }).options.authentication).toBeUndefined();
       await codexBackend.dispose();
 
-      // 3. Gemini ACP backend
+      // Gemini ACP backend
       const geminiOut = join(dir, 'gemini.json');
       const geminiScript = await writeEnvRecorderAcpScript(dir, 'gemini', geminiOut);
       const { backend: geminiBackend } = createGeminiBackend({
@@ -149,7 +169,7 @@ describe('non-catalog backend unsetEnv propagation', () => {
         await geminiBackend.dispose();
       }
 
-      // 4. OpenCode ACP backend
+      // OpenCode ACP backend
       const opencodeOut = join(dir, 'opencode.json');
       const opencodeScript = await writeEnvRecorderAcpScript(dir, 'opencode', opencodeOut);
       const opencodeBackend = createOpenCodeBackend({
@@ -168,7 +188,7 @@ describe('non-catalog backend unsetEnv propagation', () => {
         await opencodeBackend.dispose();
       }
 
-      // 5. Pi backend records unsetEnv on PiRpcBackend options
+      // Pi backend records unsetEnv on PiRpcBackend options
       const piScript = await writeEnvRecorderAcpScript(dir, 'pi', join(dir, 'pi.json'));
       const piBackend = createPiBackend({
         cwd: dir,
