@@ -5,6 +5,8 @@ import fastify from 'fastify';
 import nacl from 'tweetnacl';
 import { beforeEach, afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse, createActionExecutor, FeaturesResponseSchema, QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { projectInputOptionsDependencies } from '@happier-dev/protocol/inputs';
@@ -547,9 +549,11 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
         // Negative security control 3: same-account API token (externalActionCredential) or rpcSessionAuthorization
         // must never borrow the installed Account's captured credential/operation context.
         for (const extra of [
-            { externalActionCredential: { token: 'scoped-api-token', grant: { id: 'g1' } } },
+            { externalActionCredential: {
+                accountId, principalId: accountId, credentialId: 'fixture-api-token', grant: API_TOKEN_FULL_GRANT_V1,
+            } },
             { rpcSessionAuthorization: { kind: 'session.write', sessionId: 'sess-1' } },
-        ]) {
+        ] satisfies readonly Pick<ActionExecutorContext, 'externalActionCredential' | 'rpcSessionAuthorization'>[]) {
             const scopedResult = await daemon.execute('action.options.resolve', input, {
                 surface: 'cli',
                 authority: 'present_user',
@@ -558,7 +562,7 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
                 runtimeAccountId: accountId,
                 externalActionTarget: { kind: 'machine', machineId },
                 externalActionExecutionAuthorization: makeSignedAuth(accountId) as never,
-                ...(extra as Record<string, unknown>),
+                ...extra,
             });
             expect(scopedResult.ok, JSON.stringify(scopedResult)).toBe(false);
         }

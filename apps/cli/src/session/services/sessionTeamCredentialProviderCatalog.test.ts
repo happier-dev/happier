@@ -307,7 +307,10 @@ describe('Session Team runtime catalog', () => {
         expect(binding.providerBinding.upstream.normalizedUrl).toBe('https://provider.test/v1');
         expect(binding.additionalRedactionValues).toContain('synthetic-provider-key');
       } finally { await binding.cleanup(); }
-      await expect(open('foreign')).rejects.toMatchObject({ code: 'session_team_credential_binding_rejected', reason: 'access_removed' });
+      await expect(open('foreign')).rejects.toMatchObject({
+        code: 'session_team_credential_binding_rejected',
+        failureCause: { failureReason: 'permission_denied', providerErrorCode: 'access_removed' },
+      });
       expect(materialOpens).toBe(1);
     } finally { unregisterCurrentness(); currentness.dispose(); restoreHttp(); await home.close(); await worker.cleanup(); }
   });

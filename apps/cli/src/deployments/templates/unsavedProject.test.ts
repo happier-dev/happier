@@ -258,7 +258,10 @@ it.each(['runtime', 'build'] as const)('prepares unlinked %s Saved Secret refere
     const result = await prepare({ input: { serverId: 'home', environmentId: detail.environment.id,
         expectedRevision: detail.environment.revision, contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1,
         referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] }, context: {} });
-    expect(result).toMatchObject(phase === 'runtime'
-        ? { contentArtifactId: 'candidate', grants: [], referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1 }] }
-        : { ok: false, errorCode: 'secret_missing' });
+    expect(result).toMatchObject({
+        contentArtifactId: 'candidate',
+        grants: [],
+        referencedSavedSecretRevisions: [{ resourceId: 'credential', revision: 1,
+            requiredBindings: [{ phase, purpose: 'variable' }] }],
+    });
 });
