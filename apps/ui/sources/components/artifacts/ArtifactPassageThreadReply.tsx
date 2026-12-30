@@ -72,7 +72,7 @@ function Reply(props: Readonly<{
     const recipients = useDiscussionRecipientSelection({ draft, roster, ensureRoster: participants.ensureRoster, label });
     const viewerProfile = useShareViewerProfile(binding.scope);
     const postable = summary?.archivedAt === null && summary.capabilities.postMessages;
-    const { mutation, composerDisabled, sendDisabled, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
+    const { mutation, composerDisabled, sendDisabled, isSending, send, dismissRefusal } = useDiscussionPost({ scope: binding.scope, discussionId, repository,
         mutations: snapshot.mutations, messages: snapshot.thread?.messages ?? [], draft, draftAddress,
         canPost: postable, threadStatus: snapshot.thread?.status, recipientSelection: recipients, keepComposerOnReconnect: true,
         publicReviewName: formatAccountDisplayName(viewerProfile ?? {}) ?? t('teams.role.owner') });
@@ -125,7 +125,7 @@ function Reply(props: Readonly<{
         {guestNotice}
         <DiscussionComposer scope={binding.scope} accountLifetime={binding} address={address} discussionId={discussionId}
             roster={roster} onRefreshParticipants={participants.refresh} ensureParticipantRoster={participants.ensureRoster} availability="available"
-            disabled={composerDisabled} isSendDisabled={sendDisabled} value={value} onChange={draft.setComposer} externalComment={externalComment}
+            disabled={composerDisabled} isSendDisabled={sendDisabled} isSending={isSending} value={value} onChange={draft.setComposer} externalComment={externalComment}
             onSend={(content, attachments) => { void send(content, attachments); }} draftAddress={draftAddress}
             prepareParticipantMentions={prepareParticipantMentions} recipients={recipients} contextItems={contextItems} focusOnOpen
             placeholder={t('artifacts.browser.passage.replyPlaceholder')} panelPresentation="embedded" />

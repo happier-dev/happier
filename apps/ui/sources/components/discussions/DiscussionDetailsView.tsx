@@ -1269,7 +1269,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         router, setDraftPassage, sourceRefused, threadRoot, viewer]);
     const { onMessagePosted } = props;
     const onPosted = React.useCallback(() => { setNobodyFor(null); onMessagePosted?.(); }, [onMessagePosted]);
-    const { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, readAudience, retryReviewedAudience, send, defaultResponderUnavailable,
+    const { mutation, composerBlocked, composerDisabled, sendDisabled, isSending, dismissRefusal, readAudience, retryReviewedAudience, send, defaultResponderUnavailable,
         dismissDefaultResponderNotice } = useDiscussionPost({ scope: props.scope,
         discussionId, repository, mutations: snapshot.mutations, messages, draft, draftAddress,
         canPost: discussion?.capabilities.postMessages === true && !replyDestinationUnavailable, threadStatus: thread?.status, recipientSelection,
@@ -2246,7 +2246,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 </>}
         composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, ensureParticipantRoster: participantManagement.ensureRoster, availability: 'available',
-            disabled: composerDisabled,
+            disabled: composerDisabled, isSending,
             isSendDisabled: sendDisabled || replyDestinationUnavailable || reviewedAudience.status === 'loading' || reviewedAudience.status === 'unavailable',
             onSend: (content, attachments) => void send(content, attachments, { askNobody, reviewedAudience: reviewedAudience.status === 'ready' ? reviewedAudience.receipt : undefined }),
             onCarriesMaterialChange: setDraftCarriesMaterial, onChange: draft.setComposer, draftAddress,

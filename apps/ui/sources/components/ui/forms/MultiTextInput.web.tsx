@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import type { LayoutChangeEvent, TextStyle } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -29,7 +30,7 @@ export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
-    flushPendingTextChange: () => string;
+    flushPendingTextChange: (reason?: 'submit') => string;
     focus: () => void;
     blur: () => void;
     getCaretRect: () => ComposerEditorCaretRect | null;
@@ -240,9 +241,15 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
         clearTimer(); pending.current = null; lastEmitted.current = text; confirmed.current = false;
         currentProps.current.onChangeText(text);
     };
-    const flush = (): string => {
+    const flush = (reason?: 'submit'): string => {
         const text = controllerRef.current?.read().text ?? currentProps.current.value;
-        if (pending.current !== null || text !== lastEmitted.current) emit(text);
+        const needsEmission = pending.current !== null || text !== lastEmitted.current;
+        if (reason === 'submit' && (needsEmission || !confirmed.current)) {
+            // Commit the last edit before Send can replace the controlled value in the same gesture.
+            flushSync(() => { if (needsEmission) emit(text); });
+        } else if (needsEmission) {
+            emit(text);
+        }
         return text;
     };
     const notifyCaret = () => { for (const listener of caretListeners.current) listener(); };
@@ -330,7 +337,7 @@ export const MultiTextInput = React.forwardRef<MultiTextInputHandle, MultiTextIn
             const normalized = normalizeKeyboardKeyPressEvent(event, shortcutCandidate);
             if (normalized && latest.onKeyPress?.({ ...normalized, inputState: { text: document.text, selection: document.selection } })) return true;
             if (event.key === 'Enter' && !event.shiftKey && (latest.submitBehavior === 'submit' || latest.submitBehavior === 'blurAndSubmit')) {
-                flush(); latest.onSubmitEditing?.();
+                flush('submit'); latest.onSubmitEditing?.();
                 if (latest.submitBehavior === 'blurAndSubmit') controllerRef.current?.editor.view.dom.blur();
                 return true;
             }

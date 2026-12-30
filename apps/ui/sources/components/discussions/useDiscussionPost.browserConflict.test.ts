@@ -91,6 +91,7 @@ it('reopens a refused reviewed post and sends its original content and ID after 
         await act(async () => { await reopenedHook.getCurrent().post.retryReviewedAudience('after-invite'); });
         expect(writes).toEqual([writes[0], { ...writes[0], reviewedAudience: 'after-invite' }]);
         await vi.waitFor(() => expect(reopenedHook.getCurrent().draft.pendingMutationAttempt).toBeNull());
+        expect(reopenedHook.getCurrent().draft.text).toBe('');
     } finally {
         await reopenedHook.unmount();
         reopened.clear();
@@ -496,6 +497,59 @@ it('releases the composer and notifies the host once while the accepted draft cl
     }
 });
 
+it('keeps a normally refused post separate from the next reply', async () => {
+    await prepareSessionDraftPersistenceStorage();
+    const postStarted = createDeferred<void>();
+    const homeReply = createDeferred<void>();
+    const deliveries: Array<{ content: unknown; replyTarget: unknown }> = [];
+    const repository = createDiscussionRepository({ scope, address: home, client: client({
+        post: async input => {
+            deliveries.push({ content: input.content, replyTarget: input.replyTarget });
+            if (deliveries.length === 1) {
+                postStarted.resolve();
+                await homeReply.promise;
+                return { kind: 'failed', errorCode: 'discussion_archived' };
+            }
+            const accepted = { ...message(1, input.localId), content: input.content };
+            return { kind: 'succeeded', value: { v: 1, serverId: home.serverId, message: accepted, messageSeq: 1 } };
+        },
+    }) });
+    const hook = await mountPost(repository, vi.fn());
+    const firstTarget = { kind: 'message', messageId: 'original-quote' } as const;
+    const secondTarget = { kind: 'message', messageId: 'next-quote' } as const;
+    const firstContent = buildDiscussionContent('Refused reply', []);
+    const secondContent = buildDiscussionContent('New reply', []);
+    let sending: Promise<void> | undefined;
+    try {
+        await act(async () => {
+            hook.getCurrent().draft.setText('Refused reply');
+            hook.getCurrent().draft.setReplyTarget(firstTarget);
+        });
+        await act(async () => { sending = postDraft(hook.getCurrent()); await postStarted.promise; });
+        expect(hook.getCurrent().draft).toMatchObject({ text: '', replyTarget: null });
+        await act(async () => {
+            hook.getCurrent().draft.setText('New reply');
+            hook.getCurrent().draft.setReplyTarget(secondTarget);
+        });
+        await act(async () => { homeReply.resolve(); await sending; });
+        expect(hook.getCurrent().post.mutation).toMatchObject({ status: 'failed', content: firstContent });
+        expect(hook.getCurrent().draft).toMatchObject({ text: 'New reply', replyTarget: secondTarget });
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(deliveries).toEqual([{ content: firstContent, replyTarget: firstTarget }]);
+        await act(async () => hook.getCurrent().post.dismissRefusal());
+        await act(async () => { await postDraft(hook.getCurrent()); });
+        expect(deliveries).toEqual([
+            { content: firstContent, replyTarget: firstTarget },
+            { content: secondContent, replyTarget: secondTarget },
+        ]);
+    } finally {
+        homeReply.resolve();
+        await sending;
+        await hook.unmount();
+        repository.clear();
+    }
+});
+
 it('does not restore accepted text when an older absent read returns before the first autosave acknowledgment', async () => {
     await prepareSessionDraftPersistenceStorage();
     const draftRead = createDeferred<void>();
@@ -584,10 +638,12 @@ it('observes an accepted reply after closing before the answer and never posts i
     const closing = await mountPost(first, vi.fn());
     let sending: Promise<void> | undefined;
     try {
-        await act(async () => { closing.getCurrent().draft.setText('Survives in an older autosave'); });
+        await act(async () => { closing.getCurrent().draft.setText('Five: closi'); });
         await flushSessionDraftLocally({ scope });
         browserWrite.beforeUpdate = () => { savingAttempt.resolve(); return saveAttempt.promise; };
+        await act(async () => { closing.getCurrent().draft.setText('Five: closing now'); });
         await act(async () => { sending = postDraft(closing.getCurrent()); await savingAttempt.promise; });
+        expect(closing.getCurrent().draft.text).toBe('');
         expect(committed).toEqual([]);
         await act(async () => { saveAttempt.resolve(); await postStarted.promise; });
     } finally {
@@ -611,7 +667,7 @@ it('observes an accepted reply after closing before the answer and never posts i
         await act(async () => { hook.getCurrent().draft.setText(hook.getCurrent().draft.text + 'Only the next reply'); });
         await act(async () => { await postDraft(hook.getCurrent()); });
         expect(committed.map(item => item.content)).toEqual([
-            buildDiscussionContent('Survives in an older autosave', []), buildDiscussionContent('Only the next reply', []),
+            buildDiscussionContent('Five: closing now', []), buildDiscussionContent('Only the next reply', []),
         ]);
     } finally {
         await hook.unmount();

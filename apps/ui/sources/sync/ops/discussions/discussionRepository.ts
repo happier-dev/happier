@@ -1603,7 +1603,14 @@ export function createDiscussionRepository(options: Readonly<{
 
     const recordUnknownOutcome = (intent: MutationIntent, errorCode: string, failureCause: ActionFailureCauseV1 | undefined,
         signal?: AbortSignal, retryOnReconnect = true) => {
-        if (retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted) {
+        const waitForReconnect = retryOnReconnect && (isDiscussionHomeOffline(errorCode) || isInterruptedDiscussionRequest(failureCause)) && !signal?.aborted;
+        if (intent.kind === 'post') {
+            const { scope, address, keepComposerOnReconnect } = intent.draftSubmission;
+            if (keepComposerOnReconnect || !waitForReconnect) {
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+            }
+        }
+        if (waitForReconnect) {
             retainReconnectAttempt(intent, true);
             recordMutation(intent, 'outcome_unknown', { errorCode, failureCause });
         } else {
@@ -1666,18 +1673,21 @@ export function createDiscussionRepository(options: Readonly<{
         waitForObservation = false): Promise<DiscussionRepositoryMutationOutcome<DiscussionPostResultV1>> => {
         if (intent.reviewedAudience === null) return { kind: 'failed', errorCode: 'discussion_audience_changed' };
         const operationEpoch = captureOperation(intent.discussionId);
-        if (intent.reviewedAudience !== undefined) retainReconnectAttempt(intent, false);
         recordMutation(intent, 'sending');
         const { scope, address } = intent.draftSubmission;
         const attempt = getSessionDraftSnapshot(scope, address)?.localSupplement.discussionMutationAttempt;
         if (attempt?.kind === 'post' && attempt.localId === intent.localId) {
-            // Recover by post identity if Home accepts after this page closes.
+            setDiscussionDraftReconnect({ scope, address, localId: intent.localId, holdComposer: true,
+                retryOnReconnect: intent.reviewedAudience === undefined && attempt.retryOnReconnect === true,
+                reviewedAudience: intent.reviewedAudience });
+            // The held submission, including its identity, is durable before Home can accept it.
             const persistenceFailure = await saveSessionDraftsForSend({ scope }).then(() => null, (error: unknown) =>
                 projectActionFailureCauseV1(error, 'discussion.draft_persist'));
             if (!isCurrentOperation(operationEpoch)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
             if (snapshot.mutations[intent.localId]?.status !== 'sending') return { kind: 'checking' };
             if (persistenceFailure) {
                 const failure = { kind: 'failed', errorCode: 'session_draft_unavailable', failureCause: persistenceFailure } as const;
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
                 recordMutation(intent, 'failed', { errorCode: failure.errorCode, failureCause: failure.failureCause, recovery: 'retry' });
                 return failure;
             }
@@ -1722,6 +1732,9 @@ export function createDiscussionRepository(options: Readonly<{
         if (!refusedDestination && isExplicitAccessLoss(outcome.errorCode)) purgeDiscussion(intent.discussionId, outcome.errorCode);
         else {
             if (!refusedDestination) invalidateMutationKeyContext(intent.discussionId, context, outcome.errorCode);
+            if (attempt?.retryOnReconnect !== true) {
+                releaseDiscussionDraftSubmission({ scope, address, localId: intent.localId, keepAttempt: true });
+            }
             recordMutation(intent, 'failed', { errorCode: outcome.errorCode, failureCause: outcome.failureCause, recovery: recoveryForFailure(outcome.errorCode),
                 ...(outcome.missingAccountIds ? { missingAccountIds: outcome.missingAccountIds } : {}) });
         }

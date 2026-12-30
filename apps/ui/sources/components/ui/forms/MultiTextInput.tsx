@@ -48,7 +48,7 @@ export interface MultiTextInputHandle {
     setTextAndSelection: (text: string, selection: TextInputState['selection'], references?: readonly ComposerEditorReference[], history?: ComposerEditorHistoryEffect) => void;
     setSelection: (selection: { start: number; end: number }) => void;
     getText: () => string;
-    flushPendingTextChange: () => string;
+    flushPendingTextChange: (reason?: 'submit') => string;
     focus: () => void;
     blur: () => void;
     getCaretRect: () => CaretRect | null;

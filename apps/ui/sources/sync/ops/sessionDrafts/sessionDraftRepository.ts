@@ -2352,12 +2352,13 @@ export class SessionDraftRepository {
         return { address: params.address, mutationIds };
     }
 
-    /** Keep one interrupted Discussion submission beside its editable draft. */
+    /** Keep one Discussion submission beside its editable draft, including when it waits to reconnect. */
     setDiscussionDraftReconnect(params: Readonly<{
         scope: SessionDraftRepositoryScope;
         address: SessionDraftAddressV2;
         localId: string;
         retryOnReconnect: boolean;
+        holdComposer?: true;
         keepComposerOnReconnect?: true;
         participants?: readonly DiscussionInitialParticipantV1[];
         reviewedAudience?: string | null;
@@ -2367,7 +2368,10 @@ export class SessionDraftRepository {
         if (!replica || !attempt || (attempt.kind === 'create' ? attempt.creationLocalId : attempt.localId) !== params.localId) return false;
         const reviewedAudienceChanged = attempt.kind === 'post' && params.reviewedAudience !== undefined
             && attempt.reviewedAudience !== params.reviewedAudience;
-        if (!reviewedAudienceChanged && (attempt.retryOnReconnect === true) === params.retryOnReconnect) return false;
+        const holdComposer = attempt.kind === 'post' && !attempt.heldComposer
+            && (params.holdComposer || (params.retryOnReconnect && !params.keepComposerOnReconnect));
+        const reconnectChanged = (attempt.retryOnReconnect === true) !== params.retryOnReconnect;
+        if (!reviewedAudienceChanged && !reconnectChanged && !holdComposer) return false;
         const { retryOnReconnect: _previous, ...submitted } = attempt;
         const nextAttempt: SessionDiscussionDraftMutationAttempt = {
             ...submitted,
@@ -2377,11 +2381,11 @@ export class SessionDraftRepository {
             ...(params.retryOnReconnect ? { retryOnReconnect: true } : {}),
         };
         const next = { ...replica, localSupplement: { ...replica.localSupplement, discussionMutationAttempt: nextAttempt } };
-        if (params.retryOnReconnect && nextAttempt.kind === 'post' && !params.keepComposerOnReconnect) {
+        if (holdComposer && nextAttempt.kind === 'post') {
             const parsed = DiscussionDraftDocumentV2Schema.safeParse(replica.localRawDocument);
             if (parsed.success && parsed.data.composer.text.mutationId === attempt.currentness.mutationIds['composer.text']) {
                 const { composer, recipients, passage } = parsed.data;
-                const heldComposer = nextAttempt.heldComposer ?? {
+                const heldComposer = {
                     text: composer.text.value,
                     mentions: composer.mentions.value,
                     ...(composer.attachments.mutationId === attempt.currentness.mutationIds['composer.attachments']
@@ -2397,6 +2401,7 @@ export class SessionDraftRepository {
                 }, true);
             }
         }
+        if (!reviewedAudienceChanged && !reconnectChanged) return false;
         this.writeReplica(params.scope, next);
         return true;
     }
@@ -2405,24 +2410,36 @@ export class SessionDraftRepository {
         scope: SessionDraftRepositoryScope;
         address: Extract<SessionDraftAddressV2, { kind: 'discussion' | 'newDiscussion' }>;
         localId?: string;
+        /** Restore to an empty editor while keeping the original post available for retry. */
+        keepAttempt?: true;
     }>): void {
         const replica = this.readReplica(params.scope, params.address);
         const attempt = replica?.localSupplement.discussionMutationAttempt;
         if (params.localId !== undefined && (attempt?.kind !== 'post' || attempt.localId !== params.localId)) return;
         const held = attempt?.kind === 'post' ? attempt.heldComposer : undefined;
-        const text = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'text' })?.value;
-        const attachments = getField(replica?.localRawDocument ?? null, { kind: 'composer', field: 'attachments' })?.value;
+        const document = replica?.localRawDocument ?? null;
+        const text = getField(document, { kind: 'composer', field: 'text' })?.value;
+        const attachments = getField(document, { kind: 'composer', field: 'attachments' })?.value;
+        const restore = held && !text && !isNonEmptyArray(attachments)
+            && !getField(document, { kind: 'replyTarget' })?.value && !getField(document, { kind: 'passage' })?.value;
+        if (params.keepAttempt && (!restore || attempt?.kind !== 'post')) return;
         this.withAtomicScopeMutation(params.scope, () => {
             this.writeDiscussionSessionDraft({ ...params, patch: {
-                submission: null,
-                ...(held && !text ? {
+                ...(params.keepAttempt ? {} : { submission: null }),
+                ...(restore ? {
                     text: held.text, mentions: held.mentions, recipients: held.recipients,
                     replyTarget: attempt?.replyTarget ?? null,
-                    ...(held.attachments && !isNonEmptyArray(attachments) ? { attachments: held.attachments } : {}),
+                    ...(held.attachments ? { attachments: held.attachments } : {}),
                     ...(held.passage !== undefined ? { passage: held.passage } : {}),
                 } : {}),
             } });
-            this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: null } });
+            if (params.keepAttempt && attempt?.kind === 'post') {
+                const { heldComposer: _restored, ...retained } = attempt;
+                const currentness = this.captureSessionDraftCurrentness({ ...params, fieldIds: Object.keys(attempt.currentness.mutationIds) });
+                this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: { ...retained, currentness } } });
+            } else {
+                this.writeSessionDraftLocalSupplement({ ...params, patch: { discussionMutationAttempt: null } });
+            }
         });
     }
 
@@ -2439,19 +2456,21 @@ export class SessionDraftRepository {
         if (params.localId !== undefined && params.localId !== (attempt?.kind === 'create' ? attempt.creationLocalId : attempt?.localId)) {
             return false;
         }
+        const ownsAttempt = attempt !== undefined && attempt.currentness.mutationIds.submission !== undefined
+            && attempt.currentness.mutationIds.submission === params.currentness.mutationIds.submission;
+        // A refusal can return the submitted text to the editor under a new field revision.
+        const currentness = ownsAttempt ? attempt.currentness : params.currentness;
         const current = this.captureSessionDraftCurrentness(params);
-        const composerIsCurrent = DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.every(field => params.currentness.mutationIds[field] !== undefined
-            && params.currentness.mutationIds[field] === current.mutationIds[field]);
+        const composerIsCurrent = DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.every(field => currentness.mutationIds[field] !== undefined
+            && currentness.mutationIds[field] === current.mutationIds[field]);
         // The editor still has to move the next question to the created Discussion, found by this attempt.
         if (params.localId !== undefined && params.address.kind === 'newDiscussion' && !composerIsCurrent) return false;
         const fieldIds = discussionSubmittedDraftFields(params.address).filter(field => composerIsCurrent
             || !DISCUSSION_DRAFT_COMPOSER_TEXT_FIELDS.some(composerField => composerField === field));
         // Retire the accepted identity even if newer edits kept every captured field.
-        const ownsAttempt = attempt !== undefined && attempt.currentness.mutationIds.submission !== undefined
-            && attempt.currentness.mutationIds.submission === params.currentness.mutationIds.submission;
         if (!ownsAttempt) return this.clearCapturedDraftFields({ ...params, fieldIds }, replica);
         const { discussionMutationAttempt: _attempt, ...localSupplement } = replica.localSupplement;
-        return this.clearCapturedDraftFields({ ...params, fieldIds }, { ...replica, localSupplement }, true);
+        return this.clearCapturedDraftFields({ ...params, fieldIds, currentness }, { ...replica, localSupplement }, true);
     }
 
     readSessionMessagingDraftMutationAttempt(params: Readonly<{

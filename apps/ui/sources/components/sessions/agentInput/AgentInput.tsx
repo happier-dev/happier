@@ -2009,7 +2009,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
         if (onSendProp === undefined || sendActionDisabled) {
             return;
         }
-        const liveInputText = inputRef.current?.flushPendingTextChange?.()
+        const liveInputText = inputRef.current?.flushPendingTextChange?.('submit')
             ?? inputRef.current?.getText?.()
             ?? inputStateRef.current.text;
         recordLargeTextInputDiagnostic({

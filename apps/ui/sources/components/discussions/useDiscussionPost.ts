@@ -47,12 +47,9 @@ export function useDiscussionPost(input: Readonly<{
     const activePostLocalId = recoveredPostMutation?.localId ?? localId;
     const mutation = activePostLocalId ? mutations[activePostLocalId] ?? null : null;
     const composerBlocked = discussionMutationBlocksComposer(mutation);
-    const hasWaitingMessage = restoredPostAttempt?.localId === activePostLocalId && restoredPostAttempt?.retryOnReconnect === true;
     const editUnavailable = draft.status === 'error' || draft.status === 'conflict'
         || input.threadStatus === 'locked' || input.threadStatus === 'error' || input.threadStatus === 'revoked';
     const sendDisabled = composerBlocked || editUnavailable;
-    const composerDisabled = (hasWaitingMessage && !keepComposerOnReconnect) || mutation?.heldComposer
-        ? editUnavailable : sendDisabled;
     React.useEffect(() => {
         if (!restoredPostAttempt || discussionId === null || input.threadStatus === 'revoked' || mutations[restoredPostAttempt.localId]) return;
         if (draft.submitted?.attemptLocalId !== restoredPostAttempt.localId) return;
@@ -114,7 +111,8 @@ export function useDiscussionPost(input: Readonly<{
             ...(replyTarget ? { replyTarget } : {}), draftSubmission: { ...draftSubmission, keepComposerOnReconnect },
             ...(attachments ? { attachmentSources: attachments.sources, settleAttachments: attachments.settle } : {}) });
     }, [canPost, sendDisabled, discussionId, dismissDefaultResponderNotice, dismissRefusal, draft, keepComposerOnReconnect, messages, mutation, onDefaultResponderUnavailable, publicReviewName, recipientSelection, repository]);
-    return { mutation, composerBlocked, composerDisabled, sendDisabled, dismissRefusal, readAudience, retryReviewedAudience, send,
+    const isSending = mutation?.status === 'sending' || mutation?.status === 'checking';
+    return { mutation, composerBlocked, composerDisabled: editUnavailable, sendDisabled, isSending, dismissRefusal, readAudience, retryReviewedAudience, send,
         defaultResponderUnavailable: notice !== null && notice.repository === repository && notice.draftKey === draftKey
             && notice.localId === latestSubmission.current,
         dismissDefaultResponderNotice };

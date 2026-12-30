@@ -656,7 +656,7 @@ export function DiscussionComposer(props: Readonly<{
                 onComposerFocusChange={(focused) => { onFocusChange(focused); focusChanged?.(focused); }}
                 onSend={send}
                 disabled={disabled}
-                isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : props.isSendDisabled || entries === null}
+                isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : (props.isSendDisabled && !(props.discussionId && props.isSending)) || entries === null}
                 isSending={externalComment?.pending ?? props.isSending}
                 autocompleteKinds={DISCUSSION_COMPOSER_SUGGESTION_KINDS}
                 autocompleteSuggestions={binding.autocompleteSuggestions ?? suggestParticipants}
