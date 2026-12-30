@@ -107,6 +107,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       loseConversation(): void;
       holdNextLoad(): Promise<HeldLoad>;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
+      supportsFormElicitation: boolean;
     };
     writePreflightExecutable(name: string): string;
   }) => Promise<void>,
@@ -125,6 +126,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
     let refusal: { code: number; message: string; data?: object } | null = null;
     let conversationLost = false;
     let fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }> = {};
+    let supportsFormElicitation = false;
     let answerLost = false;
     let messageRefusal: string | null = null;
     let conversations = 0;
@@ -275,6 +277,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
           }
           if (method === 'initialize') {
             fsCapabilities = params.clientCapabilities?.fs ?? {};
+            supportsFormElicitation = params.clientCapabilities?.elicitation?.form != null;
             write(socket, { id, result: { protocolVersion: 1,
               ...(wire.journal === 'kimi' ? { agentInfo: { name: 'kimi', version: wire.kimiVersion ?? '2.4.1' } } : {}),
               agentCapabilities: { loadSession: true,
@@ -624,6 +627,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
             return new Promise<HeldLoad>(resolve => { heldLoad = resolve; });
           },
           get fsCapabilities() { return fsCapabilities; },
+          get supportsFormElicitation() { return supportsFormElicitation; },
           loseNextAnswer() { answerLost = true; },
           refuseNextMessage(reason) { messageRefusal = reason; },
           async refusePlan(message) {
