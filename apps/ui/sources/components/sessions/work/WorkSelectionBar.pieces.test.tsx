@@ -178,6 +178,18 @@ it('leaves out what waits, came back or failed, and one Undo brings each back, w
     expect(tasks.Form!.state).toBe('unstarted');
 });
 
+it('puts what can start before everything else, in the order it stands in here, and says which one was gone', async () => {
+    tasks = { ...tasks, Pages: { state: 'unstarted', version: 1 }, Gone: { state: 'unstarted', version: 1 } };
+    const screen = await open();
+    await pick('Cart');
+    expect(screen.findByTestId('work-selection-next')).toBeNull();
+    await pick('Cart', 'Form', 'Pages', 'Gone');
+    await screen.pressByTestIdAsync('work-selection-next');
+    expect(order).toEqual(['Form', 'Pages', 'Table', 'Cart']);
+    const said = screen.getTextContent();
+    for (const words of ['stepIn.pieces.countNext', 'stepIn.pieces.countNot', 'stepIn.pieces.countSkipped', 'Gone: stepIn.pieces.changed', 'stepIn.pieces.firstInLine']) expect(said).toContain(words);
+});
+
 it('gives chosen pieces to a new agent, asks a lost start for the same start again, and stops who worked on one', async () => {
     const asked: { taskId: string; input: Record<string, any> }[] = [];
     const lists: unknown[] = [];
