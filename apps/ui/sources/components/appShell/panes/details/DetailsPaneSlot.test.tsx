@@ -30,8 +30,8 @@ vi.mock('@/components/ui/panels/MultiPaneHostWithBottom', () => ({
         state.lastHostProps = props;
         return React.createElement('Columns', null,
             // The real host tells each column whether it is on screen: a detail over the whole width covers the page.
-            React.createElement('MainColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: !state.pageCovered }, props.mainPane ?? props.main)),
-            props.detailsPane ? React.createElement('DetailsColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true }, props.detailsPane)) : null,
+            React.createElement('MainColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: !state.pageCovered, children: props.mainPane ?? props.main })),
+            props.detailsPane ? React.createElement('DetailsColumn', null, React.createElement(PluginSurfaceFocusEligibilityProvider, { active: true, children: props.detailsPane })) : null,
         );
     },
 }));
