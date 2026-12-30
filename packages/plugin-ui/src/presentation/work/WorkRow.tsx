@@ -406,7 +406,7 @@ export type HappierWorkSummaryProps = Readonly<{
    * Who it involves, one muted line under the facts ("Ana asked you"); its avatar leads it. `asFacts`: the
    * line is what goes on, with the marks of who is on it, in the ink of the facts it stands in for.
    */
-  byline?: Readonly<{ text: string; leading?: ReactNode; asFacts?: boolean }> | null;
+  byline?: Readonly<{ text: ReactNode; leading?: ReactNode; asFacts?: boolean }> | null;
   /** Nobody has begun it: its title steps back behind the rows that move. */
   quiet?: boolean;
   /** A short date at the trailing edge ("2h"); omitted while live. */

@@ -139,7 +139,7 @@ function Computer(props: Readonly<{ machineId: string; name: string; working: nu
 }
 
 const styles = StyleSheet.create((theme) => ({
-    line: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 46, marginHorizontal: -theme.space.s16, paddingHorizontal: theme.space.s16, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
+    line: { flexDirection: 'row', alignItems: 'center', gap: 4, minHeight: 46, marginHorizontal: -theme.space.s24, marginBottom: -theme.space.s16, paddingHorizontal: theme.space.s24, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },
     computers: { flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', gap: 4, marginLeft: -9 },
     computer: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 32, paddingHorizontal: 9, borderRadius: 9, maxWidth: '100%' },
     computerHovered: { backgroundColor: theme.colors.surface.inset },

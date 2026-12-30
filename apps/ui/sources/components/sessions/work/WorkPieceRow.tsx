@@ -21,7 +21,8 @@ import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkSection } from './WorkSection';
 import { WorkRowChoice } from './WorkRowChoice';
 import { useOptionalWorkSelection } from './workSelection';
-import { renderWorkTime } from './workTime';
+import { countWaitingPieces } from './workFlow';
+import { describeNoWord, NoWordFor, renderWorkTime } from './workTime';
 
 /** Who is on a piece: whoever works on it now in full, the others standing back. */
 export function WorkPieceAgentMark(props: Readonly<{ piece: WorkPiece; worker: WorkItem; size: number }>) {
@@ -73,8 +74,19 @@ function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): str
     return first.doing ?? name;
 }
 
+/** Since when whoever works on a piece gave no word; null while they do, or nobody said so. */
+export function readPieceQuietSince(piece: WorkPiece, workers: readonly WorkItem[]): number | null {
+    return piece.group === 'working' ? workers[0]?.quietSinceMs ?? null : null;
+}
+
+/** How many pieces can't go on without this one, where whoever works on it gives no word. */
+export const countHeldByQuiet = (projection: WorkProjection, piece: WorkPiece, workers: readonly WorkItem[]) =>
+    readPieceQuietSince(piece, workers) === null ? undefined : countWaitingPieces(projection, piece.key);
+
 export function describePieceForReaders(piece: WorkPiece, workers: readonly WorkItem[]): string {
-    return [t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...workers.map(worker => worker.title).filter(name => name !== piece.title)].join(', ');
+    const quietSinceMs = readPieceQuietSince(piece, workers);
+    return [t('sessionWork.row.a11y', { title: piece.title, status: describePieceGroup(piece.group) }), ...(quietSinceMs === null ? [] : [describeNoWord(Date.now() - quietSinceMs)]),
+        ...workers.map(worker => worker.title).filter(name => name !== piece.title)].join(', ');
 }
 
 /** A piece opens its own page. While somebody on it asks the person something, it leads to that question. */
@@ -92,11 +104,14 @@ export const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
     piece: WorkPiece; workers: readonly WorkItem[]; onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
     /** Parted from the row above by a fine line. */
     ruled?: boolean;
+    /** How many pieces can't go on without this one; said where nobody gives word. */
+    waiting?: number;
 }>) {
     const { onOpen, piece, workers } = props;
     const theme = useWorkTheme();
     const label = describePieceForReaders(piece, workers);
-    const doing = describePieceWork(piece, workers);
+    const quietSinceMs = readPieceQuietSince(piece, workers);
+    const doing = quietSinceMs === null ? describePieceWork(piece, workers) : <NoWordFor sinceMs={quietSinceMs} waiting={props.waiting} />;
     const column = pieceColumn(piece.group);
     const working = column === 'working';
     const time = renderWorkTime(piece.group, workers[0]);
@@ -142,17 +157,19 @@ export const WorkPieceSection = React.memo(function WorkPieceSection(props: Read
     const { agents, projection, renderAgents } = props;
     const open = useOpenWorkPiece(props.onOpenItem);
     // What went wrong and what could start stand before the others of their group.
-    const pieces = React.useMemo(() => PIECE_GROUP_ORDER.flatMap(group => projection.pieces.filter(piece => piece.group === group)), [projection.pieces]);
+    // Whoever gave no word for long stands first of those at work.
     const itemByKey = React.useMemo(() => indexWorkItems(projection), [projection]);
+    const pieces = React.useMemo(() => PIECE_GROUP_ORDER.flatMap(group => quietFirst(projection.pieces.filter(piece => piece.group === group),
+        piece => readPieceQuietSince(piece, readPieceWorkers(piece, itemByKey)) !== null)), [itemByKey, projection.pieces]);
     const failures = React.useMemo(() => groupPiecesByFailure(pieces), [pieces]);
-    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} before={column === 'waiting' && failures.length > 0 ? <WorkFailureCards groups={failures} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
+    return <>{PIECE_COLUMNS.map(column => <WorkPieceGroup key={column} projection={projection} before={column === 'waiting' && failures.length > 0 ? <WorkFailureCards groups={failures} /> : null} column={column} pieces={pieces} itemByKey={itemByKey} onOpen={open}
         agentCount={agents?.get(column)?.length ?? 0} action={column === 'working' ? props.workingAction : undefined}>
         {agents?.has(column) ? renderAgents?.(column, agents.get(column)!) : null}
     </WorkPieceGroup>)}</>;
 });
 
 function WorkPieceGroup(props: Readonly<{
-    column: PieceGroup; pieces: readonly WorkPiece[]; itemByKey: ReadonlyMap<string, WorkItem>;
+    projection: WorkProjection; column: PieceGroup; pieces: readonly WorkPiece[]; itemByKey: ReadonlyMap<string, WorkItem>;
     onOpen: (piece: WorkPiece, workers: readonly WorkItem[]) => void;
     agentCount: number; before: React.ReactNode; action?: React.ReactNode; children?: React.ReactNode;
 }>) {
@@ -170,7 +187,11 @@ function WorkPieceGroup(props: Readonly<{
         {props.before === null ? null : <View style={styles.before}>{props.before}</View>}
         <WorkSection testID={`session-work-piece-section:${column}`} title={describePieceGroup(column)} countMode="quiet" headingTone="quiet" action={props.action}
             count={chosen === 0 ? tally : joinHappierFacts(String(tally), t('stepIn.chosen', { count: chosen }))}>
-            {pieces.slice(0, shown).map((piece, index) => <WorkPieceRow key={piece.key} piece={piece} ruled={index > 0} workers={readPieceWorkers(piece, itemByKey)} onOpen={props.onOpen} />)}
+            {pieces.slice(0, shown).map((piece, index) => {
+                const workers = readPieceWorkers(piece, itemByKey);
+                return <WorkPieceRow key={piece.key} piece={piece} ruled={index > 0} workers={workers} onOpen={props.onOpen}
+                    waiting={countHeldByQuiet(props.projection, piece, workers)} />;
+            })}
             {rest > 0 ? (
                 <HappierWorkDisclosureLine testID={`session-work-piece-section-more:${column}`} label={t('sessionWork.showMore', { count: Math.min(rest, MORE_ROWS) })}
                     onPress={() => setShown(count => count + MORE_ROWS)} theme={theme} host={WORK_HOST} />
@@ -178,6 +199,12 @@ function WorkPieceGroup(props: Readonly<{
             {props.children}
         </WorkSection>
     </>;
+}
+
+/** The same order, with those nobody heard of for long at its head. */
+export function quietFirst<T>(all: readonly T[], isQuiet: (one: T) => boolean): readonly T[] {
+    const quiet = all.filter(isQuiet);
+    return quiet.length === 0 ? all : [...quiet, ...all.filter(one => !isQuiet(one))];
 }
 
 const NO_FACTS: readonly string[] = Object.freeze([]);

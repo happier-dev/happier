@@ -50,6 +50,14 @@ export function readWorkFlowDepths(keys: readonly string[], before: ReadonlyMap<
     return depths;
 }
 
+/** How many open pieces can't go on without this one, through any depth. */
+export function countWaitingPieces({ pieces, pieceDependencyEdges }: Pick<WorkProjection, 'pieces' | 'pieceDependencyEdges'>, key: string): number {
+    const behind = new Map<string, string[]>();
+    for (const { from, to } of pieceDependencyEdges) behind.set(from, [...behind.get(from) ?? NONE, to]);
+    const reached = readWorkFlowReach(behind, key);
+    return pieces.filter(piece => reached.has(piece.key) && !isFinishedPiece(piece)).length;
+}
+
 export function readWorkFlow({ pieces, pieceDependencyEdges }: Pick<WorkProjection, 'pieces' | 'pieceDependencyEdges'>): WorkFlow {
     const pieceByKey = new Map(pieces.map(piece => [piece.key, piece]));
     const before = new Map<string, string[]>();

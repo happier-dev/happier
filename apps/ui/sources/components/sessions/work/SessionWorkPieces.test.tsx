@@ -247,7 +247,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
 
     it('never folds an agent that failed or stopped behind the rest, and puts it first', async () => {
         const { groupWorkByState, projectWork } = await import('./workProjection');
-        const { WORK_STATE_SECTIONS, WorkStateSection } = await import('./SessionWorkView');
+        const { WORK_STATE_SECTIONS, WorkStateSection } = await import('./WorkStateSection');
         const read = (agentEntries: readonly AgentActivityEntry[]) => groupWorkByState(projectWork({
             sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries,
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
@@ -320,6 +320,43 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(order.every(index => index >= 0)).toBe(true);
         expect(order).toEqual([...order].sort((left, right) => left - right));
         await phone.unmount();
+    }, 180_000);
+
+    it('has the List over the whole width too, where whoever gave no word stands first and Flow leads to them', async () => {
+        const { projectWork } = await import('./workProjection');
+        const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
+        const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+        const { SessionWorkFlow } = await import('./SessionWorkFlow');
+        const job = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [agent('writer', 'running'), agent('copier', 'running'), agent('reader', 'running')],
+            pieceSources: [task('Basket', 'started', ['writer']), task('Prices', 'started', ['copier']),
+                { ...task('Checkout', 'unstarted'), blockedBy: [{ ownerAccountId: 'nora', taskId: 'Prices' }] },
+                ...['Receipt', 'Email', 'Pictures', 'Texts'].map(title => task(title, 'unstarted'))],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const projection = { ...job, agents: job.agents.map(item => item.title === 'copier' ? { ...item, quietSinceMs: Date.now() - 900_000 } : item) };
+        const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
+        const wide = await renderScreen(<SessionWorkSourcesProvider value={sources}>
+            <SessionWorkMapDetailsView sessionId="lead" serverId="home" scopeId="scope" />
+        </SessionWorkSourcesProvider>);
+        await pressTestInstanceAsync(wide.findByTestId('session-work-wide-view:list')!);
+        await React.act(async () => wide.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 1200, height: 0 } } }));
+        const list = wide.getTextContent(wide.findHostByTestId('session-work-wide-list')!);
+        const order = ['Prices', 'stepIn.flow.noWord', 'Basket', 'reader', 'Checkout'].map(words => list.indexOf(words));
+        expect(order.every(index => index >= 0)).toBe(true);
+        expect(order).toEqual([...order].sort((left, right) => left - right));
+        expect(list.split('stepIn.flow.noWord')).toHaveLength(2);
+        await pressTestInstanceAsync(wide.findByTestId('session-work-wide-view:board')!);
+        expect(wide.getTextContent(wide.findHostByTestId('session-work-overview')!)).toContain('stepIn.flow.noWordFrom');
+        await wide.unmount();
+
+        const onOpenItem = vi.fn();
+        const flow = await renderScreen(<SessionWorkFlow projection={projection} onOpenItem={onOpenItem} />);
+        await React.act(async () => flow.findHostByTestId('session-work-flow')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 600 } } }));
+        await pressTestInstanceAsync(flow.findByTestId('session-work-flow-quiet')!);
+        expect(onOpenItem).toHaveBeenCalledWith(projection.agents.find(({ title }) => title === 'copier'));
+        await flow.unmount();
     }, 180_000);
 
     it('draws an agent’s pieces at it on the Map, also where the agents stand side by side', async () => {

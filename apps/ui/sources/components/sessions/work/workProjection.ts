@@ -231,6 +231,8 @@ export type WorkItem = Readonly<{
     progress: Readonly<{ completed: number; total: number }> | null;
     steps?: Readonly<{ done: number; total: number; now: string }>;
     takesMessages?: false;
+    /** At work, and gave no word since then. */
+    quietSinceMs?: number;
     open: WorkOpenTarget;
     /** Actual admitted operation, including output association before and after settlement. */
     operation?: ActionOperationProjection;
@@ -325,6 +327,8 @@ export type WorkReportSessionSource = Readonly<{
     createdAt?: number;
     /** Its last meaningful activity. */
     atMs?: number | null;
+    /** Since when nothing came from it, once its own computer said so and nothing came after that. */
+    quietSinceMs?: number;
     /** Awareness, state word and "settled", from the one Session facts owner (`readSessionWorkStatusFacts`). */
     statusFacts: SessionWorkStatusFacts;
     failureIssue?: SessionRuntimeIssueV1;
@@ -531,6 +535,7 @@ function projectReportSessions(
                 ...(usageLimit ? { usageLimit } : {}),
                 ...(cause ? { cause } : {}),
                 ...(steps ? { steps } : {}),
+                ...(source.quietSinceMs !== undefined && status.bucket === 'working' ? { quietSinceMs: source.quietSinceMs } : {}),
                 parentKey,
                 level,
                 status,
@@ -862,7 +867,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
             && shallow(item.usageLimit, old.usageLimit) && shallow(item.cause, old.cause)
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
-            && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages
+            && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages && item.quietSinceMs === old.quietSinceMs
             && shallow(item.workflowPause, old.workflowPause)
             && shallow(item.workflowCapacityRetry, old.workflowCapacityRetry)
             && item.stopAddress?.leadSessionId === old.stopAddress?.leadSessionId

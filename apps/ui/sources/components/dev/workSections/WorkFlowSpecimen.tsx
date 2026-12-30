@@ -3,6 +3,11 @@ import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { SessionWorkFlow } from '@/components/sessions/work/SessionWorkFlow';
+import { SessionWorkMapDetailsView } from '@/components/sessions/work/SessionWorkMapDetailsView';
+import { SessionWorkSourcesProvider, type SessionWorkSources } from '@/components/sessions/work/sessionWorkSources';
+import { WorkSelectionProvider } from '@/components/sessions/work/workSelection';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { storage } from '@/sync/domains/state/storageStore';
 import type { WorkPieceSource } from '@/components/sessions/work/workPieces';
 
 import { project, screens, type Fixture } from './WorkViewsSpecimen';
@@ -29,14 +34,15 @@ const WAITS: Readonly<Record<string, string>> = { 'One press makes two orders': 
 const address = (title: string) => ({ ownerAccountId: 'nora', taskId: `problem-${PIECES.findIndex(piece => piece.title === title)}` });
 const worked = PIECES.filter(({ state }) => state === 'started' || state === 'ready_for_review');
 
-function problems(waits: Readonly<Record<string, string>>, parts: boolean) {
-    return project(worked.map(({ title, state }, index): Fixture => [title, index % 4 === 3 ? 'codex' : 'claude', state === 'started' ? 'running' : 'succeeded', 4 + index, state === 'started' ? 'Runs the tests' : undefined]),
+function problems(waits: Readonly<Record<string, string>>, parts: boolean, quiet?: string) {
+    const job = project(worked.map(({ title, state }, index): Fixture => [title, index % 4 === 3 ? 'codex' : 'claude', state === 'started' ? 'running' : 'succeeded', 4 + index, state === 'started' ? 'Runs the tests' : undefined]),
         PIECES.map((piece): WorkPieceSource => ({
             ref: { kind: 'task', ...address(piece.title) }, title: piece.title, href: '/dev/work-sections', ...(parts ? { phase: { key: piece.part, title: piece.part } } : {}),
             classification: { state: piece.state, readiness: waits[piece.title] ? { ready: false, reason: 'blocker_not_terminal' } : { ready: true } },
             ...(waits[piece.title] ? { blockedBy: [address(waits[piece.title]!)] } : {}),
             ...(worked.includes(piece) ? { workerKeys: [`session:work-${worked.indexOf(piece)}`] } : {}),
         })));
+    return { ...job, sessions: job.sessions.map(item => item.title === quiet ? { ...item, quietSinceMs: Date.now() - 15 * 60_000 } : item) };
 }
 const lead = { title: 'The 214 open issues', agentId: 'claude' };
 /** The same with a job whose parts wait for each other, one where a part's piece holds up others, and one without parts. */
@@ -45,6 +51,7 @@ const JOBS = [
     problems({ ...WAITS, 'Signed out every day': 'One press makes two orders', 'It promises a Sunday': 'It hangs after the bank’s page' }, true),
     screens,
     problems(WAITS, false),
+    problems(WAITS, true, 'It hangs after the bank’s page'),
 ];
 const noop = () => {};
 
@@ -57,6 +64,17 @@ export function WorkFlowSpecimen(props: Readonly<{ job?: string }>) {
             {chosen.map((job, index) => <View key={index} style={styles.job}><SessionWorkFlow projection={job} lead={lead} onOpenItem={noop} /></View>)}
         </ScrollView>
     );
+}
+
+/** The whole width of one job, with somebody who gave no word for 15 minutes. */
+export function WideWorkSpecimen() {
+    React.useLayoutEffect(() => storage.getState().applySessions([createSessionFixture({ id: 'lead', metadata: { ...createSessionFixture().metadata!, flavor: 'claude', summary: { text: lead.title, updatedAt: 1 } } })]), []);
+    const projection = JOBS[4]!;
+    // Only the projection is read here.
+    const sources = { sessionId: 'lead', serverId: null, projection, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
+    return <View style={styles.root}><SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(projection.pieces.map(({ key }) => key))}>
+        <SessionWorkMapDetailsView sessionId="lead" serverId={null} scopeId="lead" />
+    </WorkSelectionProvider></SessionWorkSourcesProvider></View>;
 }
 
 const styles = StyleSheet.create(theme => ({

@@ -14,17 +14,20 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 import { presentWorkItem } from './WorkItemRow';
 import { canChooseWork, groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
-import { describePieceForReaders, describePieceWork, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
+import { describePieceForReaders, describePieceWork, quietFirst, readPieceQuietSince, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import { WorkSection } from './WorkSection';
 import { groupPiecesByFailure, type WorkPieceFilter } from './workPieces';
 import { useOptionalWorkSelection } from './workSelection';
-import { describeExactWorkTime, renderWorkTime } from './workTime';
+import { countWaitingPieces } from './workFlow';
+import { describeExactWorkTime, NoWordFor, renderWorkTime } from './workTime';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 type BoardEntry = WorkBoardEntry & Readonly<{ aside?: boolean }>;
 
 const readAtMs = (entry: WorkBoardEntry) => { const item = entry.item ?? entry.workers?.[0]; return item?.outcomeAtMs ?? item?.atMs; };
+
+const readEntryQuietSince = (entry: WorkBoardEntry) => entry.item === undefined ? readPieceQuietSince(entry.piece, entry.workers) : entry.item.quietSinceMs ?? null;
 
 /** The Session's work as a Board: each piece with the marks of who is on it, and each agent without one, in its group. */
 export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Readonly<{
@@ -41,7 +44,8 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
     React.useEffect(() => { previous.current = entries; }, [entries]);
     // Beside pieces, agents that have none are counted for themselves.
     const beside = entries.some(({ piece }) => piece !== undefined);
-    const cards = React.useMemo((): readonly BoardEntry[] => beside ? entries.map(entry => entry.item === undefined ? entry : { ...entry, aside: true }) : entries, [beside, entries]);
+    const cards = React.useMemo((): readonly BoardEntry[] => quietFirst(beside ? entries.map(entry => entry.item === undefined ? entry : { ...entry, aside: true }) : entries,
+        entry => readEntryQuietSince(entry) !== null), [beside, entries]);
     const leads = React.useMemo(() => readWorkLeads(projection), [projection]);
     const partOf = React.useCallback(({ item, piece }: BoardEntry): PieceGroupBoardPart | null => {
         if (item === undefined) return piece.phase;
@@ -63,7 +67,9 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
             // The column says the state: the line says who is on it and what goes on, and a state's own word where that says more.
             facts: entry => {
                 if (entry.item === undefined) {
-                    const doing = describePieceWork(entry.piece, entry.workers);
+                    const quietSinceMs = readEntryQuietSince(entry);
+                    const doing = quietSinceMs === null ? describePieceWork(entry.piece, entry.workers)
+                        : <NoWordFor strong sinceMs={quietSinceMs} waiting={countWaitingPieces(projection, entry.piece.key)} />;
                     if (doing === null && entry.workers.length === 0) return null;
                     return <>
                         {entry.workers.length === 0 ? null : <View style={styles.marks}>{entry.workers.slice(0, SHOWN_AGENTS)
@@ -79,6 +85,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
                 const facts = joinHappierFacts(...item.facts.filter(fact => !lead || fact !== t('sessionWork.row.reportsTo', { lead: lead.title })));
                 // An agent with several pieces carries them; its one piece is what its card says already.
                 const pieces = show === 'agents' ? projection.piecesByWorkerKey.get(key) : undefined;
+                if (item.quietSinceMs !== undefined) return <Text variant="meta" numberOfLines={2} style={styles.quiet}><NoWordFor strong sinceMs={item.quietSinceMs} /></Text>;
                 if (word === null && facts === '' && pieces === undefined) return null;
                 return <View style={styles.facts}>
                     {word}
@@ -87,7 +94,7 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
                 </View>;
             },
         },
-    }), [leads, projection.piecesByWorkerKey, show, theme]);
+    }), [leads, projection, show, theme]);
     const gathered = React.useMemo(() => {
         const shown = new Set(entries.map(({ key }) => key));
         const groups = groupPiecesByFailure(projection.pieces.filter(({ key }) => shown.has(key)));

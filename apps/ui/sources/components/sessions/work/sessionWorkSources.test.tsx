@@ -477,6 +477,28 @@ describe('the Session Work operation source', () => {
         expect(activity('Finished its turn')).toBe('The page is ready.');
         expect(activity('Two of three drafts fit')).toBe('Two of three drafts fit');
     });
+    it('says since when a helper at work gave no word, until something comes from it again', async () => {
+        const { projectWork } = await import('./workProjection');
+        const now = Date.now();
+        const read = (activityAt: number, turn: 'in_progress' | 'completed' = 'in_progress') => {
+            const report = createSessionFixture({ id: 'report', manager: { sessionId: 'lead' }, active: true, activeAt: now,
+                createdAt: now - 3_600_000, meaningfulActivityAt: activityAt, latestTurnStatus: turn, latestTurnStatusObservedAt: now });
+            return projectWork({
+                sessionId: 'lead', agentEntries: [], managedRuns: [], workflowHeadlineRuns: [],
+                reportSessions: [toWorkReportSessionSource(report, now, { lastWord: 'I copy the prices over.', workerUpdate: {
+                    workerKind: 'session', workerId: report.id, ownerState: 'running', wake: 'quiet', headline: 'Helper is quiet',
+                    messageId: 'quiet', createdAt: now - 300_000, quietV1: { elapsedMs: 600_000 },
+                } })],
+                ownTriggerRunIds: new Set(), describeAgentStatus: entry => entry.status, describeProgress: () => '',
+            }).sessions[0]!;
+        };
+        expect(read(now - 900_000).quietSinceMs).toBe(now - 900_000);
+        const back = read(now - 60_000);
+        expect(back.quietSinceMs).toBeUndefined();
+        expect(back.doing).toBe('I copy the prices over.');
+        expect(read(now - 900_000, 'completed').quietSinceMs).toBeUndefined();
+    });
+
     it('keeps a managed Session failure reported to its lead on the Work item', async () => {
         const { projectWork } = await import('./workProjection');
         const { isWorkStatusFailure } = await import('@/components/work/status/resolveWorkStatusTone');

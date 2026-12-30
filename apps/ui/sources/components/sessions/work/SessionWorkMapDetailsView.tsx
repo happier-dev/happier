@@ -12,7 +12,9 @@ import { ScrollEdgeFades } from '@/components/ui/scroll/ScrollEdgeFades';
 import { usePageScroller } from '@/components/ui/lists/pageScroller';
 import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Text } from '@/components/ui/text/Text';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
+import { sessionDisplayTitle } from '@/utils/sessions/sessionDisplayTitle';
 import { t } from '@/text';
 
 import { useSaveWorkAsTasks } from './useSaveWorkAsTasks';
@@ -20,10 +22,12 @@ import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
 import { SessionWorkBoard } from './SessionWorkBoard';
 import { SessionWorkFlow } from './SessionWorkFlow';
+import { SessionWorkList } from './SessionWorkList';
 import { SessionWorkOverview } from './SessionWorkOverview';
 import { SessionWorkTimeline } from './SessionWorkTimeline';
 import { useSessionWorkMap } from './useSessionWorkMap';
-import { filterWorkProjection } from './workPieces';
+import { filterWorkProjection, selectWorkPieces } from './workPieces';
+import { useLeadAgent } from './useLeadAgent';
 import { useWorkJobPause } from './useWorkJobPause';
 import { useWorkShow } from './WorkShowFilter';
 import { useWorkViewPreference } from './workViewPreference';
@@ -36,7 +40,7 @@ import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
 
-/** Work over the whole width (⤢): the Board, Map, Flow or Timeline beside the pane's List. One tab per lead Session. */
+/** Work over the whole width (⤢): the job's List, Board, Map, Flow or Timeline. One tab per lead Session. */
 export function createSessionWorkMapDetailsTab(params: Readonly<{ sessionId: string }>): DetailsTab {
     return {
         key: `${SESSION_WORK_MAP_DETAILS_TAB_KIND}:${params.sessionId}`,
@@ -56,7 +60,9 @@ export function isSessionWorkMapDetailsResource(value: unknown): value is Readon
 /** Room for two of the Board's columns beside each other, with the start of a third. */
 export const WIDE_WORK_MIN = 640;
 
-const stylesheet = StyleSheet.create(() => ({
+const stylesheet = StyleSheet.create((theme) => ({
+    job: { minWidth: 0, flexShrink: 1 },
+    quiet: { color: theme.colors.text.secondary },
     frame: { flex: 1, minHeight: 0 },
     scroll: { flex: 1, minHeight: 0 },
     overField: { position: 'absolute', left: 0, right: 0, zIndex: 13 },
@@ -64,9 +70,12 @@ const stylesheet = StyleSheet.create(() => ({
     overEnd: { position: 'absolute', left: 0, right: 0, bottom: 0, zIndex: 13 },
     overWideEnd: { left: 12, right: 12, bottom: 6 },
     content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
-    tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 12 },
+    // Over the whole width the text stands further in; the Board still goes out to the page's border.
+    wideContent: { paddingHorizontal: 24 },
+    wideBoard: { marginHorizontal: -8 },
+    tabs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', alignContent: 'center', columnGap: 24, rowGap: 12, minHeight: 56, marginBottom: -16 },
     more: { marginLeft: 'auto' },
-    timelineTabs: { paddingHorizontal: 16, paddingBottom: 12 },
+    timelineTabs: { paddingHorizontal: 16, paddingBottom: 28 },
 }));
 
 export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
@@ -83,7 +92,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const lifetime = useSessionViewerSourceAccountLifetime() ?? null;
     const [preferred, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId, 'board');
     const hasFlow = (projection?.pieceDependencyEdges.length ?? 0) > 0;
-    const view = preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
+    const view = preferred === 'list' || preferred === 'map' || preferred === 'timeline' || (preferred === 'flow' && hasFlow) ? preferred : 'board';
     const { show, filter: showFilter } = useWorkShow(projection, lifetime?.scope ?? null, props.sessionId);
     const shownWork = React.useMemo(() => projection && filterWorkProjection(projection, show), [projection, show]);
     const pause = useWorkJobPause(presented && projection ? sources : null);
@@ -119,6 +128,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const [width, setWidth] = React.useState(0);
     const wide = width >= WIDE_WORK_MIN;
     const onWidth = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const { name: leadAgentName } = useLeadAgent(props.sessionId, props.serverId);
     const startedAtMs = session?.createdAt ?? null;
     const lead = React.useMemo(() => ({ key: `session:${props.sessionId}`, title: leadTitle, agentId: leadAgentId, startedAtMs }),
         [leadAgentId, leadTitle, props.sessionId, startedAtMs]);
@@ -131,13 +141,19 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
             </View>
         );
     }
+    const { agentCount } = selectWorkPieces(projection, 'agents');
     const tabs = (
         <View style={styles.tabs}>
+            <View style={styles.job}>
+                <Text variant="label" emphasis="semiBold" accessibilityRole="header" numberOfLines={1}>{sessionDisplayTitle(session, props.serverId)}</Text>
+                {agentCount === 0 ? null : <Text variant="meta" numberOfLines={1} style={styles.quiet}>{t('stepIn.show.ledBy', { count: agentCount, lead: leadAgentName })}</Text>}
+            </View>
             <SegmentedTabBar
                 testIDPrefix="session-work-wide-view"
                 accessibilityLabel={t('sessionWork.view.a11y')}
                 segmentSizing="content"
                 tabs={[
+                    { id: 'list' as const, label: t('sessionWork.view.list') },
                     { id: 'board' as const, label: t('sessionWork.view.board') },
                     { id: 'map' as const, label: t('sessionWork.view.map') },
                     ...(hasFlow ? [{ id: 'flow' as const, label: t('sessionWork.view.flow') }] : []),
@@ -166,7 +182,7 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     );
     if (view === 'timeline') return framed(
         <>
-            <View style={styles.timelineTabs}>{tabs}</View>
+            <View style={wide ? [styles.timelineTabs, styles.wideContent] : styles.timelineTabs}>{tabs}</View>
             {pause.refused ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
             {width === 0 ? null : <SessionWorkTimeline fills endSpace={endSpace} lead={lead} live={projection.summary.outstanding > 0} projection={shownWork} size={wide ? 'page' : 'pane'}
@@ -175,14 +191,15 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     );
     const { onWheel, ...pageHandlers } = page.handlers;
     return framed(page.provide(
-        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={endSpace === undefined ? styles.content : [styles.content, { paddingBottom: endSpace }]} {...pageHandlers}
+        <ScrollView ref={scrollRef} style={[...page.style]} contentContainerStyle={[styles.content, wide ? styles.wideContent : null, endSpace === undefined ? null : { paddingBottom: endSpace }]} {...pageHandlers}
             {...(onWheel ? { onWheel } as object : {})}>
             {tabs}
             {pause.refused ? pause.line : null}
             <View testID="session-work-wide-width" onLayout={onWidth} />
-            {width === 0 && view !== 'map' ? null : view === 'board' ? <>
+            {width === 0 && view !== 'map' ? null : view === 'list' && groups ? <SessionWorkList groups={groups} sessionId={props.sessionId} serverId={props.serverId} projection={projection} show={show} onOpenItem={openItem} />
+                : view === 'board' ? <>
                 <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} paused={pause.paused} onOpenItem={openItem} />
-                <SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
+                <View style={wide ? styles.wideBoard : null}><SessionWorkBoard projection={projection} show={show} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} /></View>
             </>
                 : view === 'flow' ? <SessionWorkFlow projection={projection} show={show} lead={lead} onOpenItem={openItem} />
                 : map ? <SessionWorkMapView map={map} projection={shownWork} showFacts agentsOnly={show === 'agents'} testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />

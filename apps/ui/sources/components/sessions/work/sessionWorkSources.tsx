@@ -265,6 +265,10 @@ export function toWorkReportSessionSource(
     const runtime = presentationSource ? readSessionListPresentationRuntime(presentationSource) : session;
     const title = sessionDisplayTitle(display);
     const update = context.workerUpdate;
+    const atMs = resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt });
+    const quiet = update?.wake === 'quiet';
+    // Its own computer told the lead that nothing came from it; whatever came since ends that.
+    const quietSinceMs = quiet && update.quietV1 && atMs <= update.createdAt ? update.createdAt - update.quietV1.elapsedMs : undefined;
     const canStop = session.active === true && session.archivedAt == null
         && !('historicalContentReadOnly' in session && session.historicalContentReadOnly)
         && readSessionCanStop(session, 'record' in input && input.baseSession
@@ -289,9 +293,10 @@ export function toWorkReportSessionSource(
         facts: location && location !== context.leadLocation ? [location] : [],
         machineId,
         // The row says the state itself. A report without words of its own leaves the place to what the helper said.
-        activity: readSessionWorkActivity(statusFacts, (update && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
+        activity: readSessionWorkActivity(statusFacts, (update && !quiet && describeWorkerUpdateHeadline(update, { title, stateWord: '' }))
             || context.lastWord),
-        atMs: resolveSessionListRenderableMeaningfulActivityAt({ ...(presentationSource?.lifecycle ?? session), createdAt: session.createdAt }),
+        atMs,
+        ...(quietSinceMs === undefined ? {} : { quietSinceMs }),
         ...readReportFailure(runtime, statusFacts, true),
         statusFacts: update?.workerKind === 'session' ? { ...statusFacts, latestWorkerUpdate: update } : statusFacts,
         stalled: sessionWorkStalledFromStatus(presentationSource?.lifecycle ?? session, statusFacts),

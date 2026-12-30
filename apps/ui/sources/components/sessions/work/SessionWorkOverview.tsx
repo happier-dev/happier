@@ -13,7 +13,7 @@ import { t } from '@/text';
 
 import { canChooseWork, groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
 import { presentWorkItem } from './WorkItemRow';
-import { useOpenWorkPiece } from './WorkPieceRow';
+import { readPieceQuietSince, useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
 import { WORK_OVERVIEW_MIN, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
@@ -123,26 +123,29 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     </>);
 });
 
-/** The piece somebody has been at the longest, once that is long: the one a person may want to look into. */
+/** The piece a person may want to look into: whose helper gives no word, or else the one somebody has long been at. */
 function LongestPiece(props: Readonly<{ projection: WorkProjection; onOpen: (key: string) => void }>) {
     const longest = React.useMemo(() => {
         const items = indexWorkItems(props.projection);
-        let found: Readonly<{ piece: WorkPiece; startedAtMs: number }> | undefined;
+        let found: Readonly<{ piece: WorkPiece; startedAtMs: number; quiet: boolean }> | undefined;
         for (const piece of props.projection.pieces) {
-            const startedAtMs = piece.group === 'working' ? readPieceWorkers(piece, items)[0]?.timelineStartedAtMs : null;
-            if (startedAtMs != null && (found === undefined || startedAtMs < found.startedAtMs)) found = { piece, startedAtMs };
+            const workers = readPieceWorkers(piece, items);
+            const quietSinceMs = readPieceQuietSince(piece, workers);
+            const startedAtMs = quietSinceMs ?? (piece.group === 'working' ? workers[0]?.timelineStartedAtMs : null);
+            const quiet = quietSinceMs !== null;
+            if (startedAtMs != null && (found === undefined || (quiet === found.quiet ? startedAtMs < found.startedAtMs : quiet))) found = { piece, startedAtMs, quiet };
         }
         return found;
     }, [props.projection]);
     return longest === undefined ? null : <LongestPieceLine {...longest} onOpen={props.onOpen} />;
 }
 
-function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: number; onOpen: (key: string) => void }>) {
+function LongestPieceLine(props: Readonly<{ piece: WorkPiece; startedAtMs: number; quiet: boolean; onOpen: (key: string) => void }>) {
     const elapsedMs = useElapsedMs(props.startedAtMs);
-    if (elapsedMs < LONG_MS) return null;
+    if (!props.quiet && elapsedMs < LONG_MS) return null;
     return (
         <HappierPressable accessibilityRole="button" onPress={() => props.onOpen(props.piece.key)} testID="session-work-overview-longest" style={styles.longest}>
-            <Text variant="body" style={styles.quiet}>{t('sessionWork.overview.longest', { name: props.piece.title, duration: formatMachineDuration(elapsedMs) })}</Text>
+            <Text variant="body" emphasis={props.quiet ? 'medium' : undefined} style={props.quiet ? null : styles.quiet}>{t(props.quiet ? 'stepIn.flow.noWordFrom' : 'sessionWork.overview.longest', { name: props.piece.title, duration: formatMachineDuration(elapsedMs) })}</Text>
         </HappierPressable>
     );
 }

@@ -22,6 +22,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useSessionWorkSources } from './sessionWorkSources';
 import { endsWithQuietTime, resolveWorkItemContextActions, type WorkItem } from './workProjection';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
+import { describeNoWord, NoWordFor, NoWordMark } from './workTime';
 import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
 import { canChooseWorkItem } from './workBoardEntries';
@@ -45,6 +46,7 @@ import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStop
 export const WORK_ROW_TEXT_INSET = HAPPIER_WORK_PANE_METRICS.rowTitleInsetPx;
 
 const stylesheet = StyleSheet.create((theme) => ({
+    quietEnd: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     // The live mini-map (lab `.uws-mini`): an inset panel under the row, on the row's text edge — the
     // one box in the list besides the needs-you tint, because it holds live content.
     miniMap: {
@@ -190,7 +192,8 @@ const UNSEEN_STATES: ReadonlySet<string> = new Set(['unread', 'finished_unseen']
 
 export function presentWorkItem(item: WorkItem): SessionAgentActivityPresentation {
     const phase = phaseFor(item);
-    const accessibilityLabel = t('sessionWork.row.a11y', { title: item.title, status: item.status.word });
+    const accessibilityLabel = [t('sessionWork.row.a11y', { title: item.title, status: item.status.word }),
+        ...(item.quietSinceMs === undefined ? [] : [describeNoWord(Date.now() - item.quietSinceMs)])].join(', ');
     return {
         title: item.title,
         phase,
@@ -411,10 +414,11 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
+                    said={item.quietSinceMs === undefined ? undefined : <NoWordFor sinceMs={item.quietSinceMs} />}
                     mark={row.shown ? <View /> : props.underDidntWork ? <DidntWorkMark /> : undefined}
                     trailingState={hasOperation || quietTime ? undefined : state}
                     trailingMark={!hasOperation && state === undefined && presentation.statusShownByActivity
-                        ? <WorkingMark item={item} /> : undefined}
+                        ? item.quietSinceMs === undefined ? <WorkingMark item={item} /> : <View style={stylesheet.quietEnd}><NoWordMark /><WorkingMark item={item} /></View> : undefined}
                 />
             </WorkRowShell>
             )}</WorkRowChoice>

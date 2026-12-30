@@ -7,7 +7,7 @@ import {
   WORK_STATE_SECTIONS,
   WorkStateSection,
   type WorkRoster,
-} from '@/components/sessions/work/SessionWorkView';
+} from '@/components/sessions/work/WorkStateSection';
 import { SessionWorkerQuestion } from '@/components/sessions/work/SessionWorkerQuestion';
 import {
   SessionWorkSourcesProvider,
