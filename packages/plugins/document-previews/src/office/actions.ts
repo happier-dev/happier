@@ -53,7 +53,20 @@ export const officeActions = {
         cli: { path: ['office', 'edit'] },
         dangerLevel: 'writesLocal',
         confirmationWhen: { presentUserUi: { op: 'truthy', path: 'operations' } },
-        confirmation: { title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Apply this workbook change?' } },
+        confirmation: {
+            title: { key: 'plugins.documentPreviews.office.confirmEdit', fallback: 'Apply this workbook change?' },
+            // What the person decides on: the file, the place and what will stand there. Ids and hashes stay in the details.
+            inputFields: [
+                { path: 'address.source.path', title: { key: 'plugins.documentPreviews.office.approvalFile', fallback: 'File' } },
+                { path: 'address.label', title: { key: 'plugins.documentPreviews.office.approvalPlace', fallback: 'Place' } },
+                { path: 'operations.[].cells.[].ref', title: { key: 'plugins.documentPreviews.office.approvalCell', fallback: 'Cell' } },
+                { path: 'operations.[].cells.[].value', title: { key: 'plugins.documentPreviews.office.approvalValue', fallback: 'New value' } },
+                { path: 'operations.[].match', title: { key: 'plugins.documentPreviews.office.approvalReplaces', fallback: 'Replaces' } },
+                { path: 'operations.[].text', title: { key: 'plugins.documentPreviews.office.approvalText', fallback: 'New words' } },
+                { path: 'operations.[].image.path', title: { key: 'plugins.documentPreviews.office.approvalPicture', fallback: 'New picture' } },
+                { path: 'operations.[].description', title: { key: 'plugins.documentPreviews.office.approvalDescription', fallback: 'Picture description' } },
+            ],
+        },
         hostAccess: [writeAccess, stagedAccess, processAccess],
         inputSchema: OfficeEditInputSchema,
         resultSchema: OfficeEditResultSchema,
