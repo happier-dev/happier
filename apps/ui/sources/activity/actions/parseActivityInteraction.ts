@@ -158,7 +158,6 @@ export function parseActivityInteraction(params: Readonly<{
     const turnId = readTurnId(params.data);
     const accountId = isRecord(params.data) && typeof params.data.accountId === 'string' ? params.data.accountId.trim() : '';
     const questionTarget = accountId && isRecord(params.data)
-        && (params.data.kind === 'user_action' || params.data.type === 'user_action_request')
         && (readServerId(params.data) || resolveServerUrl(params.data))
         ? readActivityQuestionTarget({ sessionId, requestId, turnId, requestCreatedAt: params.data.requestCreatedAt })
         : undefined;

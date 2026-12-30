@@ -230,11 +230,13 @@ describe('activity remote alert taps', () => {
         expect(parse({ ...data, serverId: 'unknown' })?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
     });
 
-    it('opens the machine question from its clear routing data when preview text is unavailable', async () => {
+    it.each([
+        ['user_action_request', 'AskUserQuestion', { questions: [{ question: 'Continue?' }] }],
+        ['permission_request', 'Bash', { command: 'npm publish' }],
+    ] as const)('opens the exact machine %s from its clear routing data when preview text is unavailable', async (topic, toolName, toolInput) => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
         const delivered = buildActivityNotificationContent({
-            topic: 'user_action_request', sessionId: 'session-1', requestId: 'question', turnId: 'turn',
-            toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Continue?' }] },
+            topic, sessionId: 'session-1', requestId: 'question', turnId: 'turn', toolName, toolInput,
             liveActivityRequest: { sinceMs: 123, turnStartedAtMs: 100 },
         }, { readyIncludeMessageText: false }).data;
         const { clear } = splitPushDataForEncryptionV1({ ...delivered, serverUrl: home.serverUrl, accountId: 'account-1' });
