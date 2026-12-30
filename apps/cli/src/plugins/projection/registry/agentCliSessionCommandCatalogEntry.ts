@@ -34,7 +34,6 @@ function readString(value: unknown): string | null {
 
 type ResolvedAgentCliSessionCommandDeclaration = Readonly<{
     sessionRuntimeId: string;
-    deprecatedAliasAgentId?: string;
     accountSettingsAgentId: string;
     implicitResumeDelegation?: Readonly<{ resumeFlags: readonly string[] }>;
     directoryFlags?: readonly string[];
@@ -52,9 +51,6 @@ function resolveAgentCliSessionCommandDeclaration(
 ): ResolvedAgentCliSessionCommandDeclaration {
     return Object.freeze({
         sessionRuntimeId: declaration?.sessionRuntimeId ?? agentId,
-        ...(declaration?.deprecatedAliasAgentId
-            ? { deprecatedAliasAgentId: declaration.deprecatedAliasAgentId }
-            : {}),
         accountSettingsAgentId: declaration?.accountSettingsAgentId ?? agentId,
         ...(declaration?.implicitResumeDelegation
             ? { implicitResumeDelegation: declaration.implicitResumeDelegation }
@@ -200,11 +196,6 @@ export function createCliSessionCommandHandler(
                 backendIdForSessionRuntime: cliSessionCommand.sessionRuntimeId,
                 runtimeAuthorityAgentId: identity.runtimeAuthorityAgentId,
                 isExplicitCliSubcommand: context.args[0] === identity.cliSubcommand,
-                ...(cliSessionCommand.deprecatedAliasAgentId
-                    ? {
-                        agentIdForDeprecatedAliases: cliSessionCommand.deprecatedAliasAgentId as Parameters<typeof runBackendSessionCliCommand>[0]['agentIdForDeprecatedAliases'],
-                    }
-                    : {}),
                 ...(cliSessionCommand.accountSettingsAgentId
                     ? {
                         agentIdForAccountSettings: cliSessionCommand.accountSettingsAgentId as Parameters<typeof runBackendSessionCliCommand>[0]['agentIdForAccountSettings'],

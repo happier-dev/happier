@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
+import { getAgentSessionModeDescriptor, type AgentId } from '@happier-dev/agents';
+
 import { captureConsoleText } from '@/testkit/logger/captureOutput';
 
 import { applyDeprecatedSessionStartAliasesForAgent, parseSessionStartArgs } from './sessionStartArgs';
@@ -93,39 +95,64 @@ describe('parseSessionStartArgs', () => {
     expect(parsed).not.toHaveProperty('accountSettingsVersionHint');
   });
 
-  it('treats --permission-mode plan as a deprecated alias for --agent-mode plan on OpenCode', () => {
-    const parsed = parseSessionStartArgs(['happier', '--permission-mode', 'plan']);
-    const resolved = applyDeprecatedSessionStartAliasesForAgent({
-      agentId: 'opencode',
-      ...parsed,
-    });
+  const resolvePlan = (agentId: AgentId, args: string[] = [], start: Partial<Parameters<typeof applyDeprecatedSessionStartAliasesForAgent>[0]> = {}) => {
+    const input = {
+      ...parseSessionStartArgs(['happier', '--permission-mode', 'plan', ...args]),
+      descriptor: getAgentSessionModeDescriptor(agentId),
+      credentialProvenance: 'stored_session' as const,
+      ...start,
+    };
+    return applyDeprecatedSessionStartAliasesForAgent(input);
+  };
 
-    expect(resolved.sessionModeId).toBe('plan');
-    expect(resolved.permissionMode).toBe('read-only');
-    expect(resolved.warnings.join(' ')).toMatch(/deprecated/i);
+  it.each([
+    ['opencode', 'plan'],
+    ['kilo', 'plan'],
+    ['claude', 'plan'],
+    ['copilot', 'https://agentclientprotocol.com/protocol/session-modes#plan'],
+  ] as const)('starts the owner in %s Plan using the Agent mode id', (agentId, modeId) => {
+    expect(resolvePlan(agentId, ['--permission-mode-updated-at', '123'])).toMatchObject({
+      sessionModeId: modeId,
+      sessionModeUpdatedAt: 123,
+      permissionMode: undefined,
+      permissionModeUpdatedAt: undefined,
+    });
   });
 
-  it('treats --permission-mode plan as a deprecated alias for --agent-mode plan on Kilo', () => {
-    const parsed = parseSessionStartArgs(['happier', '--permission-mode', 'plan']);
-    const resolved = applyDeprecatedSessionStartAliasesForAgent({
-      agentId: 'kilo',
-      ...parsed,
+  it.each([
+    ['Agent shell', { agentShell: true }],
+    ['API token', { credentialProvenance: 'api_token' }],
+    ['requester Session', { hasRequesterSessionCredentialScope: true }],
+    ['daemon', { startedBy: 'daemon' }],
+    ['resume', { resume: 'native-conversation' }],
+    ['fork', { nativeFork: true }],
+    ['existing Session', { existingSessionId: 'session' }],
+    ['unknown credential provenance', { credentialProvenance: undefined }],
+  ] as const)('preserves literal Plan for %s', (_label, start) => {
+    expect(resolvePlan('claude', [], start)).toMatchObject({
+      permissionMode: 'plan',
+      sessionModeId: undefined,
     });
-
-    expect(resolved.sessionModeId).toBe('plan');
-    expect(resolved.permissionMode).toBe('read-only');
-    expect(resolved.warnings.join(' ')).toMatch(/deprecated/i);
   });
 
-  it('treats --permission-mode plan as a deprecated alias for --agent-mode plan on Claude', () => {
-    const parsed = parseSessionStartArgs(['happier', '--permission-mode', 'plan']);
-    const resolved = applyDeprecatedSessionStartAliasesForAgent({
-      agentId: 'claude',
-      ...parsed,
+  it('keeps the Plan permission limit when the owner chooses a different Agent mode', () => {
+    expect(resolvePlan('claude', ['--agent-mode', 'build'])).toMatchObject({
+      permissionMode: 'plan',
+      sessionModeId: 'build',
     });
+  });
 
-    expect(resolved.sessionModeId).toBe('plan');
-    expect(resolved.permissionMode).toBe('read-only');
-    expect(resolved.warnings.join(' ')).toMatch(/deprecated/i);
+  it('keeps literal Plan when the Agent has no Plan mode id', () => {
+    expect(resolvePlan('claude', [], { descriptor: null })).toMatchObject({
+      permissionMode: 'plan',
+      sessionModeId: undefined,
+    });
+  });
+
+  it('keeps the read-only permission selected by the owner', () => {
+    expect(resolvePlan('claude', ['--permission-mode', 'read-only'])).toMatchObject({
+      permissionMode: 'read-only',
+      sessionModeId: undefined,
+    });
   });
 });

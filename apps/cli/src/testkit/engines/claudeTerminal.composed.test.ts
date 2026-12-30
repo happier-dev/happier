@@ -61,6 +61,8 @@ import { pageClaudeExternalSessionTranscript, readAfterClaudeExternalSessionTran
 import type { createProtectedFirstInputHomeHarness } from '../backends/protectedFirstInputHome.composed.testkit';
 import { withClaudeEngine, writeClaudeOversizedResumeHistory } from './claude';
 import { createReducer, projectSidechainMessages, reducer } from '@happier-dev/session-core/reducer';
+import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import { applyDeprecatedSessionStartAliasesForAgent, parseSessionStartArgs } from '@/cli/sessionStartArgs';
 import { createRunParentSession, openSession, startRun, withRuntimeObserver, type EngineConversation } from './host';
 import { describeEngine } from './engineContract';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
@@ -1550,6 +1552,59 @@ it.each(['idle', 'starting'] as const)('leaves Plan before sending a message whe
       await session.dispose();
     }
   }, true, 'app_only', false, true));
+
+it.each(['default', 'yolo'] as const)('starts CLI Plan, then restores saved %s on Claude approval', savedPermission =>
+  withTerminal(async engine => {
+    const { vendor } = engine;
+    const screen = await readFile(new URL(
+      '../../../../../packages/plugins/claude/src/agent/runtime/terminal/unified/tuiControls/__fixtures__/claude-2.1.304-plan-feedback.txt',
+      import.meta.url,
+    ), 'utf8');
+    const mode = applyDeprecatedSessionStartAliasesForAgent({
+      ...parseSessionStartArgs(['claude', '--permission-mode', 'plan']),
+      descriptor: getAgentSessionModeDescriptor('claude'),
+      credentialProvenance: 'stored_session',
+    });
+    const session = await openSession({ ...engine, acpSessionModeId: mode.sessionModeId }, 'Prepare the draft',
+      undefined, undefined, undefined, mode.permissionMode ?? savedPermission);
+    try {
+      await vi.waitFor(() => expect(vendor.prompts[0]?.terminalMode).toBe('plan'));
+      const { complete } = await vendor.showToolPermission(screen, 'ExitPlanMode', { plan: 'Prepare the draft' });
+      await vi.waitFor(() => expect(session.openAsks).toBe(1));
+      await complete('yes');
+      await vi.waitFor(() => expect(session.readMetadata()).toMatchObject({ sessionModeOverrideV1: { modeId: null } }));
+      await vendor.finishTurn();
+      await session.outcome();
+      await session.send('Write the draft');
+
+      await vi.waitFor(() => expect(vendor.prompts[1]?.terminalMode)
+        .toBe(savedPermission === 'yolo' ? 'bypassPermissions' : 'default'));
+      if (savedPermission === 'default') {
+        const draft = join(engine.cwd, 'cli-plan-draft.txt');
+        const writeScreen = `────────────────────────────────────────────────────────────────────────────────
+ Create file
+ cli-plan-draft.txt
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+  1 Draft
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ Do you want to create cli-plan-draft.txt?
+ ❯ 1. Yes
+   2. Yes, and switch to accept edits (auto-approve file edits and common file
+      commands) for this session (shift+tab)
+   3. No
+
+ tab to amend · esc to cancel`;
+        const write = await vendor.showToolPermission(writeScreen, 'Write', { file_path: draft, content: 'Draft' });
+        await vi.waitFor(() => expect(Object.values(session.pendingAsks)).toMatchObject([
+          { tool: 'Write', nativeChoices: { requirementId: write.requestId } },
+        ]));
+        await write.complete('yes');
+        expect(session.readRefusals()).toEqual([]);
+      }
+      await vendor.finishTurn();
+      await session.outcome();
+    } finally { await session.dispose(); }
+  }, true, 'app_and_terminal', false, true, 'default', ['default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions']));
 
 it.each(['completion', 'Stop'] as const)('restores the saved mode after terminal Plan approval and %s', ending =>
   withTerminal(async engine => {

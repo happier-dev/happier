@@ -27,6 +27,8 @@ In 0.3 development builds:
 - For Codex App Server with the native sandbox enabled, **Read-only** also disables network access for sandboxed commands and approval-based escalation. See [Codex permissions and modes](/agents/codex#permissions-and-modes).
 - A session in a supported agent's **Plan** mode can read through Happier Actions even with Default permission, and can switch its own mode, set its native goal, or clear that goal, subject to each Action's rules. Session MCP refuses other write-like Actions (such as saving a Workflow draft or changing another session's mode) with `permission_exceeds_ceiling`. Read-only permission permits reads and refuses those session controls too.
 
+In the v0.3 development CLI, use `--permission-mode plan` when you start a new Session with your own CLI sign-in and a supported Agent. It selects the Agent’s **Plan** mode until you approve the plan. Your usual permission settings apply afterwards. If you also choose another Agent mode, Happier starts in that mode and keeps Plan as a limit on writes. Use `--permission-mode read-only` when you want writes to stay restricted until you change permissions.
+
 **Legacy note:** Older sessions and compatibility paths may still carry `plan` in permission metadata. In current Happier builds, **Plan** is a **session mode** rather than a permission mode, and legacy `plan` permission metadata maps to **Mode = Plan** for compatible agents.
 
 - Rules you set in the Agent itself, such as a command you always allow, still count in **Default**.

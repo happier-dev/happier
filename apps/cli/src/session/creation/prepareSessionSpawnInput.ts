@@ -19,6 +19,9 @@ import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/r
 import { resolveConnectedServicesLaunchAuthWithInventory } from '@happier-dev/protocol/connect/resolveConnectedServicesLaunchAuthV1';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
+import { applyDeprecatedSessionStartAliasesForAgent, sessionCreateCliPlanFlag } from '@/cli/sessionStartArgs';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { readActiveMachineId, readRegisteredMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, resolveRequesterSavedSecretActionCustody, resolveRequesterSessionDefaultsCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { isOriginalCliActionContext } from '@/session/actions/cliActionDeps/terminalClientActions';
@@ -150,14 +153,14 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         }, defaultsLoader);
     const managed = takesLeadSetup ? projectLeveledSettingsContextV1(captured.context) : captured.context;
     const projectStart = retained ? undefined : await openProjectStart?.(captured.context);
-    const input = projectStart?.input ?? request;
+    let input = projectStart?.input ?? request;
     const documents = projectStart?.documents ?? requestedDocuments;
     const connectedSetup = readSessionStartSetupConnectedAccountsV1(input, documents);
     const couldUsePool = retained ? retainedCouldUsePool : connectedSetup === undefined && couldUseMultiProviderPoolOnSessionSpawnV2(input);
     const fallback = readDefaultSessionAgentTarget();
     const startFacts = { managed, routingFor: () => undefined, deferredRouting: true,
       ...(fallback ? { accountTarget: { target: fallback, key: buildBackendTargetKeyV2(fallback) } } : {}) };
-    const selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
+    let selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
     if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
       error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
     const agentTarget = selected.agentTarget;
@@ -222,10 +225,11 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     void prefetchedAgentPromise?.catch(() => undefined);
     // When multi-provider pool cannot apply, connected-services inventory depends
     // only on the resolved Agent target, not on memberSnapshot; overlap it too.
-    const prefetchedConnectedServicesPromise = prefetchedAgentPromise && input.connectedServicesAuthIntent
+    const prefetchedAuthIntent = input.connectedServicesAuthIntent;
+    const prefetchedConnectedServicesPromise = prefetchedAgentPromise && prefetchedAuthIntent
       ? prefetchedAgentPromise.then((agent) => agent
           ? resolveSessionSpawnConnectedServices(
-              { connectedServicesAuthIntent: input.connectedServicesAuthIntent },
+              { connectedServicesAuthIntent: prefetchedAuthIntent },
               agent.agentId,
               (args) => inventory.spawnConnectedServicesList(args, context, agent),
               agent.connectedAccountServiceIds,
@@ -260,6 +264,29 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
             readMachineAgentProjection: inventory.readMachineAgentProjection,
           });
     if (!mayUsePool && !resolvedAgent) return unavailable('agent_contribution_unavailable');
+    if (sessionCreateCliPlanFlag in context) {
+      const mode = applyDeprecatedSessionStartAliasesForAgent({
+        descriptor: resolvedAgent?.sessionModeDescriptor ?? null,
+        permissionMode: request.permissionMode,
+        permissionModeUpdatedAt: undefined,
+        sessionModeId: request.agentModeId,
+        sessionModeUpdatedAt: undefined,
+        credentialProvenance: params.credentials.credentialProvenance,
+        agentShell: hasSessionMcpContext(),
+        hasRequesterSessionCredentialScope: params.credentials.requesterSessionCredentialScope !== undefined,
+        resume: resolvedAgent && input.agentArgs
+          ? hasBundledAgentNativeConversationSelector(resolvedAgent.agentId, input.agentArgs)
+          : false,
+      });
+      if (mode.permissionMode !== request.permissionMode) {
+        input = { ...input, permissionMode: undefined, agentModeId: mode.sessionModeId };
+        // Finish with the resolved Agent and the effective authored fields, so inherited
+        // permissions and their provenance can settle before the request is signed.
+        selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
+        if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
+          error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
+      }
+    }
     // A Session that takes its lead's setup can still use the requester's own work settings.
     const ownWorkSettings = (retained && !takesLeadSetup) || memberSnapshot ? undefined : projectStoredAccountLeveledSettingsV1(
       snapshot?.rawSettings ?? (requesterMatchesTurn

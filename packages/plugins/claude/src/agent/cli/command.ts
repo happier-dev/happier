@@ -26,7 +26,12 @@ export const claudeCliSessionCommandConfig = {
   versionFlags: ['-v', '--version'],
 } as const;
 
+const claudeExistingConversationFlags = new Set([
+  '-c', '--continue', '-r', '--resume', '--session-id', '--fork-session', '--from-pr',
+]);
+
 export const claudeCliNativeOptions = {
+  isExistingConversationFlag: (flag: string) => claudeExistingConversationFlags.has(flag),
   isInitialPromptFlag: (flag: string) => flag === '-p' || flag === '--print',
   refusal(flag: string): string | undefined {
     switch (flag) {

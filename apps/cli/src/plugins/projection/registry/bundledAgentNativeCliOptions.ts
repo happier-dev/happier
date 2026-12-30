@@ -5,6 +5,7 @@ import { areSameAgentRoutingIdentityV1 } from '@happier-dev/protocol/plugins/con
 import { readBundledAgentNativeCliOptionValueCounter, type CountNativeCliOptionValues } from './bundledAgentNativeCliOptionValues';
 
 type NativeCliOptionRules = {
+  isExistingConversationFlag?(flag: string): boolean;
   isInitialPromptFlag?(flag: string): boolean;
   refusal?(flag: string): string | undefined;
 };
@@ -20,4 +21,17 @@ export function readBundledAgentNativeCliOptionGrammar(agentId: string): NativeC
   const agentRules = rules.find(([id]) => areSameAgentRoutingIdentityV1(agentId, id))?.[1];
   const countValues = readBundledAgentNativeCliOptionValueCounter(agentId);
   return agentRules && countValues ? { ...agentRules, countValues } : undefined;
+}
+
+export function hasBundledAgentNativeConversationSelector(agentId: string, args: readonly string[]): boolean {
+  const options = readBundledAgentNativeCliOptionGrammar(agentId);
+  if (!options?.isExistingConversationFlag) return false;
+  for (let index = 0; index < args.length;) {
+    const arg = args[index]!;
+    if (arg === '--') break;
+    const [flag] = arg.split('=', 1);
+    if (options.isExistingConversationFlag(flag!)) return true;
+    index += 1 + (arg.includes('=') ? 0 : options.countValues(args, index));
+  }
+  return false;
 }

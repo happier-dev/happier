@@ -17,6 +17,7 @@ import { resolveActionFailureMessage } from '@/cli/commands/session/shared/proje
 import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import type { NormalizedCliActionExecuteResult } from './shared/normalizeActionExecuteResult';
 import { readScopedSessionCommandExecutor } from './shared/createSessionCommandExecutor';
+import { sessionCreateCliPlanFlag } from '@/cli/sessionStartArgs';
 import { resolveSessionCliPath } from './shared/readSessionTargetFlags';
 import { SESSION_HELP_LINES } from '@/cli/commands/session/shared/sessionCommandUsage';
 import { parseSessionCreateSpawnOptions } from './create/parseSessionCreateSpawnOptions';
@@ -200,6 +201,7 @@ export async function cmdSessionCreate(
         surface: 'cli',
         defaultSessionId: null,
         actionRequestId: effectiveSpawnAttemptId,
+        ...(personExecutor && normalizedSpawn.input.permissionMode === 'plan' ? { [sessionCreateCliPlanFlag]: true } : {}),
         ...(deps.signal ? { signal: deps.signal } : {}),
         ...(resumeSpawnAttempt ? { resumeActionRequest: true } : {}),
       },

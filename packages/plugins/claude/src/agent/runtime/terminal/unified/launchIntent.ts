@@ -1,13 +1,10 @@
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { countClaudeCliOptionValues } from '@happier-dev/plugin-sdk/agents';
+import { claudeCliNativeOptions } from '../../../cli/command';
 
 export type ClaudeUnifiedTerminalLaunchIntent =
   | Readonly<{ kind: 'new_session' }>
   | Readonly<{ kind: 'resume_native'; providerSessionId: string }>;
-
-const startupSelectors = new Set([
-  '-c', '--continue', '-r', '--resume', '--session-id', '--fork-session', '--from-pr',
-]);
 
 /** Retain native options for this runtime, with conversation selectors available for its first launch only. */
 export function createClaudeNativeLaunchArgs(args: readonly string[] = []) {
@@ -19,7 +16,7 @@ export function createClaudeNativeLaunchArgs(args: readonly string[] = []) {
       break;
     }
     const next = index + 1 + countClaudeCliOptionValues(args, index);
-    if (!startupSelectors.has(arg.split('=', 1)[0]!)) repeatArgs.push(...args.slice(index, next));
+    if (!claudeCliNativeOptions.isExistingConversationFlag(arg.split('=', 1)[0]!)) repeatArgs.push(...args.slice(index, next));
     index = next;
   }
 

@@ -241,11 +241,14 @@ happier --permission-mode workspace_write     # => Auto intent
 happier --permission-mode accept-edits        # => Auto intent
 happier --permission-mode bypass-permissions  # => YOLO intent
 
-# Legacy: some ACP agents used to accept plan as a permission. Happier still accepts it,
-# but will map it to `--agent-mode plan` (and warn) when the provider exposes ACP modes.
-happier opencode --permission-mode plan        # => --agent-mode plan (deprecated)
-happier kilo --permission-mode plan            # => --agent-mode plan (deprecated)
+# Start a new Session in the Agent’s Plan mode
+happier claude --permission-mode plan
+happier session create --agent claude --permission-mode plan
 ```
+
+With your own CLI sign-in and a supported Agent, Plan lasts until you approve the plan.
+If you also choose another Agent mode, Happier starts in that mode and keeps Plan as a limit on writes.
+Use `--permission-mode read-only` for a lasting limit on writes.
 
 ### What’s enforced where
 

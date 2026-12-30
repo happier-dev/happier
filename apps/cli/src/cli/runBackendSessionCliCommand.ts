@@ -1,5 +1,8 @@
 import type { AgentId } from '@happier-dev/agents';
 import { randomUUID } from 'node:crypto';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
+import { readCurrentAgentDefinition } from '@/agent/catalog/registry';
+import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { errorFrame, warn } from '@happier-dev/cli-common/output';
 import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
@@ -138,12 +141,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
   backendIdForSessionRuntime: string;
   /** The admitted command's composer; null explicitly declares no options hook. */
   resolveSessionRuntimePreferences: ProviderSessionRuntimePreferencesResolver | null;
-  /** Canonical catalog Agent identity used only for daemon runtime authority. */
+  /** Canonical catalog Agent identity for this session command. */
   runtimeAuthorityAgentId?: RuntimeAuthorityAgentId;
   /** Host-derived command form preserved for a public Agent CLI options composer. */
   isExplicitCliSubcommand?: boolean;
-  /** Optional legacy CLI argument normalizer; never a runtime-authority source. */
-  agentIdForDeprecatedAliases?: AgentId;
   /** Optional Profile, account-settings, and Connected Services catalog owner. */
   agentIdForAccountSettings?: AgentId;
   loadAccountSettings?: boolean;
@@ -217,12 +218,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
     let daemonLaunchSecretRedaction: Readonly<{ close(): void }> | null = null;
 
     try {
-      const cliArgumentAgentId =
-        params.agentIdForAccountSettings
-        ?? params.agentIdForDeprecatedAliases;
+      const cliArgumentAgentId = params.agentIdForAccountSettings ?? params.runtimeAuthorityAgentId;
       const parsed = partitionProviderSessionArgs({
         args: params.context.args,
-        providerSubcommand: cliArgumentAgentId ?? params.runtimeAuthorityAgentId,
+        providerSubcommand: cliArgumentAgentId,
         explicitProviderSubcommand: params.isExplicitCliSubcommand,
         rootPrompt: params.context.rootPrompt,
         agentSessionFlags: params.agentSessionFlags,
@@ -274,18 +273,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
         return;
       }
 
-      const resolved = params.agentIdForDeprecatedAliases
-        ? applyDeprecatedSessionStartAliasesForAgent({ agentId: params.agentIdForDeprecatedAliases, ...parsed })
-        : { ...parsed, warnings: [] as string[] };
-
-      for (const warning of resolved.warnings) {
-        console.error(warn(warning));
-      }
-
       const existingSessionId = parsed.existingSessionId;
       const resume = parsed.resume;
       const profileQuery = parsed.profileQuery ?? '';
-      const startedBy = resolved.startedBy ?? 'terminal';
+      const startedBy = parsed.startedBy ?? 'terminal';
       if (startedBy !== 'daemon' && parsed.nativeOptionRefusal) {
         throw new Error(parsed.nativeOptionRefusal);
       }
@@ -381,10 +372,24 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
 
       let accountSettingsContext: AccountSettingsContext | null = sessionStart?.accountSettingsContext ?? null;
       recordStartupPhase('credentials_and_machine');
-      const profileAgentId =
-        params.agentIdForAccountSettings
-        ?? params.agentIdForDeprecatedAliases;
+      const profileAgentId = params.agentIdForAccountSettings;
       const runtimeAuthorityAgentId = params.runtimeAuthorityAgentId;
+      const resolved = {
+        ...parsed,
+        ...applyDeprecatedSessionStartAliasesForAgent({
+          ...parsed,
+          startedBy,
+          existingSessionId: normalizedExistingSessionId,
+          nativeFork: parsed.nativeForkSource !== undefined,
+          agentShell: hasSessionMcpContext(),
+          credentialProvenance: credentials.credentialProvenance,
+          hasRequesterSessionCredentialScope: credentials.requesterSessionCredentialScope !== undefined,
+          ...(parsed.permissionMode === 'plan' && runtimeAuthorityAgentId ? {
+            descriptor: readCurrentAgentDefinition(runtimeAuthorityAgentId)?.sessionModeDescriptor ?? null,
+            resume: parsed.resume || hasBundledAgentNativeConversationSelector(runtimeAuthorityAgentId, parsed.nativeArgs),
+          } : {}),
+        }),
+      };
 
       const requester = credentials.requesterSessionCredentialScope?.requesterSession;
       const isHostedOwnEncryptedRequester = hostedScope?.end && startedBy === 'daemon' && credentials.encryption && requester

@@ -139,8 +139,7 @@ async function runBackendSessionCliCommand(
 ): Promise<void> {
   const runtimeAuthorityAgentId =
     params.runtimeAuthorityAgentId
-    ?? params.agentIdForAccountSettings
-    ?? params.agentIdForDeprecatedAliases;
+    ?? params.agentIdForAccountSettings;
   await runBackendSessionCliCommandProduction({
     ...params,
     resolveSessionRuntimePreferences: params.resolveSessionRuntimePreferences === undefined
@@ -582,7 +581,7 @@ describe('runBackendSessionCliCommand', () => {
     expect(foregroundAdmissionMocks.release).toHaveBeenCalledTimes(1);
   });
 
-  it('uses a runtime-authority Agent id without defaulting account-settings or deprecated-alias identities', async () => {
+  it('uses a runtime-authority Agent id without selecting account-settings identity', async () => {
     const credentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(
       credentials,
@@ -677,6 +676,36 @@ describe('runBackendSessionCliCommand', () => {
     expect(foregroundAdmissionMocks.release).toHaveBeenCalledTimes(1);
   });
 
+  it.each([
+    { path: 'start', options: [], mode: 'plan', permission: undefined },
+    { path: 'explicit mode', options: ['--agent-mode', 'build'], mode: 'build', permission: 'plan' },
+    { path: 'native continuation', options: ['--continue'], mode: undefined, permission: 'plan' },
+    { path: 'native fork', options: ['--fork-session'], mode: undefined, permission: 'plan' },
+    { path: 'flag as a native operand', options: ['--system-prompt', '--continue'], mode: 'plan', permission: undefined },
+  ])('delivers the owner Claude Plan selection for $path', async ({ options, mode, permission }) => {
+    const credentials = { token: 'x', encryption: null, credentialProvenance: 'stored_session' } as const;
+    vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
+    await updateMachineRegistration(() => ({ machineId: 'machine-1' }));
+    serveSignedInAccount({
+      source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1,
+      loadedAtMs: Date.now(), whenRefreshed: null,
+    });
+    runSessionCommandSpy.mockResolvedValue(undefined);
+
+    const args = ['claude', '--permission-mode', 'plan', ...options];
+    await runBackendSessionCliCommand({
+      context: { args, rawArgv: ['happier', ...args], terminalRuntime: null },
+      backendIdForSessionRuntime: 'claude',
+      runtimeAuthorityAgentId: 'claude',
+      agentIdForAccountSettings: 'claude',
+    });
+
+    expect(runSessionCommandSpy).toHaveBeenCalledWith('claude', expect.objectContaining({
+      sessionModeId: mode,
+      permissionMode: permission,
+    }));
+  });
+
   it('passes explicit terminal-mode intent from the CLI owner to the host session runtime', async () => {
     const credentials = { token: 'x', encryption: null };
     vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue(credentials);
@@ -689,7 +718,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: { mode: 'plain' },
       } as any,
       backendIdForSessionRuntime: 'antigravity',
-      agentIdForDeprecatedAliases: 'antigravity' as any,
+      runtimeAuthorityAgentId: 'antigravity' as any,
     });
 
     expect(runSessionCommandSpy).toHaveBeenCalledWith('antigravity', expect.objectContaining({
@@ -718,7 +747,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     });
 
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
@@ -759,7 +788,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     });
 
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
@@ -786,7 +815,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     });
 
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.objectContaining({
@@ -917,7 +946,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       } as any,
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
       forwardModelFlag: true,
       resolveExtraOptions: (_args, parsed) => ({
         providerArgsFromParsed: parsed.providerArgs,
@@ -1955,7 +1984,7 @@ describe('runBackendSessionCliCommand', () => {
         },
       },
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     });
   });
 
@@ -1977,7 +2006,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       },
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     })).rejects.toThrow('exit:1');
 
     expect(exitSpy).toHaveBeenCalledWith(1);
@@ -2014,7 +2043,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       },
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex',
+      runtimeAuthorityAgentId: 'codex',
     })).rejects.toThrow('exit:1');
 
     expect(sessionCreated).toBe(true);
@@ -2040,7 +2069,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       },
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     })).rejects.toThrow('exit:78');
 
     expect(exitSpy).toHaveBeenCalledWith(78);
@@ -2078,7 +2107,7 @@ describe('runBackendSessionCliCommand', () => {
         terminalRuntime: null,
       } as CommandContext,
       backendIdForSessionRuntime: 'codex',
-      agentIdForDeprecatedAliases: 'codex' as any,
+      runtimeAuthorityAgentId: 'codex' as any,
     })).rejects.toThrow('exit:1');
 
     const output = errorSpy.mock.calls.flat().join('\n');
