@@ -25,6 +25,7 @@ export type PendingNavigationLanding = Readonly<{
     requestId: string;
     requestSource?: string;
     occurrence: PendingRequestOccurrence;
+    matchTranscript?: 'exact';
     state: 'pending' | 'settled';
     focusTarget: 'transcript' | 'prompt';
     token: number;
@@ -71,9 +72,9 @@ export async function invokeNextPendingRequest(options: PendingNavigationInvocat
 }
 
 /** Ephemeral landing intent; never a pending-request authority or a saved cursor. */
-export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string, occurrence?: PendingRequestOccurrence): void {
+export function setPendingNavigationLanding(address: SessionAddress, requestId: string, state: 'pending' | 'settled' = 'pending', focusTarget: 'transcript' | 'prompt' = 'prompt', requestSource?: string, occurrence?: PendingRequestOccurrence, matchTranscript?: 'exact'): void {
     landing = { address, requestId, state, focusTarget, ...(requestSource ? { requestSource } : {}),
-        occurrence: occurrence ?? { ...address, requestId }, token: nextToken++ };
+        occurrence: occurrence ?? { ...address, requestId }, matchTranscript, token: nextToken++ };
     emit();
 }
 
@@ -85,7 +86,7 @@ export function markPendingNavigationSettled(expected: PendingNavigationLanding)
 
 /** An async reveal cannot resurrect an answered or superseded landing. */
 export function markPendingNavigationTranscriptReady(expected: PendingNavigationLanding): void {
-    if (!landing || landing.token !== expected.token || landing.state !== 'pending'
+    if (!landing || landing.token !== expected.token || (landing.state !== 'pending' && landing.matchTranscript !== 'exact')
         || landing.focusTarget === 'transcript') return;
     landing = { ...landing, focusTarget: 'transcript' };
     emit();
@@ -180,6 +181,12 @@ export function clearPendingNavigationState(serverId?: string): void {
     if (!clearLanding && !clearAnswered) return;
     if (clearLanding) landing = null;
     if (clearAnswered) answered = null;
+    emit();
+}
+
+export function clearPendingNavigationLanding(expected: PendingNavigationLanding): void {
+    if (landing?.token !== expected.token) return;
+    landing = null;
     emit();
 }
 

@@ -39,6 +39,32 @@ describe('pending prompt landing subscription locality', () => {
         expect(renders.p2).toBe(initial.p2);
     });
 
+    it('focuses only the addressed open occurrence and leaves settled landings without answer focus', async () => {
+        const address = { serverId: 'home-a', sessionId: 's1' };
+        const occurrence = { ...address, requestId: 'p2', turnId: 'turn', requestCreatedAt: 200 };
+        const focused: string[] = [];
+        function Answer({ requestId, requestCreatedAt, testID }: { requestId: string; requestCreatedAt: number; testID: string }) {
+            const ref = usePendingPromptPrimaryFocus(requestId, true, undefined, { turnId: 'turn', requestCreatedAt });
+            return <View ref={ref} testID={testID} />;
+        }
+        const screen = await renderScreen(wrapWithSessionTranscriptSource(<>
+            <Answer requestId="p1" requestCreatedAt={100} testID="first" />
+            <Answer requestId="p2" requestCreatedAt={200} testID="second" />
+            <Answer requestId="p2" requestCreatedAt={300} testID="replacement" />
+        </>, createTestSessionTranscriptSource(address)), {
+            createNodeMock: element => ({ focus: () => { focused.push(element.props.testID); } }),
+        });
+        await React.act(async () => {
+            setPendingNavigationLanding(address, 'p2', 'pending', 'prompt', undefined, occurrence, 'exact');
+        });
+        expect(focused).toEqual(['second']);
+        expect(screen.findHostByTestId('first')).toBeDefined();
+        await React.act(async () => {
+            setPendingNavigationLanding(address, 'p2', 'settled', 'prompt', undefined, occurrence, 'exact');
+        });
+        expect(focused).toEqual(['second']);
+    });
+
     it('focuses a retained primary answer when its destination is revealed after the landing arrives', async () => {
         const address = { serverId: 'home-a', sessionId: 's1' };
         const source = createTestSessionTranscriptSource(address);

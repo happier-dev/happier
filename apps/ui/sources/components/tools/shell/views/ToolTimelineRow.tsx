@@ -153,7 +153,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         });
     }, [contributedActionTitle, historicalAgentId, props.messages, props.metadata, theme.colors.text.primary, theme.colors.text.secondary, toolForSession]);
     const toolForRendering = headerModel.toolForRendering;
-    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), props.messageId);
+    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), props.messageId, {
+        turnId: toolForRendering.permission?.turnId,
+        requestCreatedAt: toolForRendering.permission?.requestCreatedAt,
+    }, true);
     const pendingLandingToken = props.messageId ? pendingLanding?.token : undefined;
 
     const {

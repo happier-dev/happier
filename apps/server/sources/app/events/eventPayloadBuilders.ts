@@ -287,6 +287,7 @@ export function buildUpdateSessionUpdate(
         pendingPermissionRequestCount?: number;
         pendingUserActionRequestCount?: number;
         newAgentRequests?: readonly SessionNewAgentRequestV1[];
+        newAgentRequestCreatedAtById?: Readonly<Record<string, number>>;
         pendingRequestObservedAt?: number | null;
         latestReadyEventSeq?: number | null;
         latestReadyEventAt?: number | null;
@@ -332,7 +333,10 @@ export function buildUpdateSessionUpdate(
         if (typeof projection.pendingUserActionRequestCount === 'number') {
             body.pendingUserActionRequestCount = projection.pendingUserActionRequestCount;
         }
-        if (agentState && projection.newAgentRequests?.length) body.newAgentRequests = projection.newAgentRequests;
+        if (agentState && projection.newAgentRequests?.length) {
+            body.newAgentRequests = projection.newAgentRequests;
+            if (projection.newAgentRequestCreatedAtById) body.newAgentRequestCreatedAtById = projection.newAgentRequestCreatedAtById;
+        }
         if (typeof projection.pendingRequestObservedAt === 'number' || projection.pendingRequestObservedAt === null) {
             body.pendingRequestObservedAt = projection.pendingRequestObservedAt;
         }

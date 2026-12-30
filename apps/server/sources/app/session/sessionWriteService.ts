@@ -2716,6 +2716,7 @@ export type UpdateSessionAgentStateResult =
         pendingUserActionRequestCount?: number;
         pendingRequestObservedAt?: number | null;
         newAgentRequests?: readonly SessionNewAgentRequestV1[];
+        newAgentRequestCreatedAtById?: Readonly<Record<string, number>>;
       }
     | { ok: false; error: "invalid-params" | "forbidden" | "session-not-found" | "version-mismatch" | "metadata_privacy_upgrade_required" | "internal"; current?: { version: number; agentState: string | null } };
 
@@ -3165,6 +3166,7 @@ async function publishCommittedSessionRequestOccurrencesInTx(tx: Tx, input: Read
         afterTx(tx, () => scheduleSessionActivityRemoteAlerts({
             sessionId: input.sessionId, event, committedRequestId: occurrence.requestId,
             committedTurnId: occurrence.sourceTurnId,
+            committedRequestCreatedAt: occurrence.occurredAt,
             followEvent: occurrence.followEvent, onceOccurrence, acceptedOnceAccountIds,
             ...(input.runtimeComposition ? { runtimeComposition: input.runtimeComposition } : {}),
         }));
@@ -3181,8 +3183,11 @@ const SessionUserActionRequiredOccurrencesArraySchema = z.array(SessionUserActio
 
 function projectNewAgentRequests(occurrences: readonly SessionUserActionRequiredOccurrenceV1[]) {
     if (occurrences.length === 0) return {};
-    return { newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) =>
-        ({ requestId, sourceTurnId, requestKind })) };
+    const questions = occurrences.filter(occurrence => occurrence.requestKind === 'user_action');
+    return {
+        newAgentRequests: occurrences.map(({ requestId, sourceTurnId, requestKind }) => ({ requestId, sourceTurnId, requestKind })),
+        ...(questions.length ? { newAgentRequestCreatedAtById: Object.fromEntries(questions.map(({ requestId, occurredAt }) => [requestId, occurredAt])) } : {}),
+    };
 }
 
 export async function updateSessionAgentState(params: {

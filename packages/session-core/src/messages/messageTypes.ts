@@ -50,6 +50,8 @@ export type ToolCall = {
         toolCallId?: string;
         /** Exact request custody; never inferred from the Session's latest turn. */
         turnId?: string;
+        /** Authoritative request creation, distinct from the transcript row clock. */
+        requestCreatedAt?: number;
         /** Request-owned response scope, retained when full AgentState unloads. */
         source?: string;
         status: 'pending' | 'approved' | 'denied' | 'canceled';

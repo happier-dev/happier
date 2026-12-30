@@ -206,13 +206,21 @@ type AgentRequestNotice = Omit<Parameters<typeof notifyActivityAgentRequest>[0],
 
 function describeAgentRequests(
     requests: NonNullable<SessionStateUpdate['newAgentRequests']>,
+    createdAtById: SessionStateUpdate['newAgentRequestCreatedAtById'],
     openedState?: Session['agentState'],
 ): AgentRequestNotice[] {
     return requests.map(({ requestId, sourceTurnId, requestKind }) => {
         const request = openedState?.requests?.[requestId];
+        const sameTurn = request?.turnId === sourceTurnId;
+        const committedTime = createdAtById && Object.hasOwn(createdAtById, requestId) ? createdAtById[requestId] : undefined;
+        const requestCreatedAt = requestKind === 'user_action'
+            ? committedTime ?? (sameTurn ? request?.createdAt ?? undefined : undefined)
+            : undefined;
         return {
             requestId, turnId: sourceTurnId, requestKind,
-            ...(request?.turnId === sourceTurnId ? { toolName: request.tool, toolArgs: request.arguments } : {}),
+            ...(requestCreatedAt !== undefined ? { requestCreatedAt } : {}),
+            ...(sameTurn && (requestCreatedAt === undefined || request.createdAt === requestCreatedAt)
+                ? { toolName: request.tool, toolArgs: request.arguments } : {}),
         };
     });
 }
@@ -1905,7 +1913,7 @@ export async function handleUpdateContainer(params: {
                 urgent: requests !== undefined,
                 shouldContinue,
             });
-            if (requests) announceAgentRequests(address, describeAgentRequests(requests));
+            if (requests) announceAgentRequests(address, describeAgentRequests(requests, updateData.body.newAgentRequestCreatedAtById));
             if ((!contentDemanded && hasStatePayload) || updateData.body.agentState != null) {
                 markSessionStateHydrationDeferred?.(updateData.body.id);
             }
@@ -2116,7 +2124,7 @@ export async function handleUpdateContainer(params: {
             onTurnFailed?.(updateData.body.id, nextSession.lastRuntimeIssue?.code ?? null);
         }
         if (requests) {
-            announceAgentRequests(address, describeAgentRequests(requests, shouldHydrateAgentState ? agentState : undefined));
+            announceAgentRequests(address, describeAgentRequests(requests, updateData.body.newAgentRequestCreatedAtById, shouldHydrateAgentState ? agentState : undefined));
         } else if (!updateData.body.newAgentRequests && shouldHydrateAgentState && tupleApplyCurrentness.agentStateCurrent
             && currentSession.agentState && (!previousRenderable || previousRenderable.agentStateVersion <= currentSession.agentStateVersion)) {
             announceAgentRequests(address, deriveNewAgentRequests(currentSession.agentState.requests, agentState?.requests));

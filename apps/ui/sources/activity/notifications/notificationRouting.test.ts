@@ -200,6 +200,40 @@ describe('activity remote alert taps', () => {
         expect(parsed?.dedupeKey).toBe(`notif-1:${DEFAULT_ACTION_IDENTIFIER}`);
     });
 
+    it('opens a Home question at its occurrence while an older alert opens the Session', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, 'srv_acme');
+        const event = { type: 'user_action_request', requestId: 'question', turnId: 'turn' };
+        const parse = (data: unknown) => parseNotificationTap({
+            response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        });
+        const data = remoteAlert({ v: 2, event: { ...event, requestCreatedAt: 123 } });
+        expect(parse(data)).toMatchObject({ accountId: 'account-1', command: {
+            kind: 'openSession', sessionId: 'session-1', serverId: home.id,
+            questionTarget: { sessionId: 'session-1', requestId: 'question', turnId: 'turn', requestCreatedAt: 123 },
+        } });
+        const legacy = parse({ ...data, event })?.command;
+        expect(legacy).toMatchObject({ kind: 'openSession', sessionId: 'session-1', serverId: home.id });
+        expect(legacy).not.toHaveProperty('questionTarget');
+        expect(parse({ ...data, serverId: 'unknown' })?.command).toEqual({ kind: 'ignore', reason: 'unknown_server' });
+    });
+
+    it('opens the machine question from its clear routing data when preview text is unavailable', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
+        const delivered = buildActivityNotificationContent({
+            topic: 'user_action_request', sessionId: 'session-1', requestId: 'question', turnId: 'turn',
+            toolName: 'AskUserQuestion', toolInput: { questions: [{ question: 'Continue?' }] },
+            liveActivityRequest: { sinceMs: 123, turnStartedAtMs: 100 },
+        }, { readyIncludeMessageText: false }).data;
+        const { clear } = splitPushDataForEncryptionV1({ ...delivered, serverUrl: home.serverUrl, accountId: 'account-1' });
+        expect(parseNotificationTap({
+            response: tapResponse(clear), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER,
+        })).toMatchObject({ accountId: 'account-1', command: {
+            kind: 'openSession', sessionId: 'session-1', serverUrl: home.serverUrl,
+            questionTarget: { sessionId: 'session-1', requestId: 'question', turnId: 'turn', requestCreatedAt: 123 },
+        } });
+    });
+
     it('opens a current Discussion alert at the exact Discussion on its own Home', async () => {
         const acme = await serverProfiles.upsertServerProfile({ serverUrl: 'https://acme.example.test', name: 'Acme' });
         await serverProfiles.setServerProfileIdentityForUrl(acme.serverUrl, 'srv_acme');

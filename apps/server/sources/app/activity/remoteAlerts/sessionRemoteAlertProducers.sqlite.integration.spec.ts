@@ -679,7 +679,8 @@ describe("committed session mutations produce Home remote alerts", () => {
 
         expect(await submittedAlerts()).toEqual([expect.objectContaining({
             sessionId: session.id, accountId: follower.id,
-            event: { type: requestKind === "permission" ? "permission_request" : "user_action_request", requestId: occurrence.requestId, turnId },
+            event: { type: requestKind === "permission" ? "permission_request" : "user_action_request", requestId: occurrence.requestId, turnId,
+                ...(requestKind === "user_action" ? { requestCreatedAt: occurrence.occurredAt } : {}) },
         })]);
 
         sendPushNotificationsAsyncSpy.mockClear();
@@ -760,6 +761,7 @@ describe("committed session mutations produce Home remote alerts", () => {
             } })).toMatchObject({ ok: true });
             const current = await db.session.findUniqueOrThrow({ where: { id: session.id } });
             const requestId = randomUUID();
+            const occurredAt = Date.now();
             expect(await updateSessionAgentState({
                 actorUserId: owner.id,
                 sessionId: session.id,
@@ -768,7 +770,7 @@ describe("committed session mutations produce Home remote alerts", () => {
                 pendingPermissionRequestCount: requestKind === "permission" ? 1 : 0,
                 pendingUserActionRequestCount: requestKind === "user_action" ? 1 : 0,
                 userActionRequiredOccurrences: [{
-                    requestId, sourceTurnId: turnId, requestKind, occurredAt: Date.now(),
+                    requestId, sourceTurnId: turnId, requestKind, occurredAt,
                 }],
                 runtimeComposition: {
                     publisherAuthority: {
@@ -779,10 +781,12 @@ describe("committed session mutations produce Home remote alerts", () => {
                 },
             })).toMatchObject({ ok: true });
 
-            const eventType = requestKind === "permission" ? "permission_request" : "user_action_request";
+            const event = requestKind === "permission"
+                ? { type: "permission_request", requestId, turnId }
+                : { type: "user_action_request", requestId, turnId, requestCreatedAt: occurredAt };
             expect(await submittedAlerts()).toEqual(expect.arrayContaining([
-                expect.objectContaining({ accountId: owner.id, sessionId: session.id, event: { type: eventType, requestId, turnId } }),
-                expect.objectContaining({ accountId: follower.id, sessionId: session.id, event: { type: eventType, requestId, turnId } }),
+                expect.objectContaining({ accountId: owner.id, sessionId: session.id, event }),
+                expect.objectContaining({ accountId: follower.id, sessionId: session.id, event }),
             ]));
             expect(submittedTokens().sort()).toEqual([ownerToken, followerToken].sort());
         },

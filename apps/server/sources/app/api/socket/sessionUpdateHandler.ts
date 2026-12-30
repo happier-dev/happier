@@ -1436,6 +1436,7 @@ export function sessionUpdateHandler(
                         }
                         : {}),
                     newAgentRequests: result.newAgentRequests,
+                    newAgentRequestCreatedAtById: result.newAgentRequestCreatedAtById,
                 }
                 : undefined;
             await publishSessionCurrentViewUpdates({

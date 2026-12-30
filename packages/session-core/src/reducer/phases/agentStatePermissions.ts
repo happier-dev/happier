@@ -138,6 +138,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         sidechainId: typeof request.sidechainId === 'string' ? request.sidechainId : undefined,
                         permission: {
                             id: permId, status: 'pending', turnId: request.turnId, source: request.source,
+                            requestCreatedAt: request.createdAt ?? undefined,
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
                             nativeChoices: request.nativeChoices, nativeChoiceAvailability: request.nativeChoiceAvailability,
                             suggestions: request.permissionSuggestions, mcpTool: request.mcpTool,
@@ -187,6 +188,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission = {
                                 id: permId,
                                 turnId: request.turnId,
+                                requestCreatedAt: request.createdAt ?? undefined,
                                 source: request.source,
                                 status: 'pending',
                                 kind: typeof request.kind === 'string' ? request.kind : undefined,
@@ -218,6 +220,10 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             if (message.tool.result !== undefined) {
                                 message.tool.result = undefined;
                             }
+                            hasChanged = true;
+                        }
+                        if (message.tool.permission && message.tool.permission.requestCreatedAt !== (request.createdAt ?? undefined)) {
+                            message.tool.permission.requestCreatedAt = request.createdAt ?? undefined;
                             hasChanged = true;
                         }
                         if (message.tool.permission && message.tool.permission.turnId !== request.turnId) {
@@ -272,6 +278,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                         permission: {
                             id: permId,
                             turnId: request.turnId,
+                            requestCreatedAt: request.createdAt ?? undefined,
                             source: request.source,
                             status: 'pending',
                             kind: typeof request.kind === 'string' ? request.kind : undefined,
@@ -314,6 +321,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     source: request.source,
                     arguments: request.arguments,
                     createdAt: request.createdAt || Date.now(),
+                    requestCreatedAt: request.createdAt ?? undefined,
                     status: 'pending',
                     kind: typeof request.kind === 'string' ? request.kind : undefined,
                     suggestions: request.permissionSuggestions,
@@ -390,6 +398,10 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                     const message = state.messages.get(messageId);
                     if (message?.tool) {
                         const currentPermission = message.tool.permission;
+                        if (currentPermission?.requestCreatedAt !== undefined && completed.createdAt != null
+                            && currentPermission.requestCreatedAt !== completed.createdAt) {
+                            continue;
+                        }
                         if (currentPermission && (currentPermission.questionAnswer !== undefined
                             || completed.structuredAnswersV1 != null || completed.answers != null)) {
                             const storedPermission = getStoredPermission();
@@ -485,6 +497,7 @@ export function runAgentStatePermissionsPhase(params: Readonly<{
                             message.tool.permission = {
                                 id: permId,
                                 turnId: completed.turnId,
+                                requestCreatedAt: completed.createdAt ?? undefined,
                                 source: completed.source,
                                 status: completed.status,
                                 kind: typeof completed.kind === 'string' ? completed.kind : undefined,

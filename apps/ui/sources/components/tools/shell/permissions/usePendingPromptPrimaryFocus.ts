@@ -8,13 +8,16 @@ import { usePendingNavigationLanding, markSessionPendingAnswer, moveOnFromSessio
 import type { SessionTranscriptSource } from '@/components/sessions/transcript/source/types';
 
 /** Match the canonical landing to the mounted prompt placement, not a duplicate answer surface. */
-export function usePendingPromptLanding(requestId: string | null, messageId?: string, facts?: PendingRequestOccurrenceFacts): PendingNavigationLanding | null {
+export function usePendingPromptLanding(requestId: string | null, messageId?: string, facts?: PendingRequestOccurrenceFacts, allowSettledTranscript = false): PendingNavigationLanding | null {
     const source = useOptionalSessionTranscriptSource();
     const address = normalizeSessionAddress(source?.serverId, source?.sessionId);
     const landing = usePendingNavigationLanding(requestId === null ? null : address, requestId ?? undefined);
     const placement = messageId ? 'transcript' : 'prompt';
-    if (!landing || landing.state !== 'pending' || landing.focusTarget !== placement) return null;
-    if (facts && landing.occurrence && !matchesPendingRequestOccurrence(landing.occurrence,
+    if (!landing || landing.focusTarget !== placement) return null;
+    const exact = landing.matchTranscript === 'exact';
+    if (landing.state !== 'pending' && !(exact && messageId && allowSettledTranscript)) return null;
+    if (!facts && exact) return null;
+    if (facts && (exact || !allowSettledTranscript) && !matchesPendingRequestOccurrence(landing.occurrence,
         { ...landing.address, requestId: landing.requestId, ...facts })) return null;
     return landing;
 }
@@ -27,7 +30,7 @@ export function usePendingPromptPrimaryFocus(requestId: string | null, enabled: 
     const focusedToken = React.useRef<number | null>(null);
     // Retained destinations receive their landing before they are revealed.
     // A hidden host cannot take focus, so leave that intent unconsumed until presentation.
-    const token = enabled && presented && landing ? landing.token : null;
+    const token = enabled && presented && landing?.state === 'pending' ? landing.token : null;
     const focus = React.useCallback(() => {
         const node = nodeRef.current;
         if (token === null || token === focusedToken.current || !node || typeof node !== 'object') return;

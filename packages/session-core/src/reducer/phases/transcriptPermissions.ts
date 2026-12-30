@@ -71,8 +71,9 @@ function applyLinkedPermission(
     const call = findRow(callKey) ?? (sidechainId ? findRow(toolCallId) : undefined);
     const requestRow = callKey === permission.id ? undefined : findRow(permission.id);
     const matchesScope = (row: ReducerMessage | undefined) => {
-        if (sidechainId) return true;
         const displayed = row?.tool?.permission;
+        if (displayed?.id === permission.id && hasDifferentRequestTime(displayed, permission)) return false;
+        if (sidechainId) return true;
         // A native result can replace the row's turn metadata after the request is attached.
         if (displayed?.id === permission.id && displayed.turnId !== undefined) {
             return displayed.turnId === turnId;
@@ -159,9 +160,14 @@ function applyLinkedPermission(
     return true;
 }
 
+function hasDifferentRequestTime(current: TranscriptPermission, incoming: TranscriptPermission): boolean {
+    return current.requestCreatedAt !== undefined && incoming.requestCreatedAt !== undefined
+        && current.requestCreatedAt !== incoming.requestCreatedAt;
+}
+
 /** Returns whether the row changed the tool. A fuller record from the Agent's own state is never replaced. */
 function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermission, options: Readonly<{ toolId: string; createdAt: number; hasCall: boolean; input: unknown }>): boolean {
-    if (tool.permission && tool.permission.status !== 'pending') return false;
+    if (tool.permission && (tool.permission.status !== 'pending' || hasDifferentRequestTime(tool.permission, permission))) return false;
     if (permission.status === 'pending') {
         // A call that already has its outcome is no longer waiting for anybody.
         if (tool.permission || tool.state !== 'running') return false;
@@ -172,7 +178,8 @@ function applyTranscriptPermission(tool: ToolCall, permission: TranscriptPermiss
         tool.startedAt = null;
         return true;
     }
-    tool.permission = { id: options.toolId, ...tool.permission, ...permission };
+    const requestCreatedAt = permission.requestCreatedAt ?? tool.permission?.requestCreatedAt;
+    tool.permission = { id: options.toolId, ...tool.permission, ...permission, requestCreatedAt };
     if (tool.state !== 'running') return true;
     if (permission.status !== 'approved') {
         tool.state = 'error';
@@ -250,7 +257,8 @@ function applyPermissionAnnotation(
         const applied = applyTranscriptPermission(message.tool, permission, {
             toolId: requestId, createdAt, hasCall: message.realID !== null, input,
         });
-        matched ||= message.tool.permission?.id === requestId;
+        const displayed = message.tool.permission;
+        matched ||= displayed?.id === requestId && !hasDifferentRequestTime(displayed, permission);
         if (!applied) continue;
         changed.add(messageId);
         if (messageId === child?.messageId) markSidechainParentsChanged(state, child.sidechainId, changed);
@@ -295,6 +303,10 @@ function readPermissionOccurrenceKey(uuid: string, permission: ToolPermission): 
     const suffix = permission.status === 'pending' ? ':pending' : ':settled';
     if (!uuid.startsWith(`permission-request:${permission.id}:`) || !uuid.endsWith(suffix)) return;
     const occurrence = uuid.slice(0, -suffix.length);
+    const createdAt = occurrence.slice(`permission-request:${permission.id}:`.length);
+    if (/^\d+$/.test(createdAt) && Number.isSafeInteger(Number(createdAt))) {
+        permission.requestCreatedAt = Number(createdAt);
+    }
     return permission.toolCallId && permission.turnId
         ? JSON.stringify([occurrence, permission.turnId, permission.toolCallId])
         : occurrence;
@@ -321,11 +333,11 @@ export function runTranscriptPermissionsPhase(params: Readonly<{
                 rowId: msg.id, name: c.name, input: c.input, description: c.description,
                 seq: msg.seq, meta: msg.meta, createdAt: msg.createdAt, permission: { id: c.id, ...c.permission },
             };
+            const occurrence = readPermissionOccurrenceKey(c.uuid, annotation.permission);
             const matched = applyPermissionAnnotation(state, annotation, changed, allocateId);
             const pending = annotation.permission.status === 'pending';
             const deferred = state.deferredTranscriptPermissions;
             if (pending ? !matched || !deferred?.size : matched) continue;
-            const occurrence = readPermissionOccurrenceKey(c.uuid, annotation.permission);
             if (!occurrence) continue;
             if (!pending) {
                 (state.deferredTranscriptPermissions ??= new Map()).set(occurrence, {

@@ -463,6 +463,7 @@ export function buildActivityNotificationContent(
       agentDisplayName: event.agentDisplayName,
       requestId: event.requestId,
       turnId: event.turnId,
+      requestCreatedAt: event.liveActivityRequest && 'sinceMs' in event.liveActivityRequest ? event.liveActivityRequest.sinceMs : undefined,
       toolName: event.toolName,
       toolInput: event.toolInput,
       toolLabel: resolveRequestToolLabel(event.toolName, event.toolInput),

@@ -538,6 +538,42 @@ describe('useNotificationResponseRouting exact-Home permission dispatch', () => 
         expect(rpc.calls).toEqual([]);
     });
 
+    it.each([
+        { cold: true, wrongAccount: false },
+        { cold: false, wrongAccount: false },
+        { cold: true, wrongAccount: true },
+    ])('admits a question from a native default response (cold=$cold, wrong Account=$wrongAccount)', async ({ cold, wrongAccount }) => {
+        const { homeA, setActiveServerId } = await setupHomes();
+        const accountId = 'notification-account';
+        await saveNotificationAccount(homeA, accountId);
+        await setActiveServerId(homeA.id);
+        const { usePendingNavigationLanding, clearPendingNavigationState } = await import('@/activity/source/pendingNavigationRuntime');
+        const address = { serverId: homeA.id, sessionId: SESSION_ID };
+        const landing = await renderHook(() => usePendingNavigationLanding(address));
+        const response = permissionResponse({ serverId: homeA.id, serverUrl: homeA.serverUrl,
+            accountId: wrongAccount ? 'different-account' : accountId,
+            turnId: 'notice-turn', identifier: 'question-notice', actionIdentifier: 'expo.modules.notifications.actions.DEFAULT' });
+        Object.assign(response.notification.request.content.data, { kind: 'user_action', requestCreatedAt: 42 });
+        try {
+            if (cold) notifications.lastResponse = response;
+            await mountRouting();
+            if (!cold) {
+                await waitFor(() => notifications.listener !== null);
+                await act(async () => { notifications.listener!(response); });
+            }
+            if (wrongAccount) {
+                await waitFor(() => nativeUI.alerts.mock.calls.length === 1);
+                expect(pushSpy).not.toHaveBeenCalled();
+                expect(landing.getCurrent()).toBeNull();
+            } else {
+                await waitFor(() => pushSpy.mock.calls.length === 1);
+                expect(landing.getCurrent()?.occurrence).toEqual({ ...address, accountId,
+                    requestId: REQUEST_ID, turnId: 'notice-turn', requestCreatedAt: 42 });
+            }
+            expect(rpc.calls).toEqual([]);
+        } finally { clearPendingNavigationState(); await landing.unmount(); }
+    });
+
     describe.each(['Machine', 'Activity'] as const)('%s remote alert', (kind) => {
         it.each([
             { entry: 'cached', replacement: true },

@@ -157,6 +157,8 @@ export function buildActivityLocalNotificationContent(params: Readonly<{
             ...baseData,
             kind: params.event.requestKind,
             requestId: params.event.requestId,
+            ...(params.event.requestKind === 'user_action' && params.event.requestCreatedAt !== undefined
+                ? { requestCreatedAt: params.event.requestCreatedAt } : {}),
             ...(question ? { questionAnswerV1: question.descriptor } : {}),
             ...(params.event.turnId ? { turnId: params.event.turnId } : {}),
         },

@@ -239,7 +239,8 @@ export function useNotificationResponseRouting(params: Readonly<{
             let intent = initialIntent;
             const isInactive = () => cancellation.signal.aborted || !intent.isCurrent();
             const questions = homeAddressQuestions();
-            setPendingNotificationNav({ serverUrl, route, ...(accountId ? { accountId } : {}) });
+            const questionTarget = command.kind === 'openSession' ? command.questionTarget : undefined;
+            setPendingNotificationNav({ serverUrl, route, ...(accountId ? { accountId } : {}), questionTarget });
             fireAndForget((async () => {
                 try {
                     const connected = await connectHomeAtAddress({
@@ -266,6 +267,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         serverUrl: connected.profile.serverUrl,
                         serverId: connected.profile.id,
                         route: verifiedRoute,
+                        questionTarget,
                         ...(accountId ? { accountId } : {}),
                     });
                     const switched = await setActiveServerAndSwitch({
@@ -276,7 +278,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                     if (switched === 'blocked' || isInactive()) return;
                     clearPendingNotificationNav();
                     navigateToNotificationAccount({ serverUrl: connected.profile.serverUrl, serverId: connected.profile.id,
-                        route: verifiedRoute, accountId }, () => { navigateExplicit(verifiedRoute); }, intent);
+                        route: verifiedRoute, accountId, questionTarget }, () => { navigateExplicit(verifiedRoute); }, intent);
                 } catch (error) {
                     if (isInactive()) return;
                     Modal.alert(t('common.error'), error instanceof Error ? error.message : t('common.error'));
@@ -362,7 +364,8 @@ export function useNotificationResponseRouting(params: Readonly<{
             const serverUrl = resolveNotificationCommandServerUrl(command);
             const serverId = resolveNotificationCommandServerId(command);
             const navigationAccountId = command.kind === 'openSettings' || command.kind === 'openInbox' ? null : expectedAccountId ?? parsed.accountId;
-            const navigationTarget = { serverId, serverUrl, accountId: navigationAccountId };
+            const questionTarget = command.kind === 'openSession' ? command.questionTarget : undefined;
+            const navigationTarget = { serverId, serverUrl, accountId: navigationAccountId, questionTarget };
             // Opening a disk alert is the person's intent to prepare the low-disk pile on that exact Home (STO-23).
             if (command.kind === 'openMachine' && command.serverId) {
                 beginMachinePageTabIntent({ serverId: command.serverId, machineId: command.machineId }, command.tab);
@@ -391,6 +394,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         const savedRoute = resolveNotificationCommandRouteForVerifiedHome(command, saved.id) ?? route;
                         setPendingNotificationNav({ serverUrl: saved.serverUrl, serverId: saved.id, route: savedRoute,
                             ...(navigationAccountId ? { accountId: navigationAccountId } : {}),
+                            questionTarget,
                         });
                         fireAndForget((async () => {
                             try {
@@ -421,7 +425,7 @@ export function useNotificationResponseRouting(params: Readonly<{
                         return;
                     }
                     // Servers exist but the target isn't saved: redirect to server settings with a prefilled url.
-                    setPendingNotificationNav({ serverUrl, route, ...(navigationAccountId ? { accountId: navigationAccountId } : {}) });
+                    setPendingNotificationNav({ serverUrl, route, ...(navigationAccountId ? { accountId: navigationAccountId } : {}), questionTarget });
                     routeToServerSettingsForUrl(serverUrl);
                     return;
                 }

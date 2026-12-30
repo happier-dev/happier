@@ -13,6 +13,7 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
   agentDisplayName?: string | null;
   requestId: string;
   turnId?: string;
+  requestCreatedAt?: number;
   toolName: string;
   toolInput?: unknown;
   /** The host's display name for the tool (see `AgentRequestSemanticSummary.toolLabel`). */
@@ -62,6 +63,7 @@ export function buildAgentRequestNotificationContent(params: Readonly<{
       sessionId: params.sessionId,
       requestId: params.requestId,
       ...(params.turnId ? { turnId: params.turnId } : {}),
+      ...(params.kind === 'user_action' && params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),
       ...(question ? { questionAnswerV1: question.descriptor } : {}),
       ...(includeText ? { tool: params.toolName } : {}),
       type,

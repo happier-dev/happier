@@ -33,6 +33,7 @@ export const SessionUpdateBodySchema = lazyZodSchema(() => {
     pendingUserActionRequestCount: z.optional(z.number().check(z.int(), z.nonnegative())),
     pendingRequestObservedAt: z.optional(z.nullable(timestamp())),
     newAgentRequests: z.optional(z.array(SessionNewAgentRequestV1Schema)),
+    newAgentRequestCreatedAtById: z.optional(z.record(z.string(), timestamp())),
     latestReadyEventSeq: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
     latestReadyEventAt: z.optional(z.nullable(timestamp())),
     latestReadyEventLocalId: z.optional(z.string().check(z.minLength(1))),

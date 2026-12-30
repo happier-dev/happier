@@ -1,5 +1,7 @@
 import type { WorkflowRunUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 
+import type { ActivityQuestionTarget } from './activityQuestionTarget';
+
 export type ActivityPermissionAction = Readonly<{
     action: 'allow' | 'deny';
     sessionId: string;
@@ -24,6 +26,7 @@ export type ParsedActivityInteraction = Readonly<{
     route: string | null;
     serverUrl: string | null;
     permissionAction: ActivityPermissionAction | null;
+    questionTarget?: ActivityQuestionTarget;
     questionAction?: Readonly<{ sessionId: string; requestId: string; turnId: string; answers: Readonly<Record<string, readonly string[]>> }> | null;
     workflowRun: ActivityWorkflowRunTarget | null;
     guardAction?: 'keepRunning' | 'stopNow';

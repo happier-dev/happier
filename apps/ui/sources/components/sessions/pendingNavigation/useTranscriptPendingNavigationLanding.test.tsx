@@ -110,6 +110,40 @@ describe('Next landing through the mounted transcript jump host', () => {
             expect(jumpToTarget).toHaveBeenCalledWith(expect.objectContaining({ kind: 'route-message-id', routeMessageId: 'local:replacement' }), expect.anything());
         } finally { await hook.unmount(); await environment.dispose(); }
     });
+    it.each([
+        { hasOriginal: false, state: 'settled' },
+        { hasOriginal: true, state: 'settled' },
+        { hasOriginal: true, state: 'pending' },
+    ] as const)('never reveals a replacement under the same request and turn (old row present=$hasOriginal, $state)', async ({ hasOriginal, state }) => {
+        const environment = await restoreTranscriptJumpEnvironment();
+        const address = { serverId: environment.home.id, sessionId: 's1' };
+        function row(id: string, createdAt: number, status: 'pending' | 'approved'): ToolCallMessage {
+            return { kind: 'tool-call', id, localId: id, createdAt, children: [],
+                tool: { id: 'request', name: 'AskUserQuestion', state: status === 'approved' ? 'completed' : 'running', input: {}, createdAt,
+                    startedAt: createdAt, completedAt: status === 'approved' ? createdAt + 1 : null, description: null,
+                    permission: { id: 'request', status, turnId: 'turn', requestCreatedAt: createdAt - 100 } } };
+        }
+        const original = row('original', 110, 'approved');
+        const replacement = row('replacement', 120, 'pending');
+        const jumpToTarget = vi.fn<TranscriptPendingNavigationLandingInput['jumpToTarget']>().mockImplementation(async target => ({ status: 'scrolled', target }));
+        setPendingNavigationLanding(address, 'request', state, 'prompt', undefined,
+            { ...address, accountId: 'notification-account', requestId: 'request', turnId: 'turn', requestCreatedAt: 10 }, 'exact');
+        const hook = await renderHook(() => useTranscriptPendingNavigationLanding({
+            address, isLoaded: true, focused: true, hasOlder: false, loadOlder: null,
+            messagesById: hasOriginal ? { original, replacement } : { replacement }, items: [],
+            setToolCallsGroupExpanded: () => {}, waitForVisualUpdate: async () => {}, jumpToTarget,
+        }));
+        try {
+            await flushHookEffects();
+            if (hasOriginal) {
+                expect(jumpToTarget).toHaveBeenCalledOnce();
+                expect(jumpToTarget).toHaveBeenCalledWith(expect.objectContaining({ routeMessageId: 'local:original' }), expect.anything());
+            } else {
+                expect(jumpToTarget).not.toHaveBeenCalled();
+            }
+        } finally { await hook.unmount(); await environment.dispose(); }
+    });
+
     it('loads an older request through the session history owner after opening the session', async () => {
         const environment = await restoreTranscriptJumpEnvironment(() => Response.json({ messages: [{
             id: 'wire-request', seq: 1, localId: null, createdAt: 1, updatedAt: 1,

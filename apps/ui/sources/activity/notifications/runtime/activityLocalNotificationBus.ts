@@ -33,6 +33,7 @@ export type ActivityLocalNotificationEvent =
         address: SessionAddress;
         requestId: string;
         turnId?: string;
+        requestCreatedAt?: number;
         requestKind: AgentRequestKind;
         toolName?: string;
         toolArgs?: unknown;
@@ -112,6 +113,7 @@ export function notifyActivityAgentRequest(params: Readonly<{
     address: SessionAddress;
     requestId: string;
     turnId?: string;
+    requestCreatedAt?: number;
     requestKind: AgentRequestKind;
     toolName?: string;
     toolArgs?: unknown;
@@ -130,6 +132,7 @@ export function notifyActivityAgentRequest(params: Readonly<{
             ? { turnId: params.turnId.trim() }
             : {}),
         requestKind: params.requestKind,
+        ...(params.requestCreatedAt !== undefined ? { requestCreatedAt: params.requestCreatedAt } : {}),
         ...(toolName ? { toolName, toolArgs: params.toolArgs } : {}),
     };
 

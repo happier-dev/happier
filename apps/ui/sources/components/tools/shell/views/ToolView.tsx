@@ -205,7 +205,10 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
     const toolForRendering = headerModel.toolForRendering;
     const isWaitingForPermission = headerModel.isWaitingForPermission && !isMachineOffline;
     const answerWaits = useToolAnswerWaits(transcriptSource, toolForRendering);
-    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId);
+    const pendingLanding = usePendingPromptLanding(resolvePermissionRequestId(toolForRendering), messageId, {
+        turnId: toolForRendering.permission?.turnId,
+        requestCreatedAt: toolForRendering.permission?.requestCreatedAt,
+    }, true);
     const pendingLandingToken = messageId ? pendingLanding?.token : undefined;
     React.useEffect(() => {
         if (pendingLandingToken !== undefined) setIsExpanded(true);

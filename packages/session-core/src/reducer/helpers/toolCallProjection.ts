@@ -7,6 +7,7 @@ export type ReducerStoredPermission = {
     tool: string;
     arguments: any;
     createdAt: number;
+    requestCreatedAt?: number;
     completedAt?: number;
     status: 'pending' | 'approved' | 'denied' | 'canceled';
     turnId?: string;
@@ -39,6 +40,7 @@ export function buildToolPermissionFromStored(
     return {
         id: toolId,
         turnId: permission.turnId,
+        requestCreatedAt: permission.requestCreatedAt,
         source: permission.source,
         status: permission.status,
         kind: permission.kind,
@@ -139,6 +141,7 @@ export function buildReducerStoredPermissionFromCompletedRequest(completed: Read
         tool: completed.tool,
         arguments: completed.arguments,
         createdAt: completed.createdAt || Date.now(),
+        requestCreatedAt: completed.createdAt ?? undefined,
         completedAt: completed.completedAt || undefined,
         status: completed.status,
         turnId: completed.turnId,

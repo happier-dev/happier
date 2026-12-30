@@ -204,16 +204,21 @@ export function parseNotificationTap(params: Readonly<{
         if (remoteAlert.kind === 'unroutable') {
             return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
         }
+        const { alert } = remoteAlert.target;
+        const question = alert.v === 2 && alert.event.type === 'user_action_request' ? alert.event : undefined;
         const command = resolveActivityInteractionCommand({
-                actionIdentifier,
-                defaultActionIdentifier: params.defaultActionIdentifier,
-                data: {
-                    sessionId: remoteAlert.target.address.sessionId,
-                    serverId: remoteAlert.target.address.serverId,
-                    serverUrl: remoteAlert.target.serverUrl,
-                },
-                requireKnownIdentity: false,
-            });
+            actionIdentifier,
+            defaultActionIdentifier: params.defaultActionIdentifier,
+            data: {
+                sessionId: remoteAlert.target.address.sessionId,
+                serverId: remoteAlert.target.address.serverId,
+                serverUrl: remoteAlert.target.serverUrl,
+                accountId: alert.accountId,
+                ...(question ? { kind: 'user_action', requestId: question.requestId, turnId: question.turnId,
+                    requestCreatedAt: question.requestCreatedAt } : {}),
+            },
+            requireKnownIdentity: false,
+        });
         return {
             command: remoteAlert.target.discussionId && command.kind === 'openSession'
                 ? {

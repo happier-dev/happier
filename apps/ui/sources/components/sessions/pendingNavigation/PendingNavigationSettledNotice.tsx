@@ -44,6 +44,7 @@ export function PendingNavigationSettledNotice(props: Readonly<{ address: Sessio
         return <PendingNavigationSettlementObserver landing={landing} source={source}
             locatingTranscript={landing.focusTarget === 'prompt' && !isSessionActionConfirmationRequest({ source: landing.requestSource })} />;
     }
+    if (landing.matchTranscript === 'exact') return null;
     return <SurfaceStateCard testID="pending-navigation-settled" kind="success" size="line"
         title={t('pendingNavigation.answeredElsewhere')} accessibilitySemantics="status" />;
 }

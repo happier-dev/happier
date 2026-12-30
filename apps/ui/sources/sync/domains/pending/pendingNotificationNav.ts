@@ -9,11 +9,14 @@ import {
     pendingServerScopedKey,
 } from './pendingServerScopedKeys';
 
+import { readActivityQuestionTarget, type ActivityQuestionTarget } from '@/activity/actions/activityQuestionTarget';
+
 export type PendingNotificationNav = Readonly<{
     serverUrl: string;
     serverId?: string;
     route: string;
     accountId?: string;
+    questionTarget?: ActivityQuestionTarget;
 }>;
 
 const isWebRuntime = typeof window !== 'undefined' && typeof document !== 'undefined';
@@ -62,7 +65,9 @@ function readScopedPendingNotificationNav(key: string): PendingNotificationNav |
             return null;
         }
         if (serverUrl && route) {
-            return { serverUrl, ...(serverId ? { serverId } : {}), route, ...(accountId ? { accountId } : {}) };
+            const questionTarget = readActivityQuestionTarget(parsed.questionTarget);
+            return { serverUrl, ...(serverId ? { serverId } : {}), route, ...(accountId ? { accountId } : {}),
+                ...(accountId && questionTarget ? { questionTarget } : {}) };
         }
     } catch {
         // ignore corrupt scoped payload
@@ -89,6 +94,7 @@ export function setPendingNotificationNav(value: PendingNotificationNav): void {
         ...(serverId ? { serverId } : {}),
         route,
         ...(accountId ? { accountId } : {}),
+        ...(accountId && value.questionTarget ? { questionTarget: value.questionTarget } : {}),
     } satisfies PendingNotificationNav);
     const store = getStorage();
     if (activeScope && isPendingServerUrlActive(serverUrl)) {

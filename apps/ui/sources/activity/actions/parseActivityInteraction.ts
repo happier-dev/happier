@@ -10,6 +10,8 @@ import { createWorkflowRunUpdateRoute, readWorkflowRunId } from '@/sync/domains/
 import type { ActivityWorkflowRunTarget, ParsedActivityInteraction } from './activityActionTypes';
 import { createActivitySurfaceSessionRoute, parseActivitySurfaceSessionTarget } from './activitySurfaceTargets';
 
+import { readActivityQuestionTarget } from './activityQuestionTarget';
+
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -147,6 +149,11 @@ export function parseActivityInteraction(params: Readonly<{
     const requestId = readRequestId(params.data);
     const turnId = readTurnId(params.data);
     const accountId = isRecord(params.data) && typeof params.data.accountId === 'string' ? params.data.accountId.trim() : '';
+    const questionTarget = accountId && isRecord(params.data)
+        && (params.data.kind === 'user_action' || params.data.type === 'user_action_request')
+        && (readServerId(params.data) || resolveServerUrl(params.data))
+        ? readActivityQuestionTarget({ sessionId, requestId, turnId, requestCreatedAt: params.data.requestCreatedAt })
+        : undefined;
     const questionAction = answers && sessionId && requestId && turnId && accountId
         ? { sessionId, requestId, turnId, answers } : null;
     // A workflow Run is addressed by identity, so its route is derived here and
@@ -176,6 +183,7 @@ export function parseActivityInteraction(params: Readonly<{
         serverUrl: resolveServerUrl(params.data),
         permissionAction: resolvedPermissionAction,
         ...(isQuestionAction ? { questionAction } : {}),
+        ...(questionTarget ? { questionTarget } : {}),
         workflowRun,
     };
 }

@@ -23,6 +23,8 @@ import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, parseHomeWidgetDecisionTarget,
     type HomeWidgetActionOffer, type HomeWidgetDecisionTap } from './homeWidgetActionOffer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
+import type { ActivityQuestionTarget } from './activityQuestionTarget';
+
 export type ActivityInteractionIdentity = Readonly<{
     /**
      * `null` is a Session with no Home binding — never a placeholder id. A Home whose profile id
@@ -67,6 +69,7 @@ export type ActivityInteractionCommand =
         serverUrl: string | null;
         route: ReturnType<typeof createActivitySurfaceSessionRoute>;
         identity: ActivityInteractionIdentity | null;
+        questionTarget?: ActivityQuestionTarget;
         fallbackReason?: 'direct_actions_disabled' | 'privacy_restricted' | 'unsafe_target';
     }>
     | Readonly<{
@@ -250,6 +253,7 @@ function ignore(reason: ActivityInteractionIgnoreReason, target: ActivityInterac
 function openSessionCommand(params: Readonly<{
     identity: ActivityInteractionIdentity | null;
     target: ActivityInteractionTargetContext;
+    questionTarget?: ActivityQuestionTarget;
     fallbackReason?: 'direct_actions_disabled' | 'privacy_restricted' | 'unsafe_target';
 }>): ActivityInteractionCommand {
     const sessionId = params.identity?.sessionId ?? params.target.sessionId;
@@ -263,6 +267,7 @@ function openSessionCommand(params: Readonly<{
         serverUrl: params.target.serverUrl ?? null,
         route: createActivitySurfaceSessionRoute(sessionId, serverId),
         identity: params.identity,
+        ...(params.questionTarget?.sessionId === sessionId ? { questionTarget: params.questionTarget } : {}),
         ...(params.fallbackReason ? { fallbackReason: params.fallbackReason } : {}),
     };
 }
@@ -513,7 +518,7 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     }
 
     if (parsed?.isOpenAction) {
-        return openSessionCommand({ identity, target });
+        return openSessionCommand({ identity, target, questionTarget: parsed.questionTarget });
     }
 
     return ignore('unknown_action', target);

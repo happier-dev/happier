@@ -3,6 +3,7 @@ import { resolveAgentRequestKind, type AgentRequestKind } from '@happier-dev/pro
 export type NewPermissionRequest = Readonly<{
   requestId: string;
   turnId?: string;
+  requestCreatedAt?: number;
   requestKind: AgentRequestKind;
   toolName: string;
   toolArgs: unknown;
@@ -45,6 +46,8 @@ export function deriveNewAgentRequests(prevRequests: unknown, nextRequests: unkn
     results.push({
       requestId,
       ...(turnId ? { turnId } : {}),
+      ...(typeof raw.createdAt === 'number' && Number.isSafeInteger(raw.createdAt) && raw.createdAt >= 0
+        ? { requestCreatedAt: raw.createdAt } : {}),
       requestKind: resolveAgentRequestKind({ toolName, requestKind: raw?.kind }),
       toolName,
       toolArgs: raw?.arguments,

@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { buildSessionMessageRouteId, type Message, type TranscriptOlderPageLoadResult } from '@happier-dev/session-core/messages';
-import { matchesPendingRequestTranscript, type PendingRequestOccurrence } from '@happier-dev/session-core/pending';
+import { matchesPendingRequestOccurrence, matchesPendingRequestTranscript } from '@happier-dev/session-core/pending';
 import type { ReducerState } from '@happier-dev/session-core/reducer';
 import { isSessionActionConfirmationRequest } from '@happier-dev/protocol/sessions/metadata/sessionActionConfirmationsV1';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -9,7 +9,7 @@ import type { TranscriptJumpResult, TranscriptJumpTarget } from '@/components/se
 import type { ToolCallsGroupExpansionRequest } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { expandTranscriptToolCallGroupsForMessage } from '@/components/sessions/transcript/rowHost/useTranscriptToolCallsExpansionState';
 import { resolvePermissionToolCallLocations } from '@/utils/sessions/permissions/resolvePermissionToolCallLocations';
-import { markPendingNavigationTranscriptReady, usePendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
+import { clearPendingNavigationLanding, markPendingNavigationTranscriptReady, usePendingNavigationLanding, type PendingNavigationLanding } from '@/activity/source/pendingNavigationRuntime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { useSessionScreenIsFocused } from '@/components/sessions/shell/useSessionScreenIsFocused';
@@ -36,7 +36,7 @@ type TranscriptPendingNavigationLandingProps = Omit<TranscriptPendingNavigationL
 export function TranscriptPendingNavigationLanding(input: TranscriptPendingNavigationLandingProps): React.ReactElement | null {
     const landing = usePendingNavigationLanding(input.address);
     const focused = useSessionScreenIsFocused();
-    return landing?.state === 'pending' && focused
+    return needsTranscriptLanding(landing) && focused
         ? React.createElement(ActiveTranscriptPendingNavigationLanding, { input: { ...input, focused } }) : null;
 }
 
@@ -55,28 +55,39 @@ function resolveRouteId(input: TranscriptPendingNavigationLandingInput, messageI
         reducerState: input.reducerState });
 }
 
-function resolveLocation(input: TranscriptPendingNavigationLandingInput, occurrence: PendingRequestOccurrence) {
+function needsTranscriptLanding(landing: PendingNavigationLanding | null): landing is PendingNavigationLanding {
+    return landing !== null && landing.focusTarget === 'prompt'
+        && (landing.state === 'pending' || landing.matchTranscript === 'exact');
+}
+
+function resolveLocation(input: TranscriptPendingNavigationLandingInput, landing: PendingNavigationLanding) {
+    const { occurrence } = landing;
     return resolvePermissionToolCallLocations({ permissionIds: [occurrence.requestId],
         messageIdsOldestFirst: Object.keys(input.messagesById), messagesById: input.messagesById,
         resolveRouteMessageId: (id, message) => resolveRouteId(input, id, message),
-        acceptToolCall: message => matchesPendingRequestTranscript(occurrence, {
-            turnId: message.tool.permission?.turnId ?? message.meta?.runtimeTurnId ?? undefined,
-            createdAt: message.createdAt,
-        }),
+        acceptToolCall: message => {
+            const permission = message.tool.permission;
+            const turnId = permission?.turnId ?? message.meta?.runtimeTurnId ?? undefined;
+            return landing.matchTranscript === 'exact'
+                ? matchesPendingRequestOccurrence(occurrence, {
+                    ...landing.address, requestId: occurrence.requestId, turnId,
+                    requestCreatedAt: permission?.requestCreatedAt,
+                })
+                : matchesPendingRequestTranscript(occurrence, { turnId, createdAt: message.createdAt });
+        },
     }).get(occurrence.requestId);
 }
 
 /** Reveal only after the Session has hydrated; the prompt owns focus while it loads. */
 export function useTranscriptPendingNavigationLanding(input: TranscriptPendingNavigationLandingInput): void {
     const landing = usePendingNavigationLanding(input.address);
-    const location = React.useMemo(() => landing?.state === 'pending' && !isSessionActionConfirmationRequest({ source: landing.requestSource })
-        ? resolveLocation(input, landing.occurrence) : null, [input.messagesById, input.reducerState, landing]);
+    const location = React.useMemo(() => needsTranscriptLanding(landing) && !isSessionActionConfirmationRequest({ source: landing.requestSource })
+        ? resolveLocation(input, landing) : null, [input.messagesById, input.reducerState, landing]);
     const routeMessageId = location?.kind === 'nested' ? location.parentMessageId : location?.messageId;
     const frame = React.useRef(input);
     frame.current = input;
     React.useEffect(() => {
-        if (!input.focused || !input.isLoaded || !landing || landing.state !== 'pending'
-            || landing.focusTarget !== 'prompt' || isSessionActionConfirmationRequest({ source: landing.requestSource })) return;
+        if (!input.focused || !input.isLoaded || !needsTranscriptLanding(landing) || isSessionActionConfirmationRequest({ source: landing.requestSource })) return;
         const controller = new AbortController();
         const reveal = async () => {
             let current = frame.current;
@@ -88,11 +99,14 @@ export function useTranscriptPendingNavigationLanding(input: TranscriptPendingNa
                 await frame.current.waitForVisualUpdate();
                 if (controller.signal.aborted) return;
                 current = frame.current;
-                const found = resolveLocation(current, landing.occurrence);
+                const found = resolveLocation(current, landing);
                 targetId = found?.kind === 'nested' ? found.parentMessageId : found?.messageId;
                 hasOlder = page.hasMore;
             }
-            if (!targetId) return;
+            if (!targetId) {
+                if (landing.matchTranscript === 'exact' && landing.state === 'settled') clearPendingNavigationLanding(landing);
+                return;
+            }
             const message = Object.values(current.messagesById).find(candidate => resolveRouteId(current, candidate.id, candidate) === targetId);
             if (!message) return;
             expandTranscriptToolCallGroupsForMessage(message.id, current.items, current.setToolCallsGroupExpanded);
