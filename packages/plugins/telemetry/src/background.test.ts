@@ -360,12 +360,18 @@ it('clears Analytics without allocating absent storage and keeps a populated nei
 
 it('selects ClickHouse from runtime configuration and uses SQLite by default', async () => {
     const { createCaptureBackgroundOwner } = await import('./background.js');
-    const fetch = vi.fn<typeof globalThis.fetch>()
-        .mockResolvedValueOnce(new Response())
-        .mockResolvedValueOnce(new Response())
-        .mockResolvedValueOnce(new Response('{"at":123}\n'))
-        .mockResolvedValueOnce(new Response('{"at":123}\n'))
-        .mockResolvedValueOnce(new Response());
+    let sampleAt: number | null = 123;
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+        const statement = typeof init?.body === 'string' ? init.body.trimStart() : '';
+        const partition = new URL(String(input)).searchParams.get('param_partition');
+        if (statement.startsWith('SELECT') && partition === 'p' && sampleAt !== null) {
+            return new Response(`${JSON.stringify({ at: sampleAt })}\n`);
+        }
+        if (statement.startsWith('ALTER TABLE analytics_events DELETE WHERE partition = {partition:String}') && partition === 'p') {
+            sampleAt = null;
+        }
+        return new Response();
+    };
     const database = vi.fn().mockRejectedValue(new Error('SQLite selected'));
     const context = { signal: new AbortController().signal, services: { storage: { daemon: { database, async databaseExists() { return false; } } } } };
     vi.stubGlobal('fetch', fetch);
@@ -374,7 +380,7 @@ it('selects ClickHouse from runtime configuration and uses SQLite by default', a
         const configured = createCaptureBackgroundOwner().analyticsStore(context);
         await expect(configured.lastSampleAt('p')).resolves.toBe(123);
         await configured.clear('p');
-        expect(fetch.mock.lastCall?.[1]?.body).toContain('DELETE WHERE partition = {partition:String}');
+        await expect(configured.lastSampleAt('p')).resolves.toBeNull();
         expect(database).not.toHaveBeenCalled();
         vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_CLICKHOUSE_URL', '');
         const defaultStore = createCaptureBackgroundOwner().analyticsStore(context);
