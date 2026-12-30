@@ -12,6 +12,7 @@ import { projectHomeSessionInputReceipt, submitSessionUserMessage } from '@/sync
 import { SESSION_INPUT_ACCOUNT_SCOPE_RETIRED_ERROR_CODE, type HomeResumeIntent, type SessionSubmitPort, type SubmitSessionUserMessageOptions, type SubmitSessionUserMessageResult } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
 import type { SessionMessageDelivery } from './sessionMessageDelivery';
+import { recordHelperWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 
@@ -73,8 +74,19 @@ function readSendReceipt(result: ActionExecuteResult) {
     return sent;
 }
 
-/** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
+/** Every message the person sends from the App. What reached a helper stands as a line in its lead's chat too. */
 export async function submitUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
+    const result = await sendUiSessionMessage(port, options);
+    // A message for one of its Runs, or one the App sends by itself, is none the person wrote to this helper.
+    if (result.type !== 'send_failed' && result.type !== 'wake_failed' && result.type !== 'rejected'
+        && !options.recipient && !options.hostAdmissionOrigin && !isEmbedWindowContext()) {
+        recordHelperWorkEvent({ kind: 'wrote', sessionId: options.sessionId, serverId: options.serverId });
+    }
+    return result;
+}
+
+/** Composer and option-chip Send share Action admission; the incumbent submit owner keeps delivery and draft custody. */
+async function sendUiSessionMessage(port: SessionSubmitPort, options: SubmitSessionUserMessageOptions): Promise<SubmitSessionUserMessageResult> {
     const embedded = isEmbedWindowContext();
     // The frame hands the message to Home's queue, which keeps it for the Session and asks the owner.
     const keepAtHome = () => {

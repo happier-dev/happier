@@ -492,7 +492,6 @@ import { resolveSettingsSecretsKeySet } from './encryption/resolveSettingsSecret
 import { didControlReturnToMobile } from './domains/session/control/controlledByUserTransitions';
 import { submitSessionUserMessage } from './domains/session/input/submitSessionUserMessage';
 import { submitUiSessionMessage } from './ops/actions/submitSessionMessage';
-import { recordHelperWorkEvent } from './ops/sessions/sessionWorkEvents';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { shouldDelegatePendingActivationToDaemon } from './domains/session/input/pendingActivationWakeDecision';
 import {
@@ -6656,8 +6655,6 @@ class Sync {
             }
             throw createSessionMessageSubmitFailureError(result, 'Failed to submit message');
         }
-        // A message for one of its Runs, or one the App sends by itself, is none the person wrote to this helper.
-        if (!options?.recipient && !options?.hostAdmissionOrigin) recordHelperWorkEvent({ kind: 'wrote', sessionId, serverId: options?.serverId });
         return result;
     }
 
