@@ -86,7 +86,7 @@ export async function readHostedVersionClosesInTx(tx: Tx,
     }
     for (const ids of portableQueryChunks({ values: [...byAutomation.keys()], bindingsPerValue: 1 })) {
         const occurrences = await tx.automation.findMany({
-            where: { id: { in: ids } },
+            where: { id: { in: [...ids] } },
             select: { id: true, runs: { where: { triggerId: { not: { endsWith: morningTriggerSuffix } } },
                 orderBy: { createdAt: 'desc' }, take: 1, select: { state: true, errorCode: true } } },
         });
@@ -140,7 +140,7 @@ export async function withdrawAccountFilteredVersionClosesInTx(tx: Tx, accountId
     await lockDeploymentEnvironmentsInTx(tx, [...environmentIds]);
     for (const ids of portableQueryChunks({ values: [...environmentIds], bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.deploymentVersion.findMany({
-            where: { environmentId: { in: ids }, ...withPlan },
+            where: { environmentId: { in: [...ids] }, ...withPlan },
             select: { id: true, environmentId: true, key: true, countedPlan: true },
         });
         for (const { id, environmentId, key, countedPlan } of rows) {
