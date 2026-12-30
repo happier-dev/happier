@@ -20,7 +20,7 @@ const noSuggestions = async () => [];
 const answerNowhere = async () => {};
 const NO_KINDS = Object.freeze([]);
 
-export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
+export const QUESTION_TRAY_SCENES = ['recommended', 'note', 'set', 'freeText', 'secret', 'replacement', 'closed', 'loading', 'waiting', 'waitingSet', 'taken', 'refused', 'asleep', 'asleepStays'] as const;
 export type QuestionTrayScene = (typeof QUESTION_TRAY_SCENES)[number];
 
 const question = (
@@ -92,6 +92,9 @@ const SCENES: Record<
       INSTALL,
     ),
   },
+  loading: {
+    'dev-question-install': question('dev-turn-1', {}, INSTALL),
+  },
   waiting: {
     'dev-question-install': question('dev-turn-1', {}, INSTALL),
   },
@@ -142,7 +145,7 @@ const WAITING_ANSWER = {
 const WAITING_IDS = Object.freeze([WAITING_ANSWER.id]);
 const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_REQUESTS = Object.freeze({});
-const keepsAnswer = (scene: QuestionTrayScene) => scene === 'waiting' || scene === 'waitingSet';
+const keepsAnswer = (scene: QuestionTrayScene) => scene === 'loading' || scene === 'waiting' || scene === 'waitingSet';
 /** The scenes that need the question's own row beside the composer. */
 const isKeptScene = (scene: QuestionTrayScene) => keepsAnswer(scene) || scene === 'taken' || scene === 'refused';
 type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscriptSource>['actions']>['answerUserAction'];
@@ -150,7 +153,7 @@ type AnswerQuestion = NonNullable<ReturnType<typeof createReadOnlySessionTranscr
 /**
  * Dev-only: the composer's question tray drawn by the real tray, prompt card and question form. `recommended` marks the
  * choice the agent recommends, `note` shows a recommendation that names no choice, `set` is two waiting questions sent
- * with one Send, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
+ * with one Send, `loading` a kept answer that can't be read yet, `waiting` an answer the Home keeps until the computer is on (`waitingSet`: one of two questions),
  * `taken` that answer once the agent has it and `refused` once the agent did not accept it, `asleep` and `asleepStays` an open question whose
  * computer sleeps and is or isn't woken by the answer. It docks on the real composer, or stands alone in a fixed room. Narrow windows page the tray as a phone
  * does. Answers go nowhere.
@@ -211,7 +214,8 @@ export function QuestionTraySpecimen(
           submitMessage: async () => {},
         },
       }),
-      useWaitingAnswer: (request: Readonly<{ id: string }> | null) => keepsAnswer(props.scene) && request?.id === WAITING_ANSWER.id ? WAITING_ANSWER : null,
+      useWaitingAnswer: (request: Readonly<{ id: string }> | null) => keepsAnswer(props.scene) && request?.id === WAITING_ANSWER.id
+        ? props.scene === 'loading' ? 'loading' as const : WAITING_ANSWER : null,
       useWaitingAnswerIds: () => keepsAnswer(props.scene) ? WAITING_IDS : NO_IDS,
       useSleepingComputer: (enabled: boolean) => !enabled ? null : props.scene === 'asleep' ? ASLEEP
         : props.scene === 'asleepStays' ? ASLEEP_STAYS : null,
