@@ -451,6 +451,11 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
 
                     await evaluatePage("production.querySelector('th').textContent = 'Preview'; production.hidden = true");
                     await resetFocus();
+                    expect.soft(await run('focus', previewInput), target.viewId).toMatchObject({ ok: true });
+                    expect.soft(await observations(), target.viewId).toEqual(['1', '4', 'staging', [['focusin', 'staging']]]);
+
+                    await evaluatePage('production.hidden = false');
+                    await resetFocus();
                     expect(await run('focus', previewInput)).toMatchObject({ ok: false, errorCode: 'selector_ambiguous' });
                     expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
                     const unresolved = (await readElements()).filter(element => element.name === 'Replicas');
@@ -460,8 +465,7 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                     }
                     expect(await observations()).toEqual(['1', '4', 'fixture-focus', []]);
 
-                    await evaluatePage(`production.hidden = false;
-                        production.querySelector('th').textContent = 'Production';
+                    await evaluatePage(`production.querySelector('th').textContent = 'Production';
                         replacement.querySelector('th').textContent = ${JSON.stringify(secret)};`);
                     const masked = (await readElements()).filter(element => element.name === 'Replicas');
                     expect(masked).toHaveLength(2);

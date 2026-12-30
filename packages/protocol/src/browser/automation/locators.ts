@@ -207,7 +207,7 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
     | Readonly<{ element: E; fragmentIndex: number | null }>
     | Readonly<{ errorCode: 'selector_ambiguous' | 'selector_not_found' }> {
   const snapshotIdentity = locator?.strategy === 'role' && locator.context !== undefined;
-  if ((snapshotIdentity || requireUniqueMatch) && elements.length > 1) return { errorCode: 'selector_ambiguous' };
+  if (requireUniqueMatch && elements.length > 1) return { errorCode: 'selector_ambiguous' };
   if (!snapshotIdentity && legacyFirstMatch && elements[0]) return { element: elements[0], fragmentIndex: null };
   let target: Readonly<{ element: E; fragmentIndex: number }> | null = null;
   for (const element of elements) {
@@ -219,6 +219,7 @@ export function resolveBrowserPointerTarget<E extends Readonly<{
     target = { element, fragmentIndex };
   }
   if (target) return target;
+  if (snapshotIdentity && elements.length > 1) return { errorCode: 'selector_ambiguous' };
   if (allowHidden && elements.length === 1) return { element: elements[0], fragmentIndex: null };
   return { errorCode: 'selector_not_found' };
 }
