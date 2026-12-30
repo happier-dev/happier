@@ -903,6 +903,14 @@ describe('plugin surface execution requirement', () => {
             await hook.unmount();
         } finally { clearPluginAccountAvailabilityProjection(); await connection.dispose(); }
     });
+    it('needs a Machine for a Project file but not for a kept Artifact version', () => {
+        const demand = (targetKind: string) => readPluginSurfaceMachineDemand({ pluginId: 'acme.viewer', projection: EMPTY_PLUGIN_UI_PROJECTION,
+            surface: { binding: { container: 'detailsTab', targetKind }, renderer: { kind: 'reactNative', contributionId: 'docx',
+                requiredHostMethods: ['context', 'statOpenableContent', 'readOpenableContent'] } } });
+        expect(demand('project')).toBe('data');
+        expect(demand('app')).toBe('none');
+    });
+
     it('keeps local presentation machine-free but recognizes packaged renderer daemon methods', () => {
         expect(isPluginSurfaceMachineBound({ pluginId: 'acme.panel', projection: EMPTY_PLUGIN_UI_PROJECTION,
             surface: { renderer: { kind: 'hostedHtml', contributionId: 'home', requiredHostMethods: ['context', 'openSurface'] } } })).toBe(false);

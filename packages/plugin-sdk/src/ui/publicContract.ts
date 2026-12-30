@@ -300,23 +300,11 @@ export type PluginUiResourceSubscriptionEventV1 =
         pages: ResourceContent[];
     });
 
-export type OpenableContentRefV1 = {
-    kind: 'workspaceFile';
-    handle: string;
-};
-
-export type OpenableContentBodyV1 =
-    | { kind: 'utf8'; text: string }
-    | { kind: 'base64'; base64: string };
-
-export type OpenableContentReadRequestInputV1 = {
-    ref: OpenableContentRefV1;
-    expectedRevision: string;
-    maxBytes?: number;
-};
-
 export type {
+    OpenableContentBodyV1,
+    OpenableContentReadRequestInputV1,
     OpenableContentReadResultV1,
+    OpenableContentRefV1,
     OpenableContentStatResultV1,
 } from '@happier-dev/protocol/plugins/openableContent';
 

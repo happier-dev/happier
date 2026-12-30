@@ -22,6 +22,12 @@ import { formatFilePageBytes } from '@/components/workspaces/files/file/FilePage
 import type { PdfPageInfo } from '@/components/ui/media/pdf/PdfViewerStates';
 import type { PdfZoom } from '@/components/ui/media/pdf/pdfZoom';
 import { usePublishArtifactBodyActions, type ArtifactBodyActions } from './artifactBodyActions';
+import { PluginSurfacePlacementHost } from '@/components/plugins/surfaces/LazyPluginSurfaceHost';
+import { resolveArtifactFileViewer } from './artifactFileViewer';
+import { usePluginAccountUiProjectionInputs } from '@/sync/domains/plugins/availability/projection';
+import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
+import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 /** A PDF well fits one page at the column's width (US Letter, the common page; taller A4 pages scroll a few points). */
 const PDF_PAGE_ASPECT = 11 / 8.5;
@@ -41,7 +47,33 @@ export function useArtifactBinaryActions(injectedActions?: Pick<ArtifactActionsC
     const actions = React.useMemo(() => scope
         ? createArtifactActionsClient(scope, createMountedArtifactActionExecute(mounted.execute)) : null,
     [scope, mounted.execute]);
-    return { actions: injectedActions ?? actions, ready: mounted.ready, approval: mounted.approval };
+    return { actions: injectedActions ?? actions, ready: mounted.ready, approval: mounted.approval, scope };
+}
+
+type ArtifactViewerMountProps = Pick<React.ComponentProps<typeof PluginSurfacePlacementHost>,
+    'placement' | 'pluginUiProjection' | 'serverId' | 'platform' | 'formFactor'> & Readonly<{
+    bind: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['bind'];
+    source: NonNullable<ReturnType<typeof resolveArtifactFileViewer>>['source'];
+    fallback: React.ReactElement;
+    maxHeight: number;
+}>;
+
+function ArtifactViewerMount({ bind, source, fallback, maxHeight, ...host }: ArtifactViewerMountProps) {
+    const [mounted] = React.useState(() => ({ bind, source }));
+    const [openableContent, setOpenableContent] = React.useState<ReturnType<typeof bind>>();
+    React.useEffect(() => {
+        const controller = new AbortController();
+        setOpenableContent(mounted.bind(controller.signal));
+        return () => controller.abort();
+    }, [mounted]);
+    const binding = React.useMemo(() => openableContent ? { openableContent } : undefined, [openableContent]);
+    const launchInput = React.useMemo(() => openableContent ? { ref: openableContent.ref, source: mounted.source } : undefined,
+        [openableContent, mounted]);
+    if (!binding) return fallback;
+    return <View style={{ maxHeight }}>
+        <PluginSurfacePlacementHost {...host} optionalContent={fallback} binding={binding}
+            launchInput={launchInput} />
+    </View>;
 }
 
 /** Binary transport stays with Sync; temporary sources belong to the shared preview owner. */
@@ -60,10 +92,23 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
 }>) {
     const { theme } = useUnistyles();
     const reference = props.reference;
-    const { actions } = useArtifactBinaryActions(props.actions, props.scope);
+    const { actions, scope } = useArtifactBinaryActions(props.actions, props.scope);
     const key = `${props.artifactId}:${reference.blobId}:${reference.sha256}`;
     const viewer = resolveFileViewerKind({ path: props.name, mimeType: reference.mime, isBinaryContent: true });
     const previewable = viewer.previewable;
+    const platform = resolvePluginUiClientExecutablePlatform();
+    const formFactor = resolvePluginUiRuntimeFormFactor({ deviceType: useDeviceType() });
+    const projection = usePluginAccountUiProjectionInputs(scope, {
+        enabled: !previewable && props.bodyVersion !== undefined,
+        addressedCensus: true,
+    })?.accountUiProjection;
+    const pluginViewer = React.useMemo(() => {
+        if (!projection || !scope || props.bodyVersion === undefined) return null;
+        return resolveArtifactFileViewer({ artifactId: props.artifactId, bodyVersion: props.bodyVersion,
+            name: props.name, mime: reference.mime, reference, readBytes: props.readBytes, initialBytes: props.initialBytes,
+            projection, platform, formFactor });
+    }, [projection, scope, props.artifactId, props.bodyVersion, props.name, props.readBytes,
+        props.initialBytes, reference, platform, formFactor]);
     const window = useWindowDimensions();
     const [preview, setPreview] = React.useState<Preview>({ key, phase: 'loading' });
     const [attempt, setAttempt] = React.useState(0);
@@ -112,9 +157,10 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
     const [columnWidth, setColumnWidth] = React.useState<number | null>(null);
     const openFullScreen = stage?.open ?? null;
     // Download reads the same bytes, so it is not offered once the read has failed for good.
-    const bodyActions = React.useMemo((): ArtifactBodyActions | null => previewable && !readFailedForGood ? {
+    const hasBodyActions = (previewable || pluginViewer !== null) && !readFailedForGood;
+    const bodyActions = React.useMemo((): ArtifactBodyActions | null => hasBodyActions ? {
         openFullScreen, download, downloading,
-    } : null, [previewable, readFailedForGood, openFullScreen, download, downloading]);
+    } : null, [hasBodyActions, openFullScreen, download, downloading]);
     // In the Artifact view these sit in its action row beside Share; a History version keeps them under its body.
     const hosted = usePublishArtifactBodyActions(bodyActions);
     const scrollingWellHeight = Math.round(window.height * 0.75);
@@ -130,6 +176,9 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
         <Icon name={reference.mime.startsWith('image/') ? 'image' : 'file'} size={24} color={theme.colors.text.secondary} />
         <Text>{props.name}</Text>
     </View>;
+    const binaryFallback = !previewable ? <FileViewerBody viewer={viewer} title={props.name} source={previewInput}
+        sizeBytes={reference.sizeBytes} isActive findSurfaceId={`artifact:${props.artifactId}`}
+        onDownload={hasBodyActions ? undefined : download} testID="artifact" /> : null;
     return <View style={{ gap: theme.space.s16 }} testID="artifact:binaryBody">
         {previewable ? <Text variant="meta" style={{ color: theme.colors.text.secondary }} testID="artifact:binaryFacts">{facts}</Text> : null}
         {ready && filePreview.status === 'loaded' ? (
@@ -149,9 +198,13 @@ export function ArtifactBinaryBody(props: Readonly<{ artifactId: string; name: s
                     : filePreview.error === t('files.imagePreviewTooLarge') ? filePreview.error : t('artifacts.browser.loadFailedBody')}
                 detail={filePreview.error ?? undefined}
                 action={readFailedForGood ? undefined : { label: t('common.retry'), onPress: props.onRetry ?? (() => setAttempt(value => value + 1)) }} />
-            : !previewable ? <FileViewerBody viewer={viewer} title={props.name} source={previewInput} sizeBytes={reference.sizeBytes}
-                isActive findSurfaceId={`artifact:${props.artifactId}`} onDownload={download} testID="artifact" /> : card}
-        {!previewable || hosted || readFailedForGood ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
+            : binaryFallback ? pluginViewer ? <ArtifactViewerMount
+                key={JSON.stringify([scope?.serverId, scope?.accountId, key, props.bodyVersion, props.name,
+                    pluginViewer.placement.id])}
+                {...pluginViewer} pluginUiProjection={projection}
+                serverId={scope?.serverId} platform={platform} formFactor={formFactor}
+                fallback={binaryFallback} maxHeight={scrollingWellHeight} /> : binaryFallback : card}
+        {!hasBodyActions || hosted ? null : <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 }}>
             {stage ? <RoundButton testID="artifact:fullScreen" title={t('files.viewer.viewFullScreen')} size="small" display="secondary" onPress={stage.open} /> : null}
             <RoundButton testID="artifact:download" title={t('files.repositoryTree.actions.download')} size="small" display="secondary" loading={downloading} onPress={download} />
         </View>}

@@ -81,7 +81,7 @@ type PluginSurfaceMachineDemandInput = Readonly<{
     contextualTarget?: PluginExecutionOriginContextualTarget | null;
     surface: Readonly<{
         renderer: Readonly<Record<string, unknown>>;
-        binding?: Readonly<{ targetKind: string }>;
+        binding?: Readonly<{ targetKind: string; container?: string }>;
         runtime?: unknown;
         headerActions?: unknown;
         requiresDaemonDocumentSource?: true;
@@ -145,12 +145,14 @@ export function readPluginSurfaceMachineDemand(params: PluginSurfaceMachineDeman
     // A declared daemon Resource capability implies demand for a target. For an
     // Account renderer, suppliers carry that declaration; only Administration's
     // selected supplier can grant the mounted transport its capability.
+    // A file viewer of the App shows a kept Artifact version, which the App itself supplies.
+    const appSuppliesFile = params.surface.binding?.targetKind === 'app' && params.surface.binding.container === 'detailsTab';
     // requiredHostMethods is the renderer's compatibility minimum, not an
     // inventory of the selected member's declared daemon Resource reads.
     const readsData = readSelectedPluginUiResourceCapability(params.surface).readable
         || readPluginUiContributionSupplies(params.surface).some(supply => supply.resourceCapability?.readable)
         || methods.some(method => method === 'readStoredImage' || method === 'watchLiveStream'
-            || method === 'statOpenableContent' || method === 'readOpenableContent'
+            || (!appSuppliesFile && (method === 'statOpenableContent' || method === 'readOpenableContent'))
             || method === 'selectActionInput');
     if (readsData) return 'data';
     const installed = params.projection?.installedPackagesById[params.pluginId];

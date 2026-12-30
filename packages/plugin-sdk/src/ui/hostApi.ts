@@ -401,14 +401,14 @@ export type SurfaceContext = PluginUiHostApiSurfaceContextV1;
 
 
 /**
- * A host-created, mount-bound reference to a workspace file. It is opaque to
+ * A host-created, mount-bound reference to a workspace file or one kept version of an Artifact. It is opaque to
  * plugins: it is never a path, `PluginPath`, artifact id, editor buffer, or
  * storage key.
  */
 export type OpenableContentRef = OpenableContentRefV1;
 
 /** Maximum body bytes accepted by the openable-content read host. */
-export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1 } from '@happier-dev/protocol/plugins/openableContent';
+export { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 
 /** JSON-safe content returned by {@link PluginUiHostApi.readOpenableContent}. */
 export type OpenableContentBody = OpenableContentBodyV1;

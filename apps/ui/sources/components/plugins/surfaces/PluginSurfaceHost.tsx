@@ -2114,8 +2114,8 @@ function PluginSurfaceHostMount(props: Readonly<(
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
-    /** Optional content in a host page leaves no chrome when it cannot render. */
-    optionalContent?: boolean;
+    /** Optional content in a host page can return its owner's body when it cannot render. */
+    optionalContent?: boolean | React.ReactElement;
     /** Exact host-owned inline placement; admission remains in the Surface Registry. */
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
@@ -3785,6 +3785,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     // explicit `null` means "render no fallback"; a value-level `??` merge
     // turned that into `undefined` and every downstream presence check then
     // rendered the generic unavailable presentation the author suppressed.
+    const optionalContentFallback = React.isValidElement(props.optionalContent) ? props.optionalContent : null;
     const embeddedFallback = targetedRequest
         ? targetedRequest.fallback
         : composerMount
@@ -4051,7 +4052,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         onRetry?: () => void,
         diagnosticDetail?: string,
     ): React.ReactElement => {
-        if (props.optionalContent) return <></>;
+        if (props.optionalContent) return <>{optionalContentFallback}</>;
         const offlineReason = reason === 'renderer_unavailable' && renderer.kind === 'hostedWeb'
             && selectedSurfaceBinding?.kind === 'destination' && selectedSurfaceBinding.container === 'appPage'
             && selectionOffline ? t('pluginSurfaces.state.offline.titleNothingLoaded') : undefined;
@@ -4106,7 +4107,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     }
     if (mountedTargetRead.recoveringOccurrence) return renderMountedTargetProjectionFallback();
     if (!renderGate.canRender) {
-        if (props.optionalContent) return null;
+        if (props.optionalContent) return optionalContentFallback;
         if (renderGate.state === 'loading') {
             const { reason, state } = renderGate;
             return <PluginSurfacePresentation lifetime={controller}
@@ -4485,7 +4486,8 @@ function PluginSurfaceHostMount(props: Readonly<(
             nowMs: props.nowMs,
             hostApi: resolvedHostApi,
             canonicalHostApi,
-            ...(embeddedFallback === undefined ? {} : { targetedFallback: embeddedFallback }),
+            ...(props.optionalContent ? { targetedFallback: optionalContentFallback }
+                : embeddedFallback === undefined ? {} : { targetedFallback: embeddedFallback }),
             ...(physicalComposerSubscriptionPublisherSetter
                 ? { setComposerSubscriptionPublisher: physicalComposerSubscriptionPublisherSetter }
                 : {}),
@@ -4713,7 +4715,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const reactNativeInteractionEnabled = controller.interactive
             && rendererInteractionEnabled
             && generatedArtifactAdmissionSatisfied;
-        if (props.optionalContent && !reactNativeInteractionEnabled) return null;
+        if (props.optionalContent && !reactNativeInteractionEnabled) return optionalContentFallback;
         if (!generatedV2 || !artifactGraph || !requestSurface) {
             return renderUnavailable('canonical_render_context_unavailable');
         }
@@ -4795,7 +4797,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? {}
                     : { boundaryResetKey: composerBoundaryResetKey ?? ephemeralBoundaryResetKey })}
                 snapshotTitle={snapshotTitle}
-                framedByOwner={hasEmbeddedRendererMount || props.optionalContent}
+                framedByOwner={hasEmbeddedRendererMount || Boolean(props.optionalContent)}
                 requestSurface={requestSurface}
                 decision={runtime?.decision ?? {
                     state: 'fallback',
@@ -4815,7 +4817,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 runPress={runPress}
                 actionControls={controller.actionControls}
                 readMachineResourceRecovery={readMachineResourceRecovery}
-                {...(props.optionalContent ? { targetedFallback: null } : {})}
+                {...(props.optionalContent ? { targetedFallback: optionalContentFallback } : {})}
                 {...(targetedBinding || composerBinding || ephemeralBinding ? {
                     ...(embeddedFallback !== undefined && composerRole !== 'controlCompact'
                         ? { targetedFallback: embeddedFallback }
@@ -4960,7 +4962,7 @@ export function PluginSurfacePlacementHost(props: Readonly<{
     isHostCurrent?: () => boolean;
     policyContext?: PluginUiPolicyEvaluationContext;
     reactNativeLoaderBackend?: PluginReactNativeLoaderBackend;
-    optionalContent?: boolean;
+    optionalContent?: boolean | React.ReactElement;
     inlineMount?: Readonly<{
         role: PluginUiInlineSurfaceRoleV1;
         presentation: 'content' | 'fill';

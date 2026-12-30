@@ -14,20 +14,27 @@ const formats = {
 } as const;
 const translations = (['ca', 'de', 'en', 'es', 'fr', 'it', 'ja', 'pl', 'pt', 'ru', 'zh-Hans', 'zh-Hant'] as const)
     .map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` }));
+const officeMimeTypes: Readonly<Record<string, string>> = {
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+};
 const viewFormats = Object.entries(formats).flatMap(([format, titleKey]) =>
-    (['project', 'session'] as const).map(kind => {
+    (['project', 'session', 'app'] as const).flatMap(kind => {
+        if (kind === 'app' && !Object.hasOwn(officeMimeTypes, format)) return [];
         const detailsTab = {
             id: `${format}-${kind}-file`,
             title: { key: titleKey, fallback: english[titleKey] },
             icon: 'file',
-            container: 'detailsTab',
             renderer: format,
             instancePolicy: 'singleton',
         } as const;
-        const view: PluginUiViewV2Input = kind === 'project'
-            ? { ...detailsTab, target: { kind: 'project' } }
-            : { ...detailsTab, target: { kind: 'session' } };
-        return { format, view };
+        const view: PluginUiViewV2Input = kind === 'app'
+            ? { ...detailsTab, container: 'detailsTab', target: { kind: 'app' } }
+            : kind === 'project'
+                ? { ...detailsTab, container: 'detailsTab', target: { kind: 'project' } }
+                : { ...detailsTab, container: 'detailsTab', target: { kind: 'session' } };
+        return [{ format, view, app: kind === 'app' }];
     }));
 
 export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
@@ -51,9 +58,10 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
     resources: Object.fromEntries(translations.map(({ locale, resourceId }) => [resourceId, {
         kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json',
     }])),
-    openableContentViewers: Object.fromEntries(viewFormats.map(({ format, view }) => [`${view.id}-viewer`, {
+    openableContentViewers: Object.fromEntries(viewFormats.map(({ format, view, app }) => [`${view.id}-viewer`, {
         destination: view.id,
         extensions: ['.' + format],
+        ...(app ? { mimeTypes: [officeMimeTypes[format]!] } : {}),
         contentClasses: ['binary'] as const,
         defaultForExtensions: true,
     }])),

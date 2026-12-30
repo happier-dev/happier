@@ -204,6 +204,14 @@ export async function captureLazyActionAccountContext(serverIdRaw: string, signa
     throw new Error('Expected full Action Account context');
 }
 
+/** Read an opened Artifact file through the Account that supplied its reference. */
+export async function readArtifactBinaryForAccount(scope: AccountSettingsScope, artifactId: string,
+    reference: ArtifactBlobReferenceV1, signal?: AbortSignal): Promise<Uint8Array> {
+    const account = await captureLazyActionAccountContext(scope.serverId, signal, undefined, scope);
+    try { return await account.readArtifactBinary(artifactId, reference, signal); }
+    finally { account.dispose(); }
+}
+
 /** Acquire an independently scoped Home request without constructing private content ports. */
 export async function captureActionAccountTransport(expectedScope: AccountSettingsScope, signal?: AbortSignal) {
     const captured = await captureActionAccountPorts(expectedScope.serverId, signal, undefined, expectedScope, 'transport');

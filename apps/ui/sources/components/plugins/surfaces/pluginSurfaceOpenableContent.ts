@@ -14,6 +14,8 @@ import {
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import { DATABASE_PLUGIN_ID_V1 } from '@happier-dev/database-protocol';
+import type { ArtifactBlobReferenceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DatabaseTargetV1 } from '@happier-dev/plugin-sdk/database';
 import { normalizeWorkspaceRootPathV1, resolveWorkspaceSubpathV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces';
 import type {
@@ -25,6 +27,7 @@ import type {
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { randomUUID } from '@/platform/randomUUID';
 import { isBinaryContent, isTextReadableFileViewerKind, resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { hashArtifactBinaryContent } from '@/sync/domains/artifacts/artifactBinaryContent';
 import { resolveMachineAbsolutePath } from '@/sync/domains/fileSystem/resolveMachineAbsolutePath';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -41,7 +44,7 @@ import type {
 import { createPluginSurfaceHostApiError } from './createPluginSurfaceHostApi';
 
 /**
- * The host owns the selected workspace file for the lifetime of the mount.
+ * The host owns the selected content for the lifetime of the mount.
  * Public Openable Content methods and launch input use only the opaque ref.
  */
 export type PluginSurfaceOpenableContentBinding = Readonly<{
@@ -210,9 +213,11 @@ const CONTENT_CLASSIFICATION_PROBE_MAX_BYTES = HARD_OPENABLE_CONTENT_MAX_BYTES_V
  * The canonical classifier supplies kind and MIME. Text candidates still need
  * the bounded UTF-8 probe before a plugin is promised text bytes.
  */
-export function deriveWorkspaceFileOpenableContentKind(filePath: string, head?: Uint8Array, binaryContent?: boolean): OpenableContentKind {
+export function deriveWorkspaceFileOpenableContentKind(
+    filePath: string, head?: Uint8Array, binaryContent?: boolean, mimeType?: string,
+): OpenableContentKind {
     const normalizedPath = filePath.replaceAll('\\', '/');
-    const viewer = resolveFileViewerKind({ path: normalizedPath, head, isBinaryContent: binaryContent });
+    const viewer = resolveFileViewerKind({ path: normalizedPath, head, isBinaryContent: binaryContent, mimeType });
     const extension = privateWorkspaceFileExtension(normalizedPath);
     const withExtension = extension ? { extension } : {};
     if (viewer.kind === 'image' || viewer.kind === 'svg') {
@@ -243,6 +248,13 @@ function classifyOpenableContentBytes(bytes: Uint8Array): 'text' | 'binary' {
     const text = decodeStrictUtf8(bytes);
     if (text === null) return 'binary';
     return isBinaryContent(text) ? 'binary' : 'text';
+}
+
+function encodeOpenableContent(bytes: Uint8Array, kind: OpenableContentKind): OpenableContentBodyV1 {
+    const text = kind.contentClass === 'text' ? decodeStrictUtf8(bytes) : null;
+    return text !== null && !isBinaryContent(text)
+        ? { kind: 'utf8', text }
+        : { kind: 'base64', base64: encodeBase64(bytes, 'base64') };
 }
 
 function revisionFromBytes(bytes: Uint8Array): string {
@@ -502,10 +514,7 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
             // actually is, instead of being refused as `unsupported` because a
             // filename promised text.
             const derived = deriveWorkspaceFileOpenableContentKind(filePath, bytes);
-            const text = derived.contentClass === 'text' ? decodeStrictUtf8(bytes) : null;
-            const content: OpenableContentBodyV1 = text !== null && !isBinaryContent(text)
-                ? { kind: 'utf8', text }
-                : { kind: 'base64', base64: encodeBase64(bytes, 'base64') };
+            const content = encodeOpenableContent(bytes, derived);
             if (input.retainOpenedEdition) openedEdition = { bytes, sha256: digest, mimeType: derived.mimeType };
             return {
                 status: 'ready',
@@ -519,6 +528,73 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
 
     return Object.freeze({ ref, workspaceFile: Object.freeze({ target: input.target, path: filePath }), stat, read,
         ...(input.retainOpenedEdition ? { readOpenedEdition: () => openedEdition } : {}) });
+}
+
+function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
+    return `artifact:${bodyVersion}:${hash}`;
+}
+
+/** One kept version of an Artifact, read through the Account that opened it. */
+export function createArtifactOpenableContentBinding(input: Readonly<{
+    artifactId: string;
+    bodyVersion: number;
+    name: string;
+    reference: ArtifactBlobReferenceV1;
+    initialBytes?: Uint8Array;
+    readBytes: (artifactId: string, reference: ArtifactBlobReferenceV1, signal?: AbortSignal) => Promise<Uint8Array>;
+    signal?: AbortSignal;
+}>): PluginSurfaceOpenableContentBinding {
+    const { artifactId, bodyVersion, reference, signal } = input;
+    const ref = OpenableContentRefV1Schema.parse({ kind: 'artifact', handle: `artifact_${randomUUID()}` });
+    const metadata = deriveWorkspaceFileOpenableContentKind(input.name, undefined, true, reference.mime);
+    type Snapshot = Readonly<{ status: 'opened'; bytes: Uint8Array; stat: Extract<OpenableContentStatResultV1, { status: 'ready' }> }>
+        | Exclude<OpenableContentStatResultV1, { status: 'ready' }>;
+    let opened: Promise<Snapshot> | undefined;
+
+    async function open(): Promise<Snapshot> {
+        try {
+            signal?.throwIfAborted();
+            if (reference.sizeBytes > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) {
+                return { status: 'tooLarge', sizeBytes: reference.sizeBytes };
+            }
+            const bytes = input.initialBytes ?? await input.readBytes(artifactId, reference, signal);
+            signal?.throwIfAborted();
+            if (bytes.byteLength > HARD_OPENABLE_CONTENT_MAX_BYTES_V1) {
+                return { status: 'tooLarge', sizeBytes: bytes.byteLength };
+            }
+            return { status: 'opened', bytes, stat: { status: 'ready', ...metadata, sizeBytes: bytes.byteLength,
+                revision: artifactOpenableContentRevision(bodyVersion, hashArtifactBinaryContent(bytes)) } };
+        } catch (error) {
+            if (signal?.aborted) return { status: 'cancelled' };
+            // A failed read isn't kept: Try again asks the Home again.
+            opened = undefined;
+            const errorCode = readActionErrorCodeV1(error);
+            return { status: 'unavailable', ...(errorCode ? { errorCode } : {}) };
+        }
+    }
+
+    async function snapshot(options?: PluginSurfaceHostApiRequestOptions): Promise<Snapshot> {
+        if (signal?.aborted || options?.signal?.aborted) return { status: 'cancelled' };
+        const result = await awaitCancellable(opened ??= open(), options?.signal);
+        return result === CANCELLED || signal?.aborted ? { status: 'cancelled' } : result;
+    }
+
+    return Object.freeze({
+        ref,
+        stat: async options => {
+            const result = await snapshot(options);
+            return result.status === 'opened' ? result.stat : result;
+        },
+        read: async (request, options) => {
+            if (!sameRef(request.ref, ref)) return { status: 'unsupported' };
+            const result = await snapshot(options);
+            if (result.status !== 'opened') return result;
+            const { stat, bytes } = result;
+            if (stat.revision !== request.expectedRevision) return { status: 'changed' };
+            if (stat.sizeBytes > request.maxBytes) return { status: 'tooLarge', sizeBytes: stat.sizeBytes };
+            return { status: 'ready', content: encodeOpenableContent(bytes, stat), revision: stat.revision };
+        },
+    } satisfies PluginSurfaceOpenableContentBinding);
 }
 
 /**

@@ -343,6 +343,13 @@ const DESTINATION_REACHABILITY_PROOF_REFS_BY_SLOT: Readonly<
     productionShell: 'PluginDetailsDestination',
     decidingTest: 'pluginDetailsDestination',
   },
+  'detailsTab:app': {
+    declaration: 'ui.views',
+    projection: 'projectPluginPortableUiDeclarationsV1',
+    launcherOrOpenPath: 'resolveArtifactFileViewer',
+    productionShell: 'ArtifactBinaryBody',
+    decidingTest: 'retainedArtifactOfficeViewer',
+  },
   'detailsPane:session': {
     declaration: 'ui.views',
     projection: 'buildPluginProjectionV2',
@@ -401,6 +408,34 @@ const EVIDENCED_DESTINATION_SLOT_KEYS: readonly DestinationSlotKey[] = Object.fr
  * registry, projection, or mounted predicate.
  */
 const DESTINATION_REACHABILITY_SOURCE_PROOFS_V1 = [
+  {
+    stage: 'projection',
+    ref: 'projectPluginPortableUiDeclarationsV1',
+    sourcePath: 'packages/protocol/src/plugins/contributions/ui/declarationProjection.ts',
+    codeIdentifier: 'export function projectPluginPortableUiDeclarationsV1',
+    supportedSlotKeys: ['detailsTab:app'],
+  },
+  {
+    stage: 'launcherOrOpenPath',
+    ref: 'resolveArtifactFileViewer',
+    sourcePath: 'apps/ui/sources/components/artifacts/artifactFileViewer.ts',
+    codeIdentifier: 'export function resolveArtifactFileViewer',
+    supportedSlotKeys: ['detailsTab:app'],
+  },
+  {
+    stage: 'productionShell',
+    ref: 'ArtifactBinaryBody',
+    sourcePath: 'apps/ui/sources/components/artifacts/ArtifactBinaryBody.tsx',
+    codeIdentifier: '<PluginSurfacePlacementHost {...host}',
+    supportedSlotKeys: ['detailsTab:app'],
+  },
+  {
+    stage: 'decidingTest',
+    ref: 'retainedArtifactOfficeViewer',
+    sourcePath: 'apps/ui/sources/components/artifacts/ArtifactBundledOfficeViewer.composed.test.tsx',
+    codeIdentifier: 'opens a retained Word file with every Machine offline',
+    supportedSlotKeys: ['detailsTab:app'],
+  },
   {
     stage: 'declaration',
     ref: 'ui.views',
@@ -807,6 +842,11 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
     slotKey: 'detailsTab:project',
     sourcePath: 'packages/plugin-sdk/examples/public-authoring/definition.ts',
     codeIdentifier: ["                container: 'detailsTab',", "                target: { kind: 'project' },"].join('\n'),
+  },
+  {
+    slotKey: 'detailsTab:app',
+    sourcePath: 'packages/plugins/document-previews/src/manifest.ts',
+    codeIdentifier: "container: 'detailsTab', target: { kind: 'app' }",
   },
   {
     slotKey: 'detailsPane:session',

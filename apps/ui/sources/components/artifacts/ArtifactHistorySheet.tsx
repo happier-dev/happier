@@ -23,7 +23,6 @@ import type { BaseModalConfig, CustomModalInjectedProps } from '@/modal/types';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { getStorage, useStorage, useLocalSetting } from '@/sync/domains/state/storage';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
-import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureTitle } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -185,11 +184,8 @@ function ArtifactHistoryContent(props: HistorySubject & Readonly<{ onClose: () =
         ? activeArtifact : retainedArtifact.current;
     React.useEffect(() => { retainedArtifact.current = artifact; }, [artifact]);
     const readBinary = React.useCallback<typeof sync.fetchArtifactBinary>(async (artifactId, reference, signal) => {
-        // This byte reader is active-Home-only. Admission here binds its existing scope guard to the
-        // captured subject; Sync rechecks the same Account before/after every await, including release.
-        if (!areServerAccountScopesEqual(getActiveServerAccountScope(), scope))
-            throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
-        return sync.fetchArtifactBinary(artifactId, reference, signal);
+        const { readArtifactBinaryForAccount } = await import('@/sync/ops/actions/actionAccountContext');
+        return readArtifactBinaryForAccount(scope, artifactId, reference, signal);
     }, [scope]);
     const rowDensity = useItemDensityInputs().resolved;
     const listColors = React.useMemo(() => ({ secondary: theme.colors.text.secondary, tertiary: theme.colors.text.tertiary, divider: theme.colors.border.subtle }),

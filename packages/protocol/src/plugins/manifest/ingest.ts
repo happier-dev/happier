@@ -770,7 +770,7 @@ function readTranslationResourceDiagnostics(manifest: ParsedPluginManifestV2): P
 }
 
 /**
- * Openable-content bindings are host-custodied workspace-file viewer mounts.
+ * Openable-content bindings are host-custodied viewer mounts.
  * The details destination persists only the qualified destination identity, so
  * a multiple-instance view has no safe durable per-file instance key.
  */
@@ -794,7 +794,7 @@ function readOpenableContentViewerDestinationDiagnostics(
     diagnostics.push({
       code: 'plugin_manifest_invalid',
       path: ['contributes', 'openableContentViewers', viewerIndex, 'destination'],
-      message: 'Openable-content viewer destinations must be a singleton details tab of a Session or Project.',
+      message: 'Openable-content viewer destinations must be a singleton details tab of the App, a Session, or a Project.',
     });
   });
   return diagnostics;

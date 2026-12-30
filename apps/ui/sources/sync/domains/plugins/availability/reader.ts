@@ -3136,6 +3136,12 @@ function deriveAccountUiProjection(input: Readonly<{
         }))),
         surfacePlacementsById: Object.freeze(Object.fromEntries(Object.entries(projection.surfacePlacementsById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
+        openableContentViewersById: Object.freeze(Object.fromEntries(Object.entries(projection.openableContentViewersById)
+            .map(([key, entry]) => {
+                const placement = projection.surfacePlacementsById[`surfacePlacement:${entry.pluginId}:${entry.destination.localId}`];
+                const hostAccountOrigin = placement?.binding.targetKind === 'app' ? accountUiOrigins.get(entry.pluginId) : undefined;
+                return [key, hostAccountOrigin ? Object.freeze({ ...entry, hostAccountOrigin }) : entry];
+            }))),
         settingsPagesById: Object.freeze(Object.fromEntries(Object.entries(projection.settingsPagesById)
             .map(([key, entry]) => [key, withAccountSurfaceOrigin(entry)]))),
         installedPackagesById: Object.freeze({ ...Object.fromEntries(bundles.map(bundle => [bundle.pluginId, {

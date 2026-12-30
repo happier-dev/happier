@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type ComponentType } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { Image } from 'react-native';
-import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, type OpenableContentRef, type RenderContext } from '@happier-dev/plugin-sdk/ui';
+import { HARD_OPENABLE_CONTENT_MAX_BYTES_V1, OpenableContentRefV1Schema, type RenderContext } from '@happier-dev/plugin-sdk/ui';
 import {
     Button, EmptyState, ErrorState, LoadingState, PassiveDocument, ScrollArea, Stack, Tabs, Text, defineUiSurface, formatHappierDataBytes,
     usePluginTranslation, useSurfaceContext,
@@ -19,11 +19,6 @@ const failure = {
     unsupported: { title: 'unsupported', description: 'handoff' },
     tooLarge: { title: 'tooLarge', description: 'handoff' },
 } as const;
-
-function openableHandle(input: RenderContext['launchInput']): string | undefined {
-    if (input === null || typeof input !== 'object' || !('kind' in input) || !('handle' in input)) return;
-    if (input.kind === 'workspaceFile' && typeof input.handle === 'string') return input.handle;
-}
 
 function SelectedPage({ preview, part, signal }: Readonly<{
     preview: Preview;
@@ -103,19 +98,22 @@ function DocumentPreview({
     const copy = useDocumentPreviewCopy();
     const translate = usePluginTranslation();
     const { locale } = useSurfaceContext();
-    const handle = openableHandle(context.launchInput);
+    const ref = useMemo(() => {
+        const launch = context.launchInput;
+        const input = launch && typeof launch === 'object' && 'ref' in launch ? launch.ref : launch;
+        return OpenableContentRefV1Schema.safeParse(input).data;
+    }, [context.launchInput]);
     const { hostApi, signal } = context;
     const [attempt, setAttempt] = useState(0);
     const [state, setState] = useState<OpenState>({ status: 'loading' });
     const running = useRef<AbortController | null>(null);
     useEffect(() => {
-        if (handle === undefined || signal.aborted) return;
+        if (ref === undefined || signal.aborted) return;
         const controller = new AbortController();
         const cancel = () => controller.abort();
         running.current = controller;
         setState({ status: 'loading' });
         signal.addEventListener('abort', cancel, { once: true });
-        const ref: OpenableContentRef = { kind: 'workspaceFile', handle };
         void readDocumentPreview(hostApi, ref, prepare, controller.signal).then(result => {
             if (!controller.signal.aborted) setState(result);
         });
@@ -124,8 +122,8 @@ function DocumentPreview({
             signal.removeEventListener('abort', cancel);
             cancel();
         };
-    }, [attempt, handle, hostApi, prepare, signal]);
-    if (handle === undefined) return <EmptyState title={copy('chooseFile')} />;
+    }, [attempt, ref, hostApi, prepare, signal]);
+    if (ref === undefined) return <EmptyState title={copy('chooseFile')} />;
     if (state.status === 'ready') {
         return <ScrollArea testID="document-preview">
             <PreviewContents preview={state.preview} format={format} ArchiveContents={ArchiveContents} signal={signal} />
@@ -152,6 +150,6 @@ function DocumentPreview({
 }
 
 export function defineDocumentPreviewSurface(format: DocumentFormat, prepare: PreparePreview, ArchiveContents?: ArchiveContents) {
-    return defineUiSurface(context => <DocumentPreview key={openableHandle(context.launchInput)}
+    return defineUiSurface(context => <DocumentPreview key={JSON.stringify(context.launchInput)}
         context={context} format={format} prepare={prepare} ArchiveContents={ArchiveContents} />);
 }

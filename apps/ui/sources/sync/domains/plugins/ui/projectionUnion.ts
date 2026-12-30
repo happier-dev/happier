@@ -488,6 +488,7 @@ function deriveInstalledPluginUiProjection(
         hostedWebById: mergeFamily('hostedWebById', { artifactFacts: true, uiCensus: true }),
         reactNativeBundlesById: mergeFamily('reactNativeBundlesById', { artifactFacts: true, uiCensus: true }),
         surfacePlacementsById: mergeFamily('surfacePlacementsById', { hostDeclarations: true, uiCensus: true }),
+        openableContentViewersById: mergeSimpleFamily('openableContentViewersById', viewer => Boolean(readPluginUiAccountExecutableOrigin(viewer))),
         settingsGroupsById: mergeFamily('settingsGroupsById', { uiCensus: true }),
         settingsPagesById: mergeFamily('settingsPagesById', { hostDeclarations: true, uiCensus: true }),
         // The installed pluginUi census cannot withdraw independent contribution

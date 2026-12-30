@@ -115,13 +115,13 @@ export type WorkspaceFileViewerChoiceModel = Readonly<{
 }>;
 
 /**
- * Joins a daemon-projected viewer to its one current details destination.
+ * Joins a projected viewer to its one current details destination.
  * Declarations never mount from their own map: the placement remains the
  * availability and host-origin owner, and ambiguity fails closed.
  */
 export function resolveWorkspaceFileViewerCandidates(input: Readonly<{
     projection: PluginUiProjectionModel;
-    targetKind: Extract<PluginUiTargetKindV1, 'session' | 'project'>;
+    targetKind: Extract<PluginUiTargetKindV1, 'session' | 'project' | 'app'>;
     /** Current host facts; file details must not advertise an unmountable viewer. */
     platform: PluginUiPlatformV1;
     formFactor: PluginUiDestinationRuntimeFormFactorV1;
@@ -167,11 +167,18 @@ export function resolveWorkspaceFileViewerCandidates(input: Readonly<{
  */
 export function resolveWorkspaceFileViewer(input: Readonly<{
     metadata: OpenableContentMetadataV1;
-    preferences: WorkspaceFileViewerPreferencesV1;
     availablePluginViewers: readonly WorkspaceFileViewerCandidate[];
+}> & (Readonly<{ targetKind: 'app' }> | Readonly<{
+    targetKind?: 'session' | 'project';
+    preferences: WorkspaceFileViewerPreferencesV1;
     projection?: PluginUiProjectionModel | null;
     builtinViewer?: 'default' | 'text';
-}>): WorkspaceFileViewerSelection {
+}>)): WorkspaceFileViewerSelection {
+    if (input.targetKind === 'app') {
+        const [candidate] = input.availablePluginViewers.flatMap(viewer => matchWorkspaceFileViewer(viewer, input.metadata))
+            .sort(compareOpenableContentViewerMatchesV1);
+        return candidate ? { kind: 'plugin', candidate } : { kind: 'builtin' };
+    }
     return resolveWorkspaceFileViewerChoiceModel(input).selected;
 }
 
@@ -305,7 +312,13 @@ function haveSameHostOrigin(
     const viewerOrigin = readPluginUiContributionOrigin(entry);
     const placementOrigin = readPluginUiContributionOrigin(placement);
     // Account presentation keeps its own custody and carries the scoped Machine's supply.
-    if (readPluginUiAccountExecutableOrigin(placement)) {
+    const accountOrigin = readPluginUiAccountExecutableOrigin(placement);
+    if (accountOrigin) {
+        const viewerAccount = readPluginUiAccountExecutableOrigin(entry);
+        if (viewerAccount) {
+            return viewerAccount.serverId === accountOrigin.serverId && viewerAccount.accountId === accountOrigin.accountId
+                && viewerAccount.custodyId === accountOrigin.custodyId;
+        }
         return viewerOrigin?.executionOrigin != null && readPluginUiContributionSupplies(placement)
             .some(supply => haveSameOrigin(viewerOrigin, supply));
     }
