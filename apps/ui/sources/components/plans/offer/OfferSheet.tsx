@@ -274,13 +274,21 @@ export function OfferSheet(props: OfferSheetProps) {
         }
     }, [actions, code, confirmFirstSupport, enableRingByDefault, joined, scope]);
 
+    // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
+    const phoneSheet = useIsBottomSheet();
     const passStyles = SUPPORTER_PASS_STYLE_IDS.length;
     const perks = [
         { label: t('planSurface.perkKeyNumber'), value: nextNumber ? t('planSurface.perkValueNumberWith', { number: formatSupporterNumber(nextNumber) }) : t('planSurface.perkValueNumber'), icon: 'star' as const },
-        { label: t('planSurface.perkKeyPass'), value: t('planSurface.perkValuePass', { count: passStyles }), icon: 'user-circle' as const },
-        { label: t('planSurface.perkKeyRing'), value: t('planSurface.perkValueRing'), icon: 'heart' as const },
-        { label: t('planSurface.perkKeyPage'), value: t('planSurface.perkValuePage'), icon: 'link' as const },
-        { label: t('planSurface.perkKeyCredits'), value: t('planSurface.perkValueCredits'), icon: 'list' as const },
+        { label: t('planSurface.perkKeyPass'), value: t('planSurface.perkValuePass', { count: passStyles }), icon: 'seal-check' as const },
+        { label: t('planSurface.perkKeyRing'), value: t('planSurface.perkValueRing'), icon: 'user-circle' as const },
+        { label: t('planSurface.perkKeyIcons'), value: t('planSurface.perkValueIcons'), icon: 'squares-four' as const },
+        // A phone names both places in one row, so the whole offer stays above its button.
+        ...(phoneSheet ? [
+            { label: t('planSurface.perkKeyCredits'), value: t('planSurface.perkValueCreditsPhone'), icon: 'link' as const },
+        ] : [
+            { label: t('planSurface.perkKeyPage'), value: t('planSurface.perkValuePage'), icon: 'link' as const },
+            { label: t('planSurface.perkKeyCredits'), value: t('planSurface.perkValueCredits'), icon: 'heart' as const },
+        ]),
     ];
     // An amount under the minimum says so where the press would be, so the refusal needs no second line.
     const payTitle = checkoutAvailable && disabledReason ? disabledReason : amountLabel
@@ -291,8 +299,6 @@ export function OfferSheet(props: OfferSheetProps) {
         ? (interval === 'monthly' ? t('planSurface.billingLine', { by: HOSTED_CHECKOUT_SELLER }) : t('planSurface.onceLine'))
         : null;
 
-    // A phone sheet's footer holds only its actions, so the billing line and the legal links close the body there.
-    const phoneSheet = useIsBottomSheet();
     // The live pass is what this sheet sells: beside the whole choice in the card's rail, or folded into a phone's head.
     const pass = React.useMemo(() => (
         <View style={styles.pass}>

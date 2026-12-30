@@ -197,6 +197,19 @@ describe('PlanLadder', () => {
     expect(move).toHaveBeenCalledTimes(1);
   });
 
+  it('upgrades to the next plan and offers a plan beyond it as a choice (plans-system r2)', async () => {
+    const { PlanLadder } = await import('./PlanLadder');
+    const screen = await renderScreen(
+      <PlanLadder showSupporter columns={ladder(null)} team={null} compact={false} purchasable busyPlanId={null}
+        onChoosePlan={() => {}} onMovePlan={null} onSetUpTeam={null} />,
+    );
+    const text = screen.getTextContent();
+    expect(text).toContain('Upgrade to Plus');
+    expect(text).toContain('Choose Pro');
+    expect(text).not.toContain('Upgrade to Pro');
+    await screen.unmount();
+  });
+
   it('compares every plan on a phone too, each limit naming itself above its values', async () => {
     const { PlanLadder } = await import('./PlanLadder');
     const screen = await renderScreen(
@@ -299,6 +312,9 @@ describe('PlanLadder', () => {
       />,
     );
     const screen = await render(teams);
+    // The Team prints the plans' own facts from its seat, so history, pins and the rest stand on one line across.
+    expect.soft(screen.findHostByTestId('plan-ladder-fact-team-history')).not.toBeNull();
+    expect.soft(screen.findHostByTestId('plan-ladder-fact-team-pins')).not.toBeNull();
     await screen.pressByTestIdAsync('plan-ladder-compare-toggle');
     expect.soft(rowText(screen, 'machines')).toMatch(/\| 50 \| 25$/);
     expect.soft(rowText(screen, 'alwaysOnEvents')).toMatch(/\| 25,000\/mo \| 10,000\/mo$/);

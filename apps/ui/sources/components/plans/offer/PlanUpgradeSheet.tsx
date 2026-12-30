@@ -38,10 +38,10 @@ import {
   formatPlanDate,
   formatPrice,
   includesHostedCustody,
-  planAudienceLine,
   planColumnInterval,
   planColumnPrice,
   planShortName,
+  planUpgradeLead,
   shownPlanPrice,
   yearlyPricePerMonth,
   yearlySaving,
@@ -68,6 +68,8 @@ type PlanUpgradeInput = Readonly<{
     interval?: PlanInterval;
     /** How the current plan bills. */
     billedInterval?: PlanInterval;
+    /** When the period already paid for ends, formatted: a change of plan is charged for the time until then. */
+    periodEnds?: string;
     /** The current plan is set to end; changing it keeps it going. */
     ending?: boolean;
     /** Who bills the purchase ("Polar", "App Store"); null where the platform does not say. */
@@ -104,6 +106,11 @@ type PlanResetInput = Readonly<{
 }>;
 
 export type PlanUpgradeSheetProps = CustomModalInjectedProps & (PlanUpgradeInput | PlanResetInput);
+
+/** A sentence label as a leader key: keys start lowercase, like every other leader ("history", "files"). */
+function leaderKey(label: string): string {
+  return label.charAt(0).toLowerCase() + label.slice(1);
+}
 
 /**
  * Upgrade to a plan (plans-system r2/r3): the question head, "What changes" as two aligned columns (Now | With, through {@link PlanChanges}),
@@ -204,7 +211,9 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
     // Nothing is charged before a later start, so there is nothing to estimate.
     label: startsOn ? t('planSurface.dueToday') : t('planSurface.estimatedBeforeTax'),
     value: formatMinorAmount(estimate.amountMinor, estimate.currency),
-    ...(needsEstimate ? { description: [credit, thenLine].filter(Boolean).join(' ') } : {}),
+    description: interval === 'month' && billedInterval === 'month' && !startsOn && props.periodEnds && price
+      ? t('planSurface.proratedThenEveryMonth', { date: props.periodEnds, price })
+      : [credit, thenLine].filter(Boolean).join(' '),
     testID: 'plan-upgrade-due-today',
   } : needsEstimate && !estimateFailed ? {
     // Its place is held while the amount is worked out, so the sheet keeps its size.
@@ -276,7 +285,7 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
   const saving = yearlySaving(target);
   const title = samePlan ? interval === 'year' ? t('planInterval.switchToYearly') : t('planInterval.switchToMonthly')
     : t('planSurface.upgradeToPlan', { plan: planShortName(target.name) });
-  const lead = !samePlan ? planAudienceLine(target) ?? t('planSurface.upgradeLead')
+  const lead = !samePlan ? planUpgradeLead(target)
     : interval === 'month' ? t('planInterval.monthlyLead')
       : saving ? t('planInterval.yearlyLead', { saving }) : t('planInterval.yearlyLeadPlain');
   const cta = samePlan || !price || (!reviewingSwitch && estimatePending) ? title
@@ -378,11 +387,11 @@ function PlanUpgradeBody(props: CustomModalInjectedProps & PlanUpgradeInput) {
               testID="plan-upgrade-receipt"
               entries={[
                 ...(dueToday ? [{
-                  label: t('planSurface.dueToday'),
+                  label: leaderKey(t('planSurface.dueToday')),
                   value: dueToday,
                   glyph: <Icon name="calendar" size={13} color={theme.colors.text.secondary} />,
                 }] : []),
-                { label: interval === 'year' ? t('planInterval.thenYearly') : t('planSurface.thenMonthly'), value: price },
+                { label: leaderKey(interval === 'year' ? t('planInterval.thenYearly') : t('planSurface.thenMonthly')), value: price },
               ]}
             />
           </View>

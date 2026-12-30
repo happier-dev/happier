@@ -206,7 +206,7 @@ describe('PlanSupporterScreen', () => {
         const screen = await renderScreen(<PlanSupporterScreen plans supporter />);
         await vi.waitFor(() => expect(planReads).toBeGreaterThan(0));
         await flush();
-        expect(texts(screen.root as never)).toContain(paid ? 'You’re on Free' : 'Support Happier');
+        expect(texts(screen.root as never)).toContain(paid ? 'You’re on ' : 'Support Happier');
         expect(screen.findAllHostsByTestId('plan-ladder').length > 0).toBe(paid);
         expect(screen.findAllHostsByTestId('plan-funding-entry').length > 0).toBe(paid);
         await screen.unmount();

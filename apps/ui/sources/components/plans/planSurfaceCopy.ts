@@ -280,6 +280,11 @@ export function planAudienceLine(column: Pick<PlanLadderColumn, 'id'>): string |
     }
 }
 
+/** What moving to a plan brings, under its upgrade sheet's title (plans-system r2 `upgrade`). */
+export function planUpgradeLead(column: Pick<PlanLadderColumn, 'id'>): string {
+    return column.id === 'pro' ? t('planSurface.upgradeLeadPro') : planAudienceLine(column) ?? t('planSurface.upgradeLead');
+}
+
 /**
  * The few facts every plan prints the same way, so the eye runs across the plans: history, files (where the server
  * has a file budget), pins, managed servers, uptime checks and Happier Voice (where a plan includes them). A plan that runs none of

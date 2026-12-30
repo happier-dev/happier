@@ -536,12 +536,10 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             details={data ? (
                 <View style={styles.statusLines} testID="plan-status-line">
                     <Text style={styles.statusLine}>
-                        {[
-                            planStanding.state === 'ended'
-                                ? t('planSurface.planEnded', { plan: planShortName(planStanding.plan.name) })
-                                : t('planSurface.youreOn', { plan: currentPlan?.name ?? t('planSurface.free') }),
-                            planPeriod,
-                        ].filter(Boolean).join(' · ')}
+                        {planStanding.state === 'ended'
+                            ? t('planSurface.planEnded', { plan: planShortName(planStanding.plan.name) })
+                            : currentPlanSentence(currentPlan?.name ?? t('planSurface.free'))}
+                        {planPeriod ? ` · ${planPeriod}` : null}
                     </Text>
                     {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
@@ -628,6 +626,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
             target,
             interval: chosenPeriod,
             billedInterval,
+            ...(typeof data.plan?.endsAt === 'number' ? { periodEnds: formatPlanDate(data.plan.endsAt) } : {}),
             ending: data.plan?.renews === false,
             billedBy: storeCheckout && !hostedCheckout ? billedByLabel(Platform.OS === 'android' ? 'play' : 'app_store')
                 : hostedCheckout ? HOSTED_CHECKOUT_SELLER : null,
@@ -1113,6 +1112,13 @@ function PlanChip(props: Readonly<{ data: AccountPlanResponseV1; planName: strin
         : null;
 }
 
+/** "You're on Plus" with the plan's name in ink, wherever the language places it (plans-system r2 page head). */
+function currentPlanSentence(plan: string): React.ReactNode[] {
+    const sentence = t('planSurface.youreOn', { plan });
+    const at = sentence.indexOf(plan);
+    return [sentence.slice(0, at), <Text key="plan" style={styles.statusPlan}>{plan}</Text>, sentence.slice(at + plan.length)];
+}
+
 function parseSinceMs(since: string): number | null {
     const ms = Date.parse(since);
     return Number.isFinite(ms) ? ms : null;
@@ -1389,6 +1395,10 @@ const styles = StyleSheet.create((theme) => ({
     statusLine: {
         ...Typography.variant('body'),
         color: theme.colors.text.secondary,
+    },
+    statusPlan: {
+        ...Typography.variant('body', 'medium'),
+        color: theme.colors.text.primary,
     },
     // The plans' notes: under the print, on its text edge, a glyph column so the lines share one edge.
     covered: {

@@ -366,6 +366,15 @@ describe('PlanUpgradeSheet billing period', () => {
         await screen.unmount();
     });
 
+    it('says until when a dearer plan is charged today, and what every month costs after that', async () => {
+        const { screen } = await openWith('plus', 'pro', {
+            periodEnds: 'Jan 2, 2027', loadSwitchEstimate: async () => ({ amountMinor: 840, currency: 'usd' }),
+        });
+        expect(screen.getTextContent()).toContain('$8.40');
+        expect(screen.getTextContent()).toContain('Prorated to Jan 2, 2027, then $19 every month.');
+        await screen.unmount();
+    });
+
     it('moves a plan to yearly only after showing what it costs today', async () => {
         let answer: (value: Estimate | null) => void = () => {};
         const loadSwitchEstimate = vi.fn(() => new Promise<Estimate | null>((resolve) => { answer = resolve; }));
