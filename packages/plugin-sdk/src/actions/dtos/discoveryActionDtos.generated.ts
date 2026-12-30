@@ -2,7 +2,7 @@
 // Type-only projection of Protocol-owned Action DTO declarations.
 
 import type { ActionFailureCauseV1 } from '../../errors/index.js';
-import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_11ad7d4158fe12e6, ActionDtoShape_12b48cfec87d1f25, ActionDtoShape_12f916cdb300eff4, ActionDtoShape_14e1b89a6d8a736b, ActionDtoShape_162fcac0e3944c95, ActionDtoShape_169cf8086ea172d8, ActionDtoShape_199e9fc0b96b5c7b, ActionDtoShape_1e24092f4fe0e272, ActionDtoShape_23f3051d333a9a60, ActionDtoShape_29d6a0bdd89d7a5d, ActionDtoShape_3fdbffe09789b40b, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_5ff0a803dc95dcac, ActionDtoShape_69beecacaba4a1ce, ActionDtoShape_6c095639c284e004, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_75ad042638f7b271, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_77c5b3931fe9c183, ActionDtoShape_7c6d1883909aed29, ActionDtoShape_8a5dec290e6ea8be, ActionDtoShape_8d25d810b0ed23e1, ActionDtoShape_8d2a906bc94f28f1, ActionDtoShape_90b861d015d745ac, ActionDtoShape_921fe64195134709, ActionDtoShape_9408c239b63ab8aa, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9b264d077829906d, ActionDtoShape_9bd849a5261421db, ActionDtoShape_a533c664dedf9813, ActionDtoShape_ac4e7179cf5cb79b, ActionDtoShape_b1b8b84d0804180f, ActionDtoShape_b4ed903f4153fcdc, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_ba23d7ab6e8eb0f7, ActionDtoShape_bbc7925817d5390b, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c5e7a0c7503226e0, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ca18086d552c5ab4, ActionDtoShape_ced0351403049665, ActionDtoShape_d2018efa445845fc, ActionDtoShape_d6cdae8f0954230c, ActionDtoShape_d72b408fa9c94ef6, ActionDtoShape_e956a2a1c1e85368, ActionDtoShape_ea9afab507eb83e8, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927, ActionDtoShape_f17c078ba5186bd2, ActionDtoShape_fc96637cc0c26b86 } from './pluginActionDtoShapes.generated.js';
+import type { ActionDtoShape_008fc4aa50175919, ActionDtoShape_018437f8f05070dd, ActionDtoShape_0320584ffd6049cf, ActionDtoShape_083d3d4571fb401f, ActionDtoShape_11ad7d4158fe12e6, ActionDtoShape_12b48cfec87d1f25, ActionDtoShape_12f916cdb300eff4, ActionDtoShape_14e1b89a6d8a736b, ActionDtoShape_169cf8086ea172d8, ActionDtoShape_199e9fc0b96b5c7b, ActionDtoShape_23f3051d333a9a60, ActionDtoShape_29d6a0bdd89d7a5d, ActionDtoShape_434015ab90f08933, ActionDtoShape_4564ecd07263851c, ActionDtoShape_548d1d3794336e82, ActionDtoShape_5a392adb71490b24, ActionDtoShape_5a6b29cd09a12487, ActionDtoShape_5f3dbf3d6ccd0479, ActionDtoShape_6188c4b2e00ebbc9, ActionDtoShape_69beecacaba4a1ce, ActionDtoShape_6c095639c284e004, ActionDtoShape_6c3d9b3193aa8afd, ActionDtoShape_6ea5395eb7bfa696, ActionDtoShape_75ad042638f7b271, ActionDtoShape_765d37687891704a, ActionDtoShape_76b7b65f319795f5, ActionDtoShape_77c5b3931fe9c183, ActionDtoShape_7c6d1883909aed29, ActionDtoShape_8a5dec290e6ea8be, ActionDtoShape_8d25d810b0ed23e1, ActionDtoShape_8d2a906bc94f28f1, ActionDtoShape_90b861d015d745ac, ActionDtoShape_921fe64195134709, ActionDtoShape_9408c239b63ab8aa, ActionDtoShape_964ce6373ebb5217, ActionDtoShape_990e9ea08a665e3a, ActionDtoShape_9b264d077829906d, ActionDtoShape_a533c664dedf9813, ActionDtoShape_ac4e7179cf5cb79b, ActionDtoShape_ac8cdfe23f7090b6, ActionDtoShape_b1b8b84d0804180f, ActionDtoShape_b4ed903f4153fcdc, ActionDtoShape_b694d6562eb378d0, ActionDtoShape_ba23d7ab6e8eb0f7, ActionDtoShape_bbc7925817d5390b, ActionDtoShape_c0ce814a5b1f0e69, ActionDtoShape_c1cce9fd6219c69a, ActionDtoShape_c5e7a0c7503226e0, ActionDtoShape_c912f5a5d5ab95c9, ActionDtoShape_ced0351403049665, ActionDtoShape_d2018efa445845fc, ActionDtoShape_d6cdae8f0954230c, ActionDtoShape_d72b408fa9c94ef6, ActionDtoShape_e956a2a1c1e85368, ActionDtoShape_ea9afab507eb83e8, ActionDtoShape_ec3d938d82ac1079, ActionDtoShape_ecb6bc217d030927, ActionDtoShape_f17c078ba5186bd2, ActionDtoShape_fc96637cc0c26b86 } from './pluginActionDtoShapes.generated.js';
 import type { PluginJsonSchemaV2 } from './pluginActionDtoSupport.generated.js';
 
 export type DiscoveryActionInputById = {
@@ -196,8 +196,8 @@ export type DiscoveryActionResultById = {
             providerProjection: null | {
                 status: 'success';
                 agentTargetKey: string;
-                groups: ActionDtoShape_1e24092f4fe0e272[];
-                teamCredentialResources?: ActionDtoShape_9bd849a5261421db;
+                groups: ActionDtoShape_5a6b29cd09a12487[];
+                teamCredentialResources?: ActionDtoShape_ac8cdfe23f7090b6;
                 hiddenSources?: undefined | {
                     connectionId: string;
                     providerName: string;
@@ -213,7 +213,7 @@ export type DiscoveryActionResultById = {
                         connectionDisplayNameMode: 'automatic' | 'custom';
                         connectionRevision: number;
                         modelLoadAction: 'available' | 'descriptor_absent' | 'feature_disabled' | 'machine_required';
-                        authorization: ActionDtoShape_5ff0a803dc95dcac;
+                        authorization: ActionDtoShape_6188c4b2e00ebbc9;
                         manualModelPolicy: 'allowed' | 'catalog-only';
                         supportsFreeformModelIds: boolean;
                         suppressedConnectedServiceIds: string[];
@@ -273,9 +273,9 @@ export type DiscoveryActionResultById = {
                     };
                     upstreamModels?: ActionDtoShape_11ad7d4158fe12e6;
                 }[];
-                currentSelectionRecovery?: ActionDtoShape_162fcac0e3944c95;
-                refreshFailures?: ActionDtoShape_3fdbffe09789b40b;
-                combinedProjection?: ActionDtoShape_ca18086d552c5ab4;
+                currentSelectionRecovery?: ActionDtoShape_434015ab90f08933;
+                refreshFailures?: ActionDtoShape_c0ce814a5b1f0e69;
+                combinedProjection?: ActionDtoShape_083d3d4571fb401f;
             };
         };
     };

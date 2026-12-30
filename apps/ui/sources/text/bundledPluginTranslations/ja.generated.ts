@@ -11779,6 +11779,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.hold.reason": "理由（任意）",
   "plugins.triage.tasks.hold.running": "すでに作業中のエージェントは最後まで続けます。",
   "plugins.triage.tasks.hold.shared": "タスクを 1 つだけ渡した相手は、そのタスクを今も開始できます。",
+  "plugins.triage.tasks.hold.startDisabled": "新しい作業は一時停止中",
   "plugins.triage.tasks.hold.title": "新しい作業は一時停止中",
   "plugins.triage.tasks.hold.with": "{title} と一緒に一時停止中",
   "plugins.triage.tasks.hold.working.one": "{count} 件がまだ作業中",

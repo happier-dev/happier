@@ -11779,6 +11779,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.hold.reason'
     | 'plugins.triage.tasks.hold.running'
     | 'plugins.triage.tasks.hold.shared'
+    | 'plugins.triage.tasks.hold.startDisabled'
     | 'plugins.triage.tasks.hold.title'
     | 'plugins.triage.tasks.hold.with'
     | 'plugins.triage.tasks.hold.working.one'
@@ -24034,6 +24035,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.hold.reason",
   "plugins.triage.tasks.hold.running",
   "plugins.triage.tasks.hold.shared",
+  "plugins.triage.tasks.hold.startDisabled",
   "plugins.triage.tasks.hold.title",
   "plugins.triage.tasks.hold.with",
   "plugins.triage.tasks.hold.working.one",

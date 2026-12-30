@@ -11779,6 +11779,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.hold.reason": "Perché? (facoltativo)",
   "plugins.triage.tasks.hold.running": "Gli agenti già al lavoro finiranno.",
   "plugins.triage.tasks.hold.shared": "Chi ha ricevuto da te una sola attività può ancora iniziarla.",
+  "plugins.triage.tasks.hold.startDisabled": "Nuovo lavoro in pausa",
   "plugins.triage.tasks.hold.title": "Nuovo lavoro in pausa",
   "plugins.triage.tasks.hold.with": "In pausa con {title}",
   "plugins.triage.tasks.hold.working.one": "{count} sta ancora lavorando",
