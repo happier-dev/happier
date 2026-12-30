@@ -486,6 +486,23 @@ it('takes a typed command at the chosen moment for every test, and types it agai
     expect(readSuiteStartingState(await reopen(again.get())).moments.map(({ block }) => block.kind === 'action' && block.input.command)).toEqual([literal('pnpm db:reset')]);
 });
 
+it('uses the moment selected with the mouse inside the Add menu', async () => {
+    const store = await open(suite(test));
+    await press('start-add');
+    const radio = await shown('start-add-when:afterAll');
+    const target = radio.querySelector('div') ?? radio;
+    await act(async () => {
+        for (const type of ['mousedown', 'mouseup', 'click']) {
+            target.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1 }));
+        }
+    });
+    expect(radio.getAttribute('aria-checked')).toBe('true');
+    await choose('step-command');
+    await type('start-command', 'printf done');
+    await key('Enter');
+    expect(readSuiteStartingState(store.get()).moments.map(({ moment }) => moment)).toEqual(['afterAll']);
+});
+
 it('branches from another branch than the linked one, page by page, names it after a reopen and says when it is gone', async () => {
     const app: WorkflowBlock = { kind: 'action', id: 'shop-web', name: 'shop-web', actionId: 'localServices.launcher.start',
         input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } };

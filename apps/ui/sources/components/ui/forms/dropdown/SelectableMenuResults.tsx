@@ -59,6 +59,7 @@ const INTERACTIVE_DESCENDANT_SELECTOR = [
     '[role="button"]',
     '[role="link"]',
     '[role="checkbox"]',
+    '[role="radio"]',
 ].join(',');
 
 const useBrowserLayoutEffect = typeof window === 'undefined' ? React.useEffect : React.useLayoutEffect;
