@@ -596,6 +596,22 @@ describe('parseClaudeScreenState — dialogs and editors', () => {
     expect(state.unrecognizedConfirmationDialogVisible).toBe(false);
   });
 
+  it('keeps a focused clipped chooser from becoming an interactive composer', () => {
+    const row = '  ❯ Continue now';
+    const chooser = parseClaudeScreenState(row, { cursor: { x: 2, y: 0 } });
+    expect(chooser.unrecognizedConfirmationDialogVisible).toBe(false);
+    expect(chooser.inputBoxInteractive).toBe(false);
+    expect(isClaudeScreenReadyForInput(chooser)).toBe(false);
+    expect(isSafeWindowForSlashControl(chooser)).toBe(false);
+    expect(resolveClaudeScreenInFlightSteerVeto(chooser)).not.toBeNull();
+
+    const rule = '────────────────────';
+    const composer = parseClaudeScreenState([rule, row, rule].join('\n'), {
+      cursor: { x: 4, y: 1 },
+    });
+    expect(isClaudeScreenReadyForInput(composer)).toBe(true);
+  });
+
   it.each([
     {
       name: 'the cursor on a cropped chooser',

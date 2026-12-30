@@ -870,18 +870,19 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     );
   // Choose the owner before checking whether its options can be offered. A clipped foreground
   // chooser still owns input, and several candidates without cursor evidence are ambiguous.
-  const selection = (cursorLine === null ? undefined : choices.find((block) => block.focusedIndex === cursorLine))
+  const selectionCandidate = (cursorLine === null ? undefined : choices.find((block) => block.focusedIndex === cursorLine))
     ?? (choices.length === 1 ? choices[0] : undefined);
+  // An unstyled, populated frame without a cursor can also leave the foreground uncertain.
+  const selection = selectionCandidate
+    && (ambiguousComposerEndLine === null || selectionCandidate.end >= ambiguousComposerEndLine)
+    ? selectionCandidate
+    : undefined;
   const selectionHasEnoughOptions = selection !== undefined && (
     selection.presentation.kind === 'focused' || selection.presentation.options.length >= 2 || isUsageLimit(selection)
   );
-  // An unstyled, populated frame without a cursor can also leave the foreground uncertain.
-  const activeSelection = selection?.hasValidOptions && selectionHasEnoughOptions
-    && (ambiguousComposerEndLine === null || selection.end >= ambiguousComposerEndLine)
-    ? selection
-    : undefined;
-  const visibleDialogSelection = activeSelection?.presentation ?? null;
-  const selectionDialog = activeSelection ? describeSelectionBlock(activeSelection) : null;
+  const answerableSelection = selection?.hasValidOptions && selectionHasEnoughOptions ? selection : undefined;
+  const visibleDialogSelection = answerableSelection?.presentation ?? null;
+  const selectionDialog = answerableSelection ? describeSelectionBlock(answerableSelection) : null;
   const visibleNumberedDialog = visibleDialogSelection?.kind === 'indexed' ? selectionDialog : null;
   // A notice above the current composer belongs to transcript history, not the active footer.
   const currentFooter = activeScrolledMatch
@@ -891,9 +892,9 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
     : visibleTail;
   const usageLimitWaitVisible = USAGE_LIMIT_WAIT_FOOTER.test(currentFooter);
 
-  const titleText = activeSelection?.heading.join('\n') ?? '';
+  const titleText = answerableSelection?.heading.join('\n') ?? '';
   const options = visibleDialogSelection?.options ?? [];
-  const usageLimitDialogVisible = activeSelection !== undefined && isUsageLimit(activeSelection);
+  const usageLimitDialogVisible = answerableSelection !== undefined && isUsageLimit(answerableSelection);
   const resumeChoiceDialogOptions = resolveResumeChoiceDialogOptions(titleText, options);
   const resumeChoiceDialogVisible = resumeChoiceDialogOptions.length > 0;
   const safeguardPauseDialogOptions = resolveSafeguardPauseDialogOptions(titleText, options);
@@ -907,7 +908,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const queuedMessageBannerVisible = QUEUED_MESSAGE_BANNER.test(text);
   const generating = ESC_TO_INTERRUPT.test(text) || GENERATING_SPINNER_LINE.test(text) || queuedMessageBannerVisible;
 
-  const composerState = rewindSelectionVisible || visibleDialogSelection?.kind === 'focused'
+  const composerState = rewindSelectionVisible || selection?.presentation.kind === 'focused'
     ? { content: null, shellContent: null, cursorRelation: null }
     : parsedComposer;
   const composerContent = composerState.content;
@@ -921,8 +922,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const slashPickerOpen = composerHasSlash && SLASH_SUGGESTION_LINE.test(text);
   const userDraftPresent = hasComposer
     && composerContent.length > 0
-    && !composerHasSlash
-    && visibleDialogSelection?.kind !== 'focused';
+    && !composerHasSlash;
 
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
   // Claude's first-run security page has a continuation footer rather than selectable rows.
@@ -969,6 +969,7 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const inputBoxInteractive =
     !generating
     && !anyDialog
+    && selection === undefined
     && (hasComposer || WORK_PROMPT.test(tailLines(text, 10)) || (modeMarker !== null && modeMarker !== 'default'));
 
   return {
