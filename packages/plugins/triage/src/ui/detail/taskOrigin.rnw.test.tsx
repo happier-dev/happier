@@ -3,7 +3,9 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiSemanticSurfaceMount, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { Button, defineUiSurface } from '@happier-dev/plugin-ui';
+import { Button, defineUiSurface, PropertyList } from '@happier-dev/plugin-ui';
+import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
+import { projectTriageTaskPropertiesV1 } from './taskProperties.js';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { testkitEntryRef } from '../../corpus/testkit/observations.test-support.js';
 import { preflightTriageRouteLensV1, TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../navigation/location.js';
@@ -14,7 +16,7 @@ import { TRIAGE_ACCOUNT_RESOURCES } from '../../accountDefinition.js';
 import { createTestkitCorpusCollections } from '../../corpus/testkit/corpusCollections.test-support.js';
 import { setTaskOriginError, setTaskOriginReview } from '../../corpus/marks/setPinned.js';
 import { TriageTaskOrigin, TriageTaskOriginLink } from './taskOrigin.js';
-import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
+import { TriageTaskDiscussionLink, useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -310,4 +312,44 @@ it.each([
   await act(async () => { await fixture.press(link); });
   expect(asked).toHaveLength(reads);
   expect(opens).toEqual([{ kind: 'discussion', serverId, discussionId: 'thread-1' }]);
+});
+
+it('links one Discussion, replaces it in one press and unlinks it, reading the list only when the picker opens', async () => {
+  const text = ((_key: string, fallback: string, values?: Record<string, string>) =>
+    fallback.replace(/\{(\w+)\}/g, (_, name: string) => values?.[name] ?? '')) as Parameters<typeof projectTriageTaskPropertiesV1>[0]['text'];
+  const names: Record<string, string> = { falling: 'Falling sales', prices: 'Prices 2027' };
+  const commits: TriageTaskFieldsV1[] = [];
+  let lists = 0;
+  function Linked() {
+    const [discussion, setDiscussion] = React.useState<TriageTaskFieldsV1['discussion']>({ serverId: 'fixture-home', discussionId: 'falling' });
+    const discussionDirectory = useTriageTaskDiscussionDirectory(discussion);
+    return <PropertyList presentation="pills" items={projectTriageTaskPropertiesV1({
+      fields: ['discussion'], values: { discussion: discussion ?? null }, candidates: new Map(), text,
+      ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
+      commit: fields => { commits.push(fields); setDiscussion(fields.discussion); },
+    })} />;
+  }
+  const fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'link-discussion', mountNonce: 'link-discussion' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: defineUiSurface(() => <Linked />),
+    surfaceContext: createSurfaceContextFixture({ accountScope: { serverId: 'fixture-home', accountId: 'sarah' } }),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+    handlers: { executeAction: ({ action, input }) => {
+      if (action === 'discussion.get') return { discussion: { title: names[(input as { discussionId: string }).discussionId] } };
+      lists += 1;
+      return { discussions: Object.entries(names).map(([id, title]) => ({ id, title })), nextCursor: null };
+    } },
+  });
+  mounted.push(fixture);
+  const pill = await fixture.findByRole('button', { name: 'Discussion, Falling sales' });
+  expect(lists).toBe(0);
+  await act(async () => { await fixture.press(pill); });
+  await expect(fixture.findByRole('menuitemradio', { name: 'Falling sales', state: { checked: true } })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.findByRole('menuitemradio', { name: 'Prices 2027' })); });
+  expect(commits).toEqual([{ discussion: { serverId: 'fixture-home', discussionId: 'prices' } }]);
+  // The picker stays open after a choice, so the new link can be taken back at once.
+  await expect(fixture.findByRole('button', { name: 'Discussion, Prices 2027' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.findByRole('menuitem', { name: 'Unlink from Prices 2027' })); });
+  expect(commits.at(-1)).toEqual({ discussion: null });
 });

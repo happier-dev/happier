@@ -25,6 +25,7 @@ import { useTriageTaskCommit, useTriageTaskWriteState, type TaskEditRead } from 
 import { defaultTriageTaskDraftPlaceV1, recentTriageTaskDraftPlaceV1, suggestTriageTaskDraftPlacesV1 } from '../taskDraftPlaces.js';
 import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type TriageTaskCreationPlacesPageV1 } from './taskCreationPlaces.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
+import { useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
 import { formatDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1106,6 +1107,7 @@ export function TriageEditTaskScope(props: Readonly<{
     [relationRows],
   );
   const labelTones = useTriageTaskLabelTones(snapshot?.labelColors, props.onApplied);
+  const discussionDirectory = useTriageTaskDiscussionDirectory(isTask ? values?.discussion : undefined);
   // A source that declares a directory but whose read carried none says so and reads the entry again on request.
   const assigneeDirectory = useTriageAssigneeDirectory({ scope: context.accountScope,
     happier: sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1),
@@ -1201,6 +1203,7 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(snapshot.assigneeLabel === undefined ? {} : { assigneeLabel: snapshot.assigneeLabel }),
     ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
     ...(labelTones === null ? {} : { labelTones }),
+    ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
     action: fieldAction, text, locale: context.locale, busy: write.busy });
   const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')
     ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: fieldAction })

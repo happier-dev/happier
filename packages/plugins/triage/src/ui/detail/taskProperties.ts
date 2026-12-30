@@ -24,6 +24,7 @@ import {
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import type { HostTaskShareRef } from '@happier-dev/plugin-ui/hostApi';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskOwnerAccountIdV1, isInternalTaskReferenceV1 } from '../../internalTasks/identity.js';
+import type { TriageTaskDiscussionDirectoryV1 } from './taskDiscussionLink.js';
 import type { TriagePluralCountV1 } from '../pluralCount.js';
 import { formatTriageDateTime } from '../triageIntlCache.js';
 
@@ -65,6 +66,7 @@ export const TRIAGE_TASK_PROPERTY_FIELDS_V1 = [
   'dueDate',
   'estimate',
   'parent',
+  'discussion',
 ] as const satisfies readonly TriageTaskFieldV1[];
 
 export const TRIAGE_TASK_FIELD_TITLES_V1 = {
@@ -79,13 +81,13 @@ export const TRIAGE_TASK_FIELD_TITLES_V1 = {
   estimate: 'Estimate',
   parent: 'Parent',
   blockedBy: 'Blocked by',
-} as const satisfies Record<Exclude<TriageTaskFieldV1, 'discussion'>, string>;
+  discussion: 'Discussion',
+} as const satisfies Record<TriageTaskFieldV1, string>;
 
 export function triageTaskFieldTitleV1(
   text: Text,
   field: TriageTaskFieldV1,
 ): string {
-  if (field === 'discussion') return '';
   return text(
     `plugins.triage.tasks.fields.${field}`,
     TRIAGE_TASK_FIELD_TITLES_V1[field],
@@ -218,6 +220,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
    * or why none can be listed. Absent, the picker says this source's people can't be listed. Never typed names.
    */
   assigneeDirectory?: Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
+  /** The Discussions this task can be linked to; absent, its link is not offered as a property (a draft, another source). */
+  discussionDirectory?: TriageTaskDiscussionDirectoryV1;
   /** The labels' colours, when the source keeps them (personal tasks): chosen in the Labels editor, drawn as each chip's dot. */
   labelTones?: Readonly<{ tones: PropertyNameTones }>;
   text: Text;
@@ -442,6 +446,32 @@ export function projectTriageTaskPropertiesV1(
           }),
         },
       });
+    } else if (field === 'discussion' && input.discussionDirectory !== undefined) {
+      const { serverId, title, choices, state } = input.discussionDirectory;
+      const current = values.discussion ?? null;
+      // One explicit link: choosing another replaces it, and it never gives anybody access.
+      const name = title ?? text('plugins.triage.tasks.unnamedDiscussion', 'A Discussion');
+      const currentId = current === null ? null : current.serverId === serverId ? current.discussionId : OTHER_HOME_DISCUSSION;
+      items.push({
+        id: field,
+        label: current === null ? text('plugins.triage.tasks.linkToDiscussion', 'Link to a Discussion\u2026') : label(field),
+        value: current === null ? null : name,
+        ...(current === null ? {} : { clearLabel: text('plugins.triage.tasks.unlinkDiscussion', 'Unlink from {discussion}', { discussion: name }) }),
+        icon: 'conversations',
+        behindMore: true,
+        ...busy,
+        editor: {
+          kind: 'choice',
+          searchable: true,
+          value: currentId,
+          // The linked one stays in the list, so its check is seen, also before the list reaches it.
+          choices: cachedChoiceList(choices, `${currentId ?? ''}\u0001${name}`, () => currentId === null || choices.some(item => item.id === currentId)
+            ? choices : [{ id: currentId, label: name }, ...choices]),
+          directory: state,
+          ...fieldCommit(input, (next: string | null) => next === null ? { discussion: null }
+            : next === currentId ? null : { discussion: { serverId, discussionId: next } }),
+        },
+      });
     }
   }
   return items;
@@ -564,6 +594,8 @@ type TriageLazyChoiceList = Readonly<{
   byId?(id: string): PropertyChoice | undefined;
 }>;
 
+/** Stands for a linked Discussion on another Home, which this Home's list can't hold. */
+const OTHER_HOME_DISCUSSION = '\u0000other-home';
 const NO_CHOICES: readonly PropertyChoice[] = Object.freeze([]);
 /** The last lazy list made from each choice source (a directory, a people list), by what else it was made from. */
 const CACHED_CHOICE_LISTS = new WeakMap<object, Readonly<{ signature: string; list: TriageLazyChoiceList }>>();
