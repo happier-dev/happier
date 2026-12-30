@@ -64,7 +64,7 @@ export function DesignAssetImportPicker({ signal, defaultMode, initialItem, exec
     title: string;
     images: readonly PickedFile[];
     diagnostics: readonly DesignAssetImportDiagnosticV1[];
-  }>>(() => {
+  }> | undefined>(() => {
     if (!initialItem) return;
     const { media, metadata, originalFile } = initialItem;
     return {
