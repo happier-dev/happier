@@ -60,8 +60,6 @@ export type ReviewTestTrials = Readonly<{
   /** Those still to come after it. */
   waiting: ReadonlySet<string>;
   of: (id: string) => ReviewTestTrial | null;
-  /** A Run of the test as it now is was started, or its start was refused: trying it is no longer owed. */
-  attempted: (id: string) => boolean;
   /** Tries them one after another, so that no test changes the app under another one. */
   start: (tries: readonly ReviewTestTry[]) => void;
   stop: () => void;
@@ -142,28 +140,18 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const mounted = useMountedRef();
   const [work, setWork] = React.useState<Work | null>(null);
   const [results, setResults] = React.useState<ReadonlyMap<string, ReviewTestTrial>>(new Map());
-  const [attempts, setAttempts] = React.useState<ReadonlySet<string>>(NOBODY);
   const [stopProblem, setStopProblem] = React.useState<WorkflowProblemPresentation | null>(null);
   const runNow = useWorkflowRunNowController(lifetime);
   const composer = useWorkflowComposerStart({ project: project ?? undefined, accountLifetime: lifetime, testRun: true,
     onStarted: result => setWork(current => current && { ...current, runId: result.run.id }) });
   const asking = composer.composerProps !== null;
   useWorkflowRunComposerModal({ open: asking, props: composer.composerProps, accountLifetime: lifetime, waitForStart: true });
-  // A refusal ends the queue, so it counts for the one test whose start it answers.
-  const begun = React.useRef<string | null>(null);
-  const startedRunId = work?.runId ?? null;
-  const refusal = runNow.refusal ?? composer.composerProps?.startProblem ?? null;
-  React.useEffect(() => {
-    const id = begun.current;
-    if (id !== null && (startedRunId !== null || refusal !== null)) setAttempts(current => new Set(current).add(id));
-  }, [refusal, startedRunId]);
   // The start form was closed without starting: nothing is being tried.
   React.useEffect(() => asking ? () => setWork(current => current?.runId === null ? null : current) : undefined, [asking]);
 
   const begin = useEventCallback(async (tries: readonly ReviewTestTry[]) => {
     const next = tries[0];
     if (!next || !lifetime.isCurrent()) { setWork(null); return; }
-    begun.current = next.id;
     setWork({ tries, runId: null });
     const definition = toWorkflowRunDefinition(next.definition);
     const source = { kind: 'inline' as const, definition };
@@ -212,9 +200,8 @@ export function useReviewTestTrials(params: Readonly<{ project: WorkflowProjectT
   const forget = useEventCallback((id: string) => {
     runNow.clearRefusal();
     setResults(current => { const next = new Map(current); return next.delete(id) ? next : current; });
-    setAttempts(current => { const next = new Set(current); return next.delete(id) ? next : current; });
   });
   const problem = stopProblem ?? runNow.refusal;
   return React.useMemo(() => ({ current: tried?.id ?? null, waiting: work && work.tries.length > 1 ? new Set(work.tries.slice(1).map(({ id }) => id)) : NOBODY,
-    of: id => tried?.id === id ? live : results.get(id) ?? null, attempted: id => attempts.has(id), start, stop, forget, problem }), [attempts, forget, live, problem, results, start, stop, tried, work]);
+    of: id => tried?.id === id ? live : results.get(id) ?? null, start, stop, forget, problem }), [forget, live, problem, results, start, stop, tried, work]);
 }

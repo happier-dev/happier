@@ -207,13 +207,12 @@ async function answerStartForm(screen: Screen, answer: 'close' | Readonly<Record
   form.mockRestore();
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:stop')).toBeNull());
 }
-/** The steps stop where the tester got past, and the person keeps the test all the same. */
-async function saveTriedAnyway(screen: Screen, title: string) {
-  stands[title] = { state: 'failed', at: 'open_page', code: 'workflow_not_set_up' };
+/** Tries the steps from the start form, and keeps the test. */
+async function saveTried(screen: Screen) {
   const before = starts().length;
   await answerStartForm(screen, {});
   expect(starts()).toHaveLength(before + 1);
-  await screen.pressByTestIdAsync('review-test:save-anyway');
+  await screen.pressByTestIdAsync('review-test:save');
 }
 const typeInto = (screen: Screen, testID: string, value: string) => act(async () => { screen.findHostByTestId(testID)!.props.onChangeText(value); });
 
@@ -263,7 +262,7 @@ it('does not save while a step is undecided, says so, and then saves what the pe
   expect(starts()).toEqual([]);
 
   await screen.pressByTestIdAsync('review-test:decide:sign-in-1:secret');
-  await saveTriedAnyway(screen, 'Signing in');
+  await saveTried(screen);
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes()[0]!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
@@ -357,7 +356,7 @@ it('replays ordinary typed text, and asks for text the tester’s host kept back
   const keptBack = await openTyped(typed({}));
   expect(keptBack.getTextContent()).toContain('1 step needs your decision');
   await keptBack.pressByTestIdAsync('review-test:decide:save-2:secret');
-  await saveTriedAnyway(keptBack, 'Saving a filter');
+  await saveTried(keptBack);
   await vi.waitFor(() => expect(keptBack.findHostByTestId('review-test:saved')).not.toBeNull());
   const definition = writes().at(-1)!.definition;
   expect(validateWorkflowDefinition(definition).issues.filter(issue => issue.severity === 'error')).toEqual([]);
@@ -378,7 +377,7 @@ it('keeps the attempt on screen, not the latest one', async () => {
 
 it('keeps tests on the Home when the Review has no checkout', async () => {
   const { screen } = await open([TESTER], null, 'save');
-  await saveTriedAnyway(screen, 'Saving a filter');
+  await saveTried(screen);
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   const created = actions.calls.find(call => call.actionId === 'workflow.definition.create')!;
   await screen.pressByTestIdAsync('review-test:open:save');
@@ -394,9 +393,9 @@ it('saves a test of the Home under the identity its owner gives, and under the s
     return { ok: false, error: 'offline', errorCode: 'machine_unreachable' };
   };
   const { screen } = await open([TESTER], null, 'save');
-  await saveTriedAnyway(screen, 'Saving a filter');
+  await saveTried(screen);
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:problem')).not.toBeNull());
-  await screen.pressByTestIdAsync('review-test:save-anyway');
+  await screen.pressByTestIdAsync('review-test:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
   expect(actions.calls.filter(call => call.actionId === 'workflow.definition.create').map(call => call.input.definitionId)).toEqual(Array(2).fill('00000000-0000-4000-8000-000000000001'));
   await screen.unmount();
@@ -500,6 +499,7 @@ it('says that the app’s page couldn’t be opened, and nothing about the app�
   expect(screen.findHostByTestId('review-test:not-tried:save')).not.toBeNull();
   expect(screen.getTextContent()).toContain(t('reviewTests.checkApp', { address: 'localhost:5173' }));
   expect(screen.getTextContent()).not.toContain(t('reviewTests.stopsAt', { step: 1 }));
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
   await screen.unmount();
 });
 
@@ -551,37 +551,38 @@ it('takes “Save anyway” away when a test that was tried is changed, until it
   await screen.unmount();
 });
 
-it.each(['at once', 'from the start form'] as const)('still lets a test be saved when its start is refused %s', async way => {
+it.each(['at once', 'from the start form'] as const)('doesn’t save a test whose start was refused %s, and keeps the work until it was tried', async way => {
   actions.answer = (actionId, input) => actionId === 'workflow.run.start' ? { ok: false, error: 'offline', errorCode: 'machine_unreachable' } : home(actionId, input);
   const { screen } = await open([TESTER], CHECKOUT, way === 'at once' ? 'save' : 'sign-in');
-  if (way === 'at once') await tryThem(screen);
-  else {
+  await typeInto(screen, 'review-test:name', 'My test');
+  if (way === 'at once') {
+    await tryThem(screen);
+    expect(screen.findHostByTestId('review-test:try-problem')).not.toBeNull();
+    expect(screen.getTextContent()).toContain(t('reviewTests.tryAgain'));
+  } else {
     await screen.pressByTestIdAsync('review-test:decide:sign-in-1:secret');
     await answerStartForm(screen, {}, 'refused');
   }
   expect(starts()).toHaveLength(1);
   expect(screen.findHostByTestId('review-test:save')).toBeNull();
-  await screen.pressByTestIdAsync('review-test:save-anyway');
+  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
+
+  actions.answer = home;
+  await (way === 'at once' ? tryThem(screen) : answerStartForm(screen, {}));
+  await screen.pressByTestIdAsync('review-test:save');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
+  expect(writes().map(input => input.title)).toEqual(['My test']);
   await screen.unmount();
 });
 
-it('counts a refused start for the test it was refused to, not for the other chosen one', async () => {
-  actions.answer = (actionId, input) => actionId === 'workflow.run.start' ? { ok: false, error: 'offline', errorCode: 'machine_unreachable' } : home(actionId, input);
+it('saves the test that ran red, but not beside one whose start was refused', async () => {
+  stands['Saving a filter'] = { state: 'failed', at: 'Press Save filter', code: 'browser_check_not_met' };
+  actions.answer = (actionId, input) => actionId === 'workflow.run.start' && starts().length > 1 ? { ok: false, error: 'offline', errorCode: 'machine_unreachable' } : home(actionId, input);
   const { screen } = await open();
   await screen.pressByTestIdAsync('review-test:select:sign-in');
   await tryThem(screen);
-  expect(starts()).toHaveLength(1);
-  expect(screen.findHostByTestId('review-test:try-problem')).not.toBeNull();
+  expect(starts()).toHaveLength(2);
   expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
-
-  await screen.pressByTestIdAsync('review-test:select:rename');
-  expect(screen.findHostByTestId('review-test:save-anyway')).not.toBeNull();
-  // Chosen only after the refusal, it was no more tried than before.
-  await screen.pressByTestIdAsync('review-test:select:rename');
-  expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
-  expect(writes()).toEqual([]);
-
   await screen.pressByTestIdAsync('review-test:select:rename');
   await screen.pressByTestIdAsync('review-test:save-anyway');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-test:saved')).not.toBeNull());
@@ -733,7 +734,7 @@ it('shows the exact text that goes into the file before it does, and takes it ou
   const { screen } = await open([{ ...TESTER, report: TYPED_REPORT }], CHECKOUT, 'rename');
   expect(screen.findHostByTestId('review-test:text:rename-1')?.props.children).toBe('AC/DC? 100%');
   const definition = async () => {
-    await saveTriedAnyway(screen, 'Renaming keeps the filter’s results');
+    await saveTried(screen);
     await vi.waitFor(() => expect(writes()).toHaveLength(1));
     return JSON.stringify(writes()[0]!.definition);
   };

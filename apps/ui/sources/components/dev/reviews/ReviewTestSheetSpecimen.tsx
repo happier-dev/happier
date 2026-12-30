@@ -176,7 +176,7 @@ const specimenTrials = (scene: Scene): ReviewTestClient['useTrials'] => function
         const index = tries.findIndex(item => item.id === id);
         return index < 0 || refused || at >= 0 && index > at ? null : specimenTrial(tries[index]!, came(index));
       },
-      start: setTries, stop: () => setTries([]), attempted: id => (refused ? tries.slice(0, 1) : tries).some(item => item.id === id), forget: id => setTries(current => current.filter(item => item.id !== id)),
+      start: setTries, stop: () => setTries([]), forget: id => setTries(current => current.filter(item => item.id !== id)),
       problem: refused ? resolveWorkflowProblemPresentation(refusal('unreachable')) : null };
   }, [tries]);
 };

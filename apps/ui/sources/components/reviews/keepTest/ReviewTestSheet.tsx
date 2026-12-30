@@ -159,6 +159,8 @@ const failsAsReviewed = (draft: TestDraft, trial: ReviewTestTrial) => trial.fail
   && draft.steps.some(({ key, step }) => key === trial.failedStep && step.verdict === 'failed');
 /** The steps were tried, and what came of it is about the app and not about the test. */
 const isProven = (draft: TestDraft, trial: ReviewTestTrial | null) => trial !== null && (trial.outcome === 'passed' || trial.outcome === 'failed' && failsAsReviewed(draft, trial));
+/** The steps really ran, green or red. A start that was refused, or a Run that never got to them, tried nothing. */
+const isTried = (trial: ReviewTestTrial | null) => trial?.outcome === 'passed' || trial?.outcome === 'failed';
 const trialMark = (trial: ReviewTestTrial): ReviewTestTryMark => trial.outcome === null ? 'running' : trial.outcome === 'unfinished' ? 'not_run' : trial.outcome;
 
 function trialWords(draft: TestDraft, trial: ReviewTestTrial): string {
@@ -339,8 +341,8 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const unproven = pending.filter(draft => !isProven(draft, trials.of(draft.id)));
   const trying = trials.current !== null;
   const locked = saving || trying;
-  const attempted = pending.every(draft => trials.attempted(draft.id));
-  const triedAll = !trying && unproven.length > 0 && attempted;
+  const tried = pending.every(draft => isTried(trials.of(draft.id)));
+  const again = !trying && pending.length > 0 && (trials.problem !== null || pending.every(draft => trials.of(draft.id)?.outcome));
   const canTry = blocked === null && unproven.length > 0;
   const tryThem = useEventCallback((drafts: readonly TestDraft[]) => {
     trials.start(drafts.map(draft => ({ id: draft.id, title: draft.name.trim() || tryItExpectationTitle(draft.expectation), ...testOf(draft) })));
@@ -386,14 +388,14 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
     : <ModalCardFooterActions cancel={stop ? phone ? undefined : { ...stop, title: t('reviewTests.stop') }
       : { onPress: onClose, testID: 'review-test:cancel', disabled: saving, ...(canSave || !drafts ? {} : { title: t('common.close') }) }}
       status={status} statusTestID="review-test:status"
-      note={canSave && !attempted && !trying ? t('reviewTests.tryFirst') : null}
+      note={canSave && !tried && !trying ? t('reviewTests.tryFirst') : null}
       // A phone sheet has no place for a second action but the line above its one button.
-      noteAction={stop && phone ? { ...stop, label: t('reviewTests.stop') } : locked || blocked !== null || !attempted ? null : proven ? { label: t('reviewTests.tryAgain'), onPress: onTryAgain, testID: 'review-test:again' }
+      noteAction={stop && phone ? { ...stop, label: t('reviewTests.stop') } : locked || blocked !== null || !tried ? null : proven ? { label: t('reviewTests.tryAgain'), onPress: onTryAgain, testID: 'review-test:again' }
         : ready ? { label: t('reviewTests.saveAnyway'), onPress: onSave, testID: 'review-test:save-anyway' } : null}>
       {!canSave ? null : proven && pending.length > 0 ? <RoundButton testID="review-test:save" title={t('reviewTests.save', { count: pending.length })} loading={saving} disabled={!ready} onPress={onSave} />
-        : <RoundButton testID="review-test:try" title={triedAll ? t('reviewTests.tryAgain') : t('reviewTests.try', { count: Math.max(1, unproven.length) })}
+        : <RoundButton testID="review-test:try" title={again ? t('reviewTests.tryAgain') : t('reviewTests.try', { count: Math.max(1, unproven.length) })}
           loading={trying} disabled={!canTry} onPress={onTry} />}
-    </ModalCardFooterActions>, [attempted, blocked, canSave, canTry, done, drafts, locked, onClose, onSave, onTry, onTryAgain, onlySaved, openOnly, pending.length, phone, proven, ready, runOnly, saving, status, stop?.onPress, triedAll, trying, unproven.length]);
+    </ModalCardFooterActions>, [again, blocked, canSave, canTry, done, drafts, locked, onClose, onSave, onTry, onTryAgain, onlySaved, openOnly, pending.length, phone, proven, ready, runOnly, saving, status, stop?.onPress, tried, trying, unproven.length]);
   const agents = selected.reduce((count, draft) => count + agentSteps(draft), 0);
   const unchecked = selected.length > 0 && selected.every(draft => checksOf(draft) === 0);
   // A test of something that failed says that first: whether it can be saved green isn't the question.
