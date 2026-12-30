@@ -819,12 +819,13 @@ describe('Publish to Store', () => {
 
     const cloudRequests: Array<{ path: string; query: string; method: string; auth: string | null; body: unknown }> = [];
     const homePosts: ServedHomeRequest[] = [];
+    const catalog = createPromptLibraryCatalogBoundary();
     served = await serveActionHomes({
       homes: [
         { key: 'cloud', serverUrl: cloudEndpoint, accountId, serverIdentityId: cloudIdentityId, currentAccount: true },
         { key: 'home', serverUrl: 'https://self-hosted.example.test', accountId, currentAccount: true },
       ],
-      route: (request) => {
+      route: async (request) => {
         if (request.home === 'cloud') {
           cloudRequests.push({
             path: request.path,
@@ -859,7 +860,7 @@ describe('Publish to Store', () => {
           homePosts.push(request);
           return Response.json({ slug: 'line-icons', version: '3' }, { status: 201 });
         }
-        return undefined;
+        return await catalog.handle(request.path, { method: request.method }) ?? undefined;
       },
     });
     await TokenStorage.accountDirectoryAuthCredentials.set(
@@ -952,7 +953,7 @@ describe('Publish to Store', () => {
         expect(screen.findByTestId('store.publish.openListing')).toBeNull();
         expect(screen.findByTestId('store.publish.mine')).not.toBeNull();
       } else {
-        expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull();
+        await vi.waitFor(() => expect(screen.findByTestId('store.publish.copyLink')).not.toBeNull());
       }
     } finally {
       await screen.unmount();
