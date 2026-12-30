@@ -249,7 +249,7 @@ const versionComparisonFields = {
     gaps: z.array(versionGap),
 };
 const boundVersionComparison = z.strictObject(versionComparisonFields);
-const validComparison = z.refine((input: z.infer<typeof boundVersionComparison>) => {
+const validComparison = z.refine<z.infer<typeof boundVersionComparison>>((input) => {
     const ids = [input.goal.id, ...input.furtherGoals.map(goal => goal.id), ...input.limits.map(limit => limit.measure.id)];
     return input.enrollmentStartsAt < input.enrollmentEndsAt && input.enrollmentEndsAt <= input.evidenceEndsAt
         && new Set(input.versions.map(version => version.version)).size === input.versions.length
