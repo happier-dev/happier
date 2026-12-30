@@ -134,7 +134,8 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     'https://deploy-here-machine.test',
     { key: 'registry-sources', value: { v: 2, disabledSourceIds: [], sources: [] } },
     'updated',
-    { handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
+    { serverFeatures: { features: { deployments: { enabled: true } }, capabilities: {} },
+      handleRequest: async (path) => path.startsWith('/v1/projects/sources') ? Response.json({ ok: true,
       sources: [{ id: 'source-invoices', revision: 2, name: 'invoices', repository, defaultRef: 'main', audience: [], owner: { kind: 'account', accountId: 'alice' }, createdByAccountId: 'alice' }],
       coverage: { complete: true, nextCursor: null } }) : null },
   );
