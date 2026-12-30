@@ -97,7 +97,8 @@ import { expandPromptTemplateInvocation } from '@/sync/domains/input/slashComman
 import { resolvePromptInvocationComposerSendAction } from '@/sync/domains/input/slashCommands/promptInvocationBehavior';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { bindPluginUiNewSessionPostCreateActionV1, bindPluginUiNewSessionStartRefusalV1, rearmPluginUiNewSessionStartPrerequisiteV1 } from '@happier-dev/protocol/plugins/ui';
-import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isSessionInputClearlyRefusedV1 } from '@happier-dev/protocol/sessions/creation/sessionInputRefusalV1';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { alertActionFailure, formatActionFailureDetails, readableActionFailure, readSafeFailureDetails, showActionFailureDetails } from '@/utils/errors/alertActionFailure';
@@ -991,6 +992,18 @@ export function useCreateNewSession(params: Readonly<{
             publishAttempt: publishLaunchAttempt,
             publishAttemptId: (userAttemptId) => current.onLaunchUserAttemptIdChange?.(userAttemptId),
         });
+        // A terminal launch or a confirmed give-back lets the next Send mint a new attempt.
+        const endLaunchAttempt = (attemptId: string): void => {
+            submittedLaunch.attempt(null);
+            invalidatedLaunchUserAttemptIdRef.current = attemptId;
+            if (launchUserAttemptIdForCurrentIntentRef.current === attemptId) {
+                launchUserAttemptIdForCurrentIntentRef.current = null;
+            }
+            if (current.draftScope && current.draftId) releaseNewSessionDraftLaunchAttempt({
+                scope: current.draftScope, draftId: current.draftId, launchUserAttemptId: attemptId,
+            });
+            submittedLaunch.attemptId(null);
+        };
         const admitLaunchIntent = () => {
             const signature = readLaunchIntent(current);
             if (launchIntentSignatureRef.current !== signature) {
@@ -1079,7 +1092,7 @@ export function useCreateNewSession(params: Readonly<{
             serverId: string;
             text: string | null;
             localId: string;
-        }>) => {
+        }>, onRefusal?: () => Promise<boolean>) => {
             const { initialInputReviewComments: review, initialInputStructuredInput: structuredInput } = opts ?? {};
             if (!input.text && !review && !structuredInput) return;
             await followUpSpawnedSessionWithServerScope({
@@ -1093,6 +1106,9 @@ export function useCreateNewSession(params: Readonly<{
                     ...(structuredInput ? { [HAPPIER_STRUCTURED_INPUT_METADATA_KEY_V1]: structuredInput } : {}),
                     ...(review ? { happier: { kind: 'review_comments.v1', payload: { sessionId: input.sessionId, comments: review.comments } } } : {}),
                 },
+            }).catch(async (error: unknown) => {
+                if (onRefusal && isSessionInputClearlyRefusedV1(parseActionExecuteFailure(error))) await onRefusal();
+                throw error;
             });
         };
         let createdSessionPrerequisiteRefusal: Readonly<{
@@ -1106,7 +1122,7 @@ export function useCreateNewSession(params: Readonly<{
             requestId: string;
             signal: AbortSignal;
             alert: typeof Modal.alert;
-        }>, draftScope = submittedDraftScope): Promise<{ releaseStartPrerequisite: () => Promise<void> } | undefined> => {
+        }>, draftScope = submittedDraftScope): Promise<{ releaseStartPrerequisite: () => Promise<boolean> } | undefined> => {
             if (input.signal.aborted) {
                 if (beforeFirstMessage) input.signal.throwIfAborted();
                 return;
@@ -1120,7 +1136,7 @@ export function useCreateNewSession(params: Readonly<{
             let failureMessage: string | undefined;
             let actionRequestId: string | undefined;
             let actionFailure: ActionExecuteFailure | undefined;
-            let prerequisite: { releaseStartPrerequisite: () => Promise<void> } | undefined;
+            let prerequisite: { releaseStartPrerequisite: () => Promise<boolean> } | undefined;
             if (seededAction.authoringScope.accountId !== input.scope.accountId
                 || !areServerProfileIdentifiersEquivalent(seededAction.authoringScope.serverId, input.scope.serverId)) {
                 failureCode = 'action_account_scope_changed';
@@ -1156,14 +1172,25 @@ export function useCreateNewSession(params: Readonly<{
                 if (beforeFirstMessage && result.ok && !isDeferredApprovalResult(result)) {
                     const release = bindPluginUiNewSessionStartRefusalV1(seededAction.intent, result.result, input.sessionId);
                     if (release) prerequisite = { releaseStartPrerequisite: async () => {
-                        const released = await invoke(release, `${input.requestId}:releasePostCreate`);
-                        if (!released.ok) throw createActionExecuteFailureError(released);
-                        const next = rearmPluginUiNewSessionStartPrerequisiteV1(seededAction.intent, released.result);
-                        if (!next) throw new Error('Task release receipt unavailable');
-                        replaceNewSessionDraftPostCreateAction({
-                            scope: draftScope, draftId: submittedDraftId, previous: seededAction,
-                            next: { ...seededAction, intent: next },
-                        });
+                        try {
+                            const released = await invoke(release, `${input.requestId}:releasePostCreate`);
+                            if (!released.ok) throw createActionExecuteFailureError(released);
+                            const next = rearmPluginUiNewSessionStartPrerequisiteV1(seededAction.intent, released.result);
+                            if (!next) throw new Error('Task release receipt unavailable');
+                            replaceNewSessionDraftPostCreateAction({
+                                scope: draftScope, draftId: submittedDraftId, previous: seededAction,
+                                next: { ...seededAction, intent: next },
+                            });
+                            return true;
+                        } catch (error) {
+                            const failure = normalizeActionExecutorThrownError(error);
+                            const message = resolvePostCreateFollowUpMessage(failure);
+                            actionOperationStore.markFollowUpNeedsAttention({ ...input.scope, requestId: input.requestId, message });
+                            input.alert(t('common.error'), [message,
+                                formatActionFailureDetails({ code: failure.errorCode, context: { requestId: failure.requestId ?? null } }),
+                            ].join('\n'));
+                            return false;
+                        }
                     } };
                 }
                 failureCode = result.ok
@@ -2264,18 +2291,7 @@ export function useCreateNewSession(params: Readonly<{
                                         : opts?.initialInputReviewComments ? 'review' : undefined,
                                     retain: retainStart,
                                     releaseAfterRefusal: async () => {
-                                        if (!startTask.taken) return;
-                                        try {
-                                            await startTask.taken.releaseStartPrerequisite();
-                                            startTask.released = true;
-                                        } catch (error) {
-                                            const failure = normalizeActionExecutorThrownError(error);
-                                            const message = resolvePostCreateFollowUpMessage(failure);
-                                            actionOperationStore.markFollowUpNeedsAttention({ ...executionAccountScope, requestId: attempt.attemptId, message });
-                                            launchDialogs.alert(t('common.error'), [message,
-                                                formatActionFailureDetails({ code: failure.errorCode, context: { requestId: failure.requestId ?? null } }),
-                                            ].join('\n'));
-                                        }
+                                        if (await startTask.taken?.releaseStartPrerequisite()) startTask.released = true;
                                     },
                                     take: async target => {
                                         startTask.taken = await runSeededPostCreateAction({
@@ -2296,13 +2312,7 @@ export function useCreateNewSession(params: Readonly<{
                                     phase: 'spawning', error: result.error, retryable: true,
                                 }));
                             } else {
-                                submittedLaunch.attempt(null);
-                                invalidatedLaunchUserAttemptIdRef.current = attempt.attemptId;
-                                launchUserAttemptIdForCurrentIntentRef.current = null;
-                                if (current.draftScope && current.draftId) releaseNewSessionDraftLaunchAttempt({
-                                    scope: current.draftScope, draftId: current.draftId, launchUserAttemptId: attempt.attemptId,
-                                });
-                                submittedLaunch.attemptId(null);
+                                endLaunchAttempt(attempt.attemptId);
                             }
                             const pictureLabel = homeStartPictureSubmission ? getHomeSessionPictureFailureLabelKey(result.errorCode) : null;
                             const reason = pictureLabel ? t(pictureLabel) : resolveSessionSpawnNewActionFailureMessage(result);
@@ -2324,7 +2334,13 @@ export function useCreateNewSession(params: Readonly<{
                     const deferredTaskInput = beforeFirstMessage && initialInput.status === 'notRequested';
                     if (!deferredTaskInput && startTask.took && initialMessage !== null && !acceptedFirstTurn) {
                         const message = t(getFirstTurnRefusalLabelKey(initialInput) ?? 'newSession.initialInputNotConfirmed');
-                        submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, { phase: 'spawning', error: message, retryable: true }));
+                        if (isSessionInputClearlyRefusedV1(initialInput) && await startTask.taken?.releaseStartPrerequisite()) {
+                            endLaunchAttempt(attempt.attemptId);
+                        } else {
+                            submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, {
+                                phase: 'spawning', error: message, retryable: true,
+                            }));
+                        }
                         launchDialogs.alert(t('newSession.initialInputNotConfirmedTitle'),
                             initialInput.status === 'rejected' || initialInput.status === 'outcomeUnknown'
                                 ? resolveSessionSpawnNewInitialInputFailureMessage(initialInput, message) : message);
@@ -2368,18 +2384,25 @@ export function useCreateNewSession(params: Readonly<{
                                 scope: executionAccountScope, sessionId, sessionAlreadyCreated: true, requestId: attempt.attemptId,
                                 signal: sourceDraftCancellation.signal, alert: launchDialogs.alert,
                             }, current.draftScope);
-                            if (deferredTaskInput && !startTask.took) await settleSeededAction();
+                            const prerequisite = deferredTaskInput
+                                ? startTask.took ? startTask.taken : await settleSeededAction()
+                                : undefined;
                             await opts?.afterCreated?.({
                                 sessionId, sessionTarget: { ...executionAccountScope, sessionId },
                                 effectiveSpawnServerId: resolvedTargetServerId, launchAttempt: createdAttempt,
                                 signal: sourceDraftCancellation.signal,
                             });
                             if (deferredTaskInput) {
+                                const releaseRefusedInput = prerequisite && (async () => {
+                                    if (!await prerequisite.releaseStartPrerequisite()) return false;
+                                    endLaunchAttempt(attempt.attemptId);
+                                    return true;
+                                });
                                 const text = initialMessage === null ? null : readFirstMessageTitle(initialMessage)?.body ?? initialMessage;
                                 if (!pictureDrafts.length) {
                                     await deliverDeferredFirstMessage({
                                         sessionId, serverId: resolvedTargetServerId, localId: firstTurnLocalId, text,
-                                    });
+                                    }, releaseRefusedInput);
                                     return;
                                 }
                                 sourceDraftCancellation.signal.throwIfAborted();
@@ -2404,6 +2427,11 @@ export function useCreateNewSession(params: Readonly<{
                                 deferredPicturesAccepted = await resendNewSessionFirstTurn({
                                     sessionId, scope: executionAccountScope, localId: firstTurnLocalId,
                                     executor: { execute: createFrontDoorActionExecute() }, signal: sourceDraftCancellation.signal,
+                                    onRefusal: releaseRefusedInput && (async () => {
+                                        if (!await releaseRefusedInput()) return false;
+                                        transferredPictureDrafts = false;
+                                        return true;
+                                    }),
                                 });
                             } else if (!startTask.took) await settleSeededAction();
                         },
@@ -2432,6 +2460,10 @@ export function useCreateNewSession(params: Readonly<{
                         },
                     });
                     try {
+                        if (deferredTaskInput && hasInitialPictures) {
+                            await completion.followUp();
+                            if (!transferredPictureDrafts) return;
+                        }
                         await completion.complete();
                     } catch (error) {
                         if (beforeFirstMessage && error instanceof CreatedNewSessionCompletionError && error.stage === 'follow_up') {
@@ -2828,27 +2860,6 @@ export function useCreateNewSession(params: Readonly<{
                     configurationUpdatedAtMs: launchAttempt.configurationUpdatedAtMs,
                 });
             }
-            /**
-             * A terminal failure before any Session exists ends this attempt: the
-             * next submission must mint a new id instead of replaying one the
-             * daemon may already hold with different input.
-             */
-            const endLaunchAttemptWithoutSession = (): void => {
-                const endedAttemptId = launchAttempt.attemptId;
-                submittedLaunch.attempt(null);
-                invalidatedLaunchUserAttemptIdRef.current = endedAttemptId;
-                if (launchUserAttemptIdForCurrentIntentRef.current === endedAttemptId) {
-                    launchUserAttemptIdForCurrentIntentRef.current = null;
-                }
-                if (current.draftScope && current.draftId) {
-                    releaseNewSessionDraftLaunchAttempt({
-                        scope: current.draftScope,
-                        draftId: current.draftId,
-                        launchUserAttemptId: endedAttemptId,
-                    });
-                }
-                submittedLaunch.attemptId(null);
-            };
             submittedLaunch.attempt(launchAttempt);
             let createdSessionId = launchAttempt.createdSessionId;
             let manualActionCustody: ManualSessionSpawnNewActionCustody | null = null;
@@ -2918,7 +2929,7 @@ export function useCreateNewSession(params: Readonly<{
                         error: Object.assign(new Error(t('newSession.agentUnavailable')), { code: 'agent_unavailable' }),
                         retryable: false,
                     });
-                    endLaunchAttemptWithoutSession();
+                    endLaunchAttempt(launchAttempt.attemptId);
                     launchDialogs.alert(t('common.error'), t('errors.errorWithCode', { message: t('newSession.agentUnavailable'), code: 'agent_unavailable' }));
                     current.setIsCreating(false);
                     return;
@@ -3189,7 +3200,7 @@ export function useCreateNewSession(params: Readonly<{
                         && !actionResult.ok && actionResult.errorCode === 'action_account_scope_changed') {
                         // The custody owner refused dispatch, so there is no
                         // canonical operation to settle this mounted composer.
-                        endLaunchAttemptWithoutSession();
+                        endLaunchAttempt(launchAttempt.attemptId);
                         alertActionFailure({ ...startFailureTitle(actionResult.errorCode), reason: resolveSessionSpawnNewActionFailureMessage(actionResult, 'details'),
                             code: actionResult.errorCode, requestId: actionResult.requestId,
                             failureCause: actionResult.failureCause, context: readSafeFailureDetails(actionResult.details),
@@ -3258,7 +3269,7 @@ export function useCreateNewSession(params: Readonly<{
                 };
                 const poolFailure = spawnFailure && readSessionSpawnMultiProviderPoolFailure(spawnFailure);
                 if (spawnFailure && poolFailure) {
-                    endLaunchAttemptWithoutSession();
+                    endLaunchAttempt(launchAttempt.attemptId);
                     if (manualActionCustody?.terminalResult) await completeManualSessionSpawnNewActionCustody(manualActionCustody);
                     const selection = current.poolLaunchSelection;
                     const canEditSubmittedDraft = () => isLaunchScopeStillActive()
@@ -3331,7 +3342,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (spawnFailure.retryable) {
                         submittedLaunch.attempt(launchAttempt);
                     } else {
-                        endLaunchAttemptWithoutSession();
+                        endLaunchAttempt(launchAttempt.attemptId);
                         if (manualActionCustody?.terminalResult) {
                             await completeManualSessionSpawnNewActionCustody(manualActionCustody);
                         }
@@ -3364,7 +3375,7 @@ export function useCreateNewSession(params: Readonly<{
                     if (spawnFailure.retryable) {
                         submittedLaunch.attempt(launchAttempt);
                     } else {
-                        endLaunchAttemptWithoutSession();
+                        endLaunchAttempt(launchAttempt.attemptId);
                         if (manualActionCustody?.terminalResult) {
                             await completeManualSessionSpawnNewActionCustody(manualActionCustody);
                         }
@@ -3505,7 +3516,7 @@ export function useCreateNewSession(params: Readonly<{
                 if (!actionResult.ok) {
                     if (isActionApprovalDeclinedErrorCode(actionResult.errorCode)
                         || (observedCanonicalSettlement && actionResult.errorCode === 'action_cancelled')) {
-                        endLaunchAttemptWithoutSession();
+                        endLaunchAttempt(launchAttempt.attemptId);
                         if (manualActionCustody) await completeManualSessionSpawnNewActionCustody(manualActionCustody);
                         manualActionCustody = null;
                         current.setIsCreating(false);
@@ -3525,7 +3536,7 @@ export function useCreateNewSession(params: Readonly<{
                         error: new Error(actionResult.error),
                         retryable: false,
                     });
-                    endLaunchAttemptWithoutSession();
+                    endLaunchAttempt(launchAttempt.attemptId);
                     // An older CLI returning method-unavailable remains a typed
                     // Action failure; ordinary UI creation never falls back. A
                     // presented Session already says it on its first message.
@@ -3773,10 +3784,8 @@ export function useCreateNewSession(params: Readonly<{
                             signal: cancellation.signal,
                             alert: launchDialogs.alert,
                         });
-                        if (beforeFirstMessage) {
-                            await settleSeededAction();
-                            await runBuiltInPostSpawnFollowUp();
-                        }
+                        const prerequisite = beforeFirstMessage ? await settleSeededAction() : undefined;
+                        if (beforeFirstMessage) await runBuiltInPostSpawnFollowUp();
                         try {
                             await opts?.afterCreated?.({
                                 sessionId: createdSessionId,
@@ -3793,11 +3802,14 @@ export function useCreateNewSession(params: Readonly<{
                             await deliverDeferredFirstMessage({
                                 sessionId: createdSessionId, serverId: resolvedTargetServerId, localId: launchAttempt.firstTurnLocalId,
                                 text: titleDirective?.body ?? initialMessageText,
-                            });
+                            }, prerequisite && (async () => {
+                                if (await prerequisite.releaseStartPrerequisite()) endLaunchAttempt(launchAttempt.attemptId);
+                            }));
                         } else if (hasSeededPostCreateAction) await settleSeededAction();
                     } catch (error) {
                         postSpawnFollowUpError = error;
-                        postSpawnFollowUpRetryRef.current = runAfterCreatedFollowUp;
+                        postSpawnFollowUpRetryRef.current = invalidatedLaunchUserAttemptIdRef.current === launchAttempt.attemptId
+                            ? null : runAfterCreatedFollowUp;
                         throw error;
                     } finally {
                         for (const retirement of retirements) retirement.dispose();
@@ -3976,12 +3988,14 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     const retryFailureClassification = classifyCurrentPostSpawnFailure(postSpawnFollowUpError);
                     const homeUnavailable = readRpcErrorCode(postSpawnFollowUpError) === 'target_unavailable';
-                    launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
-                        phase: postSpawnFailurePhase,
-                        error: postSpawnFollowUpError,
-                        retryable: homeUnavailable || retryFailureClassification.kind === 'retryable',
-                    });
-                    submittedLaunch.attempt(launchAttempt);
+                    if (invalidatedLaunchUserAttemptIdRef.current !== launchAttempt.attemptId) {
+                        launchAttempt = markNewSessionLaunchAttemptFailed(launchAttempt, {
+                            phase: postSpawnFailurePhase,
+                            error: postSpawnFollowUpError,
+                            retryable: homeUnavailable || retryFailureClassification.kind === 'retryable',
+                        });
+                        submittedLaunch.attempt(launchAttempt);
+                    }
                     if (!suppressPostSpawnFollowUpAlert && !showCreatedSessionPrerequisiteRefusal(postSpawnFollowUpError)) {
                         if (homeUnavailable) {
                             const failure = normalizeActionExecutorThrownError(postSpawnFollowUpError);

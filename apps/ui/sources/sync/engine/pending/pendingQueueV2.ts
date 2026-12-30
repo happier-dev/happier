@@ -831,6 +831,7 @@ async function readPendingAdmissionRejectionError(response: Response) {
     if (!code) return null;
     const cause = ActionFailureCauseV1Schema.safeParse(body.failureCause);
     return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
+        ...(response.status === 403 ? { effectAttempted: false } : {}),
         ...(cause.success ? { failureCause: cause.data } : {}),
         ...(typeof body.requestId === 'string' && body.requestId ? { requestId: body.requestId } : {}),
     });

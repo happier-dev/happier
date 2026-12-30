@@ -1,3 +1,4 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
 import { SESSION_MESSAGE_MODEL_SELECTION_V1_META_KEY } from '@happier-dev/protocol/providers/model-selection';
 import { hasRawComposerAttachmentSelectionV1, hasRawSessionAttachmentSelectionV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
@@ -21,6 +22,7 @@ import {
 } from './createServerRequestWithServerScope';
 import {
     createServerScopedSessionSendMessage,
+    type ServerScopedSessionSendMessageResult,
     sendSessionMessageWithServerScope,
 } from './serverScopedSessionSendMessage';
 
@@ -83,13 +85,9 @@ function attachRecoverableFollowUpPayload(error: unknown, payload: RecoverableFo
     return decoratedError;
 }
 
-function throwForFailedFirstTurnSend(result: Readonly<{ ok: true }> | Readonly<{
-    ok: false;
-    errorCode: string;
-}>): void {
+function throwForFailedFirstTurnSend(result: ServerScopedSessionSendMessageResult): void {
     if (result.ok) return;
-    const code = String(result.errorCode || 'session_first_turn_send_failed');
-    throw Object.assign(new Error(code), { code });
+    throw Object.assign(createActionExecuteFailureError(result), { message: result.errorCode });
 }
 
 export function readRecoverableFollowUpPayload(error: unknown): RecoverableFollowUpPayload | null {

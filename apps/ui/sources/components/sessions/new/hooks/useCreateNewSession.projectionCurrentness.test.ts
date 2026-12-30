@@ -633,7 +633,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         { mode: 'Task before a first message sent once through overlapping retries', prompt: 'Start on this Task', retry: false, taskScenario: 'text-reopen-overlap' },
         { mode: 'Task before picture only', prompt: '', retry: false, taskScenario: 'picture-only' },
         { mode: 'Task refusal keeps caption and picture', prompt: 'Describe the picture', retry: false, taskScenario: 'refused' },
-        { mode: 'Task stays taken after upload failure', prompt: 'Describe the picture', retry: false, taskScenario: 'upload-retry' },
+        { mode: 'Task gives back after picture Send rejection', prompt: 'Describe the picture', retry: false, taskScenario: 'send-refused' },
+        { mode: 'Task gives back when picture upload explicitly refuses Send', prompt: 'Describe the picture', retry: false, taskScenario: 'upload-retry' },
         { mode: 'Task Take reply lost before retry', prompt: 'Describe the picture', retry: false, taskScenario: 'lost-reply' },
         { mode: 'caption', prompt: 'Describe the picture', retry: false },
         { mode: 'picture only', prompt: '', retry: false },
@@ -680,6 +681,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         const taskEvents: string[] = [];
         const takeRequestIds: string[] = [];
         let takeWrites = 0;
+        let releasedTaskVersion: number | undefined;
         let uploadRefused = taskScenario === 'upload-retry';
         let loseTakeReply = taskScenario === 'lost-reply';
         const retries: Array<Readonly<{ localId: string; homePictureUploadIds: readonly string[] }>> = [];
@@ -760,7 +762,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 retries.push(sent);
                 taskEvents.push('send');
                 const { localId } = sent;
-                const result = taskScenario ? { status: 'accepted', localId }
+                const result = taskScenario === 'send-refused' && retries.length === 1
+                    ? { status: 'rejected', code: 'session_input_storage_unavailable' }
+                    : taskScenario ? { status: 'accepted', localId }
                     : conflict || initialConflict
                     ? { status: 'rejected', code: 'session_input_idempotency_conflict' }
                     : retries.length > 1 ? { status: 'accepted', localId }
@@ -862,10 +866,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     if (errors.length) return { success: false as const, errors };
                     const results = updates.map(row => ({ ...row, version: row.version + 1 }));
                     for (const row of results) rows.set(row.key, row);
-                    if (updates.some(row => row.key === 'todo.task-1')) {
+                    const task = results.find(row => row.key === 'todo.task-1');
+                    if (task && (taskScenario === 'send-refused' || taskScenario === 'upload-retry')
+                        && !Object.hasOwn(task.value as object, 'attemptBinding')) {
+                        releasedTaskVersion = task.version;
+                        taskEvents.push('release');
+                    } else if (task) {
                         takeWrites++;
                         taskEvents.push('take');
-                        expect(rows.get('todo.task-1')?.value).toMatchObject({ attemptBinding: { sessionId } });
+                        expect(task.value).toMatchObject({ attemptBinding: { sessionId } });
                     }
                     return { success: true as const, results };
                 },
@@ -1047,33 +1056,36 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     }
                     await act(async () => { composer.getCurrent().controller.handleSend(); });
                 }
-                if (taskScenario === 'upload-retry') {
-                    await vi.waitFor(() => expect(creation.params.router.replace).toHaveBeenCalled());
-                    expect(taskEvents).toEqual(['create', 'take', 'upload']);
-                    expect(retries).toEqual([]);
-                    const row = storage.getState().sessionPending[sessionId]?.messages.find(message => message.localId === localId);
-                    expect(row).toMatchObject({ localId, text: prompt, pendingLaunch: { homePictures: { draftIds: [expect.any(String)] } } });
-                    expect(getSessionComposerDraftSnapshot(scope, address)?.composer.text.value).toBe(prompt);
-                    await loadAttachmentDraftsForKey(attachmentKey);
-                    expect(readPictureNames()).toEqual(['first.png']);
-                    uploadRefused = false;
-                    const notice = await renderScreen(React.createElement(Notice), {
-                        wrapper: runtime.Wrapper,
-                        createNodeMock: () => Object.assign(new EventTarget(), {
-                            getBoundingClientRect: () => ({ x: 0, y: 0, left: 0, top: 0, width: 400, height: 100 }),
-                            scrollTop: 0, scrollLeft: 0,
-                        }),
+                if (taskScenario === 'send-refused' || taskScenario === 'upload-retry') {
+                    await vi.waitFor(() => expect(Modal.alert).toHaveBeenCalled());
+                    const issuedSend = taskScenario === 'send-refused' ? ['send'] : [];
+                    expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release']);
+                    expect(releasedTaskVersion).toBe(6);
+                    expect(Modal.alert).toHaveBeenLastCalledWith('newSession.initialInputRejectedTitle',
+                        taskScenario === 'send-refused' ? 'session.pendingMessages.admissionRejected.storageUnavailable'
+                            : 'attachments.alerts.homePictureUploadUnavailable');
+                    const retainedDraft = readNewSessionDraftFromRepository({ scope, draftId });
+                    expect(retainedDraft?.input).toContain(prompt);
+                    expect(retainedDraft?.postCreateAction).toMatchObject({ intent: { input: { take: { expectedVersion: 6 } } } });
+                    expect(composer.getCurrent().document.readCurrentDocumentSnapshot()).toMatchObject({
+                        text: sourceDocument?.text, references: sourceDocument?.references,
                     });
-                    try {
-                        await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeTruthy());
-                        await notice.pressByTestIdAsync(`pendingMessages.retrySend:${localId}`);
-                        await vi.waitFor(() => expect(notice.findByTestId(`pendingMessages.retrySend:${localId}`)).toBeNull());
-                    } finally {
-                        await notice.unmount();
-                    }
+                    expect(storage.getState().sessionPending[sessionId]?.messages
+                        .find(message => message.localId === localId)).toBeUndefined();
+                    expect(creation.params.router.replace).not.toHaveBeenCalled();
+                    uploadRefused = false;
+                    await vi.waitFor(() => expect(creation.params.setIsCreating).toHaveBeenLastCalledWith(false));
+                    await act(async () => { composer.getCurrent().controller.handleSend(); });
+                    await vi.waitFor(() => expect(retries).toHaveLength(issuedSend.length + 1));
+                    expect(taskEvents).toEqual(['create', 'take', 'upload', ...issuedSend, 'release', 'create', 'take', 'upload', 'send']);
+                    expect(takeWrites).toBe(2);
+                    expect(received[1]).toMatchObject({ creationKey: expect.any(String) });
+                    expect(SessionSpawnNewHomeActionInputV2Schema.parse(received[1]).creationKey).not.toBe(start.creationKey);
+                    await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
+                    return;
                 }
                 await vi.waitFor(() => expect(retries).toEqual([expect.objectContaining({
-                    sessionId, localId, message: prompt, homePictureUploadIds: [`staged-retry-picture-${taskScenario === 'upload-retry' ? 2 : 1}`],
+                    sessionId, localId, message: prompt, homePictureUploadIds: [`staged-retry-picture-1`],
                 })]));
                 if (taskScenario === 'caption') {
                     expect(retries[0]).not.toHaveProperty('structuredInput');
@@ -1083,13 +1095,11 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                         } },
                     });
                 }
-                expect(taskEvents).toEqual(['create', 'take', 'upload', ...(taskScenario === 'upload-retry' ? ['upload'] : []), 'send']);
+                expect(taskEvents).toEqual(['create', 'take', 'upload', 'send']);
                 expect(takeWrites).toBe(1);
                 expect(takeRequestIds).toHaveLength(taskScenario === 'lost-reply' ? 2 : 1);
                 expect(new Set(takeRequestIds).size).toBe(1);
-                expect(retryUploads).toEqual(Array.from({ length: taskScenario === 'upload-retry' ? 2 : 1 }, () => ({
-                    sessionId, bytes: [...bytes],
-                })));
+                expect(retryUploads).toEqual([{ sessionId, bytes: [...bytes] }]);
                 await vi.waitFor(() => expect(composer.getCurrent().controller.agentInputAttachments).toEqual([]));
                 return;
             }
