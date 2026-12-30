@@ -41,7 +41,7 @@ const { getServerProfileById } = await import('@/sync/domains/server/serverProfi
 const { setActiveServer, upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
 const { disconnectActiveServerConnection, switchConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
 const { getSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
-const { getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+const { ensureSessionDraftRepositoryHydrated, getSessionDraftSnapshot, resetSessionDraftRepositoryForTests, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
 const { resolveServerCredentialAccountScope } = await import('@/sync/domains/scope/serverCredentialAccountScope');
 const { resolveRuntimeFeatureDecisionOrThrow } = await import('@/sync/domains/features/featureDecisionInputs');
 const { NewSessionDraftsSection, NewSessionDraftsSectionView, buildNewSessionDraftContinueRoute } = await import('./NewSessionDraftsSection');
@@ -88,6 +88,7 @@ async function createScopeFixture() {
         return origin === new URL(activeHome.serverUrl).origin ? account.credentials
             : origin === new URL(otherHome.serverUrl).origin && otherSignedIn ? otherCredentials : null;
     });
+    const activeRecords = new Map([[activeDraftId, remoteRecord(activeDraftId, activeHome.id, 'ordinary')]]);
     const records = new Map<string, SessionDraftRecordV2>();
     const requests: Array<Readonly<{ origin: string; path: string; authorization: string | null; body?: unknown }>> = [];
     let listGate: Promise<void> | undefined;
@@ -102,30 +103,31 @@ async function createScopeFixture() {
         if (parsed.origin === new URL(otherHome.serverUrl).origin && endpointUnavailable) return new Response('{}', { status: 503 });
         // Preserve the authenticated-carrier HTTP boundary installed by Account restoration.
         if (path === '/v1/auth/ping' || path === '/health') return new Response('{}', { status: 200 });
-        if (parsed.origin !== new URL(otherHome.serverUrl).origin) return account.request(url, init);
-        if (path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: otherScope.accountId }));
+        const isOtherHome = parsed.origin === new URL(otherHome.serverUrl).origin;
+        if (!isOtherHome && parsed.origin !== new URL(activeHome.serverUrl).origin) return account.request(url, init);
+        const homeRecords = isOtherHome ? records : activeRecords;
+        if (isOtherHome && path === '/v1/account/profile') return Response.json(AccountProfileSchema.parse({ id: otherScope.accountId }));
         if (path === SESSION_DRAFT_V2_ROUTE_LIST) {
-            if (listGate) await listGate;
-            return Response.json({ items: [...records.values()] });
+            if (isOtherHome && listGate) await listGate;
+            return Response.json({ items: [...homeRecords.values()] });
         }
         if (path === SESSION_DRAFT_V2_ROUTE_READ) {
             const input = SessionDraftReadRequestV2Schema.parse(body);
-            const record = input.address.kind === 'newSession' ? records.get(input.address.draftId) : undefined;
+            const record = input.address.kind === 'newSession' ? homeRecords.get(input.address.draftId) : undefined;
             return Response.json(record ? { status: record.content ? 'present' : 'deleted', record } : { status: 'absent' });
         }
         if (path === SESSION_DRAFT_V2_ROUTE_MUTATE || path === SESSION_DRAFT_ROUTE_MUTATE) {
             const input = SessionDraftMutateRequestV2Schema.parse(body);
-            const current = input.address.kind === 'newSession' ? records.get(input.address.draftId) : undefined;
-            if (deleteGate) await deleteGate;
-            if (rejectDelete || input.expectedRevision !== current?.revision) return Response.json({ status: 'conflict', current: current ?? { status: 'absent' } });
+            const current = input.address.kind === 'newSession' ? homeRecords.get(input.address.draftId) : undefined;
+            if (isOtherHome && deleteGate) await deleteGate;
+            if ((isOtherHome && rejectDelete) || input.expectedRevision !== current?.revision) return Response.json({ status: 'conflict', current: current ?? { status: 'absent' } });
             if (!current) return Response.json({ status: 'conflict', current: { status: 'absent' } });
             const record = { ...current, revision: current.revision + 1, content: input.content, updatedAt: current.updatedAt + 1 };
-            records.set(input.address.kind === 'newSession' ? input.address.draftId : '', record);
+            homeRecords.set(input.address.kind === 'newSession' ? input.address.draftId : '', record);
             return Response.json({ status: 'updated', record });
         }
         return account.request(url, init);
     });
-    writeNewSessionDraft({ scope: account.scope, draftId: activeDraftId, materializationIntent: 'userEdit', patch: { text: 'Active Home prompt' } });
     const dispose = async () => {
         fixtureCleanups.delete(dispose);
         standardCleanup(); credentialBoundary.mockRestore(); await account.dispose();
@@ -134,6 +136,9 @@ async function createScopeFixture() {
     expect(await resolveServerCredentialAccountScope(otherHome.id)).toMatchObject({ kind: 'bound', scope: otherScope });
     const draftFeature = await resolveRuntimeFeatureDecisionOrThrow({ featureId: 'sessions.drafts', serverId: otherHome.id, force: true });
     expect(draftFeature, JSON.stringify(draftFeature)).toMatchObject({ state: 'enabled' });
+    // The active draft was already saved before the inactive draft's delete is attempted.
+    expect(await ensureSessionDraftRepositoryHydrated(account.scope)).toBe(true);
+    expect(getSessionDraftSnapshot(account.scope, { kind: 'newSession', draftId: activeDraftId })).not.toBeNull();
     return {
         account, activeHome, otherHome, otherScope, records, requests,
         add(kind: 'ordinary' | 'selected' | 'waiting', draftId = waitingDraftId) { records.set(draftId, remoteRecord(draftId, otherHome.id, kind)); },
