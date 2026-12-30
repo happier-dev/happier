@@ -9,7 +9,7 @@ import { PENDING_TRANSACTION_RETRY_AFTER_MS } from './pendingTransactionRetry';
 import type { SessionRecipientCursor, SessionRecipientPublication } from "@/app/session/changeTracking/markSessionProjectionRecipientsChanged";
 import { pendingPublicationResult, type PendingPublicationFields } from "./pendingPublicationResult";
 import { activePendingMessageWhere, ordinaryPendingMessageWhere, readPendingCustodyDeliveryStatusesInTx, readPendingQueueCountsInTx } from "./pendingQueueVisibility";
-import { doesUsageLimitWaitHoldMessagesV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { parseStoredSessionRuntimeIssue } from '@/app/session/turns/parseSessionTurnState';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { acquireSessionAccountCursorLocksInTx } from "@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx";
 import type { CurrentSessionPublisherAuthority } from "@/app/presence/sessionPublisherPresence";
@@ -45,6 +45,7 @@ import {
     readBackgroundSteeringInvocation,
     readExactPendingProviderActions,
     readPendingSteerCustody,
+    readPendingQuotaWait,
     RETURNED_CONDITIONAL_STEER_REASON,
     isUnavailablePendingProviderPredecessor,
     selectPendingProviderInvocation,
@@ -605,6 +606,7 @@ async function materializePendingTargetInTx(
             runtimeActivityObservedAt: true,
             runtimeActivityRevision: true,
             usageLimitWait: { select: { armed: true, dueAtMs: true } },
+            lastRuntimeIssue: true,
         }),
     }).then(decodeSessionStoredContent);
     if (!sessionRow) return { ok: false, error: "session-not-found" };
@@ -709,10 +711,15 @@ async function materializePendingTargetInTx(
             const acceptedDeliveringIds = acceptedDelivering.map(row => row.localId);
             // Acceptance lets an explicit action advance. Automatic delivery still
             // waits for settlement, except for the existing native steer pipeline.
-            const explicitActionsOnly = params.targetExecutionRunId === null && doesUsageLimitWaitHoldMessagesV1(sessionBefore.usageLimitWait)
-                ? 'waiting_for_quota_reset' as const
-                : acceptedDelivering.some(row => foregroundState !== 'active_steerable' || row.providerAction !== 'steer')
-                    ? 'waiting_for_predecessor' as const : undefined;
+            const wait = sessionBefore.usageLimitWait;
+            const quotaWait = params.targetExecutionRunId === null
+                ? readPendingQuotaWait(wait, wait?.armed && wait.dueAtMs === null
+                    ? parseStoredSessionRuntimeIssue(sessionBefore.lastRuntimeIssue) : null)
+                : null;
+            const settlingInput = acceptedDelivering.some(row => foregroundState !== 'active_steerable' || row.providerAction !== 'steer');
+            const explicitActionsOnly = quotaWait ? 'waiting_for_quota_reset' as const
+                : settlingInput ? 'waiting_for_predecessor' as const : undefined;
+            const quotaRetryAfter = settlingInput ? undefined : quotaWait?.retryAfter ?? undefined;
             const ignoredProviderPredecessors = new Set([...retainedContextLocalIds, ...acceptedDeliveringIds]);
             const unresolved = delivering.filter(row => !ignoredProviderPredecessors.has(row.localId));
             const { steerPipelineOpen, heldSteerLocalIds } = readPendingSteerCustody(
@@ -844,6 +851,12 @@ async function materializePendingTargetInTx(
                     select: pendingClaimCandidateSelect,
                 }) : [];
                 pendingCandidates = visibleCandidates(headCandidates);
+                if (!earliestExact && quotaRetryAfter && foregroundState === 'ready') {
+                    pendingCandidates = visibleCandidates(await tx.sessionPendingMessage.findMany({
+                        where: { ...candidateScope, createdAt: { gt: quotaRetryAfter }, deliveryState: null, messageRole: 'user' },
+                        select: pendingClaimCandidateSelect,
+                    }));
+                }
                 let needsFifoSuccessors = earliest !== null && !earliestExact && pendingFifoNeedsSuccessors(pendingCandidates);
                 const blockedPredecessors = earliestExact && !explicitActionsOnly && (sessionBefore.pendingBlockedCount ?? 0) > 0
                     ? visibleCandidates(await tx.sessionPendingMessage.findMany({
@@ -916,6 +929,7 @@ async function materializePendingTargetInTx(
                 deliveryTiming,
                 steerPipelineOpen,
                 explicitActionsOnly,
+                quotaRetryAfter,
                 sendAsNewHeadLocalId: sendAsNewHead?.localId,
                 allowBackgroundSteering: ordinarySessionClaim,
                 waitingSendNowLocalIds: params.waitingSendNowLocalIds?.length ? new Set(params.waitingSendNowLocalIds) : undefined,

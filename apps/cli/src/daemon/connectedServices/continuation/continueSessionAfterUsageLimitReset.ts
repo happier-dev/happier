@@ -84,7 +84,8 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
       metadata,
       recovery,
       nowMs: input.nowMs?.() ?? Date.now(),
-      ...(input.probeRequired ? { checkAccount: input.checkAccount ?? (async () => 'unavailable') } : {}),
+      ...(input.probeRequired ? { checkAccount: input.checkAccount ?? (async () => 'unavailable') }
+        : { readiness: 'explicit_retry' }),
       requestedResumePromptMode: input.requestedResumePromptMode,
       resolveResumePromptMode: input.resolveResumePromptMode,
       customResumePrompt: input.customResumePrompt,
@@ -192,7 +193,7 @@ function isEarlierStateOfAttempt(stored: SessionUsageLimitRecoveryV1, recovery: 
 async function readResetReadiness(input: Readonly<{
   recovery: SessionUsageLimitRecoveryV1;
   checkAccount?: () => Promise<ConnectedServiceAccountLimitAnswer>;
-  readiness?: 'provider_ready';
+  readiness?: 'provider_ready' | 'explicit_retry';
   nowMs: number;
 }>): Promise<UsageLimitContinuationResult | undefined> {
   const { recovery } = input;
@@ -208,7 +209,7 @@ async function readResetReadiness(input: Readonly<{
     if (answer === 'waiting' || (answer !== 'ready' && (!due || recovery.resetAtMs === null))) {
       return { status: 'not_ready' };
     }
-  } else if (input.readiness !== 'provider_ready' && !due) {
+  } else if (input.readiness === undefined && !due) {
     return { status: 'not_ready' };
   }
   return undefined;
@@ -226,7 +227,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   requestedResumePromptMode?: SessionUsageLimitRecoveryV1['resumePromptMode'];
   customResumePrompt?: string | null;
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
-  readiness?: 'provider_ready';
+  readiness?: 'provider_ready' | 'explicit_retry';
   /** Before the reset the account itself decides; it is asked only while this Session still waits. */
   checkAccount?: () => Promise<ConnectedServiceAccountLimitAnswer>;
   nowMs: number;
@@ -267,8 +268,8 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
 
   const issue = input.rawSession.latestTurnStatus === 'failed'
     ? readLatestUsageLimitFailureIssue(input.rawSession) : null;
-  if (!issue?.usageLimit || issue.usageLimit.recoverability === 'manual'
-    || issue.usageLimit.recoverability === 'switch_account') return { status: 'superseded' };
+  if (!issue?.usageLimit || issue.usageLimit.recoverability === 'switch_account'
+    || (issue.usageLimit.recoverability === 'manual' && input.readiness !== 'explicit_retry')) return { status: 'superseded' };
   const fallbackAgentId = readUsageLimitIssueFingerprintAgentId(recovery.issueFingerprint);
   const fingerprint = buildUsageLimitIssueFingerprint(issue, fallbackAgentId);
   const owned = Boolean(recovery.runtimeAuthRecoveryAttemptId);

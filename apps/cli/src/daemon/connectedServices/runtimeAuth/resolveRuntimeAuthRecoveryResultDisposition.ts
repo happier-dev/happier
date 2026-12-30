@@ -92,16 +92,18 @@ export function resolveRuntimeAuthRecoveryProviderFloorMs(input: ClassifiedProvi
 function resolveActionRequiredWaitCandidateMs(input: Readonly<{
     switchResult: Readonly<Record<string, unknown>>;
     providerRetryAtMs: number | null;
+    useUnknownQuotaBackoff: boolean;
     nowMs: number;
-}>): number | null {
-    if (input.switchResult.status !== 'recovery_action_required') return null;
+}>): number | null | undefined {
+    if (input.switchResult.status !== 'recovery_action_required') return undefined;
     const action = isRecord(input.switchResult.action) ? input.switchResult.action : null;
     const actionKind = readString(action?.kind);
     const actionReason = readString(action?.reason);
-    if (!actionKind || !WAITABLE_ACTION_REQUIRED_KINDS.has(actionKind)) return null;
-    if (!actionReason || !WAITABLE_FAILURE_REASONS.has(actionReason)) return null;
+    if (!actionKind || !WAITABLE_ACTION_REQUIRED_KINDS.has(actionKind)) return undefined;
+    if (!actionReason || !WAITABLE_FAILURE_REASONS.has(actionReason)) return undefined;
     return input.providerRetryAtMs
-        ?? (actionReason === 'usage_limit' ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
+        ?? (actionReason !== 'usage_limit' ? undefined
+            : input.useUnknownQuotaBackoff ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
 }
 
 export function readRuntimeAuthRecoveryDeferredRestartReason(result: unknown): 'restart_disallowed_by_execution_policy' | null {
@@ -117,6 +119,7 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
     classificationProfileId?: string | null;
     classificationFailureKind?: string | null;
     singleAccountUsageLimit?: boolean;
+    classificationProviderLimitId?: string | null;
     additionalWaitCandidatesMs?: ReadonlyArray<number | null>;
     preservePoolWait?: boolean;
     unknownNoEligibleMemberBackoffMs?: number | null;
@@ -203,12 +206,15 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
     const accountRetryAtMs = accountResetAtMs !== null && accountResetAtMs <= input.nowMs
         ? Math.max(providerRetryAtMs ?? 0, resolvePostResetQuotaCheckAtMs(accountResetAtMs, input.nowMs))
         : providerRetryAtMs;
+    // Without a provider reset or an identified quota to check, wait for the person.
+    const useUnknownQuotaBackoff = !input.singleAccountUsageLimit || Boolean(input.classificationProviderLimitId);
     const actionRequiredCandidate = resolveActionRequiredWaitCandidateMs({
         switchResult,
         providerRetryAtMs: accountRetryAtMs,
+        useUnknownQuotaBackoff,
         nowMs: input.nowMs,
     });
-    if (actionRequiredCandidate !== null) {
+    if (actionRequiredCandidate !== undefined) {
         return {
             kind: 'durable_wait',
             reason: 'awaiting_limit_reset',
@@ -220,9 +226,9 @@ export function resolveRuntimeAuthRecoveryResultDisposition(input: ClassifiedPro
         && input.classificationFailureKind
         && WAITABLE_FAILURE_REASONS.has(input.classificationFailureKind)
     ) {
-        const nextRetryAtMs = accountRetryAtMs ?? (input.classificationFailureKind === 'usage_limit'
+        const nextRetryAtMs = accountRetryAtMs ?? (input.classificationFailureKind === 'usage_limit' && useUnknownQuotaBackoff
             ? input.nowMs + DEFAULT_USAGE_LIMIT_RECOVERY_BACKOFF_MS : null);
-        if (nextRetryAtMs !== null) {
+        if (nextRetryAtMs !== null || input.singleAccountUsageLimit) {
             return {
                 kind: 'durable_wait',
                 reason: 'awaiting_limit_reset',

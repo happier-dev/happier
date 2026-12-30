@@ -6,8 +6,9 @@ import {
     type PendingForegroundState,
     type PendingRequestedActionV1,
 } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
+import { doesUsageLimitWaitHoldMessagesV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import type { PendingProviderAction } from '@happier-dev/protocol/sessions/pending/pendingProviderAction';
-import { isComposerAttachmentResolutionIssue, isPersonMustActStartRefusal, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { isComposerAttachmentResolutionIssue, isPersonMustActStartRefusal, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { PendingDeliveryFailureV1Schema } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { isPreDispatchInputRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { isDirectAutonomousExchangeRootReceipt } from '@/app/session/messages/readAutonomousExchangeSourceRoot';
@@ -104,6 +105,7 @@ export function isUnavailablePendingProviderPredecessor(targetExecutionRunId: st
 
 type PendingInvocationCandidate = Readonly<{
     localId: string;
+    createdAt?: Date;
     position: number;
     requestedAction: PendingRequestedActionV1 | unknown;
     messageRole?: string | null;
@@ -225,6 +227,34 @@ export function readPendingSteerCustody(
     return { steerPipelineOpen: heldSteerLocalIds.length > 0 && heldSteerLocalIds.length === unresolved.length, heldSteerLocalIds };
 }
 
+export function readPendingQuotaWait(
+    wait: Readonly<{ armed: boolean; dueAtMs: bigint | number | null }> | null | undefined,
+    issue: SessionRuntimeIssueV1 | null,
+): Readonly<{ retryAfter: Date | null }> | null {
+    if (doesUsageLimitWaitHoldMessagesV1(wait)) return { retryAfter: null };
+    const limit = issue?.usageLimit;
+    if (wait?.armed && issue?.source === 'usage_limit' && limit?.quotaScope === 'account'
+        && limit.resetAtMs === null && limit.connectedService?.groupId === null
+        && limit.connectedService.profileId !== null) {
+        return { retryAfter: new Date(issue.occurredAt) };
+    }
+    return null;
+}
+
+function isNewPersonInput(row: PendingInvocationCandidate, retryAfter: Date): boolean {
+    if (!row.createdAt || row.createdAt <= retryAfter || row.deliveryState != null || row.deliveryBlockedReason
+        || row.messageRole !== 'user') return false;
+    const receipt = readStoredSessionInputAdmissionReceipt(row.inputAdmissionReceipt);
+    if (receipt?.issuer !== 'authenticatedAccount' || receipt.verifiedPresentUser !== true
+        || receipt.sentByEmbedVisitor || receipt.nextTurnNote || receipt.eventKind || receipt.followDeliveryV1) return false;
+    try {
+        const action = normalizePendingRequestedActionV1(row.requestedAction, 'stored');
+        return action.kind === 'enqueue' || action.kind === 'steer_if_active';
+    } catch {
+        return false;
+    }
+}
+
 export type PendingExplicitActionsOnlyReason = 'waiting_for_quota_reset' | 'waiting_for_predecessor';
 
 export function selectPendingProviderInvocation(params: Readonly<{
@@ -235,6 +265,7 @@ export function selectPendingProviderInvocation(params: Readonly<{
     steerPipelineOpen?: boolean;
     /** Set while only what a person or a reset sends now goes to the Agent: why the rest waits. */
     explicitActionsOnly?: PendingExplicitActionsOnlyReason;
+    quotaRetryAfter?: Date;
     allowBackgroundSteering?: boolean;
     waitingSendNowLocalIds?: ReadonlySet<string>;
     sendAsNewHeadLocalId?: string;
@@ -288,6 +319,13 @@ export function selectPendingProviderInvocation(params: Readonly<{
             && normalizePendingRequestedActionV1(head.requestedAction, 'stored').kind === 'enqueue'
             && params.canSteerWaitingInput(head)) {
             return { localId: head.localId, providerAction: 'steer' };
+        }
+    }
+    if (params.quotaRetryAfter && params.foregroundState === 'ready') {
+        const retryAfter = params.quotaRetryAfter;
+        const fresh = ordered.find(row => isNewPersonInput(row, retryAfter));
+        if (fresh && (params.deliveryTiming === 'after_foreground_ready' || params.readRuntimeActivity() === 'idle')) {
+            return { localId: fresh.localId, providerAction: 'send' };
         }
     }
     if (params.explicitActionsOnly) return { deferredReason: params.explicitActionsOnly };
