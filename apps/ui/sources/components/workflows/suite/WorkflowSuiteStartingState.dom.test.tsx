@@ -45,6 +45,7 @@ const browser: WorkflowBlock = { kind: 'action', id: 'open', name: 'Open the sho
     target: literal({ kind: 'externalUrl', targetId: 'shop', url: 'http://localhost:5173/' }), engineOverride: literal('managed'),
 } };
 const MAPS: BrowserRequestServiceV1 = { id: 'maps', name: 'Maps', origins: ['https://maps.example'], mode: 'answers', recordingFile: '.happier/recordings/maps.har' };
+const POSTGRES = { kind: 'manifest', name: 'postgres' } as const;
 const INBOX = `project-service:${'a'.repeat(64)}`;
 const outside = (services: readonly BrowserRequestServiceV1[]): WorkflowBlock => ({ kind: 'action', id: 'outside', actionId: 'browser.requestRules.set',
     input: { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: services.map(service => ({ ...service })) } as Extract<Binding, { kind: 'literal' }>['value']) } });
@@ -58,6 +59,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     readProjectVariables: async () => ({ secrets: ['PAY_KEY', 'RATES_KEY'], config: ['SMTP_URL'] }),
     readSavedSecrets: async () => [{ name: 'Pay sandbox', secret: { ref: 'pay-sandbox' } }, { name: 'Rates trial', secret: { ref: 'rates-trial' } }],
     readProjectServices: async () => [{ id: INBOX, name: 'mailpit', command: 'docker compose up mailpit' }],
+    readDatabaseServices: async () => [{ id: 'db', name: 'postgres', command: 'docker compose up postgres', service: POSTGRES }],
     readServiceReadyUrl: async () => null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }, { profileId: 'viewer', name: 'Viewer' }],
     importSignIns: async ({ profile }) => ({ kind: 'selected', profileId: profile.profileId }),
@@ -71,7 +73,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     readRecordingHash: async () => 'absent',
     readRecordingCommit: async () => true,
     openRecordingCommit: async () => true,
-    readRunDatabaseVariables: async () => ({}),
+    readRunDatabaseVariables: async () => ({ db: ['DATABASE_URL'] }),
     writeTestData: async () => true,
     ...over,
 });
@@ -207,6 +209,131 @@ it('gives every run a database of its own, with only the schema unless the perso
     await press('start-step-shop-web-menu');
     await option('remove');
     await option('afterAll');
+});
+
+const SHOP: WorkflowBlock = { kind: 'action', id: 'shop-web', name: 'shop-web', actionId: 'localServices.launcher.start',
+    input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } };
+const chooseLocal = async () => { await press('start-data'); await choose('local'); };
+
+it('gives every run a new local database from the project, prepared by its scripts in order, and shows it again', async () => {
+    const store = await open(suite(setup(SHOP), test));
+    await press('start-add');
+    await choose('data');
+    await choose('local');
+    // The only database and the only variable that leads to it stand in their fields.
+    expect((await shown('start-local-database')).textContent).toContain('postgres');
+    await said('start-local-variable.trigger', 'DATABASE_URL');
+    expect(find('start-local-then')).toBeNull();
+    await press('start-local-set-up.trigger');
+    await choose('script_db_reset');
+    await press('start-local-then.trigger');
+    await choose('script_uploads_clear');
+    await press('start-local-use');
+    await gone('start-local-use');
+    const local = { kind: 'local', service: POSTGRES, variable: 'DATABASE_URL', scripts: ['db:reset', 'uploads:clear'] };
+    expect(readSuiteStartingState(store.get()).data).toEqual(local);
+
+    const saved = await reopen(store.get());
+    expect(readSuiteStartingState(saved).data).toEqual(local);
+    await open(saved, { onOpenStep: () => {} });
+    expect((await shown('start-data')).getAttribute('aria-label')).toMatch(/A fresh local database.*postgres, then db:reset, uploads:clear/u);
+    await press('start-data');
+    expect((await option('local')).textContent).toContain('postgres from the project, seeded, for each run');
+    await key('Escape');
+    await gone('dropdown-option-local');
+    await press('start-step-shop-web-menu');
+    await option('open');
+    expect(document.body.textContent).toContain('Starts the app on the fresh database');
+});
+
+it('asks which database and which of its variables the app uses, and opens again with the saved ones', async () => {
+    const service = (name: string) => ({ id: `service:${name}`, name, command: null, service: { kind: 'manifest', name } } as const);
+    const over = { sources: sources({ readDatabaseServices: async () => [service('postgres'), service('reports'), service('search')],
+        readRunDatabaseVariables: async () => ({ 'service:postgres': ['DATABASE_URL'], 'service:reports': ['REPORTS_URL', 'REPORTS_READ_URL'] }) }) };
+    const pick = async (name: string) => { await press('start-local-database.trigger'); await choose(name); };
+    const store = await open(suite(setup(SHOP), test), over);
+    await press('start-add');
+    await choose('data');
+    await choose('local');
+    await said('start-local-database.trigger', 'Choose a database');
+    expect(find('start-local-variable')).toBeNull();
+
+    await pick('search');
+    expect((await shown('start-local-variable-none')).textContent).toContain('None of the project’s variables points to this database');
+    expect(find('start-local-use')?.getAttribute('aria-disabled')).toBe('true');
+    await pick('postgres');
+    await said('start-local-variable.trigger', 'DATABASE_URL');
+    expect(find('start-local-use')?.getAttribute('aria-disabled')).not.toBe('true');
+    await pick('reports');
+    await said('start-local-variable.trigger', 'Choose a variable');
+    expect(find('start-local-use')?.getAttribute('aria-disabled')).toBe('true');
+    await press('start-local-variable.trigger');
+    await choose('REPORTS_READ_URL');
+    await press('start-local-use');
+    await gone('start-local-use');
+
+    const again = await open(await reopen(store.get()), over);
+    await chooseLocal();
+    await said('start-local-database.trigger', 'reports');
+    await said('start-local-variable.trigger', 'REPORTS_READ_URL');
+    await pick('postgres');
+    await said('start-local-variable.trigger', 'DATABASE_URL');
+    await press('start-local-use');
+    await gone('start-local-use');
+    expect(readSuiteStartingState(again.get()).data).toMatchObject({ kind: 'local', service: POSTGRES, variable: 'DATABASE_URL' });
+});
+
+it('keeps a failed read of the variables apart from a database without one, and reads them again', async () => {
+    let fails = true;
+    await open(suite(setup(SHOP), test), { sources: sources({ readRunDatabaseVariables: async () => {
+        if (fails) throw new Error('unread');
+        return { db: ['DATABASE_URL'] };
+    } }) });
+    await press('start-add');
+    await choose('data');
+    await choose('local');
+    await shown('start-local-variable-failed');
+    expect(find('start-local-variable-none')).toBeNull();
+    expect(find('start-local-use')?.getAttribute('aria-disabled')).toBe('true');
+    fails = false;
+    await act(async () => { document.querySelector<HTMLElement>('[data-testid^="start-local-variable-failed"] [role="button"], [data-testid^="start-local-variable-failed"] button')!.click(); });
+    await said('start-local-variable.trigger', 'DATABASE_URL');
+});
+
+it('changes from a cloud branch to a local database and back, each time with only the steps of the chosen one', async () => {
+    const link = { environmentId: 'qa', targetLinkId: 'shop-db' };
+    const store = await open(suite(setup(SHOP), test), { sources: sources({ readDatabases: async () => [{ ...link, name: 'shop-db', platform: 'Neon' }] }) });
+    const actions = async () => JSON.stringify(await reopen(store.get()));
+    await press('start-add');
+    await choose('data');
+    await choose('branch');
+    await press('start-branch-use');
+    await gone('start-branch-use');
+    await chooseLocal();
+    await said('start-local-variable.trigger', 'DATABASE_URL');
+    await press('start-local-use');
+    await gone('start-local-use');
+    expect(readSuiteStartingState(store.get()).data).toEqual({ kind: 'local', service: POSTGRES, variable: 'DATABASE_URL', scripts: [] });
+    await press('start-data');
+    expect((await option('local')).textContent).toContain('postgres from the project, for each run');
+    await key('Escape');
+    await gone('dropdown-option-local');
+    expect(await actions()).not.toContain('branches-create');
+
+    await press('start-data');
+    await choose('branch');
+    await press('start-branch-use');
+    await gone('start-branch-use');
+    expect(readSuiteStartingState(store.get()).data).toMatchObject({ kind: 'branch', link });
+    expect(await actions()).not.toContain('runDatabase');
+});
+
+it('says what the project needs before it can offer a local database', async () => {
+    await open(suite(setup(SHOP), test), { sources: sources({ readDatabaseServices: async () => [] }) });
+    await press('start-add');
+    await choose('data');
+    await choose('local');
+    expect((await shown('start-local-empty')).textContent).toContain('No Compose service in this project yet');
 });
 
 it('says what to do when the suite starts no app the new database could go to, and takes the person there', async () => {

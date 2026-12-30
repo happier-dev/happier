@@ -146,6 +146,32 @@ it('reads a recording of the folder as text', async () => {
     expect(paths).toEqual([expect.objectContaining({ path: '/repo/.happier/recordings/checkout.har' })]);
 });
 
+it('takes a local database only from a service of a Compose file', async () => {
+    const compose = { kind: 'native', tool: 'compose', file: 'compose.yml', target: 'cache' } as const;
+    const manifest = { version: 1, services: {
+        postgres: { source: { ...compose, target: 'postgres' } }, web: { source: { kind: 'command', command: 'pnpm dev' } },
+    } };
+    homes.answer(homeId, 'POST /v1/actions/projects.inspect', { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body);
+        return { body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'projects.inspect', requestId: envelope.requestId, execution: { ok: true,
+            result: ProjectDefinitionInspectOutputSchema.parse({ revision: 'one', importCandidates: [],
+                detection: { entries: [], toolchains: [], devcontainers: [], coverage: 'complete', diagnostics: [] },
+                definition: { basis: { kind: 'present', hash: 'a'.repeat(64) }, document: { status: 'valid', diagnostics: [], manifest } },
+                effectiveDefinition: { effectiveManifest: manifest, origins: [] } }) } }) };
+    } });
+    const target = (id: string, title: string, selection: unknown) => ({ id, source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: id }, machineId: PLACE.machineId, title,
+        confidence: 'high', state: 'available', actions: ['start'], declaration: { workspaceRefId: 'checkout-a', selection } });
+    rpc.machine.mockImplementation(async (request: Readonly<{ method: string; signal?: AbortSignal }>) => request.method === RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT
+        ? { protocolVersion: 1, snapshot: LocalServiceLauncherSnapshotV1Schema.parse({ v: 1, machineId: PLACE.machineId, updatedAt: 1, targets: [
+            target('one', 'postgres', { kind: 'manifest', name: 'postgres' }), target('two', 'web', { kind: 'manifest', name: 'web' }), target('three', 'cache', { kind: 'native', source: compose }),
+        ] }) }
+        : new Promise(resolve => request.signal?.addEventListener('abort', () => resolve({ protocolVersion: 1, changed: false }), { once: true })));
+
+    expect((await (await openSources()).readDatabaseServices(signal())).map(({ name, service }) => ({ name, service }))).toEqual([
+        { name: 'postgres', service: { kind: 'manifest', name: 'postgres' } }, { name: 'cache', service: { kind: 'native', source: compose } },
+    ]);
+});
+
 it('lets the person choose a file inside the folder the suite runs in', async () => {
     const { Modal } = await import('@/modal');
     let path: string | null = '/repo/tests/Maps answers.har';

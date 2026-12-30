@@ -102,7 +102,7 @@ export function SuiteMomentEntries(props: Readonly<{
                     </>
                 );
                 const menu = !props.editable || items.length === 0 ? null : (
-                    <DropdownMenu testID={`${testID}-actions`} open={openMenu === block.id} onOpenChange={open => setOpenMenu(open ? block.id : null)} items={items} separateCategories {...(held ? { footerNote: { icon: 'database', text: t('workflowSuites.start.heldByBranch') } as const } : {})}
+                    <DropdownMenu testID={`${testID}-actions`} open={openMenu === block.id} onOpenChange={open => setOpenMenu(open ? block.id : null)} items={items} separateCategories {...(held ? { footerNote: { icon: 'database', text: t(state.data.kind === 'local' ? 'workflowSuites.start.heldByLocal' : 'workflowSuites.start.heldByBranch') } as const } : {})}
                         matchTriggerWidth={false} popoverAnchorAlign="end" popoverPhonePresentation="sheet" popoverAccessibilityLabel={t('workflowSuites.start.stepMenu', { name })}
                         onSelect={id => { setOpenMenu(null); act(block.id, id); }}
                         trigger={({ open, toggle }) => (

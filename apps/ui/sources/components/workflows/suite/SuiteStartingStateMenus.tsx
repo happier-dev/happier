@@ -10,11 +10,12 @@ import { t } from '@/text';
 import { type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import { showSuiteAgentSheet } from './SuiteAgentSheet';
 import { showSuiteBranchSheet } from './SuiteBranchSheet';
+import { showSuiteLocalDatabaseSheet } from './SuiteLocalDatabaseSheet';
 import { SuiteMomentChoice } from './SuiteMomentChoice';
 import { showSuiteScriptSheet, showSuiteServiceSheet, showSuiteTestSheet } from './SuitePickSheet';
 import { showSuiteServicesSheet } from './SuiteServicesSheet';
 import type { SuiteSheetTarget } from './SuiteSheet';
-import { describeTestData, readSuiteOffers } from './suiteStartingStatePresentation';
+import { declaredServiceName, describeTestData, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuiteStartingStateSources } from './suiteStartingStateSources';
 import type { SuiteSignInImport } from './useSuiteSignInImport';
 import { useSuiteRead } from './useSuiteRead';
@@ -37,6 +38,7 @@ function dataItems(data: SuiteTestData, icon: React.ReactNode): DropdownMenuItem
     return [
         { id: 'app', title: t('workflowSuites.start.appData'), subtitle: t('workflowSuites.start.appDataNote'), checked: data.kind === 'app', category: 'data' },
         { id: 'script', title: t('workflowSuites.start.script'), subtitle: data.kind === 'script' && current ? [current.named, current.text].join(', ') : t('workflowSuites.start.scriptNote'), subtitleLines: 2, checked: data.kind === 'script', category: 'data' },
+        { id: 'local', title: t('workflowSuites.start.local'), subtitle: data.kind === 'local' ? t(data.scripts.length > 0 ? 'workflowSuites.start.localFromSeeded' : 'workflowSuites.start.localFrom', { service: declaredServiceName(data.service) }) : t('workflowSuites.start.localNote'), subtitleLines: 2, checked: data.kind === 'local', category: 'data' },
         { id: 'branch', title: t('workflowSuites.start.branch'), subtitle: t('workflowSuites.start.branchNote', { platform: SUITE_BRANCH_PLATFORM }), subtitleLines: 2, checked: data.kind === 'branch', category: 'data' },
         { id: 'agent', title: t('workflowSuites.start.agent'), subtitle: t('workflowSuites.start.agentNote'), subtitleLines: 2, icon, category: 'agent' },
     ];
@@ -45,6 +47,7 @@ function dataItems(data: SuiteTestData, icon: React.ReactNode): DropdownMenuItem
 function chooseData(id: string, target: SuiteSheetTarget): void {
     if (id === 'app') target.onChange(setSuiteTestData(target.draftStore.get(), { kind: 'app' }));
     if (id === 'script') showSuiteScriptSheet({ ...target, testID: `${target.testID}-script` }, 'data');
+    if (id === 'local') showSuiteLocalDatabaseSheet({ ...target, testID: `${target.testID}-local` });
     if (id === 'branch') showSuiteBranchSheet({ ...target, testID: `${target.testID}-branch` });
     if (id === 'agent') showSuiteAgentSheet({ ...target, testID: `${target.testID}-agent` });
 }

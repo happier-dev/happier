@@ -208,6 +208,15 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             // One that runs already can't be started, but it is there to take what the app sends.
             readProjectServices: async () => (await readServiceTargets()).filter(target => isProjectServiceDeclarationTargetIdV1(target.id))
                 .map(target => ({ id: target.id, name: target.title, command: target.commandPreview ?? null })),
+            readDatabaseServices: async signal => {
+                const [targets, project] = await Promise.all([readServiceTargets(), inspectProject(signal)]);
+                return targets.flatMap(target => {
+                    const service = target.declaration?.selection;
+                    if (!service) return [];
+                    const source = service.kind === 'native' ? service.source : project?.manifest?.services?.[service.name]?.source;
+                    return source?.kind === 'native' && source.tool === 'compose' ? [{ id: target.id, name: target.title, command: target.commandPreview ?? null, service }] : [];
+                });
+            },
             readServiceReadyUrl: async targetId => {
                 const target = (await readServiceTargets()).find(candidate => candidate.id === targetId);
                 return target?.readiness === 'ready' ? target.endpointUrl ?? null : null;

@@ -63,8 +63,18 @@ const outsideOf = (given: boolean, rates = true) => action('outside', 'browser.r
 const givenApp: WorkflowBlock = action('shop-web', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:shop'),
     outsideServiceVariables: literal({ stripe: 'STRIPE_SECRET_KEY', email: 'SMTP_URL' }), testSecrets: literal({ v: 1, bindings: { STRIPE_SECRET_KEY: { ref: 'stripe-test' } } }),
     testInbox: literal({ serviceId: MAILBOX, variable: 'SMTP_URL' }) }, 'shop-web');
-const SEEN = [{ id: 'seen-rates', name: 'api.frankfurter.app', origins: ['https://api.frankfurter.app'], mode: 'passThrough' }, { id: 'seen-fonts', name: 'fonts.gstatic.com', origins: ['https://fonts.gstatic.com'], mode: 'passThrough' }] as const;
-type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; seen?: SuiteAnswerRuns['outsideServices']; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
+const SEEN: SuiteAnswerRuns['outsideServices'] = [{ id: 'seen-rates', name: 'api.frankfurter.app', origins: ['https://api.frankfurter.app'], mode: 'passThrough' }, { id: 'seen-fonts', name: 'fonts.gstatic.com', origins: ['https://fonts.gstatic.com'], mode: 'passThrough' }];
+const POSTGRES = { kind: 'manifest', name: 'postgres' } as const;
+const LOCAL_SETUP = setup(action('create-db', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal(DB),
+    declaration: literal({ workspaceRefId: 'shop', selection: POSTGRES }), runDatabase: literal({ variable: 'DATABASE_URL' }) }),
+    script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings')), rules, browser('accountant'));
+const LOCAL_DOWN = result('setup', 'create-db', 'correlation');
+const LOCAL_END: WorkflowBlock[] = [{ kind: 'action', id: 'remove-db', actionId: 'localServices.actions.stopManaged', onlyWhen: { kind: 'exists', value: LOCAL_DOWN }, input: { machineId: literal('mac'), correlation: LOCAL_DOWN } }];
+const DATABASES: Partial<SuiteStartingStateSources> = {
+    readDatabaseServices: async () => ['postgres', 'reports', 'search'].map(name => ({ id: name, name, command: `docker compose up ${name}`, service: { kind: 'manifest', name } })),
+    readRunDatabaseVariables: async () => ({ postgres: ['DATABASE_URL'], reports: ['REPORTS_URL', 'REPORTS_READ_URL'] }),
+};
+type Scene = Readonly<{ sources?: Partial<SuiteStartingStateSources>; blocks: readonly WorkflowBlock[]; seen?: SuiteAnswerRuns['outsideServices']; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
 /** Google Maps waits for its answers; `state` and `recording` say how far the Run that records them is. */
 const recording = (state: SuiteAnswerRun['state'], outcome: SuiteAnswerRun['recording']): Scene => ({
@@ -84,6 +94,9 @@ const SCENES = {
         body: [{ kind: 'group', id: 'row', body: [{ ...setup(script('seed', 'db:reset')), id: 'row-setup' }, test('t0', 'Checkout')], always: [script('clear', 'uploads:clear')] }] }],
         end: [run('down', 'docker compose down'), action('note', 'notifications.send', {}, 'Tell the team')] },
     branch: { blocks: [BRANCH_SETUP, ...tests], end: BRANCH_END },
+    local: { blocks: [LOCAL_SETUP, ...tests], end: LOCAL_END },
+    localSeveral: { blocks: [setup(app(), browser('accountant')), ...tests], sources: DATABASES },
+    localUnread: { blocks: [setup(app(), browser('accountant')), ...tests], sources: { readRunDatabaseVariables: async () => { throw new HappyError(t('common.requestFailed'), true, { code: 'server_unreachable' }); } } },
     branchScript: { blocks: [BRANCH_SETUP, ...tests.map((leaf, index): WorkflowBlock => ({ kind: 'group', id: `g${index}`, body: [{ ...setup(script(`fill${index}`, 'basket:fill')), id: `s${index}` }, leaf] }))], end: BRANCH_END },
     unreadable: { blocks: [setup(app(), action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
         { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', recordingFile: LOST_FILE }] }) }), browser()), ...tests] },
@@ -116,6 +129,7 @@ const RECORDING = JSON.stringify({ log: { entries: [
 /** What the pickers would read on the suite's computer; no request leaves the page. */
 export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = {
     context: { workspace }, directory: '~/shop', machineId: 'mac', machineName: 'MacBook Pro', accountLifetime: undefined,
+    readDatabaseServices: async () => [{ id: DB, name: 'postgres', command: 'docker compose up postgres', service: POSTGRES }],
     readScripts: async () => [
         { name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'db:seed', command: 'pnpm db:seed', source: 'package.json' },
         { name: 'db:seed-qa', command: 'node scripts/seedQa.mjs', source: 'happier.json' }, { name: 'uploads:clear', command: 'make uploads-clear', source: 'Makefile' },
@@ -149,7 +163,7 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),
     readRecordingCommit: async () => false,
     openRecordingCommit: async () => false,
-    readRunDatabaseVariables: async () => ({}),
+    readRunDatabaseVariables: async () => ({ [DB]: ['DATABASE_URL'] }),
     writeTestData: async () => false,
 };
 
@@ -190,13 +204,14 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
     });
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
     const scene: Scene = SCENES[props.scene];
+    const sources = React.useMemo(() => ({ ...WORKFLOW_SUITE_STARTING_STATE_SOURCES, ...scene.sources }), [scene]);
     const answerRuns = useSpecimenAnswerRuns(scene.answers ?? null, scene.seen ?? NONE_SEEN);
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.column}>
             <View>
                 <ListPresentationProvider value="page" pageInsets="contained">
                     <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} accountLifetime={LIFETIME} testIDPrefix="suite-start"
-                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} answerRuns={answerRuns} signIn={!props.noSignIn} testStepCounts={STEP_COUNTS} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
+                        sources={props.noPlace ? null : sources} answerRuns={answerRuns} signIn={!props.noSignIn} testStepCounts={STEP_COUNTS} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
                 </ListPresentationProvider>
             </View>
         </ScrollView>

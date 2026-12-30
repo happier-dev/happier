@@ -140,7 +140,9 @@ export type WorkflowSuiteCopy = Readonly<{
         /** The steps only this test has. */
         momentOf: Readonly<{ beforeEach: (params: Readonly<{ test: string }>) => string; afterEach: (params: Readonly<{ test: string }>) => string }>;
         /** Why the step that starts the app can't be moved while each run has its own database. */
-        heldByBranch: string;
+        heldByBranch: string; heldByLocal: string;
+        /** A database service of the project, started new for each run. */
+        local: string; localNote: string; localFrom: (params: Readonly<{ service: string }>) => string; localFromSeeded: (params: Readonly<{ service: string }>) => string; noLocal: string; noLocalNote: string; needsDatabaseVariable: string; needsDatabaseVariableNote: string; setUpWith: string; thenRun: string; useLocal: string;
         branchLead: string; database: string; chooseDatabase: string; noDatabase: string; noDatabaseNote: string;
         /** Why this suite can't take the data choice, with what to do about it. */
         dataUnavailable: Readonly<Record<'missing_app_launch' | 'app_environment_already_bound' | 'missing_project_workspace' | 'unsupported_data_layout', string>>;

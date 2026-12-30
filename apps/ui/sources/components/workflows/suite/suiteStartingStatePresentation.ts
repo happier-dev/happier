@@ -1,5 +1,6 @@
 import type { BrowserRequestServiceV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { LOCAL_SERVICE_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import type { ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
@@ -7,7 +8,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
     readSuiteCommand, readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
-    trySetSuiteOutsideServices, type SuiteMoment, type SuiteOutsideService, type SuiteOutsideServices, type SuiteOutsideServicesWriteResult, type SuiteTestData, type SuiteTestDataWriteResult,
+    trySetSuiteOutsideServices, type SuiteMoment, type SuiteOutsideService, type SuiteOutsideServices, type SuiteOutsideServicesWriteResult, type SuiteStartingStateContext, type SuiteTestData, type SuiteTestDataWriteResult,
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
@@ -20,11 +21,18 @@ export const momentLabel = (moment: SuiteMoment): string => t(`workflowSuites.st
 /** What a line says: a name of its own first ("db:reset"), what goes on with it in the same ink, and quieter words after both. `quiet`: nothing was chosen. */
 export type SuiteValue = Readonly<{ named?: string; text: string; detail: string | null; quiet?: boolean }>;
 
+/** What the project calls the service. */
+export const declaredServiceName = (service: ProjectServiceDeclarationRefV1['selection']): string => service.kind === 'manifest' ? service.name : service.source.target;
+
 /** What the Data line says; null while the suite starts from the app's own data. */
 export function describeTestData(data: SuiteTestData): SuiteValue | null {
     switch (data.kind) {
         case 'app': return null;
         case 'script': return { named: data.script, text: t(data.when === 'each' ? 'workflowSuites.start.each' : 'workflowSuites.start.once'), detail: null };
+        case 'local': return { text: t('workflowSuites.start.local'), detail: [
+            declaredServiceName(data.service),
+            data.scripts.length > 0 ? t('workflowSuites.start.thenScript', { script: data.scripts.join(', ') }) : null,
+        ].filter(Boolean).join(', ') };
         case 'branch': return { text: t('workflowSuites.start.branch'), detail: [
             SUITE_BRANCH_PLATFORM,
             data.link.copy === 'data' ? t('workflowSuites.start.withCopy') : null,
@@ -105,6 +113,8 @@ const PROBE_SERVICE: BrowserRequestServiceV1 = { id: 'probe', name: 'probe', ori
 
 const PROBE_BRANCH: SuiteTestData = { kind: 'branch', link: { environmentId: 'probe', targetLinkId: 'probe', copy: 'schema' }, scripts: [] };
 
+const PROBE_LOCAL: SuiteTestData = { kind: 'local', service: { kind: 'manifest', name: 'probe' }, variable: 'PROBE', scripts: [] };
+
 /** Why the suite can't take a data choice, as a sentence that says what to do; null when it can. */
 export const dataRefusal = (result: SuiteTestDataWriteResult): string | null =>
     result.kind === 'updated' ? null : result.reason === 'ambiguous_app_launch' ? t('workflowSuites.start.whichApp') : t(`workflowSuites.start.dataUnavailable.${result.reason}`);
@@ -129,6 +139,9 @@ export function anyLaunchRefusal(draft: WorkflowEditorDraft): string | null {
 
 /** Why this suite can't have a database of its own for each run, whichever database it would be. */
 export const branchRefusal = (draft: WorkflowEditorDraft) => trySetSuiteTestData(draft, PROBE_BRANCH);
+
+/** The same for a database service of the project; `context` names the project it is from. */
+export const localRefusal = (draft: WorkflowEditorDraft, context: SuiteStartingStateContext | undefined) => trySetSuiteTestData(draft, PROBE_LOCAL, context);
 
 /**
  * What this suite can take, asked of the owner of the draft: a choice it wouldn't write is never offered, so

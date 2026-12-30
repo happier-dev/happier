@@ -1,3 +1,4 @@
+import type { ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import type { SavedSecretReferenceV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -10,6 +11,8 @@ export type SuitePlace = Readonly<{ serverId: string; machineId: string; directo
 export type SuiteScriptChoice = Readonly<{ name: string; command: string | null; source: string | null }>;
 /** `input` starts exactly this service, as its owner's launch request says it. */
 export type SuiteServiceChoice = Readonly<{ id: string; name: string; command: string | null; input: WorkflowActionLeafV1['input'] }>;
+/** `service` names it the way the suite keeps it. */
+export type SuiteDatabaseServiceChoice = Readonly<{ id: string; name: string; command: string | null; service: ProjectServiceDeclarationRefV1['selection'] }>;
 export type SuiteSecretChoice = Readonly<{ name: string; secret: SavedSecretReferenceV1 }>;
 export type SuiteSignInChoice = Readonly<{ profileId: string; name: string }>;
 export type SuiteDatabaseChoice = Readonly<{ environmentId: string; targetLinkId: string; name: string; platform: string }>;
@@ -39,6 +42,8 @@ export type SuiteStartingStateSources = Readonly<{
     readSavedSecrets: SuiteRead<readonly SuiteSecretChoice[]>;
     /** Every service the project declares, one that runs already included. */
     readProjectServices: SuiteRead<readonly Omit<SuiteServiceChoice, 'input'>[]>;
+    /** The project's services a run can start a second time, on its own: those of a Compose file. */
+    readDatabaseServices: SuiteRead<readonly SuiteDatabaseServiceChoice[]>;
     readScripts: SuiteRead<readonly SuiteScriptChoice[]>;
     readServices: SuiteRead<readonly SuiteServiceChoice[]>;
     readServiceReadyUrl: (targetId: string, signal: AbortSignal) => Promise<string | null>;
