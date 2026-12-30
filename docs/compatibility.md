@@ -21799,6 +21799,12 @@ appears only in the newer version. Other child read failures
 still stop the comparison. The public bundle format and released 0.2
 contracts keep their shapes.
 
+An unfinished Store Workflow update returns `needs_setup` from
+`workflow.store.updates.apply` before writing any artifacts. Send the completed
+`setup` back to the same Action with the original mode, revision and version.
+The App, CLI and Agent Action hosts need matching 0.3 Protocol sources to carry
+the expanded result and input.
+
 ## Registries on http addresses (unreleased 0.3)
 
 An npm registry, a catalog source and a skill site may use an `http` address.

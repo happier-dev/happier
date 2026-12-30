@@ -2077,6 +2077,116 @@ describe('WorkflowEditorHostScreen composition', () => {
         ]);
     });
 
+    it.each(['replace', 'replace edited', 'separate'] as const)('finishes a Store update that needs an Agent (%s)', async mode => {
+        const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
+        const retainedAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } as const;
+        const chosenAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+        const authorAgent = { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' },
+            definitionId: 'author-cleaner' } as const;
+        const review = { kind: 'step', id: 'review', document: { text: 'Review version one', references: [], attachments: [] },
+            input: [], result: { kind: 'text' }, execution: { agentTarget: retainedAgent } } as const;
+        const previous = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [review] });
+        const edited = WorkflowDefinitionV1Schema.parse({ ...previous, blocks: [{ ...review,
+            document: { ...review.document, text: 'Keep my local review' },
+        }] });
+        const savedDefinition = mode === 'replace' ? previous : edited;
+        const publication = freezeRegistryWorkflowV1({ version: '2', definition: WorkflowDefinitionV1Schema.parse({
+            ...previous,
+            blocks: [{ ...review, execution: { agentTarget: authorAgent }, document: { ...review.document, text: 'Review version two' } }],
+            alwaysAtEnd: [{ kind: 'step', id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] },
+                input: [], result: { kind: 'text' }, execution: { agentTarget: authorAgent } }],
+        }) });
+        if (!publication) throw new Error('Expected a valid Store Workflow fixture');
+        const catalogUrl = 'https://workflow-mcp.test/v1/community-index/catalog.json';
+        const source = { sourceId: deriveMarketplaceSourceId(catalogUrl), itemId: 'weekly-review', version: '1' };
+        const boundary = await serveMountedDraftActionHome(savedDefinition, true, undefined, undefined, 'plain', [], [], undefined,
+            undefined, undefined, { source: { id: source.sourceId, title: 'Store', url: catalogUrl, format: 'happier-catalog',
+                kinds: ['workflow'], enabled: true, addedAt: 1 }, handleRequest: serveWeeklyReviewListing(source, publication, []) });
+        boundary.artifact.header = encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({
+            kind: 'workflow-definition.v1', definitionId: SAVED_TRIGGER_WORKFLOW_ID, revision: { headerVersion: 1, bodyVersion: 1 },
+            metadata: { title: 'My weekly review', description: 'Keep my local purpose', storeCopy: { lineage: { source,
+                baseContentHash: hashRegistryCopyContentV1(previous) }, automations: [] } }, previewSteps: [],
+        }));
+        const editorSource = { kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID } as const;
+        let screen = await renderRunEditor(<WorkflowEditorHostScreen source={editorSource} />);
+        const pressUpdate = async () => {
+            if (mode === 'replace') {
+                await vi.waitFor(() => expect(screen.findHostByTestId('workflow-editor-store-update-apply')).not.toBeNull());
+                await screen.pressByTestIdAsync('workflow-editor-store-update-apply');
+            } else {
+                await waitForHomeGovernance(() => expect(readBodyProps()!.menuActions?.some(action =>
+                    action.id === (mode === 'separate' ? 'storeUpdateKeepSeparate' : 'storeUpdate'))).toBe(true));
+                await screen.pressByTestIdAsync('workflow-editor-menu.trigger');
+                await settlePopoverLayout(screen);
+                const action = mode === 'separate' ? 'workflow-editor-menu-store-update-keep-separate' : 'workflow-editor-menu-store-update';
+                if (mode === 'separate') await screen.pressByTestIdAsync(action);
+                else {
+                    void screen.pressByTestIdAsync(action);
+                    await vi.waitFor(() => expect(readConfirmation()).toBeDefined());
+                    expect(readBodyProps()!.draftStore.get().blocks).toEqual(edited.blocks);
+                    await pressConfirmation(true);
+                }
+            }
+        };
+        await pressUpdate();
+
+        let setupSource: WorkflowEditorSource = editorSource;
+        if (mode === 'separate') {
+            await vi.waitFor(() => expect(routerSpy.push).toHaveBeenLastCalledWith({
+                pathname: '/workflows/new', params: { definitionDraftSeedId: expect.any(String), serverId: boundary.scope.serverId },
+            }));
+            const { params } = routerSpy.push.mock.lastCall![0];
+            setupSource = { kind: 'new', definitionDraftSeedId: params.definitionDraftSeedId };
+            await screen.unmount();
+            screen = await renderRunEditor(<WorkflowEditorHostScreen source={setupSource} />);
+        }
+        const expectSetup = () => expect(readBodyProps()?.draftStore.get()).toMatchObject({
+            blocks: [{ id: 'review', document: { text: 'Review version two' }, execution: { agentTarget: retainedAgent } }],
+            alwaysAtEnd: [{ id: 'cleanup' }],
+        });
+        await vi.waitFor(expectSetup);
+        expect(boundary.updates).toEqual([]);
+        expect(boundary.creates).toEqual([]);
+
+        if (mode === 'replace') {
+            await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'discardChanges')?.onSelect());
+            expect(readBodyProps()!.draftStore.get().blocks).toEqual(previous.blocks);
+            expect(boundary.updates).toEqual([]);
+            expect(boundary.creates).toEqual([]);
+            await pressUpdate();
+            await vi.waitFor(expectSetup);
+        }
+
+        await act(async () => {
+            const editor = readBodyProps()!;
+            const draft = editor.draftStore.get();
+            editor.onChange({ ...draft, alwaysAtEnd: draft.alwaysAtEnd?.map(block => block.kind === 'step' && block.id === 'cleanup'
+                ? { ...block, execution: { ...block.execution, agentTarget: chosenAgent } } : block) });
+        });
+        await screen.unmount();
+        screen = await renderRunEditor(<WorkflowEditorHostScreen source={setupSource} />);
+        await vi.waitFor(() => expect(readBodyProps()?.draftStore.get().alwaysAtEnd)
+            .toMatchObject([{ id: 'cleanup', execution: { agentTarget: chosenAgent } }]));
+        await saveDirectlyFromUi();
+        await waitForHomeGovernance(() => expect(readBodyProps()?.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(boundary.updates).toHaveLength(mode === 'separate' ? 0 : 1);
+        expect(boundary.creates).toHaveLength(mode === 'separate' ? 1 : 0);
+        expect(boundary.requests.filter(isAutomationSetWrite)).toEqual([]);
+        const definitionId = mode === 'separate' ? boundary.creates[0]!.id : SAVED_TRIGGER_WORKFLOW_ID;
+        if (mode === 'separate') {
+            const { createWorkflowDefinitionRoute } = await import('@/sync/domains/workflows/workflowRunRoute');
+            await waitForHomeGovernance(() => expect(routerSpy.replace).toHaveBeenCalledWith(
+                createWorkflowDefinitionRoute(definitionId)));
+            const { getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            expect(await getWorkflowDefinition({ definitionId: SAVED_TRIGGER_WORKFLOW_ID })).toMatchObject({ definition: edited });
+        }
+        await screen.unmount();
+        const reopened = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />);
+        await vi.waitFor(expectSetup);
+        expect(readBodyProps()!.draftStore.get().alwaysAtEnd).toMatchObject([{ id: 'cleanup', execution: { agentTarget: chosenAgent } }]);
+        expect(reopened.findHostByTestId('workflow-editor-store-update-notice')).toBeNull();
+    });
+
     it.each(['unedited', 'keep', 'replace', 'cancel', 'deleted-child', 'offline', 'mixed'] as const)('compares a Store Workflow with the pinned upstream version and chooses %s', async (choice) => {
         const { freezeRegistryWorkflowV1, hashRegistryCopyContentV1 } = await import('@happier-dev/protocol/registries');
         const v1Definition = WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {}, blocks: [{

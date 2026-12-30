@@ -6,11 +6,14 @@ import type { AutomationTriggerDefinitionInput } from '@happier-dev/protocol/aut
 import type { WorkflowDefinitionEditabilityV1 } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import type { WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
-import type { WorkflowStoreSetupV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
+import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
+import type { WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import { findLast } from '@/utils/findLast';
 
 /** An unfinished default belongs to the editor buffer until it parses into its declared type. */
 export type WorkflowEditorInput = WorkflowInputDefinition & Readonly<{ unresolvedDefaultText?: string }>;
+
+export type WorkflowStoreUpdateDraftIntent = Omit<z.infer<typeof WorkflowStoreApplyInputV1Schema>, 'setup'>;
 
 export type WorkflowEditorDraft = Omit<WorkflowDefinitionV1, 'version' | 'inputs'> & Readonly<{
   draftId: string;
@@ -21,7 +24,7 @@ export type WorkflowEditorDraft = Omit<WorkflowDefinitionV1, 'version' | 'inputs
   /** Where an unsaved Store copy came from; its first Save writes it, later ones leave the saved record alone. */
   storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
   /** The pinned publication and private member IDs the editor will use at first Save. */
-  storeBundle?: Readonly<{ source: RegistryItemPointerV1 } & Pick<WorkflowStoreSetupV1, 'memberIds' | 'promptIds'>>;
+  storeBundle?: Readonly<{ source: RegistryItemPointerV1; update?: WorkflowStoreUpdateDraftIntent } & Pick<WorkflowStoreSetupV1, 'memberIds' | 'promptIds'>>;
 }>;
 
 /** Every editor Add entry point uses the same scope-aware creation and previous-result default. */

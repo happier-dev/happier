@@ -1,3 +1,4 @@
+import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
 import { WorkflowLocatorRepairAcceptV1Schema, WorkflowLocatorRepairSearchV1Schema, WorkflowLocatorV1Schema } from './workflowLocatorRepairV1.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
 // These names come first: the imports below can load this file again, and a star export then reads every name here.
@@ -8,7 +9,7 @@ export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Sc
 export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Schema } from './workflowTestSelectionV1.js';
 export type { WorkflowStoreUpdateCheckResultV1 } from './workflowStoreActionsV1.js';
-import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema } from './workflowStoreActionsV1.js';
+import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreAdoptResultV1Schema, WorkflowStoreVersionInputV1Schema, WorkflowStoreVersionResultV1Schema, WorkflowStoreCheckInputV1Schema, WorkflowStoreCheckResultV1Schema, WorkflowStoreUpdateCheckResultV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from './workflowStoreActionsV1.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { isMachineSetupCombinedActionIdV1 } from '../machines/managed/actionIdsV1.js';
@@ -1122,7 +1123,10 @@ export const WorkflowDefinitionUpdateRequestV1Schema = lazyZodSchema(() => z.str
 }));
 export const WorkflowDefinitionUpdateResultV1Schema = WorkflowDefinitionGetResultV1Schema;
 export const WorkflowStoreApplyResultV1Schema = lazyZodSchema(() => z.union([
-  z.strictObject({ kind: z.literal('separate'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string() }),
+  z.strictObject({ kind: z.literal('separate'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string(),
+    receipt: z.optional(WorkflowDefinitionCreateResultV1Schema) }),
+  z.strictObject({ kind: z.literal('needs_setup'), source: RegistryItemPointerV1Schema, setup: WorkflowStoreSetupV1Schema,
+    storeCopy: WorkflowDefinitionMetadataV1Schema.shape.storeCopy._zod.def.innerType }),
   z.strictObject({ kind: z.literal('needs_choice'), update: WorkflowStoreUpdateCheckResultV1Schema }),
   z.strictObject({ kind: z.literal('replaced'), definitionId: WorkflowDefinitionIdV1Schema, version: z.string(), receipt: WorkflowDefinitionUpdateResultV1Schema }),
 ]));

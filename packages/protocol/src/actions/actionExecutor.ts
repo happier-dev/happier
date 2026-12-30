@@ -7821,7 +7821,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                     executeRegistry: async (id, input) => completeActionResult(await deps.registryActionExecute!({
                       actionId: id, input, context: ctx, onReadSources: use.onReadSources,
                     })),
-                  }, undefined, input.setup);
+                  }, input.setup);
                   await use.record();
                   return { definitionId: receipt.definitionId, ...(input.setup ? { receipt } : {}) };
                 }

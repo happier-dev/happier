@@ -404,6 +404,26 @@ it('copies a pinned Store Workflow for the agent requester, protects saved edits
     ]) } });
   }
 
+  const sourceV3 = freezeRegistryWorkflowV1({ version: '3', definition: { ...sourceV2.definition,
+    alwaysAtEnd: [handler('cleanup', 'author-cleaner'), handler('archive', 'author-archiver')],
+  } });
+  if (!sourceV3) throw new Error('Invalid Store v3 fixture');
+  bundlePublication = sourceV3;
+  latestVersion = '3';
+  const beforeAgentUpdate = structuredClone([...stored]);
+  const heldHandlers = await definitions.get({ definitionId: handlerCopy });
+  expect(await applyApproved({ definitionId: handlerCopy, latestVersion: '3',
+    expectedRevision: heldHandlers.revision, mode: 'replace_confirmed' }, 'store-agent-needs-setup'))
+    .toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: {
+      kind: 'needs_setup', source: { ...source, version: '3' }, setup: { definitionId: handlerCopy,
+        definition: { alwaysAtEnd: [
+          { id: 'cleanup', execution: { agentTarget: agent('recipient-cleaner') } }, { id: 'archive' },
+        ] } },
+    } } } });
+  expect([...stored]).toEqual(beforeAgentUpdate);
+  bundlePublication = sourceV2;
+  latestVersion = '2';
+
   stored.delete(invocation.workflowRef);
   expect(await executor.execute(ids.version, { definitionId: bundleId, latestVersion: '2' }, context))
     .toMatchObject({ ok: true, result: { comparison: { members: [] } } });
@@ -906,4 +926,96 @@ it('explains in the Store setup approval what supplies the root and the bundle m
     definition: { version: 1, inputs: [], defaults: {}, blocks: [{ kind: 'wait', id: 'review',
       document: { text: 'Edited instructions', references: [], attachments: [] } }] } };
   expect(spec.approvalPresentation?.summary?.({ source, setup })).toMatch(/edited.*root.*bundled Workflows and Prompts.*publication/i);
+});
+
+it.each(['replace_unedited', 'replace_confirmed', 'copy_separate'] as const)('offers the setup a newer Store version needs instead of failing (%s)', async (mode) => {
+  const definitionId = randomUUID();
+  const source = { sourceId: 'community', itemId: 'review', version: '1' };
+  const v1 = { version: 1 as const, inputs: [], defaults: {}, blocks: [{ kind: 'wait' as const, id: 'review',
+    document: { text: 'Version one', references: [], attachments: [] } }] };
+  const cleanup = { kind: 'step' as const, id: 'cleanup', document: { text: 'Clean up', references: [], attachments: [] },
+    input: [], result: { kind: 'text' as const }, execution: { agentTarget: { kind: 'agent' as const,
+      identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'author-cleaner' } } };
+  const publications = new Map([['1', freezeRegistryWorkflowV1({ version: '1', definition: v1 })],
+    ['2', freezeRegistryWorkflowV1({ version: '2', definition: { ...v1, alwaysAtEnd: [cleanup] } })]]);
+  const stored = new Map<string, WorkflowDefinitionArtifactReadResult>();
+  const definitions = createWorkflowDefinitionActions({ encodeListCursor: () => '', artifactStore: {
+    list: async () => ({ items: [] }), read: async id => stored.get(id) ?? null,
+    create: async input => { stored.set(input.artifactId, { ...input, ownerAccountId: 'requester', access: 'owner',
+      revision: { headerVersion: 1, bodyVersion: 1 } }); },
+    update: async input => {
+      const current = stored.get(input.artifactId)!;
+      const revision = { headerVersion: current.revision.headerVersion + 1, bodyVersion: current.revision.bodyVersion + 1 };
+      stored.set(input.artifactId, { ...current, ...input, revision });
+      return { ok: true, revision };
+    },
+    delete: async id => { stored.delete(id); return { ok: true }; },
+  } });
+  const workflowAction = createWorkflowActionExecutor({ definitions, isWorkflowFeatureEnabled: () => true,
+    runs: { execute: async () => { throw new Error('Store updates must not start a Run'); } } });
+  const registry = createRegistryHostV1({ host: 'node', readSources: async () => [{ id: source.sourceId, title: 'Community',
+    format: 'happier-catalog', url: 'https://store.example/v1/community-index/catalog.json', kinds: ['workflow'],
+    enabled: true, addedAt: 0, origin: { kind: 'built_in' }, removable: false }], http: {
+    async getJson(url) {
+      const version = /\/versions\/(\d)$/u.exec(new URL(url).pathname)?.[1] ?? '2';
+      const summary = { sourceId: source.sourceId, itemId: source.itemId, kind: 'workflow', title: 'Review', version };
+      return { ok: true, fetchedAt: 1, value: /\/versions(\/|$)/u.test(new URL(url).pathname)
+        ? { summary, payload: publications.get(version), fetchedAt: 1 }
+        : { status: 'live', summary, markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null, versions: [] } };
+    },
+    async getText() { throw new Error('Unexpected text read'); },
+    async getBytes() { throw new Error('Unexpected bytes read'); },
+  } });
+  const executor = createActionExecutor({ workflowAction, randomUUID,
+    registryActionExecute: async ({ actionId, input }) => registry.execute(actionId, input) });
+  const context = { surface: 'ui', authority: 'present_user', runtimeAccountId: 'requester', serverId: 'home' } satisfies ActionExecutorContext;
+  expect(await executor.execute(ids.adopt, { source, setup: { definitionId, definition: v1, title: 'Review', memberIds: {}, promptIds: {} } }, context))
+    .toMatchObject({ ok: true, result: { definitionId } });
+  const first = await definitions.get({ definitionId });
+  const edited = { ...v1, blocks: [{ ...v1.blocks[0]!, document: { ...v1.blocks[0]!.document, text: 'My edited review' } }] };
+  if (mode !== 'replace_unedited') {
+    expect(await executor.execute('workflow.definition.update', { definitionId, expectedRevision: first.revision,
+      definition: edited, metadata: first.metadata }, context)).toMatchObject({ ok: true });
+  }
+  expect(await executor.execute(ids.check, { kind: 'workflow', definitionId }, context))
+    .toMatchObject({ ok: true, result: { state: mode === 'replace_unedited' ? 'update_available' : 'needs_choice', latestVersion: '2' } });
+  const saved = await definitions.get({ definitionId });
+  const update = { definitionId, expectedRevision: saved.revision, latestVersion: '2', mode };
+  if (mode !== 'replace_unedited') {
+    expect(await executor.execute(ids.apply, { ...update, mode: 'replace_unedited' }, context))
+      .toMatchObject({ ok: true, result: { kind: 'needs_choice' } });
+  }
+  const before = structuredClone([...stored]);
+
+  const applied = await executor.execute(ids.apply, update, context);
+  expect([...stored]).toEqual(before);
+  expect(applied, JSON.stringify(applied)).toMatchObject({ ok: true, result: { kind: 'needs_setup',
+    source: { ...source, version: '2' }, setup: { definition: { alwaysAtEnd: [{ id: 'cleanup' }] } } } });
+  if (!applied.ok) throw new Error(applied.error);
+  const draft = WorkflowActionOutputSchemasV1[ids.apply].parse(applied.result);
+  if (draft.kind !== 'needs_setup') throw new Error('Missing setup draft');
+  expect(draft.setup.definitionId === definitionId).toBe(mode !== 'copy_separate');
+  expect(draft.setup.definition.alwaysAtEnd?.[0]).not.toMatchObject({ execution: cleanup.execution });
+  // Leaving the draft and returning to the saved definition reveals the original.
+  expect(await definitions.get({ definitionId })).toMatchObject({
+    definition: mode === 'replace_unedited' ? v1 : edited,
+    revision: saved.revision, metadata: { storeCopy: { lineage: { source } } },
+  });
+
+  // Even an explicit Save of the incomplete draft must leave the store untouched.
+  expect(await executor.execute(ids.apply, { ...update, setup: draft.setup }, context)).toMatchObject({ ok: false });
+  expect([...stored]).toEqual(before);
+
+  const localCleanup = { ...cleanup, execution: { agentTarget: { ...cleanup.execution.agentTarget, definitionId: 'recipient-cleaner' } } };
+  const definition = { ...draft.setup.definition, alwaysAtEnd: [localCleanup] };
+  const completed = await executor.execute(ids.apply, { ...update, setup: { ...draft.setup, definition } }, context);
+  expect(completed, JSON.stringify(completed)).toMatchObject({ ok: true, result: {
+    kind: mode === 'copy_separate' ? 'separate' : 'replaced', definitionId: draft.setup.definitionId, version: '2',
+  } });
+  const reopened = await definitions.get({ definitionId: draft.setup.definitionId });
+  expect(reopened).toMatchObject({ definition, metadata: { storeCopy: {
+    lineage: { source: { ...source, version: '2' } },
+  } } });
+  expect(stored.size).toBe(mode === 'copy_separate' ? 2 : 1);
+  if (mode === 'copy_separate') expect(stored.get(definitionId)).toEqual(before[0]?.[1]);
 });

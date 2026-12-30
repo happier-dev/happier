@@ -78,8 +78,31 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     const options = { accountLifetime, ...(caller === undefined ? {} : { context: caller, signal: caller.signal }), ...params.operation };
     let saved = params.saved;
     let baseline = params.baseline;
+    const stagedSetup = draft.storeBundle;
+    if (stagedSetup?.update && !params.copying) {
+        const { update, memberIds, promptIds } = stagedSetup;
+        const actionId = WORKFLOW_STORE_ACTION_IDS_V1.apply;
+        const applied = await callWorkflowAction({
+            actionId, ...options,
+            ...(caller ? {} : { execute: scopedHomeActionExecutor(accountLifetime.scope),
+                context: { surface: 'ui', authority: 'present_user' } }),
+            input: { ...update, setup: {
+                definitionId: update.mode === 'copy_separate' ? draft.draftId : update.definitionId,
+                title: metadata.title, ...(metadata.description === undefined ? {} : { description: metadata.description }),
+                definition, memberIds, promptIds,
+            } },
+            parseResult: WorkflowActionOutputSchemasV1[actionId].parse,
+        });
+        if (!params.isCurrent()) return null;
+        const receipt = applied.kind === 'replaced' || applied.kind === 'separate' ? applied.receipt : undefined;
+        if (!receipt) throw new WorkflowActionError({ rawCode: 'currentness_conflict', message: 'currentness_conflict' });
+        const { storeBundle: _storeBundle, storeCopy: _storeCopy, ...acceptedDraft } = draft;
+        params.acknowledge(receipt, acceptedDraft, description, applied.kind === 'separate' ? 'created' : 'updated');
+        return { definitionId: receipt.definitionId, revision: receipt.revision };
+    }
     if (params.copying || saved === null || params.pendingCreate !== null) {
-        const storeBundle = saved === null ? (params.pendingCreate?.draft ?? draft).storeBundle : undefined;
+        const storeBundle = saved === null || (params.copying && stagedSetup?.update)
+            ? (params.pendingCreate?.draft ?? draft).storeBundle : undefined;
         const retained = params.pendingCreate ?? { input: {
             definitionId: storeBundle && !params.copying ? draft.draftId : await allocateWorkflowDefinitionId(accountLifetime, params.owner, options.signal),
             definition,

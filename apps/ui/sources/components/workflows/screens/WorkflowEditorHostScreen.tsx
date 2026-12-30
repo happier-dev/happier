@@ -1882,6 +1882,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             setSaveTime({ kind: 'workflow', atMs: result.savedAt ?? Date.now() });
                             setSavedByAgent(false);
                             setSaveConflict(null);
+                            const setup = draft.storeBundle;
+                            if (setup?.update && !copying) {
+                                const finishSetup = (snapshot: WorkflowEditorSnapshot): WorkflowEditorSnapshot => {
+                                    if (!pluginJsonValuesEqual(snapshot.draft.storeBundle, setup)) return snapshot;
+                                    const { storeBundle: _storeBundle, storeCopy: _storeCopy, ...finished } = snapshot.draft;
+                                    return { ...snapshot, draft: finished };
+                                };
+                                history.mapSnapshots(finishSetup);
+                                if (snapshotRef.current) setDraft(finishSetup(snapshotRef.current).draft);
+                                setStoreCopyUpdate({ state: 'up_to_date', currentVersion: setup.update.latestVersion, locallyModified: false });
+                            }
                             // A later Project or trigger write can fail after this definition commits.
                             // Keep any retained draft based on the definition this Save acknowledged.
                             if (!copying && sourceKind === 'saved' && deviceDraftBasisRef.current !== null && snapshotRef.current !== null) {
@@ -2364,7 +2375,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         });
         return () => controller.abort();
     }, [accountLifetime, storeCopyOpenKey]);
-    const applyStoreCopyUpdate = React.useCallback(async (mode: 'replace' | 'copy_separate') => {
+    const applyStoreCopyUpdate = useEventCallback(async (mode: 'replace' | 'copy_separate') => {
         const update = currentStoreCopyUpdate;
         const lifetime = accountLifetime;
         const lineage = saved?.metadata.storeCopy?.lineage;
@@ -2381,11 +2392,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         }
         setStoreCopyUpdatePending(true);
         try {
-            const applied = await applyStoreCopyWorkflowUpdate({ definitionId: saved.definitionId, expectedRevision: saved.revision,
-                latestVersion: update.latestVersion, recipient: lifetime,
-                ...(mode === 'copy_separate' ? { mode } : update.state === 'needs_choice' ? { mode: 'replace_confirmed' }
-                    : { mode: 'replace_unedited' }),
-            });
+            const request = { definitionId: saved.definitionId, expectedRevision: saved.revision,
+                latestVersion: update.latestVersion,
+                mode: mode === 'copy_separate' ? mode : update.state === 'needs_choice' ? 'replace_confirmed' : 'replace_unedited',
+            } as const;
+            const applied = await applyStoreCopyWorkflowUpdate({ ...request, recipient: lifetime });
             if (!lifetime.isCurrent() || !sourceIsCurrent()) return;
             if (applied.kind === 'needs_choice') {
                 const next = applied.update;
@@ -2393,6 +2404,34 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                     && next.latestVersion === update.latestVersion;
                 if (!sameOffer) setStoreCopyComparison(null);
                 setStoreCopyUpdate(sameOffer && update.latestTitle !== undefined ? { ...next, latestTitle: update.latestTitle } : next);
+                return;
+            }
+            if (applied.kind === 'needs_setup') {
+                const before = snapshotRef.current;
+                if (before === null || readDraftDirty(before.draft, before.description)
+                    || !pluginJsonValuesEqual(savedRef.current?.revision, request.expectedRevision)) return;
+                const { source, setup, storeCopy } = applied;
+                const storeBundle = { source, memberIds: setup.memberIds, promptIds: setup.promptIds, update: request };
+                if (request.mode === 'copy_separate') {
+                    const definitionDraftSeedId = storeWorkflowDefinitionDraftSeed({
+                        draftId: setup.definitionId, name: setup.title, description: setup.description,
+                        definition: setup.definition, storeCopy, storeBundle,
+                    }, lifetime);
+                    router.push({ pathname: '/workflows/new', params: { definitionDraftSeedId, serverId: lifetime.scope.serverId } });
+                } else {
+                    const incoming = buildWorkflowEditorDraftFromDefinition({
+                        draftId: before.draft.draftId, name: setup.title, definition: setup.definition,
+                        editability: before.draft.editability, captureProvenance: before.draft.captureProvenance,
+                        storeCopy, storeBundle,
+                    });
+                    const after = { ...before, draft: incoming, description: setup.description ?? '' };
+                    history.record(before, after, t('common.update'));
+                    snapshotRef.current = after;
+                    setDraft(incoming);
+                    setDescription(after.description);
+                    persistSnapshot(after);
+                }
+                setStoreCopyComparison(null);
                 return;
             }
             if (applied.kind === 'separate') {
@@ -2408,7 +2447,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         } finally {
             if (lifetime.isCurrent() && sourceIsCurrent()) setStoreCopyUpdatePending(false);
         }
-    }, [accountLifetime, acceptSavedRevision, captureSourceGeneration, currentStoreCopyUpdate, routeDraftDirty, router, saved]);
+    });
     const compareStoreCopyUpdate = React.useCallback(async () => {
         const update = currentStoreCopyUpdate;
         const lifetime = accountLifetime;
@@ -3397,10 +3436,10 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             />
         );
     }
-    // Reload loses a temporary handle without changing the Account. Keep that
-    // missing source unavailable rather than substituting a blank editable draft.
+    // A reloaded private seed needs its device draft until the first Save
+    // supplies the definition for route promotion.
     if (deviceDraft.recovered === null
-        && (privateDraftSeedUnavailable || (routeAgentSourceIsCurrent && agentSeedId !== null && agentSeed === null))) {
+        && ((privateDraftSeedUnavailable && saved === null) || (routeAgentSourceIsCurrent && agentSeedId !== null && agentSeed === null))) {
         return <WorkflowMissingDefinitionState testID="workflow-editor-draft-unavailable"
             source={privateDraftSeedUnavailable ? 'unsaved-copy' : 'definition'}
             onOpenCollection={() => openSection('/workflows', true)} />;

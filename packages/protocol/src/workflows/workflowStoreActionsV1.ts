@@ -65,6 +65,7 @@ export const WorkflowStoreUpdateCheckResultV1Schema = lazyZodSchema(() => create
 export const WorkflowStoreApplyInputV1Schema = lazyZodSchema(() => z.strictObject({
   definitionId: WorkflowDefinitionIdV1Schema, expectedRevision: WorkflowArtifactRevisionV1Schema,
   latestVersion: z.string(), mode: z.enum(['replace_unedited', 'replace_confirmed', 'copy_separate']),
+  setup: z.optional(WorkflowStoreSetupV1Schema),
 }));
 export const WorkflowStoreCheckResultV1Schema = lazyZodSchema(() => z.nullable(WorkflowStoreUpdateCheckResultV1Schema));
 export type WorkflowStoreUpdateCheckResultV1 = z.infer<typeof WorkflowStoreUpdateCheckResultV1Schema>;
