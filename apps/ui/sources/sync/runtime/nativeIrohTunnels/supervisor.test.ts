@@ -138,7 +138,7 @@ describe('Iroh Home admission', () => {
     });
 
     it.each(['second sign-in', 'Retry after retirement'] as const)('proves its own readiness for %s while the first proof is held', async (scenario) => {
-        const request = { ...makeRequest(homeIdentity('shared_proof', 1)), probeReadinessOnce: true };
+        const request: IrohHomeTunnelRequest = { ...makeRequest(homeIdentity('shared_proof', 1)), probeReadinessOnce: true };
         const retired = new AbortController();
         const firstPing = createDeferred<Response>();
         const tokens: Array<string | null> = [];
@@ -172,7 +172,7 @@ describe('Iroh Home admission', () => {
 
     it.each(['Retry-After', 'background'] as const)('handles %s during admission through existing reachability recovery', async (scenario) => {
         vi.useFakeTimers();
-        const request = { ...makeRequest(homeIdentity('reachability', scenario === 'background' ? 1 : 2)), probeReadinessOnce: true };
+        const request: IrohHomeTunnelRequest = { ...makeRequest(homeIdentity('reachability', scenario === 'background' ? 1 : 2)), probeReadinessOnce: true };
         const native = createNativeFake();
         const supervisor = createIrohHomeTunnelSupervisor({ native });
         const controller = new AbortController();
