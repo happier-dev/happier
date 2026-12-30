@@ -29,7 +29,7 @@ import { runInHostedSessionScope } from './lifecycle/hostedSessionScope';
 import { PRINTED_KEY_FORMS, expectSecretMaskedEverywhere, storeWhatAgentRepeats } from './session/transcripts/repeatedSecret.testkit';
 import { bindRequesterSessionCredentialScope } from '@/persistence';
 import type { RunnerAgentSessionRuntimeSource } from './registry/engineRegistry/types';
-import { AgentProviderRequirementsV1Schema, type ProviderBoundModelRef } from '@happier-dev/protocol';
+import { AgentProviderRequirementsV1Schema, SPAWN_SESSION_ERROR_CODES, type ProviderBoundModelRef } from '@happier-dev/protocol';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import { projectAgentSessionProviderBindingV1, SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
@@ -518,6 +518,9 @@ describe('native prompt loop non-admission recovery', () => {
         { selection: 'explicit', failure: 'open', proofPublication: 'available' },
         { selection: 'explicit', failure: 'dispose', proofPublication: 'available' },
         { selection: 'explicit', failure: 'open', proofPublication: 'unavailable' },
+        // The new choice can't be prepared, so the old Agent was never closed.
+        { selection: 'explicit', failure: 'preparation', proofPublication: 'available' },
+        { selection: 'explicit', failure: 'preparation', proofPublication: 'available', reported: 'signed_out' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'provider A' },
         { selection: 'explicit', failure: 'provider', proofPublication: 'available', origin: 'native', rearmAfterFailure: true },
@@ -540,7 +543,8 @@ describe('native prompt loop non-admission recovery', () => {
             agentTargetKey, providerConnectionId: oldConnectionId, modelId: oldSelection.modelId,
         }, ['FIXTURE_PROVIDER_A_KEY', 'FIXTURE_SHARED_PROVIDER_KEY']);
         const nextSelection: ProviderBoundModelRef = { ...oldSelection, modelId: 'next',
-            ...(scenario.failure === 'provider' ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_replacement') } : {}),
+            ...(scenario.failure === 'provider' || scenario.failure === 'preparation'
+                ? { providerConnectionId: ProviderConnectionIdSchema.parse('pc_replacement') } : {}),
         };
         const scope = { serverId: 'home', accountId: 'account', sessionId: 'model-replacement-recovery' };
         const observeProviderInputSettlement = vi.fn(async () => true);
@@ -600,6 +604,10 @@ describe('native prompt loop non-admission recovery', () => {
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: false },
             // An unbound daemon launch has no managed Provider to materialize.
             ...(rearmAfterFailure ? { prepareManagedProviderBinding: async () => null } : {}),
+            ...(scenario.failure === 'preparation' ? {
+                prepareProviderBindingReplacement: async () => { throw Object.assign(new Error('Preparation failed'),
+                    'reported' in scenario ? { code: SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT } : {}); },
+            } : {}),
             ...(scenario.failure === 'provider' ? {
                 // This boundary returns the daemon's exact temporary credential custody.
                 prepareProviderBindingReplacement: async ({ selection }) => {
@@ -736,7 +744,7 @@ describe('native prompt loop non-admission recovery', () => {
             },
         });
         readActiveTarget = coordinator.readActiveTarget;
-        if (scenario.failure === 'provider') {
+        if (scenario.failure === 'provider' || scenario.failure === 'preparation') {
             created.operations.setRuntimeReplacementLifecycle?.({
                 beforeReplacement: async () => undefined,
                 readPersonalModelSelection: coordinator.readReplacementPersonalModelSelection,
@@ -792,6 +800,21 @@ describe('native prompt loop non-admission recovery', () => {
                             } });
                             expect(replacementCleanupCount).toBe(1);
                         }
+                        if (scenario.failure === 'preparation') {
+                            expect(opens).toBe(1);
+                            // The message sent with the refused choice stays unsent, with its reason,
+                            // and the old choice shows again before anything else can be sent.
+                            expect(completed).toEqual(['first']);
+                            expect(failures[0]).toMatchObject({ name: 'PreTurnPromptFailure', diagnostic: { details: { failureCause: {
+                                code: 'reported' in scenario ? 'provider_endpoint_auth_required' : 'agent_startup_failed', phase: 'client_start',
+                            } } } });
+                            expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+                                kind: 'rejected_before_effect', localId: 'failed', retryable: false }));
+                            expect(coordinator.readActiveTarget().selection).toEqual(oldSelection);
+                            expect(session.getMetadataSnapshot()?.modelSelectionIntentV1?.selection).toEqual(oldSelection);
+                            queue.push({ text: 'later', localId: 'later' }, { permissionMode: 'default' });
+                            return;
+                        }
                         expect(opens).toBe(scenario.failure === 'dispose' || scenario.failure === 'share' ? 1 : 2);
                         if (scenario.proofPublication === 'unavailable') {
                             expect(inputConsumer.readProviderInputAdmission()).toMatchObject({ kind: 'action_required', groupId: 'model-transition' });
@@ -820,11 +843,16 @@ describe('native prompt loop non-admission recovery', () => {
                 onPromptFailure: async error => { failures.push(error); },
             });
             expect(completed).toEqual(scenario.proofPublication === 'unavailable' ? ['first'] : ['first', 'later']);
-            expect(opens).toBe(scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose'
+            expect(opens).toBe(scenario.failure === 'preparation' ? 1 : scenario.proofPublication === 'unavailable' || scenario.failure === 'dispose'
                 || scenario.failure === 'share' ? 2 : 3);
             if (rearmAfterFailure) {
                 expect(replacementSelections).toEqual([nextSelection]);
                 expect(coordinator.readActiveTarget().selection).toEqual(oldSelection);
+            }
+            if (scenario.failure === 'preparation') {
+                expect(failures).toHaveLength(1);
+                expect(publishedActive).not.toContain('next');
+                return;
             }
             if (scenario.failure === 'permission') {
                 // The refusal names what was refused; the model never changed.

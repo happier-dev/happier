@@ -856,7 +856,10 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                     && !readSessionRuntimeFailureCause(error)) {
                     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', error,
                         startupPhase: 'client_start' });
-                    if (issue.code === 'agent_session_error') {
+                    const unexpected = issue.code === 'agent_session_error';
+                    // The old Agent still runs, so the Session goes on with it.
+                    const predecessorUntouched = !replacementStarted && !predecessorWasClosed;
+                    if (unexpected) {
                         // The person sees the general failure; its place stays in our log, without its text.
                         const diagnostic = readUnexpectedActionErrorDiagnosticV1(error);
                         logger.infoFile('[AgentRuntime] Agent replacement failed', {
@@ -864,10 +867,14 @@ function bindReplaceableNativeAgentSessionOperations(params: Readonly<{
                             errorCode: diagnostic.errorCode,
                             sourceLocations: projectProviderFailureSourceLocations(diagnostic),
                         });
-                        throw new PluginError({ code: 'agent_startup_failed',
+                    }
+                    if (unexpected || predecessorUntouched) {
+                        const code = unexpected ? 'agent_startup_failed' : issue.code;
+                        throw new PluginError({ code,
                             message: issue.failureCause?.providerErrorMessage ?? 'Agent replacement failed',
-                            retryable: false, details: { failureCause: { ...issue.failureCause,
-                                code: 'agent_startup_failed', phase: 'client_start' } } });
+                            retryable: false, ...(predecessorUntouched ? { effectAttempted: false } : {}),
+                            details: { failureCause: { ...issue.failureCause,
+                                code: unexpected ? code : issue.failureCause?.code ?? code, phase: 'client_start' } } });
                     }
                 }
                 throw error;

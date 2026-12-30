@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { readSessionModelSelectionV2FromMetadata, resolveModelSelectionIntentFromSessionMetadata } from '@happier-dev/agents/session/state/metadataReaders';
+import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ProviderBoundModelRef, SessionMetadata, TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol';
 import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -25,7 +26,7 @@ function runSession(first: SessionModelRef) {
   let openings = 1;
   let lifetime = new AbortController();
   // How the next opening ends: refused while the old Agent still runs, or after it closed.
-  let failure: 'before_close' | 'after_close' | null = null;
+  let failure: 'before_close' | 'untouched' | 'after_close' | null = null;
   const readApplied = (): TeamCredentialProviderModelSelectionV1 | null | undefined => {
     if (lifetime.signal.aborted) return undefined;
     if (!('source' in opened) || opened.source !== 'team_resource') return null;
@@ -69,6 +70,7 @@ function runSession(first: SessionModelRef) {
     const failed = failure;
     failure = null;
     if (failed === 'after_close') lifetime.abort();
+    if (failed === 'untouched') throw new PluginError({ code: 'agent_startup_failed', effectAttempted: false });
     if (failed) throw new Error('the Agent did not start');
     opened = readSaved();
     openings += 1;
@@ -93,9 +95,10 @@ function runSession(first: SessionModelRef) {
     },
     attempt,
     pick: async (ref: SessionModelRef) => await coordinator.submit(ref, { source: 'command' }),
-    failNextOpening: (when: 'before_close' | 'after_close') => { failure = when; },
+    failNextOpening: (when: 'before_close' | 'untouched' | 'after_close') => { failure = when; },
     reopen: async () => { await coordinator.dispose(); opened = readSaved(); coordinator = start(); },
     readOpenings: () => openings,
+    readChoice: () => describeRef(readSaved()),
     dispose: async () => { await coordinator.dispose(); },
   };
 }
@@ -131,6 +134,19 @@ describe('the sign-in that answers after a model change', () => {
       expect(refused.result).toMatchObject({ ok: false });
       // Nothing may confirm it later either: the old Agent still runs a model with the same id.
       expect((await session.attempt(chosen)).answeredBy).not.toBe(describeRef(before));
+    } finally { await session.dispose(); }
+  });
+
+  it('goes back to the shared sign-in when the Agent reports that it was not touched', async () => {
+    const [delta, mine] = [shared('delta', 'fixture'), own('fixture')];
+    const session = runSession(delta);
+    try {
+      session.failNextOpening('untouched');
+      const refused = await session.attempt(mine);
+      expect(refused.answeredBy).toBeNull();
+      expect(refused.result).toMatchObject({ ok: false, promptInputRejectedBeforeDispatch: true });
+      expect(session.readChoice()).toBe('delta:fixture');
+      expect(await session.switchTo(mine)).toBe('own:fixture');
     } finally { await session.dispose(); }
   });
 
