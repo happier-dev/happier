@@ -32,6 +32,8 @@ export type PropertyChoice = Readonly<{
   subtitle?: string;
   /** This choice is a person: their name, drawn as an `Avatar` beside the label. */
   person?: string;
+  /** That person's Account on the surface's Home, when known: the host then shows their own face. */
+  personAccountId?: string;
   /** A short quiet fact at the row's end (a designation such as "#877"). */
   meta?: string;
 }>;
@@ -66,6 +68,7 @@ export function propertyChoiceMenuItem(choice: PropertyChoice): PropertyChoice {
     label: choice.label,
     ...(choice.subtitle === undefined ? {} : { subtitle: choice.subtitle }),
     ...(choice.person === undefined ? {} : { person: choice.person }),
+    ...(choice.personAccountId === undefined ? {} : { personAccountId: choice.personAccountId }),
     ...(choice.meta === undefined ? {} : { meta: choice.meta }),
   };
 }

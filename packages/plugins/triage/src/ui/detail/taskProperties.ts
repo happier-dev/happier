@@ -246,7 +246,7 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   /** That Agent's own mark. */
   assignedAgentMark?: ReactNode;
   /** The person owner's mark for one assignee's shown name, drawn before it (lab t1: the avatar, then "You"). */
-  assigneeFace?: (name: string) => ReactNode;
+  assigneeFace?: (name: string, accountId?: string) => ReactNode;
   /** The source's own directory for these fields: people and labels are picked from it rather than typed. */
   fieldChoices?: TriageTaskFieldChoicesV1;
   /**
@@ -273,6 +273,10 @@ export function projectTriageTaskPropertiesV1(
     triageTaskFieldTitleV1(text, field);
   const busy = input.busy === true ? { busy: true } : {};
   const items: PropertyListItem[] = [];
+  const source = input.source ?? input.self?.source;
+  // Only a Happier Task keeps its people by Account; another source's ids are its own.
+  const happier = source !== undefined && sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1);
+  const accountOf = (ids: readonly string[] | undefined) => happier && ids?.length === 1 ? ids[0] : undefined;
   const agentMark = input.assignedAgent === undefined || input.assignedAgentMark === undefined ? {} : { valueLeading: input.assignedAgentMark };
   const unassigned = () => text('plugins.triage.tasks.unassigned', 'Unassigned');
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
@@ -282,7 +286,7 @@ export function projectTriageTaskPropertiesV1(
       if (field === 'assigneeIds' && (input.assigneeLabel !== undefined || input.assignedAgent !== undefined)) {
         items.push({ id: field, label: label(field), value: input.assigneeLabel ?? input.assignedAgent ?? null, clearLabel: unassigned(), icon: 'assigned',
           ...(input.assigneeLabel == null ? agentMark : input.assigneeFace !== undefined
-            ? { valueLeading: input.assigneeFace(input.assigneeLabel) } : {}) });
+            ? { valueLeading: input.assigneeFace(input.assigneeLabel, accountOf(values.assigneeIds)) } : {}) });
       } else if (field === 'labelIds' && values.labelIds !== undefined) {
         items.push({ id: field, label: label(field), value: values.labelIds.length === 0 ? null : values.labelIds.join(', '), icon: 'tag' });
       }
@@ -297,8 +301,6 @@ export function projectTriageTaskPropertiesV1(
       const shown = current.flatMap(id => { const name = nameOf(id); return name === null ? [] : [name]; });
       const directory = input.fieldChoices?.assigneeIds;
       const people = directory ?? input.assigneeDirectory?.choices ?? NO_CHOICES;
-      const source = input.source ?? input.self?.source;
-      const singleOwner = source !== undefined && sameTriageSourceIdentity(source, INTERNAL_TASK_SOURCE_V1);
       const picker = {
         searchable: true,
         // A person the directory no longer lists can still be removed from this task.
@@ -307,7 +309,7 @@ export function projectTriageTaskPropertiesV1(
             const indexed = choiceIndex(people);
             return [...people, ...current.filter(id => !indexed.has(id))
               .map(id => ({ id, label: nameOf(id) ?? text('plugins.triage.tasks.assignees.unnamed', 'Someone') }))]
-              .map(choice => ({ ...choice, person: choice.label }));
+              .map(choice => ({ ...choice, person: choice.label, ...(happier ? { personAccountId: choice.id } : {}) }));
           }),
         ...(directory !== undefined ? {} : { directory: input.assigneeDirectory?.state ?? { status: 'unavailable' as const,
           unavailableLabel: text('plugins.triage.tasks.assignees.unlisted', 'This source\u2019s people can\u2019t be listed here') } }),
@@ -319,9 +321,9 @@ export function projectTriageTaskPropertiesV1(
         value: current.length === 0 ? input.assignedAgent ?? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
         clearLabel: unassigned(),
         icon: 'assigned',
-        ...(current.length === 0 ? agentMark : shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
+        ...(current.length === 0 ? agentMark : shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!, accountOf(current)) } : {}),
         ...busy,
-        editor: singleOwner ? { ...picker, kind: 'choice', value: current[0] ?? null,
+        editor: happier ? { ...picker, kind: 'choice', value: current[0] ?? null,
           ...fieldCommit(input, (next: string | null) => ({ assigneeIds: next === null ? [] : [next] })),
         } : { ...picker, kind: 'choices', value: current,
           ...fieldCommit(input, (next: readonly string[]) => ({ assigneeIds: [...next] })),

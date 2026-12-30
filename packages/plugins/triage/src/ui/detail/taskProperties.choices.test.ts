@@ -1,6 +1,7 @@
 import type { PropertyChoice } from '@happier-dev/plugin-ui';
 import { describe, expect, it } from 'vitest';
 
+import { INTERNAL_TASK_SOURCE_V1 } from '../../internalTasks/identity.js';
 import { projectTriageTaskPropertiesV1 } from './taskProperties.js';
 
 const text = ((_key: string, fallback: string) => fallback) as Parameters<typeof projectTriageTaskPropertiesV1>[0]['text'];
@@ -19,6 +20,20 @@ function listed(list: readonly PropertyChoice[] | Readonly<{ read(): readonly Pr
 }
 
 describe('task properties with a source directory', () => {
+  it('names the Account of a Happier Task\u2019s people, on the pill and in the picker, and never for another source', () => {
+    const faces: unknown[] = [];
+    const project = (source: typeof INTERNAL_TASK_SOURCE_V1 | undefined) => {
+      const items = projectTriageTaskPropertiesV1({ ...base, fields: ['assigneeIds'], values: { assigneeIds: ['ada'] },
+        ...(source === undefined ? {} : { source }), assigneeLabels: new Map([['ada', 'Ada']]),
+        assigneeDirectory: { choices: [{ id: 'ada', label: 'Ada' }], state: { status: 'ready' } },
+        assigneeFace: (name, accountId) => { faces.push([name, accountId]); return name; } });
+      const editor = items[0]!.editor!;
+      return editor.kind === 'choice' || editor.kind === 'choices' ? listed(editor.choices) : [];
+    };
+    expect(project(INTERNAL_TASK_SOURCE_V1)).toEqual([{ id: 'ada', label: 'Ada', person: 'Ada', personAccountId: 'ada' }]);
+    expect(project(undefined)).toEqual([{ id: 'ada', label: 'Ada', person: 'Ada' }]);
+    expect(faces).toEqual([['Ada', 'ada'], ['Ada', undefined]]);
+  });
   it('shows the source priority label while preserving its numeric edit value', () => {
     const items = projectTriageTaskPropertiesV1({ ...base, fields: ['priority'], values: { priority: 2 },
       priorityLabel: 'High' });

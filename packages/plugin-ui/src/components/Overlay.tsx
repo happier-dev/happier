@@ -596,6 +596,8 @@ type MenuItemBase = Readonly<{
   swatch?: HappierMarkColor;
   /** The person this item names, drawn as their `Avatar` in place of `icon`. The label stays its accessible name. */
   person?: string;
+  /** That person's Account on the surface's Home, when known. */
+  personAccountId?: string;
   /** Supporting identity or consequence, kept separate from the action label. */
   subtitle?: string;
   /** A short quiet fact at the row's end (a designation such as "#877"), part of the row's accessible name. */
@@ -907,7 +909,7 @@ function MenuRows({
         {item.taskStatus !== undefined ? <TaskStatusGlyph category={item.taskStatus} />
           : item.person !== undefined ? (
             <View aria-hidden importantForAccessibility="no-hide-descendants">
-              <Avatar name={item.person} size="small" testID="menu-item-face" />
+              <Avatar name={item.person} accountId={item.personAccountId} size="small" testID="menu-item-face" />
             </View>
           )
           : item.swatch !== undefined ? (

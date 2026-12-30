@@ -115,7 +115,7 @@ export function useTriageAssigneeNames(
   }, [labels, directoryNames, fallbackId, fallbackName]);
 }
 
-/** One assignee's mark, from Happier's person owner (never an image URL). */
-export function renderTriageAssigneeFace(name: string): React.ReactNode {
-  return <Avatar name={name} size="small" />;
+/** One assignee's mark, from Happier's person owner (never an image URL). Their Account, when they have one here, gives their own face. */
+export function renderTriageAssigneeFace(name: string, accountId?: string): React.ReactNode {
+  return <Avatar name={name} {...(accountId === undefined ? {} : { accountId })} size="small" />;
 }

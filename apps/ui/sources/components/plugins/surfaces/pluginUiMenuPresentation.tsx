@@ -37,7 +37,7 @@ function projectMenu(menu: MenuProjectionInput, canCommitActions: boolean, theme
         category,
         ...(item.taskStatus !== undefined ? { icon: <TaskStatusGlyph category={item.taskStatus} /> }
             : item.person !== undefined ? { icon: <View aria-hidden importantForAccessibility="no-hide-descendants">
-                <Avatar name={item.person} size="small" testID="menu-item-face" />
+                <Avatar name={item.person} accountId={item.personAccountId} size="small" testID="menu-item-face" />
             </View> }
             : item.swatch !== undefined ? { icon: <HappierStatusDot color={resolveHappierMarkColor(theme, item.swatch)} /> }
                 : item.icon ? { icon: <Icon name={item.icon} size="small" tone={item.destructive ? 'danger' : 'secondary'} /> } : {}),

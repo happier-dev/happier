@@ -100,8 +100,9 @@ function JobStory(props: StoryProps & Readonly<{
   }, [host]);
   const nameOf = React.useCallback((accountId: string) => self?.get(accountId) ?? undefined, [self]);
   const renderWho = React.useCallback((piece: TriageJobPiece) => {
-    const name = piece.assignee?.kind === 'person' ? nameOf(piece.assignee.accountId) : undefined;
-    if (name !== undefined) return renderTriageAssigneeFace(name);
+    const person = piece.assignee?.kind === 'person' ? piece.assignee.accountId : undefined;
+    const name = person === undefined ? undefined : nameOf(person);
+    if (name !== undefined) return renderTriageAssigneeFace(name, person);
     const brand = activity?.get(piece.key)?.brandPluginId;
     return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
   }, [activity, nameOf]);

@@ -696,6 +696,28 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         expect(option('home')!.textContent).toContain('+$4/mo');
     });
 
+    it('shows a person of this Home with the face of their Account, and any other person with a drawn mark', async () => {
+        const context = createSurfaceContext();
+        const host = createPluginUiPrivatePresentationHost(undefined, {});
+        const { Avatar } = AuthorComponents;
+        await renderContent(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+            <PluginUiPresentationHostProviderInternal host={host}>
+                <Avatar name="Ada" accountId="account-ada" size="small" testID="account-face" />
+                <Avatar name="Ada" size="small" testID="drawn-face" />
+                <Menu open onOpenChange={() => {}} trigger="People" triggerAccessibilityLabel="People" onSelect={() => {}} items={[
+                    { id: 'home', label: 'Ada of this Home', person: 'Ada', personAccountId: 'account-ada' },
+                    { id: 'elsewhere', label: 'Ada elsewhere', person: 'Ada' },
+                ]} />
+            </PluginUiPresentationHostProviderInternal>
+        </PluginUiProvider>);
+        const face = (within: string) => document.querySelector(within)?.outerHTML.replace(/data-testid="[^"]*"/, '');
+        const row = (id: string) => `[data-testid="dropdown-option-${id}"] [data-testid="menu-item-face"]`;
+        await vi.waitFor(() => expect(face(row('home'))).toBeDefined());
+        expect(face('[data-testid="account-face"]')).not.toBe(face('[data-testid="drawn-face"]'));
+        expect(face(row('home'))).toBe(face('[data-testid="account-face"]'));
+        expect(face(row('elsewhere'))).toBe(face('[data-testid="drawn-face"]'));
+    });
+
     it('pushes public submenu choices inside one phone menu and Back returns to the parent', async () => {
         const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
         try {
