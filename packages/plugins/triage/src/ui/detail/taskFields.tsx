@@ -29,6 +29,9 @@ import { triageTaskCreationPlacesKeyV1, useTriageTaskCreationPlaces, type Triage
 import type { TaskList } from '../../internalTasks/source.js';
 import { projectTriageTaskBlockersV1, projectTriageTaskPropertiesV1, projectTriageTaskRelationEntryV1, TRIAGE_TASK_PROPERTY_FIELDS_V1, triageTaskFieldTitleV1, triageTaskRelationCandidatesV1 } from './taskProperties.js';
 import { useTriageTaskDiscussionDirectory } from './taskDiscussionLink.js';
+import { buildTriageEntryAttachmentDraftV1, buildTriageEntryAttachmentPresentation } from '../../composer/mutationPlan.js';
+import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
+import { TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1 } from '@happier-dev/triage-protocol/v1';
 import { formatDiscussionTaskBody } from './formatDiscussionTaskBody.js';
 import { projectTriageTaskDraftStatusV1 } from './taskDraftStatus.js';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1146,6 +1149,7 @@ function TriageTaskTextEditor(props: Readonly<{
 export function TriageEditTaskScope(props: Readonly<{
   row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied: TriageDetailRefresh;
   taskVersion?: number;
+  reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult'>;
   /**
    * The detail's read is still out. A tabbed story's first step will carry the properties, so until it can claim them
    * they wait unseen rather than standing above the tabs and leaving when the story lands (N17, the deep-link frame).
@@ -1332,6 +1336,7 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(labelTones === null ? {} : { labelTones }),
     ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
     parentChoicesLoading: props.taskInventoryLoading, excludedParentKeys: props.excludedParentKeys,
+    finished: currentCategory === 'completed',
     action: fieldAction, text, locale: context.locale, busy: write.busy });
   const blockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy')
     ? projectTriageTaskBlockersV1({ blockedBy: propertyValues.blockedBy ?? [], self: props.row.entryRef, candidates, text, pluralCount, action: blockerAction })
@@ -1344,7 +1349,39 @@ export function TriageEditTaskScope(props: Readonly<{
   // A source without a Status control still says the task's state, as the read-only pill a pull request wears: the
   // detail's title draws no state mark beside it (round 2, decision 21).
   const pills = status === null ? [...statePill, ...properties] : properties;
-  const lead = status === null && pills.length === 0 ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
+  const linkedDiscussion = values?.discussion;
+  const reportDetail = props.reportDetail;
+  const moreAction = currentCategory === 'completed' && !editing && reportDetail !== undefined
+    && linkedDiscussion && discussionDirectory?.canPost === true ? {
+    label: discussionDirectory.title === null
+      ? text('plugins.triage.tasks.reportBackToADiscussion', 'Report back to the Discussion')
+      : text('plugins.triage.tasks.reportBack', 'Report back to {discussion}', { discussion: discussionDirectory.title }),
+    onPress: async () => {
+      const entryRef = props.row.entryRef;
+      const task = buildTriageEntryAttachmentDraftV1({
+        entryRef,
+        sourceInstance: { source: entryRef.source, sourceInstanceId: selected.sourceInstanceId },
+        presentation: buildTriageEntryAttachmentPresentation({ title: values?.title ?? snapshot.title, scopeLabel: snapshot.scopeLabel }),
+      });
+      if (!task) return;
+      const result = reportDetail.earlierResult;
+      try {
+        await host.openResource({
+          kind: 'discussion', ...linkedDiscussion,
+          reportDraft: {
+            text: result?.report?.trim() ? result.report : reportDetail.notes ?? '',
+            taskAttachment: { v: 1, instanceId: `report:${task.value.key}`, attachment: TRIAGE_ENTRY_ATTACHMENT_IDENTITY_V1,
+              ...task.value, presentation: { ...task.value.presentation, typeLabel: text('plugins.triage.tasks.column.task', 'Task') } },
+            artifactIds: [...new Set(result?.results?.map(artifact => artifact.artifactId))],
+          },
+        });
+      } catch (error: unknown) {
+        await presentTriageMountedUiActionFailure(host, error, text);
+      }
+    },
+  } : undefined;
+  const lead = status === null && pills.length === 0 && moreAction === undefined ? null : (trailing?: React.ReactNode) => <PropertyList items={pills}
+    {...(moreAction === undefined ? {} : { moreAction })}
     disabled={disabled} presentation="pills" leading={status} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;

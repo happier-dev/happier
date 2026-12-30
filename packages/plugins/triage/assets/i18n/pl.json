@@ -66,6 +66,8 @@
   "plugins.triage.tasks.draft.putBack": "Przywróć",
   "plugins.triage.tasks.openDiscussion": "Otwórz {discussion}",
   "plugins.triage.tasks.openADiscussion": "Otwórz dyskusję",
+  "plugins.triage.tasks.reportBack": "Zgłoś wynik w {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Zgłoś wynik w dyskusji",
   "plugins.triage.tasks.linkToDiscussion": "Połącz z dyskusją…",
   "plugins.triage.tasks.unlinkDiscussion": "Odłącz od {discussion}",
   "plugins.triage.tasks.unnamedDiscussion": "Dyskusja",

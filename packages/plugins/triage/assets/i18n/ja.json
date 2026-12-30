@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "元に戻す",
   "plugins.triage.tasks.openDiscussion": "{discussion} を開く",
   "plugins.triage.tasks.openADiscussion": "ディスカッションを開く",
+  "plugins.triage.tasks.reportBack": "{discussion} に結果を報告",
+  "plugins.triage.tasks.reportBackToADiscussion": "ディスカッションに結果を報告",
   "plugins.triage.tasks.linkToDiscussion": "ディスカッションにリンク…",
   "plugins.triage.tasks.unlinkDiscussion": "{discussion} とのリンクを解除",
   "plugins.triage.tasks.unnamedDiscussion": "ディスカッション",

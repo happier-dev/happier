@@ -4,7 +4,7 @@ import { SAVED_SECRET_REF_MAX_LENGTH_V1 } from '../../../account/settings/savedS
 import { PluginIdSchema } from '../../pluginId.js';
 import { PluginContributionIdentityV1Schema, PluginContributionLocalIdSchema } from '../../contributionIdentity.js';
 import { asProtocolZod } from '../../actions/internalProtocolZodAdapter.js';
-import { defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
+import { defineProtocolArray, defineProtocolJsonValue, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../../actions/protocolComposableSchema.js';
 import { discussionAddressV1ProtocolFields } from '../../../discussions/references.js';
 
 const ResourceKindProtocolSchema = defineProtocolUnion([
@@ -83,6 +83,11 @@ const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
   defineProtocolObject({
     kind: defineProtocolLiteral('discussion'), ...discussionAddressV1ProtocolFields,
+    reportDraft: defineProtocolObject({
+      text: defineProtocolString(),
+      taskAttachment: defineProtocolJsonValue(),
+      artifactIds: defineProtocolArray(defineProtocolString({ minLength: 1 })),
+    }, { policy: 'closed' }).optional(),
   }, { policy: 'closed' }),
   defineProtocolObject({
     kind: defineProtocolLiteral('session_board_item'), itemId: defineProtocolString({ minLength: 1 }),

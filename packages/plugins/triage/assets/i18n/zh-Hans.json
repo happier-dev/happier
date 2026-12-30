@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "恢复",
   "plugins.triage.tasks.openDiscussion": "打开{discussion}",
   "plugins.triage.tasks.openADiscussion": "打开讨论",
+  "plugins.triage.tasks.reportBack": "向 {discussion} 汇报结果",
+  "plugins.triage.tasks.reportBackToADiscussion": "向讨论汇报结果",
   "plugins.triage.tasks.linkToDiscussion": "关联到讨论…",
   "plugins.triage.tasks.unlinkDiscussion": "取消与 {discussion} 的关联",
   "plugins.triage.tasks.unnamedDiscussion": "一个讨论",

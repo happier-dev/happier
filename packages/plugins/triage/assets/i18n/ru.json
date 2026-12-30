@@ -66,6 +66,8 @@
   "plugins.triage.tasks.draft.putBack": "Вернуть",
   "plugins.triage.tasks.openDiscussion": "Открыть «{discussion}»",
   "plugins.triage.tasks.openADiscussion": "Открыть обсуждение",
+  "plugins.triage.tasks.reportBack": "Сообщить результат в «{discussion}»",
+  "plugins.triage.tasks.reportBackToADiscussion": "Сообщить результат в обсуждении",
   "plugins.triage.tasks.linkToDiscussion": "Связать с обсуждением…",
   "plugins.triage.tasks.unlinkDiscussion": "Убрать связь с «{discussion}»",
   "plugins.triage.tasks.unnamedDiscussion": "Обсуждение",

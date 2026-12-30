@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "Zurückholen",
   "plugins.triage.tasks.openDiscussion": "{discussion} öffnen",
   "plugins.triage.tasks.openADiscussion": "Diskussion öffnen",
+  "plugins.triage.tasks.reportBack": "An {discussion} zurückmelden",
+  "plugins.triage.tasks.reportBackToADiscussion": "An die Diskussion zurückmelden",
   "plugins.triage.tasks.linkToDiscussion": "Mit einer Diskussion verknüpfen…",
   "plugins.triage.tasks.unlinkDiscussion": "Verknüpfung mit {discussion} lösen",
   "plugins.triage.tasks.unnamedDiscussion": "Eine Diskussion",

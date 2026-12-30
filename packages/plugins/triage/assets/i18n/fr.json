@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "Remettre",
   "plugins.triage.tasks.openDiscussion": "Ouvrir {discussion}",
   "plugins.triage.tasks.openADiscussion": "Ouvrir la discussion",
+  "plugins.triage.tasks.reportBack": "Rendre compte dans {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Rendre compte dans la discussion",
   "plugins.triage.tasks.linkToDiscussion": "Lier à une discussion…",
   "plugins.triage.tasks.unlinkDiscussion": "Dissocier de {discussion}",
   "plugins.triage.tasks.unnamedDiscussion": "Une discussion",

@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "Put back",
   "plugins.triage.tasks.openDiscussion": "Open {discussion}",
   "plugins.triage.tasks.openADiscussion": "Open the Discussion",
+  "plugins.triage.tasks.reportBack": "Report back to {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Report back to the Discussion",
   "plugins.triage.tasks.linkToDiscussion": "Link to a Discussion…",
   "plugins.triage.tasks.unlinkDiscussion": "Unlink from {discussion}",
   "plugins.triage.tasks.unnamedDiscussion": "A Discussion",

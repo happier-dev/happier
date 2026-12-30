@@ -728,7 +728,11 @@ describe('createHappierMcpServer real host admission', () => {
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(1));
         const asked = ask('message-between', between, 2);
         await agent.takes(2);
-        if (types) expect(await changesAccount(), 'the message of the guest').toBe(false);
+        if (types) {
+          expect(await changesAccount(), 'the message of the guest').toBe(false);
+          const created = await act('tasks.internal.create', { fields: { title: 'A task proposed by the guest' } });
+          expect(JSON.stringify(created)).toContain('Ask the Session owner to send this request');
+        }
         await agent.answers('An answer to the message.');
         await asked;
         await vi.waitFor(() => expect(events.filter(event => event.kind === 'turn-complete')).toHaveLength(2));

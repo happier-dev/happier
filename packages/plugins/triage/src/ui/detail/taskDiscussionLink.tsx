@@ -6,28 +6,32 @@ import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 
 type TaskDiscussion = NonNullable<TriageTaskFieldsV1['discussion']>;
 
-/** One Discussion's name as this reader may see it; null while it is read, or when they can't open it here. */
-function useDiscussionTitle(discussion: TaskDiscussion | null): string | null {
+/** The linked Discussion as this viewer can read it on this Home. */
+function useTaskDiscussion(discussion: TaskDiscussion | null) {
   const host = usePluginHostApi();
   const homeServerId = useSurfaceContext().accountScope?.serverId;
   const discussionId = discussion !== null && discussion.serverId === homeServerId ? discussion.discussionId : null;
-  const [title, setTitle] = React.useState<string | null>(null);
+  const [read, setRead] = React.useState<{
+    host: typeof host; discussionId: string; title: string | null; canPost: boolean;
+  } | null>(null);
   React.useEffect(() => {
-    setTitle(null);
     if (discussionId === null) return;
     const controller = new AbortController();
     void host.executeAction('discussion.get', { discussionId }, { signal: controller.signal }).then(result => {
-      if (!controller.signal.aborted && !isPluginActionApprovalRequestCreated(result)) setTitle(result.discussion.title);
+      if (!controller.signal.aborted && !isPluginActionApprovalRequestCreated(result)) {
+        setRead({ host, discussionId, title: result.discussion.title, canPost: result.discussion.capabilities.postMessages });
+      }
     }).catch(() => undefined);
     return () => controller.abort();
   }, [host, discussionId]);
-  return title;
+  return read?.host === host && read.discussionId === discussionId ? read : null;
 }
 
 /** The Discussions a Happier task can be linked to: the viewer's own list on this Home, read when the picker opens. */
 export type TriageTaskDiscussionDirectoryV1 = Readonly<{
   serverId: string;
   title: string | null;
+  canPost?: boolean;
   choices: readonly PropertyChoice[];
   state: PropertyChoiceDirectory;
 }>;
@@ -39,7 +43,7 @@ export function useTriageTaskDiscussionDirectory(
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const serverId = useSurfaceContext().accountScope?.serverId;
-  const title = useDiscussionTitle(discussion ?? null);
+  const linked = useTaskDiscussion(discussion ?? null);
   const [page, setPage] = React.useState<Readonly<{ status: 'loading' | 'ready' | 'failed'; choices: readonly PropertyChoice[]; next: string | null }>>(FIRST_PAGE);
   const reading = React.useRef<AbortController | null>(null);
   React.useEffect(() => () => reading.current?.abort(), [host, serverId]);
@@ -55,7 +59,7 @@ export function useTriageTaskDiscussionDirectory(
     }).catch(() => { if (!controller.signal.aborted) setPage(current => ({ ...current, status: 'failed' })); });
   }, [host, text]);
   return React.useMemo(() => discussion === undefined || serverId === undefined ? undefined : {
-    serverId, title, choices: page.choices,
+    serverId, title: linked?.title ?? null, canPost: linked?.canPost ?? false, choices: page.choices,
     state: {
       onOpen: () => read(null),
       status: page.status === 'failed' ? 'unavailable' as const : page.status === 'loading' && page.choices.length > 0 ? 'ready' as const : page.status,
@@ -63,7 +67,7 @@ export function useTriageTaskDiscussionDirectory(
       ...(page.next === null ? {} : { continuation: { label: text('plugins.triage.surface.loadMore', 'Load more'),
         loading: page.status === 'loading', load: () => read(page.next) } }),
     },
-  }, [discussion, page, read, serverId, text, title]);
+  }, [discussion, linked, page, read, serverId, text]);
 }
 
 const FIRST_PAGE = Object.freeze({ status: 'loading' as const, choices: Object.freeze([]), next: null });
@@ -76,7 +80,7 @@ export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: 
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const { serverId, discussionId } = discussion;
-  const title = useDiscussionTitle(discussion);
+  const title = useTaskDiscussion(discussion)?.title ?? null;
   return <Stack align="flex-start"><Button variant="plain" size="small"
     title={title === null ? text('plugins.triage.tasks.openADiscussion', 'Open the Discussion')
       : text('plugins.triage.tasks.openDiscussion', 'Open {discussion}', { discussion: title })}

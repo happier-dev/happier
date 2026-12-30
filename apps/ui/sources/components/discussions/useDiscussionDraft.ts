@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { buildComposerAttachmentDedupeKeyV1 } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import type { DiscussionCommentItemModeV1 } from '@happier-dev/protocol/discussions/artifactCommentRecipientsV1';
 import type {
     SessionDraftAddressV2} from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -253,9 +254,32 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
     title?: string;
     participants?: readonly DiscussionInitialParticipantV1[];
     replyTarget?: Extract<DiscussionReplyTargetV1, { kind: 'message' }>;
+    /** An explicit Task report appends to this Discussion's private draft. */
+    appendTaskReport?: true;
 }>): boolean {
     const address: DiscussionDraftAddress = input.address ?? { kind: 'newDiscussion' };
     const current = readDiscussionDraftFields(input.scope, address);
+    if (input.appendTaskReport) {
+        const task = input.attachments?.[0];
+        if (address.kind !== 'discussion' || !task) return false;
+        const attachments = current.attachments ?? [];
+        if (attachments.some(attachment => attachment.instanceId === task.instanceId)) return false;
+        const taskKey = buildComposerAttachmentDedupeKeyV1(task.attachment, task.key, task.instanceId);
+        const prefix = current.text && input.text ? current.text + '\n\n' : current.text;
+        writeDiscussionSessionDraft({
+            scope: input.scope,
+            address,
+            patch: discussionComposerDraftPatch({
+                text: prefix + input.text,
+                mentions: [...current.mentions, ...input.mentions.map(mention => ({
+                    ...mention, start: mention.start + prefix.length, end: mention.end + prefix.length,
+                }))],
+                attachments: [...attachments.filter(attachment =>
+                    buildComposerAttachmentDedupeKeyV1(attachment.attachment, attachment.key, attachment.instanceId) !== taskKey), task],
+            }),
+        });
+        return true;
+    }
     const seedComposer = !current.text.trim() && !current.title.trim() && !current.attachments?.length;
     if (!seedComposer && !input.replyTarget) return false;
     writeDiscussionSessionDraft({

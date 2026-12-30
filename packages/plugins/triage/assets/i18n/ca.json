@@ -64,6 +64,8 @@
   "plugins.triage.tasks.draft.putBack": "Torna’l a posar",
   "plugins.triage.tasks.openDiscussion": "Obre {discussion}",
   "plugins.triage.tasks.openADiscussion": "Obre la discussió",
+  "plugins.triage.tasks.reportBack": "Informa de nou a {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Informa de nou a la discussió",
   "plugins.triage.tasks.linkToDiscussion": "Enllaça amb una discussió…",
   "plugins.triage.tasks.unlinkDiscussion": "Desenllaça de {discussion}",
   "plugins.triage.tasks.unnamedDiscussion": "Una discussió",

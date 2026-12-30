@@ -236,6 +236,7 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   assigneeDirectory?: Readonly<{ choices: readonly PropertyChoice[]; state: PropertyChoiceDirectory }>;
   /** The Discussions this task can be linked to; absent, its link is not offered as a property (a draft, another source). */
   discussionDirectory?: TriageTaskDiscussionDirectoryV1;
+  finished?: boolean;
   /** The labels' colours, when the source keeps them (personal tasks): chosen in the Labels editor, drawn as each chip's dot. */
   labelTones?: Readonly<{ tones: PropertyNameTones }>;
   text: Text;
@@ -473,11 +474,11 @@ export function projectTriageTaskPropertiesV1(
       const currentId = current === null ? null : current.serverId === serverId ? current.discussionId : OTHER_HOME_DISCUSSION;
       items.push({
         id: field,
-        label: current === null ? text('plugins.triage.tasks.linkToDiscussion', 'Link to a Discussion\u2026') : label(field),
+        label: current === null || input.finished ? text('plugins.triage.tasks.linkToDiscussion', 'Link to a Discussion\u2026') : label(field),
         value: current === null ? null : name,
         ...(current === null ? {} : { clearLabel: text('plugins.triage.tasks.unlinkDiscussion', 'Unlink from {discussion}', { discussion: name }) }),
         icon: 'conversations',
-        behindMore: true,
+        behindMore: input.finished ? 'always' : true,
         ...busy,
         editor: {
           kind: 'choice',

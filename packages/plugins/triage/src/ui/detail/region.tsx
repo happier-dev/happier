@@ -1939,6 +1939,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
+      {...(taskReview === null ? {} : { reportDetail: taskReview })}
       taskFieldChoices={props.exactRead?.taskFieldChoices}
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}

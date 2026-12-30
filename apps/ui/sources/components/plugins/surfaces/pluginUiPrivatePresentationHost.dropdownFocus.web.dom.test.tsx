@@ -24,6 +24,8 @@ import {
     createSurfaceContext,
 } from '../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport';
 
+import { projectTriageTaskPropertiesV1 } from '../../../../../../packages/plugins/triage/src/ui/detail/taskProperties';
+
 import { createPluginUiPrivatePresentationHost } from './pluginUiPrivatePresentationHost';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 
@@ -748,6 +750,59 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
                 await act(async () => {});
                 expect(onParent).toHaveBeenCalledWith('task-1');
             });
+        } finally { dimensions.mockRestore(); }
+    });
+
+    it('lets a finished Task replace or clear its current Discussion from the overflow', async () => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        const context = createSurfaceContext();
+        const host = createPluginUiPrivatePresentationHost(undefined);
+        const serverId = 'home';
+        const choices = [{ id: 'alpha', label: 'Alpha' }, { id: 'beta', label: 'Beta' }];
+        const commit = vi.fn();
+        const report = vi.fn(async () => {});
+        const text: Parameters<typeof projectTriageTaskPropertiesV1>[0]['text'] =
+            (key, fallback, values) => (fallback ?? key).replace(/\{discussion\}/g, String(values?.discussion ?? ''));
+        function FinishedTask() {
+            const [discussion, setDiscussion] = React.useState<{ serverId: string; discussionId: string } | null>({ serverId, discussionId: 'alpha' });
+            const input = {
+                fields: ['discussion'] as const, values: { discussion }, finished: true, text, candidates: new Map(),
+                discussionDirectory: { serverId, choices, state: { status: 'ready' as const },
+                    title: choices.find(choice => choice.id === discussion?.discussionId)?.label ?? null },
+                commit: (values: { discussion?: typeof discussion }) => {
+                    commit(values);
+                    setDiscussion(values.discussion ?? null);
+                },
+            };
+            return <AuthorComponents.PropertyList testID="finished-task" presentation="pills" items={projectTriageTaskPropertiesV1(input)}
+                {...(discussion === null ? {} : { moreAction: { label: 'Report back', onPress: report } })} />;
+        }
+        try {
+            const more = await renderDropdown(
+                <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+                    <PluginUiPresentationHostProviderInternal host={host}><FinishedTask /></PluginUiPresentationHostProviderInternal>
+                </PluginUiProvider>, 'finished-task.more',
+            );
+            const row = (label: string) => document.querySelector<HTMLElement>(`[aria-label="${label}"][data-testid^="dropdown-option-"]`);
+            const choose = async (label: string) => {
+                await vi.waitFor(() => expect(row(label)).not.toBeNull());
+                await act(async () => { row(label)!.click(); await waitForPopoverCommit(); });
+            };
+            const openPicker = async () => {
+                await act(async () => { dispatchPointerPress(more); await waitForPopoverCommit(); });
+                await choose('Link to a Discussion…');
+            };
+            await act(async () => { dispatchPointerPress(more); await waitForPopoverCommit(); });
+            await choose('Report back');
+            await vi.waitFor(() => expect(report).toHaveBeenCalledTimes(1));
+            await openPicker();
+            await vi.waitFor(() => expect(row('Alpha')?.getAttribute('aria-checked')).toBe('true'));
+            await choose('Beta');
+            await vi.waitFor(() => expect(commit).toHaveBeenLastCalledWith({ discussion: { serverId, discussionId: 'beta' } }));
+            await openPicker();
+            await vi.waitFor(() => expect(row('Beta')?.getAttribute('aria-checked')).toBe('true'));
+            await choose('Unlink from Beta');
+            await vi.waitFor(() => expect(commit).toHaveBeenLastCalledWith({ discussion: null }));
         } finally { dimensions.mockRestore(); }
     });
 

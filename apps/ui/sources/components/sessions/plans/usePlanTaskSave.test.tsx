@@ -3,6 +3,7 @@ import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
@@ -78,6 +79,43 @@ it('returns the committed job and Task ids to Start', async () => {
     expect(card.getCurrent().saved?.jobTaskId).toBeTruthy();
     expect(home.writes).toBe(1);
     expect(card.getCurrent().openHref).toContain(card.getCurrent().saved!.jobTaskId!);
+});
+
+it('leaves a shared Session proposal unsaved until the colleague saves it to their own list', async () => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const ownerRows = new Map<string, KvItem>();
+    const colleagueRows = new Map<string, KvItem>();
+    const kv = {
+        owner: createAccountKvHttpFixture({ rows: ownerRows }),
+        colleague: createAccountKvHttpFixture({ rows: colleagueRows }),
+    };
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://shared-plan-save.test', accountId: 'colleague', currentAccount: true }],
+        async route({ accountId, url, method, path, body }) {
+            if (path === '/v1/tasks') return Response.json({ tasks: [] });
+            if (accountId !== 'owner' && accountId !== 'colleague') return undefined;
+            return await kv[accountId].handleFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }) ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const serverId = served.homes.home!.id;
+    const sessionId = 'owners-lead';
+    const { storage } = await import('@/sync/domains/state/storage');
+    storage.getState().applySessions([createSessionFixture({
+        id: sessionId, serverId, ownerAccountId: 'owner', accessLevel: 'edit',
+    })]);
+    const card = await renderHook(usePlanTaskSave, { initialProps: {
+        sessionId, serverId, source: { kind: 'plan_run', id: 'proposed-run' },
+        tasks: [{ id: 'check', title: 'Check the fixtures' }], visible: true,
+    } });
+    expect(ownerRows.size).toBe(0);
+    expect(colleagueRows.size).toBe(0);
+    await act(async () => {
+        const saved = await card.getCurrent().save();
+        expect(saved?.tasks.map(task => task.planTaskId)).toEqual(['check']);
+        expect(colleagueRows.has(`todo.${saved!.tasks[0]!.taskId}`)).toBe(true);
+    });
+    expect(ownerRows.size).toBe(0);
 });
 
 it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creating a second job', async reply => {
