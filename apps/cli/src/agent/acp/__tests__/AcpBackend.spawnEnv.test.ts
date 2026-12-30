@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { configuration } from '@/configuration';
+import { formatProcessOwnerTag, PROCESS_OWNER_ENV_KEY } from '@/processes/ownerTag';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { logger } from '@/ui/logger';
@@ -126,15 +128,29 @@ describe('AcpBackend spawn environment', () => {
       })));
     } finally { vi.unstubAllEnvs(); }
   });
-  it('restores host ownership after provider environment replacement', async () => {
-    const hostTag = 'v1.0123456789ab.session.session-host';
-    vi.stubEnv('HAPPIER_PROCESS_OWNER', hostTag);
-    try {
-      await withTempDir('happier-acp-owner-', async dir => {
-        const capturePath = join(dir, 'owner.txt');
+  it('passes each hosted Session owner to its ACP Agent and descendants', async () => {
+    const sessions = [
+      { sessionId: 'session-one', replaceEnvironment: false },
+      { sessionId: 'session-two', replaceEnvironment: true },
+    ];
+    const captures = await Promise.all(sessions.map(({ sessionId, replaceEnvironment }) =>
+      withTempDir('happier-acp-owner-', async dir => {
+        const ownerTag = formatProcessOwnerTag({
+          happierHomeDir: configuration.happyHomeDir,
+          owner: { kind: 'session', sessionId },
+        });
+        const capturePath = join(dir, 'owner.json');
         const script = writeAcpTestAgentScript({ dir, fileName: 'owner-agent.mjs', source: `
+          const { execFileSync } = await import('node:child_process');
           const { writeFileSync } = await import('node:fs');
-          writeFileSync(${JSON.stringify(capturePath)}, process.env.HAPPIER_PROCESS_OWNER || 'absent');
+          const ownerKey = ${JSON.stringify(PROCESS_OWNER_ENV_KEY)};
+          const childOwner = execFileSync(process.execPath, [
+            '-e', ${JSON.stringify(`process.stdout.write(process.env.${PROCESS_OWNER_ENV_KEY} ?? '')`)},
+          ], { encoding: 'utf8' });
+          writeFileSync(${JSON.stringify(capturePath)}, JSON.stringify({
+            agentOwner: process.env[ownerKey],
+            childOwner,
+          }));
           const { createInterface } = await import('node:readline');
           createInterface({ input: process.stdin }).on('line', line => {
             const request = JSON.parse(line);
@@ -142,17 +158,31 @@ describe('AcpBackend spawn environment', () => {
             if (request.method === 'session/new') process.stdout.write(JSON.stringify({ jsonrpc:'2.0', id:request.id, result:{ sessionId:'test-session' } }) + '\\n');
           });
         ` });
-        const backend = new AcpBackend({ agentName: 'test', cwd: dir, command: process.execPath, args: [script],
-          env: { HAPPIER_PROCESS_OWNER: 'forged-plugin' }, unsetEnv: ['HAPPIER_PROCESS_OWNER'],
-          transformAgentChildLaunchEnvironment: () => ({ HAPPIER_PROCESS_OWNER: 'forged-provider' }),
-          transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 1 }),
+        return await runAddedHostedSession({
+          environment: { ...process.env, [PROCESS_OWNER_ENV_KEY]: ownerTag },
+          workingDirectory: dir,
+          end() {},
+        }, async () => {
+          const backend = new AcpBackend({
+            agentName: 'test', cwd: dir, command: process.execPath, args: [script],
+            env: { [PROCESS_OWNER_ENV_KEY]: 'forged-plugin' },
+            unsetEnv: [PROCESS_OWNER_ENV_KEY],
+            ...(replaceEnvironment ? {
+              transformAgentChildLaunchEnvironment: () => ({ [PROCESS_OWNER_ENV_KEY]: 'forged-provider' }),
+            } : {}),
+            transportHandler: createAcpTestTransportHandler({ idleTimeoutMs: 1 }),
+          });
+          try {
+            await backend.startSession();
+            return { ownerTag, received: JSON.parse(readFileSync(capturePath, 'utf8')) };
+          } finally {
+            await backend.dispose();
+          }
         });
-        try {
-          await backend.startSession();
-          expect(readFileSync(capturePath, 'utf8')).toBe(hostTag);
-        } finally { await backend.dispose(); }
-      });
-    } finally { vi.unstubAllEnvs(); }
+      })));
+    expect(captures.map(({ received }) => received)).toEqual(
+      captures.map(({ ownerTag }) => ({ agentOwner: ownerTag, childOwner: ownerTag })),
+    );
   });
   const preservedEnvKey = 'HAPPIER_ACP_ENV_PRESERVED_KEY';
   const envScope = createEnvKeyScope([

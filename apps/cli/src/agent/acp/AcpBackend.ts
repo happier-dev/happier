@@ -70,7 +70,7 @@ import type {
 import { logger } from '@/ui/logger';
 import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import { finalizeSessionChildEnvironment } from '@/session/runtime/control/finalizeSessionChildEnvironment';
-import { withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { readHostProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
 import { delay } from '@/utils/time';
 import { createSubprocessStderrAppender, type BoundedTextFileAppender } from '@/agent/runtime/subprocessArtifacts';
 import { createAcpStderrLogSummarizer } from './diagnostics/summarizeAcpStderrForLogs';
@@ -976,9 +976,11 @@ export class AcpBackend implements CatalogAcpBackend {
 
   /** Capture composed launch settings for observers before runner-private credential substitution. */
   private buildSpawnEnv(): NodeJS.ProcessEnv {
+    const sessionEnvironment = sessionProcessEnvironment();
+    const processOwnerTag = readHostProcessOwnerTag(sessionEnvironment);
     const environment = finalizeSessionChildEnvironment({
       environment: buildScopedProcessEnv({
-        baseEnv: this.options.hostFinalizedLaunch ? {} : sessionProcessEnvironment(),
+        baseEnv: this.options.hostFinalizedLaunch ? {} : sessionEnvironment,
         explicitEnv: this.options.env,
         unsetEnvKeys: this.options.unsetEnv,
       }),
@@ -987,7 +989,7 @@ export class AcpBackend implements CatalogAcpBackend {
     });
     this.providerTurnSourceEnv = Object.freeze({ ...environment });
     if (!this.options.transformAgentChildLaunchEnvironment) {
-      return withHostProcessOwnerEnvironment(environment);
+      return withHostProcessOwnerEnvironment(environment, processOwnerTag);
     }
     return withHostProcessOwnerEnvironment(this.options.transformAgentChildLaunchEnvironment(
       Object.freeze(Object.fromEntries(
@@ -996,7 +998,7 @@ export class AcpBackend implements CatalogAcpBackend {
             typeof entry[1] === 'string',
         ),
       )),
-    ));
+    ), processOwnerTag);
   }
 
   /** Revoke source ownership synchronously; observer cleanup cannot prevent native teardown. */
