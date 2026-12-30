@@ -158,7 +158,7 @@ export const ApprovalDecisionV2Schema = lazyZodSchema(() => (<T extends z.ZodMin
   authority: z.optional(z.literal('present_user')),
   decidingAccountId: z.optional(SessionMessageAccountActorV1Schema.shape.accountId),
   /** Host-stamped delegated decision modality; absence preserves historical unknown. `settings`: nobody looked at the Ask. */
-  decidedVia: z.optional(z.enum(['voice', 'settings'])),
+  decidedVia: z.optional(z.enum(['voice', 'settings', 'agent'])),
   narrowedInput: zMini.optional(StrictJsonValueSchema),
 })));
 

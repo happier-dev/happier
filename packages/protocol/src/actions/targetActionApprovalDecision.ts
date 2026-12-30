@@ -168,6 +168,8 @@ function createDecision(deps: Parameters<typeof createTargetActionApprovalDecisi
         authority: 'present_user' as const, decidingAccountId: existing.requesterConfirmation.requesterAccountId,
         ...(context?.requesterApprovalDecision?.decisionSource === 'voice' ? { decidedVia: 'voice' as const } : {}),
       } : {}),
+      ...(decidingActor?.actorKind === 'agent' && context?.authority !== 'present_user' && !existing.requesterConfirmation
+        ? { decidedVia: 'agent' as const } : {}),
       ...(bySettings ? { decidedVia: 'settings' as const } : {}),
     };
     const executor = resolveApprovalExecutor(existing);

@@ -1712,10 +1712,18 @@ async function readCurrentExternalActionPrincipal(
     retainedCreationAdmission?: Awaited<ReturnType<typeof hasAdmittedManagedCreationRootInTx>>,
     currentness?: SignedExecutionCurrentness,
 ): Promise<VerifiedExternalActionPrincipal | null> {
-    // Fresh reviewer roots obey the replay owner's provenance policy at mint
-    // and principal projection; local host approval waivers do not grant replay custody.
-    if (binding.actionId === 'approval.request.decide'
-        && resolveMachineRpcExternalActionEffectV1(RPC_METHODS.APPROVAL_REQUEST_DECIDE, binding) !== binding.actionId) return null;
+    if (binding.actionId === 'approval.request.decide') {
+        // An installed Session proposes a decision to its own Account executor.
+        // The Session source is checked below and the executor reads the saved waiver.
+        const localSessionProposal = isAgentRootOnRequesterMachine(binding)
+            && 'authentication' in binding && binding.authentication.kind === 'account'
+            && !binding.restrictedTarget && !binding.workflowActionOrigin && !binding.enrolledWorkflowRunStep
+            && !binding.managedContinuation && !binding.handoffAdmission && !binding.handoffContinuation
+            && binding.target.kind === 'machine' && binding.target.machineId === binding.machineId
+            && binding.sessionActionSource?.installationId === binding.installationId;
+        if (!localSessionProposal
+            && resolveMachineRpcExternalActionEffectV1(RPC_METHODS.APPROVAL_REQUEST_DECIDE, binding) !== binding.actionId) return null;
+    }
     if (binding.workflowActionOrigin) {
         const issuedManagedFact = purpose?.kind === 'issued-managed-intent-native-fact'
             || purpose?.kind === 'issued-managed-native-credential-fact';

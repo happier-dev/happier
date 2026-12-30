@@ -1095,13 +1095,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     return restoreApprovalAutomaticContextV1(request, readApprovalAutomaticActionIdV1(request), context, deps.actionAutomations);
   };
   /**
-   * One human Approve of an open Ask that carries automatic checks. The decide Action and the
+   * One Approve of an open Ask that carries automatic checks. The decide Action and the
    * private confidential continuation both settle the checks here before any execution claim.
    */
   const approveApprovalAutomaticChecks = async (artifactId: string, existing: StoredApprovalRequestV2,
     ctx: ActionExecutorContext, answer: Readonly<{
       triggerConsent?: Parameters<typeof answerApprovalAutomaticConsentV1>[0]['answer'];
       narrowedInput?: ReturnType<typeof projectNativeJsonValueForTransport>;
+      agentDecision?: Readonly<{ decidedVia: 'agent' }>;
     }> = {}): Promise<Readonly<{ request: StoredApprovalRequestV2; refused?: true }> | ActionExecuteFailure> => {
     const checks = existing.automaticChecks;
     if (!checks) return { request: existing };
@@ -1119,7 +1120,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         nextChecks = answered;
       } else if (checks.humanApprovalRequired && !checks.humanDecision) {
         nextChecks = { ...checks, humanDecision: { kind: 'approve', decidedAtMs: now,
-          ...personDecision,
+          ...(answer.agentDecision ?? personDecision),
           ...(answer.narrowedInput !== undefined ? { narrowedInput: answer.narrowedInput } : {}) } };
       } else return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
       const admitted = await automaticApproval.admit(artifactId,
@@ -1134,7 +1135,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const narrowedInput = answer.narrowedInput ?? checks.humanDecision?.narrowedInput;
       pending = { ...pending, status: 'approved', updatedAtMs: now,
         decision: { kind: 'approve', decidedAtMs: now,
-          ...personDecision,
+          ...(answer.agentDecision ?? personDecision),
           ...(narrowedInput !== undefined ? { narrowedInput } : {}) },
         automaticChecks: { ...checks, phase: 'passed' } };
       const failure = await automaticApproval.write(artifactId, pending, ctx);
@@ -10546,6 +10547,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
           }
         }
+        const agentDecision = delegatedHostDecision ? { decidedVia: 'agent' as const } : undefined;
         const artifactId = normalizeId(data.artifactId);
         const decision = data.decision === 'approve' || data.decision === 'reject' || data.decision === 'cancel'
           ? data.decision
@@ -10848,6 +10850,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (!directAccountClaim && decision === 'approve' && existing.v === 2 && existing.status === 'open' && existing.automaticChecks) {
           const settled = await approveApprovalAutomaticChecks(artifactId, existing, ctx, {
             ...(triggerConsent ? { triggerConsent } : {}),
+            ...(agentDecision ? { agentDecision } : {}),
             ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(narrowedActionArgs) } : {}) });
           if ('ok' in settled) return settled;
           if (settled.refused || settled.request.status === 'open') return publishApprovalDecisionResult(artifactId, settled.request, ctx);
@@ -10990,7 +10993,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             updatedAtMs: Math.max(now, existing.updatedAtMs),
             decision: { kind: 'reject', decidedAtMs: now,
               ...(existing.v === 2 ? projectPresentUserApprovalDecision(ctx, ctx.expectedAccountId ?? ctx.runtimeAccountId) : undefined),
-              ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined) },
+              ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined),
+              ...agentDecision },
           };
           const updated = await deps.approvalsUpdate({ artifactId, request: nextRejected, serverId: effectiveServerId, context: ctx });
           const updateFailure = readActionFailureEnvelope(updated);
@@ -11023,6 +11027,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(existing.v === 2 ? projectPresentUserApprovalDecision(ctx, existing.requesterConfirmation
               ? undefined : ctx.expectedAccountId ?? ctx.runtimeAccountId ?? existing.executionOriginV1.accountId) : undefined),
             ...(existing.v === 2 ? projectRequesterApprovalDecision(existing, ctx) : undefined),
+            ...agentDecision,
             ...(narrowsInput ? { narrowedInput: projectNativeJsonValueForTransport(narrowedActionArgs) } : {}) };
           if (directAccountClaim && existing.v === 2 && existing.automaticChecks) {
             const admitted = await automaticApproval.admit(artifactId, { ...existing, updatedAtMs,

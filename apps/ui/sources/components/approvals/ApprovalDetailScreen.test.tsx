@@ -3481,6 +3481,17 @@ describe('ApprovalDetailScreen', () => {
     expect(screen.findAllByType(ItemGroup).some(group => group.props.title === t('detailPages.approval.requestTitle'))).toBe(false);
   });
 
+  it('shows who declined a request when the decision came from an Agent', async () => {
+    const artifact = await createBuiltInApprovalArtifact({ actionId: 'account.name.set',
+      actionArgs: { name: 'A new name' }, summary: 'Set Account name' });
+    const request = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
+    const settled = ApprovalRequestV2Schema.parse({ ...request, status: 'rejected', updatedAtMs: 3,
+      decision: { kind: 'reject', decidedAtMs: 2, decidedVia: 'agent' } });
+    currentArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(settled), body: JSON.stringify(settled) };
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId={artifact.id} />);
+    await vi.waitFor(() => expect(approvalStatus(screen)).toContain(t('projects.scripts.byAgent')));
+  });
+
   it('says a waiting request\'s status in the header, with no Request section holding only that one fact', async () => {
     currentArtifact = createTargetActionApprovalArtifact();
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');

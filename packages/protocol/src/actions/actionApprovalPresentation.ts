@@ -158,7 +158,7 @@ function projectAutomaticChecksForPublicRead(checks: NonNullable<StoredApprovalR
     ...(human ? { humanDecision: {
     kind: human.kind, decidedAtMs: human.decidedAtMs,
     ...(human.authority === 'present_user' ? { authority: 'present_user' } : {}),
-    ...(human.decidedVia === 'voice' ? { decidedVia: 'voice' } : {}),
+    ...((human.decidedVia === 'voice' || human.decidedVia === 'agent') ? { decidedVia: human.decidedVia } : {}),
     ...(human.narrowedInput === undefined ? {} : { narrowedInput: projectInput(human.narrowedInput) }),
   } } : {}) };
 }
@@ -178,7 +178,8 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
         ? { executionOriginV1: projectPublicApprovalExecutionOrigin(target.data.executionOriginV1) } : {}),
       ...(target.data.decision ? { decision: {
         kind: target.data.decision.kind, decidedAtMs: target.data.decision.decidedAtMs,
-        ...(target.data.decision.decidedVia === 'voice' ? { decidedVia: 'voice' } : {}),
+        ...((target.data.decision.decidedVia === 'voice' || target.data.decision.decidedVia === 'agent')
+          ? { decidedVia: target.data.decision.decidedVia } : {}),
       } } : {}),
       ...(target.data.execution ? { execution: projectApprovalExecutionForObservation(target.data) } : {}),
       ...(target.data.automaticChecks ? { automaticChecks: projectAutomaticChecksForPublicRead(target.data.automaticChecks, projectInput) } : {}),
@@ -212,7 +213,8 @@ export function projectApprovalRequestForPublicRead(request: ApprovalRequest | T
   if (builtIn.decision) disclosed.decision = {
     kind: builtIn.decision.kind, decidedAtMs: builtIn.decision.decidedAtMs,
     ...(builtIn.decision.authority === 'present_user' ? { authority: 'present_user' } : {}),
-    ...(builtIn.v === 2 && builtIn.decision.decidedVia === 'voice' ? { decidedVia: 'voice' } : {}),
+    ...(builtIn.v === 2 && (builtIn.decision.decidedVia === 'voice' || builtIn.decision.decidedVia === 'agent')
+      ? { decidedVia: builtIn.decision.decidedVia } : {}),
     ...(builtIn.decision.narrowedInput === undefined ? {} : { narrowedInput: projectInput(builtIn.decision.narrowedInput) }),
   };
   if (builtIn.v === 2 && builtIn.automaticChecks) {

@@ -750,7 +750,12 @@ export function useApprovalReview(props: ApprovalReviewInput): ApprovalReviewRes
   const override = checksDecision?.kind === 'override';
   const pendingDecisionStatus = displayStatus === 'open' && (!checksDecision || override) && (!requesterConfirmation || requesterMayDecide)
     ? viewerDecision.statusLabel : undefined;
-  const statusLabel = pendingDecisionStatus ?? formatApprovalStatusLabel(displayStatus);
+  const recordedDecision = parsed.request.decision;
+  const statusLabel = pendingDecisionStatus ?? joinHappierFacts(
+    formatApprovalStatusLabel(displayStatus),
+    recordedDecision && 'decidedVia' in recordedDecision && recordedDecision.decidedVia === 'agent'
+      ? t('projects.scripts.byAgent') : null,
+  );
   // The result's delivery is the receipt's own fact, said in the Session ask-record words; a delivered result stays quiet.
   // A person who sent it again reads that it arrived.
   const deliveryReceipt = presentApprovalResultDelivery(resultResend.delivery, { computerGone: resultResend.computerGone, unrecorded: resultResend.unrecorded,

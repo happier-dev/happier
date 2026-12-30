@@ -20,6 +20,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentPreparat
 import { isApprovalRequiredByActionsSettings, requiresAgentEgressRedaction } from './actionApprovalPolicy.js';
 import { projectApprovalRequestForPublicRead, resolveApprovalRequestApproveAdmission } from './actionApprovalPresentation.js';
 import { readApprovalExecutionFailure } from '../approvals/approvalExecutionFailure.js';
+import { isApprovalPersonReviewedV1 } from '../approvals/approvalAutomaticChecks.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../auth/apiTokenGrant.js';
 import { createWorkflowActorConsentPortV1, createWorkflowTriggerActions } from './executor/workflowTriggerActions.js';
@@ -423,6 +424,48 @@ it('retains Voice attribution when a human approves a request with automatic che
       runtimeAccountId: 'reviewer', serverId: 'server-1' });
   expect(result).toMatchObject({ ok: true });
   expect(stored.decision).toMatchObject({ kind: 'approve', authority: 'present_user', decidedVia: 'voice' });
+});
+
+it('retains Session attribution through a check approval and an MCP override', async () => {
+  const check = { automationId: 'review', triggerId: 'before', triggerRevision: 1, workflowId: 'workflow',
+    workflowRevision: 1, ownerAccountId: 'account', actionIds: ['session.message.send'],
+    phase: 'before', mode: 'wait', onFailure: 'ask' } as const;
+  const checks = createApprovalAutomaticChecksV1({ status: 'ready', subjects: [], after: [], before: [check] }, true);
+  let stored = ApprovalRequestV2Schema.parse({ ...createApprovalRequest(), automaticChecks: checks });
+  const port = createActionAutomationPortV1({ accountId: 'account', seed: async () => ({ v: 1, rows: [] }),
+    start: async () => ({ runs: [{ automationId: check.automationId, triggerId: check.triggerId, runId: 'check' }], notices: [] }),
+    settle: async () => {} });
+  const executor = createExecutor({
+    actionAutomations: { ...port, wait: async () => ({ state: 'failed', errorCode: 'command_failed' }) },
+    approvalsGet: async () => stored,
+    approvalsUpdate: async ({ request, expectedStatus }) => {
+      const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+      if (!transition.ok) return transition;
+      stored = ApprovalRequestV2Schema.parse(request);
+      return { ok: true };
+    },
+    sessionSendMessage: async () => ({ status: 'accepted', localId: 'checked-message' }),
+  });
+  const decide = (surface: 'agent' | 'mcp') => executor.execute('approval.request.decide',
+    { artifactId: 'approval', decision: 'approve' }, {
+      surface, authority: 'account_automation', runtimeAccountId: 'account', serverId: 'server-1',
+      actionCaller: { kind: 'session', sessionId: 'deciding-session', starterDepth: 0, turnDepth: 0 },
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'approval.request.decide': ['agent'] } }),
+    });
+  try {
+    expect(await decide('agent')).toMatchObject({ ok: true, result: { status: 'open' } });
+    expect(stored).toMatchObject({ status: 'open', automaticChecks: { phase: 'override' } });
+    expect.soft(stored.automaticChecks?.humanDecision).toMatchObject({ kind: 'approve', decidedVia: 'agent' });
+    expect.soft(isApprovalPersonReviewedV1(stored)).toBe(false);
+
+    const overridden = await decide('mcp');
+    expect(overridden, JSON.stringify(overridden)).toMatchObject({ ok: true, result: { status: 'executed' } });
+    expect(stored).toMatchObject({ status: 'executed', automaticChecks: { phase: 'passed' } });
+    expect.soft(stored.decision).toMatchObject({ kind: 'approve', decidedVia: 'agent' });
+    expect(isApprovalPersonReviewedV1(stored)).toBe(false);
+  } finally {
+    port.dispose();
+  }
 });
 
 it('retains qualified contributed identity when an approved automatic check settles', async () => {
