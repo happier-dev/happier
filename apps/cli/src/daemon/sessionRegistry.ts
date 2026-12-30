@@ -1,6 +1,6 @@
 import type { PermissionIntent } from '@happier-dev/agents';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol';
+import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connectedServiceBindings';
 import { SessionConnectedAccountGrantRefV1Schema } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import { SessionRunnerStartingModeV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
