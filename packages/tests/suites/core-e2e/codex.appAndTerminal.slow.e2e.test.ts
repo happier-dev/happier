@@ -233,16 +233,19 @@ describe('core e2e: one Codex conversation in the App and in a terminal', () => 
     await sendFromApp('APP_ASKS_FIRST', 'send_now');
     await answerInApp(0, 'APP_ASKS_FIRST', 'allow');
     terminal.write('TERMINAL_ASKS_FIRST\r');
-    await answerInApp(1, 'TERMINAL_ASKS_FIRST', 'deny');
+    await answerInApp(1, 'TERMINAL_ASKS_FIRST', 'allow');
+    terminal.write('TERMINAL_ASKS_FIRST_AGAIN\r');
+    await answerInApp(2, 'TERMINAL_ASKS_FIRST_AGAIN', 'deny');
 
-    await waitForApi(async () => (await transcript()).some((row) => row.includes('reply:TERMINAL_ASKS_FIRST:done')),
+    await waitForApi(async () => (await transcript()).some((row) => row.includes('reply:TERMINAL_ASKS_FIRST_AGAIN:done')),
       { timeoutMs: 60_000, context: 'the reply after the denied command' });
     expect((await codexLog()).filter((entry) => entry.method === 'permission/answer').map((entry) => entry.params)).toEqual([
       { requestId: 0, answer: { decision: 'accept' } },
-      { requestId: 1, answer: { decision: 'decline' } },
+      { requestId: 1, answer: { decision: 'accept' } },
+      { requestId: 2, answer: { decision: 'decline' } },
     ]);
     const results = (await transcript()).map((row) => JSON.parse(row).content?.data)
       .filter((data) => data?.type === 'tool-result' && data.output.command === 'print-sample');
-    expect(results.map((data) => data.output.status)).toEqual(['completed', 'declined']);
+    expect(results.map((data) => data.output.status)).toEqual(['completed', 'completed', 'declined']);
   }, 120_000);
 });

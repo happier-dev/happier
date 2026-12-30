@@ -477,6 +477,7 @@ function mapCodexAppServerEvent(event: CodexAppServerEvent): NativeSessionEventI
         turnId: event.turnId,
         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
         ...(event.retry ? { retry: event.retry } : {}),
+        ...(event.typedInTerminal ? { typedInTerminal: true } : {}),
       };
     case 'turn-agent-id-observed':
       return { kind: 'turn-agent-id-observed', turnId: event.turnId, agentTurnId: event.agentTurnId };

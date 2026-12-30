@@ -1738,6 +1738,45 @@ it.skipIf(process.platform === 'win32')('shows a Codex terminal prompt and its r
   }
 }));
 
+it.skipIf(process.platform === 'win32')('reports only a turn that text typed in the Codex terminal started', () => withCodexEngine(async engine => {
+  const { vendor } = engine;
+  const events: AgentSessionRuntimeEvent[] = [];
+  const session = await openSession(withRuntimeObserver(engine, event => events.push(event)), 'Start from the App');
+  const terminal = terminalTurnRecording.terminal;
+  const [start, rawUser, userItem] = terminal;
+  const completed = terminal.at(-1)!;
+  const nativeTurnId = userItem!.params.turnId;
+  const selfStartedTurnId = 'codex-self-started';
+  const typedTurns = () => events.flatMap(event => event.kind === 'turn-progress' && event.typedInTerminal ? [event.agentTurnId] : []);
+  try {
+    await vi.waitFor(() => expect(vendor.prompts).toHaveLength(1));
+    const appInput = vendor.permissionRequests('turn/start')[0]!;
+    await vendor.replay!(nativeUserEcho(appInput, 'app-user-item'));
+    await vendor.say('App control answer');
+    await vendor.finishTurn();
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(typedTurns()).toEqual([]);
+    await session.openTerminal();
+
+    await vendor.replay!([
+      { ...start!, params: { ...start!.params, turn: { ...start!.params.turn, id: selfStartedTurnId, rootTurnId: selfStartedTurnId } } },
+      // Text typed into a turn that is already working did not start it.
+      { method: 'rawResponseItem/completed', params: { threadId: '$conversation', turnId: selfStartedTurnId,
+        item: { type: 'function_call', name: 'update_plan', arguments: '{}', call_id: 'self-started-plan' } } },
+      { ...userItem!, params: { ...userItem!.params, turnId: selfStartedTurnId,
+        item: { ...userItem!.params.item, id: 'typed-later', clientId: 'typed-later' } } },
+      { ...completed, params: { ...completed.params, turn: { ...completed.params.turn, id: selfStartedTurnId, rootTurnId: selfStartedTurnId } } },
+    ]);
+    await session.outcome();
+    expect(typedTurns()).toEqual([]);
+
+    await vendor.replay!([start!, rawUser!, userItem!]);
+    await vendor.replay!(terminal.slice(3));
+    expect(await session.outcome()).toMatchObject({ status: 'completed' });
+    expect(typedTurns()).toEqual([nativeTurnId]);
+  } finally { await session.dispose(); }
+}));
+
 function userRows(conversation: Awaited<ReturnType<typeof openSession>>) {
   return conversation.readAppTranscriptSources().rows.flatMap(row => row.role === 'user' ? [row.content.text] : []);
 }

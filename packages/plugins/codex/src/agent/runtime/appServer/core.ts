@@ -90,6 +90,7 @@ export type CodexAppServerEvent =
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-progress';
       retry?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-progress' }>['retry'];
+      typedInTerminal?: true;
     }>)
   | (CodexAppServerTurnEventBase & Readonly<{
       kind: 'turn-complete';

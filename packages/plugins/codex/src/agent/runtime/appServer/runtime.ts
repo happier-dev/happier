@@ -330,6 +330,8 @@ type PendingTurn = {
     params: unknown;
   }> | null;
   providerPrompt: PendingProviderPrompt | null;
+  /** The turn has done something, so text arriving now did not start it. */
+  hasActivity?: true;
   startUserMessageSeq: number | null;
   userMessageSeqs: number[];
   reportedSkillNames?: Set<string>;
@@ -2978,6 +2980,12 @@ export function createCodexAppServerRuntime(
             ...(pendingTurn.agentTurnId ? { agentTurnId: pendingTurn.agentTurnId } : {}),
           });
         }
+        const startsTurn = !activeTurn.providerPrompt && !activeTurn.hasActivity;
+        const activityType = String(readRecord(readRecord(notificationParams)?.item)?.type);
+        // Raw messages also carry context and the typed text itself, ahead of its user item.
+        if (method === 'rawResponseItem/completed' ? /^reasoning$|_call$/.test(activityType) : activityType !== 'contextCompaction') {
+          activeTurn.hasActivity = true;
+        }
         if (method === 'item/started' || method === 'item/completed') {
           const item = readRecord(readRecord(notificationParams)?.item);
           const compactionId = trimStringValue(item?.id);
@@ -2991,6 +2999,12 @@ export function createCodexAppServerRuntime(
             const clientId = readProviderUserMessageClientId(notificationParams);
             const isHappierInput = clientId !== null && correlateProviderUserMessage(clientId, activeTurn);
             if (method === 'item/started' && !isHappierInput) {
+              if (startsTurn && params.appServerEndpoint && params.executionRunId === undefined) {
+                publishRuntimeEvent({
+                  kind: 'turn-progress', turnId: activeTurn.sessionTurnId,
+                  ...(activeTurn.agentTurnId ? { agentTurnId: activeTurn.agentTurnId } : {}), typedInTerminal: true,
+                });
+              }
               publishProviderNativeUserMessage(notificationParams, activeTurn, clientId);
             }
           }

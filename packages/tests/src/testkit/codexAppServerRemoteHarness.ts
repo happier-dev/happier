@@ -606,7 +606,8 @@ export async function writeFakeCodexAppServerScript(params: Readonly<{
     '    while (holdTurn && promptText.includes(holdTurn.text) && !(await stat(holdTurn.untilFile).catch(() => null))) await new Promise((resolve) => setTimeout(resolve, 50));',
     // Codex 0.162.1, as in the recordings codex-approval and codex-script-refusal.
     '    if (askPermission && promptText.includes(askPermission.text)) {',
-    '      await new Promise((resolve) => setTimeout(resolve, turnDelayMs + 6));',
+    // Codex asks only after an answer of its model.
+    '      await new Promise((resolve) => setTimeout(resolve, turnDelayMs + 250));',
     '      const { command } = askPermission;',
     '      const commandActions = [{ type: "unknown", command }];',
     '      const item = { type: "commandExecution", id: `${turnId}-asked`, command, cwd: process.cwd(), processId: null, source: "agent", status: "inProgress", commandActions, aggregatedOutput: null, exitCode: null, durationMs: null };',
