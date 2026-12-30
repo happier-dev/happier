@@ -70,6 +70,7 @@ import type { ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/u
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { nextMessageStartsSession } from '@/sync/domains/session/control/sessionStartAccess';
+import { canSendUserMessageToSession } from '@/sync/domains/session/input/sessionMessageSendEligibility';
 import { useServerScopedMachine, useSessionSelector, useSetting } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
@@ -131,6 +132,15 @@ export function resolveSessionResourcesBodyState(detail: MachineProcessesScopedD
   if (live && live.total.state === 'empty' && live.associatedOwners.length === 0 && !live.sessionOwner?.hostedSession) return connection === 'stale' ? 'unavailable' : 'empty';
   return live ? 'answer' : 'loading';
 }
+
+/**
+ * Whether the empty state may say that the next message starts the Session: the composer's own two facts. A Session
+ * that ended and can't be resumed takes no message, so nothing may promise that one starts it.
+ */
+export function resourcesMessageStartsSession(session: Session, serverId: string,
+  policy: Parameters<typeof nextMessageStartsSession>[1], machine?: Parameters<typeof nextMessageStartsSession>[3]): boolean {
+  return nextMessageStartsSession(session, policy, undefined, machine) && canSendUserMessageToSession(session, { serverId });
+}
 const selectSessionAgentId = (session: Session | null) => session ? readSessionPresentationAgentId(session) : null;
 
 type Presentation = Readonly<{
@@ -158,7 +168,7 @@ export const SessionResourcesView = React.memo(function SessionResourcesView(pro
   const resumePolicy = useSetting('sessionInactiveResumePolicy');
   const managedInputRuntime = useServerScopedMachine(serverId, machineId, React.useCallback(machine => machine?.managedInputRuntime, []));
   const messageStartsSession = useSessionSelector(sessionId, serverId, React.useCallback((session: Session | null) =>
-    session !== null && nextMessageStartsSession(session, resumePolicy, undefined, { managedInputRuntime }), [managedInputRuntime, resumePolicy]));
+    session !== null && resourcesMessageStartsSession(session, serverId, resumePolicy, { managedInputRuntime }), [managedInputRuntime, resumePolicy, serverId]));
   const [ownRef, setOwnRef] = React.useState<string | null>(null);
   const controlled = props.onProcessRefChange !== undefined;
   const processRef = controlled ? props.processRef ?? null : ownRef;
