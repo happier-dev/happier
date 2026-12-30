@@ -352,10 +352,6 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     return locatorElements(normalizeBrowserAutomationLocator(payload || {}), true);
   }
 
-  function firstAutomationElement(payload) {
-    return queryAutomationElements(payload)[0];
-  }
-
   function automationEditTarget(payload, allowHidden, legacyFirstMatch) {
     return resolveAutomationTarget(normalizeBrowserAutomationLocator(payload || {}), allowHidden, legacyFirstMatch);
   }
@@ -763,6 +759,7 @@ export const INJECTED_ELEMENTS_RUNTIME = `
     // The containing Action chooses expiry. Poll cadence is not another operation budget.
     var expiresAt = typeof payload.deadlineMs === 'number' ? payload.deadlineMs : undefined;
     var expectation = command.commandName === 'check' ? payload.expect : undefined;
+    var locator = normalizeBrowserAutomationLocator(payload);
     var lastCheck;
     var settled = false;
     var pending = { commandId: command.commandId, cancel: function () { finish(false, 'user_canceled'); } };
@@ -804,9 +801,15 @@ export const INJECTED_ELEMENTS_RUNTIME = `
           return;
         }
       } else {
-        var match = matchAutomationWait(firstAutomationElement(payload), payload.condition);
+        var match = matchAutomationWait({
+          locator: locator,
+          elements: locatorElements(locator, true),
+          resolveTarget: resolveBrowserPointerTarget,
+          readVisibility: function (element) { return window.getComputedStyle(element).visibility; },
+        }, payload.condition);
         if (match) {
-          finish(true, undefined, match.present ? { matched: true } : match);
+          if (match.errorCode) finish(false, match.errorCode);
+          else finish(true, undefined, match.present ? { matched: true } : match);
           return;
         }
       }

@@ -1439,6 +1439,44 @@ describe('control adapter automation transport bridge', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('watches the visible status and refuses a second visible match through the daemon route', async () => {
+    const status = (text: string, width = 10) => bridgeElement({
+      tagName: 'span', textContent: text, rect: { left: 0, top: 0, width, height: 10 },
+    });
+    let matches = [status('12')];
+    const { surface } = fakeContextCapture((_method, params) => cdpEvaluateValue(
+      evaluateBridgeExpression(String(params?.expression), { querySelectorAll: selector => selector === '.status' ? matches : [] }),
+    ));
+    const service = createBrowserAutomationDaemonService({ adapter: createBrowserAutomationCdpAdapter({
+      transport: createControlAdapterAutomationTransport({ adapter: controlAdapter(), contextCapture: surface }),
+    }) });
+    try {
+      const routes = createBrowserAutomationRoutes({ service });
+      const wait = async (label: string, since?: number) => BrowserAutomationActionResultV1Schema.parse(
+        await routes.dispatch('browser.automation.waitFor', {
+          ...view, v: 1, automationRequestId: 'watch-status-' + label, actionKind: 'waitFor', navigationGeneration: 0,
+          requestedBy: 'agent', requesterRef: { kind: 'account', id: 'tester' }, timeoutMs: 1000,
+          payload: { locator: '.status', condition: { kind: 'text_changed', since } },
+        }, { authority: 'account_automation' }),
+      );
+      const baseline = await wait('baseline');
+      expect(baseline).toMatchObject({ status: 'succeeded', resultSummary: { text: '12' } });
+      const revision = baseline.resultSummary.revision;
+      if (typeof revision !== 'number') throw new Error('Expected the observed status revision');
+      matches = [status('another row', 0), status('23')];
+      const changed = await wait('hidden-first', revision);
+      expect.soft(changed).toMatchObject({ status: 'succeeded', resultSummary: { text: '23' } });
+      const changeRevision = changed.resultSummary.revision;
+      if (typeof changeRevision !== 'number') throw new Error('Expected the changed status revision');
+      matches = [status('another visible row'), status('24')];
+      expect.soft(await wait('ambiguous', changeRevision)).toMatchObject({
+        status: 'failed', errorCode: 'selector_ambiguous', resultSummary: {},
+      });
+      matches = [status('24')];
+      expect(await wait('unique-again', changeRevision)).toMatchObject({ status: 'succeeded', resultSummary: { text: '24' } });
+    } finally { service.dispose(); }
+  });
+
   it.each([
     { kind: 'text', initial: 'ready', met: true, observed: 'ready' },
     { kind: 'text', initial: 'pending', later: 'ready', met: true, observed: 'ready' },

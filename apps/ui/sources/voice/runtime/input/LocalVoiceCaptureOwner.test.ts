@@ -1129,6 +1129,17 @@ describe('createLocalVoiceCaptureOwner', () => {
         await owner.stopSession();
     });
 
+    it('keeps the microphone closed when the recognizer rejects Mute', async () => {
+        const browser = installBrowserCaptureBoundary();
+        const owner = createLocalVoiceCaptureOwner({ getSettings: () => ({}), onCaptureStarted() {}, onCaptureError() {} });
+        await owner.startCapture({ handsFree: true, provider: 'device', sessionId: 'session-1' });
+        expect(browser.micTrack.enabled).toBe(true);
+        sdk.recognitionStop.mockImplementationOnce(() => { throw new Error('device_mute_failed'); });
+        await expect(owner.setMuted({ muted: true, sessionId: 'session-1' })).rejects.toThrow('device_mute_failed');
+        expect(browser.micTrack.enabled).toBe(false);
+        await owner.stopSession();
+    });
+
     it('awaits native recorded-input unmute and keeps the acknowledged mute when resume fails', async () => {
         (Platform as { OS: string }).OS = 'ios';
         const resume = createDeferred<void>();

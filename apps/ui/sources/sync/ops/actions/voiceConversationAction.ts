@@ -18,6 +18,7 @@ import { createDefaultVoiceProviderRegistry } from '@/voice/registry/defaultRegi
 import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoiceProviderId';
 import { canVoiceAdapterStartNewConversation, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
+import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import { dismissVoiceSessionEndedAttempt, getVoiceSessionEndedAttempt,
     projectVoiceSnapshotForSession, getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedAttemptId, getVoiceSessionPresentedBinding, getVoiceSessionRestartTarget } from '@/voice/session/voiceSessionStore';
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
@@ -232,6 +233,9 @@ async function resolveHistoryConversation(
     }
 }
 
+export type VoiceHoldActionPort = Readonly<{ admit: (hold: VoiceCaptureHold) => void }>
+    | Readonly<{ settle: VoiceCaptureHold }>;
+
 export async function executeVoiceConversationAction(
     actionId: Exclude<VoiceConversationActionId, 'ui.voice_global.conversations.list'>,
     input: unknown,
@@ -239,7 +243,7 @@ export async function executeVoiceConversationAction(
         /** Where a Run named without its Session is looked up. */
         run?: Readonly<{ scope: ServerAccountScope; sessionId: string | null }>;
         /** The person's controls decide whether to offer a hold, including a configured desktop shortcut. */
-        presentUser?: boolean }>,
+        presentUser?: boolean; voiceHold?: VoiceHoldActionPort }>,
 ): Promise<Readonly<{ status: 'completed'; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; notification?: VoiceAfterCallNotification; watchingInCall?: true; watches?: VoiceWatchSummary[] }>
     | Readonly<{ status: 'unavailable'; code: string; voice: VoiceConversationStatus; permission?: MicrophonePermissionState; failure?: ActionExecuteFailure }>> {
     const parsed = VoiceConversationActionInputSchemas[actionId].safeParse(input);
@@ -370,27 +374,32 @@ export async function executeVoiceConversationAction(
     // toggle's End command for an attempt another surface started while this caller was waiting.
     if (!voiceSessionManager.matchesAttempt(current.voice.attemptId)) return unavailable('stale_voice_attempt');
     let startFailureCode: string | null = null;
-    const startConversation = async (startMuted?: boolean): Promise<void> => {
+    let started: ReturnType<typeof voiceSessionManager.start> | null = null;
+    const startConversation = async (startMuted?: boolean, signal?: AbortSignal) => {
+        const admitted = voiceSessionManager.start(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null,
+            conversationSelection, startMuted, signal);
         try {
-            await voiceSessionManager.toggle(current.idleTarget.kind === 'session' ? current.idleTarget.sessionAddress : null,
-                conversationSelection, startMuted);
+            await admitted.ready;
         } catch (error) {
             if (isPluginError(error)) throw error;
             startFailureCode = readSafeVoiceRuntimeFailureCode(error);
             if (!startFailureCode) throw error;
         }
+        return admitted;
     };
-    const holdInput = async (sessionId: string): Promise<boolean> => {
+    let admittedHold: VoiceCaptureHold | null = null;
+    let holdAttemptId: string | null = null;
+    const holdInput = async (sessionId: string): Promise<VoiceCaptureHold | null> => {
         const held = voiceSessionManager.beginHoldToTalk(sessionId);
-        if (!held) return false;
+        if (!held) return null;
         // Retire a pending capture immediately; waiting for ready before cancel can reopen the mic after release.
         const cancel = () => { void held.cancel().catch(() => undefined); };
         deps.signal?.addEventListener('abort', cancel, { once: true });
         try {
             if (deps.signal?.aborted) cancel();
-            if (await held.ready && deps.isCurrent?.() !== false && !deps.signal?.aborted) return true;
+            if (await held.ready && deps.isCurrent?.() !== false && !deps.signal?.aborted) return held;
             await held.cancel();
-            return false;
+            return null;
         } finally { deps.signal?.removeEventListener('abort', cancel); }
     };
     if (actionId === 'ui.voice_global.start' || actionId === 'ui.voice_global.new_conversation' || actionId === 'ui.voice_global.continue_conversation') {
@@ -402,20 +411,23 @@ export async function executeVoiceConversationAction(
             }
             conversationSelection = { kind: 'new', creationKey: createUiSessionSpawnUserAttemptId() };
         }
-        await startConversation('muted' in value && value.muted === true);
+        started = await startConversation('muted' in value && value.muted === true);
     } else if (actionId === 'ui.voice_global.hold_begin' && 'expectedAttempt' in value && value.expectedAttempt === null) {
         const latest = readSnapshot(current.idleTarget);
         if (!current.voice.canHoldToTalk || latest.status !== 'disconnected' || latest.canStop) return unavailable('voice_hold_unavailable');
-        // Letting go while it connects ends the start itself: nothing was captured, so nothing is sent.
-        const abandon = () => { void voiceSessionManager.stop(voiceSessionManager.getSnapshot().sessionId ?? '').catch(() => undefined); };
+        // Letting go while it connects ends only the Start that belongs to this gesture.
+        started = await startConversation(true, deps.signal);
         if (deps.signal?.aborted) return unavailable('voice_hold_unavailable');
-        deps.signal?.addEventListener('abort', abandon, { once: true });
-        try { await startConversation(true); }
-        finally { deps.signal?.removeEventListener('abort', abandon); }
-        if (deps.signal?.aborted) return unavailable('voice_hold_unavailable');
-        const started = voiceSessionManager.getSnapshot();
-        if (!startFailureCode && (started.status !== 'connected' || !started.sessionId || !await holdInput(started.sessionId))) {
-            return unavailable('voice_hold_unavailable');
+        const startedAttemptId = started.getAttemptId();
+        if (started.wasCancelled() || (startedAttemptId && !voiceSessionManager.matchesAttempt(startedAttemptId))) {
+            return unavailable('stale_voice_attempt');
+        }
+        const snapshot = voiceSessionManager.getSnapshot();
+        if (!startFailureCode) {
+            if (!startedAttemptId || snapshot.status !== 'connected' || !snapshot.sessionId) return unavailable('voice_hold_unavailable');
+            holdAttemptId = startedAttemptId;
+            admittedHold = await holdInput(snapshot.sessionId);
+            if (!admittedHold) return unavailable('voice_hold_unavailable');
         }
     } else {
         if (!('expectedAttempt' in value) || typeof value.expectedAttempt !== 'string'
@@ -476,11 +488,15 @@ export async function executeVoiceConversationAction(
                 }
                 break;
             case 'ui.voice_global.hold_begin':
-                if (!current.voice.canHoldToTalk || !sessionId || !await holdInput(sessionId)) return unavailable('voice_hold_unavailable');
+                if (!current.voice.canHoldToTalk || !sessionId) return unavailable('voice_hold_unavailable');
+                holdAttemptId = value.expectedAttempt;
+                admittedHold = await holdInput(sessionId);
+                if (!admittedHold) return unavailable('voice_hold_unavailable');
                 break;
             case 'ui.voice_global.hold_release':
             case 'ui.voice_global.hold_cancel': {
-                const held = voiceSessionManager.closeHoldCapture(value.expectedAttempt);
+                const hold = deps.voiceHold;
+                const held = hold && 'settle' in hold ? hold.settle : voiceSessionManager.closeHoldCapture(value.expectedAttempt);
                 if (!held) return unavailable('voice_hold_unavailable');
                 if (actionId === 'ui.voice_global.hold_release') await held.release();
                 else await held.cancel();
@@ -489,10 +505,21 @@ export async function executeVoiceConversationAction(
             default: return unavailable('voice_action_unsupported');
         }
     }
-    if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
-    const resultVoice = (await readConversation(ownsVoiceRuntime, current.idleTarget, deps.presentUser)).voice;
-    if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
-    return startFailureCode
-        ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }
-        : { status: 'completed', voice: resultVoice };
+    let keepHold = false;
+    try {
+        if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
+        const resultVoice = (await readConversation(ownsVoiceRuntime, current.idleTarget, deps.presentUser)).voice;
+        if (deps.isCurrent?.() === false) return unavailable('voice_action_account_changed');
+        if (admittedHold && deps.signal?.aborted) return unavailable('voice_hold_unavailable');
+        if ((started && (started.wasCancelled()
+            || (resultVoice.status === 'connected' && started.getAttemptId() !== resultVoice.attemptId)))
+            || (holdAttemptId && holdAttemptId !== resultVoice.attemptId)) return unavailable('stale_voice_attempt');
+        if (admittedHold && deps.voiceHold && 'admit' in deps.voiceHold) deps.voiceHold.admit(admittedHold);
+        keepHold = true;
+        return startFailureCode
+            ? { status: 'unavailable', code: startFailureCode, voice: resultVoice }
+            : { status: 'completed', voice: resultVoice };
+    } finally {
+        if (!keepHold && admittedHold) await admittedHold.cancel().catch(() => undefined);
+    }
 }

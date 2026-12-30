@@ -649,6 +649,7 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
         tool_name: name, tool_call_id: callId, parameters,
       } });
     },
+    settleTools: () => Promise.all(tasks),
   };
 }
 
@@ -905,11 +906,18 @@ describe('voice tool handlers', () => {
     let sourceReadable = true;
     let sourceRefusals = 0;
     const delivered: Array<{ sessionId: string; message: string }> = [];
+    const waited: Array<{ sessionId: string; message: string }> = [];
     const target = { serverUrl: other.serverUrl, serverIdentityId: 'srv_voice_tools_b', accountId: 'account-b', machineId: 'm1', tokenEpoch: 0 };
     const send = await createExternalActionAccountHttpBoundary({ ...target, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
       execute(input, { requestId }) {
         const message = SessionSendMessageInputSchema.parse(input);
         if (!('message' in message) || typeof message.sessionId !== 'string') throw new Error('Expected addressed Voice message');
+        if (message.reply === 'wait') {
+          waited.push({ sessionId: message.sessionId, message: message.message });
+          return SessionMessageSendResultV1Schema.parse({ status: 'replied', localId: message.localId ?? requestId,
+            outcome: { kind: 'answer', text: 'Checks passed.', messageRef: { kind: 'session',
+              session: { serverId: target.serverIdentityId, sessionId: message.sessionId }, messageId: 'other-home-answer' } } });
+        }
         delivered.push({ sessionId: message.sessionId, message: message.message });
         return SessionMessageSendResultV1Schema.parse({ status: 'accepted', localId: message.localId ?? requestId });
       },
@@ -941,8 +949,11 @@ describe('voice tool handlers', () => {
         }
         readsOnB.push(url.pathname);
         if (url.pathname === '/v1/account/profile') return Response.json({ id: 'account-b' });
-        if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
-          id => id === target.machineId ? send.projectMachineRow(init) : null);
+        if (url.pathname === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body, id => {
+          const machine = id === target.machineId ? send.projectMachineRow(init) : null;
+          return machine && { ...machine, operationProtocolCapabilitiesRevision: 1,
+            operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] } } };
+        });
         const action = await send.handle(url, init) ?? await describe.handle(url, init);
         if (action) return action;
         if (url.pathname === '/v1/actions/approval.request.decide') return Response.json(await executeOwnMachineApprovalDecisionBoundary({
@@ -1056,6 +1067,29 @@ describe('voice tool handlers', () => {
       } });
       expect(cannotReturn.details.nextStep).not.toMatch(/which Session/i);
 
+      const sameIdOnCallingHome = createSessionFixture({ id: 's_other', serverId: homeA, active: true,
+        metadata: { ...createSessionFixture().metadata!, summary: { text: 'Calling Home notes', updatedAt: 1 } },
+      });
+      storage.getState().applySessions([sameIdOnCallingHome]);
+      const { voiceHooks } = await import('@/voice/context/voiceHooks');
+      const heardAnswer = vi.spyOn(voiceHooks, 'onSessionAnswerDelivered');
+      try {
+        harness.beginPersonTurn();
+        await harness.deliverTool('cross-home-wait', 'sendSessionMessage', {
+          sessionTitle: 'Other summary', serverId: homeB, message: 'Please run the checks.', reply: 'wait',
+        });
+        await harness.settleTools();
+        const waitedResult = String(result('cross-home-wait')?.result);
+        expect(JSON.parse(waitedResult.slice(waitedResult.indexOf('{')))).toMatchObject({
+          ok: true, status: 'replied', outcome: { kind: 'answer', text: 'Checks passed.', messageRef: { kind: 'session',
+            session: { serverId: target.serverIdentityId, sessionId: 's_other' }, messageId: 'other-home-answer' } },
+        });
+        expect(waited).toEqual([{ sessionId: 's_other', message: 'Please run the checks.' }]);
+        expect(heardAnswer).toHaveBeenCalledExactlyOnceWith({ serverId: target.serverIdentityId, sessionId: 's_other' });
+      } finally {
+        heardAnswer.mockRestore();
+      }
+
       harness.beginPersonTurn();
       await selectPolicy('cross-home-policy-off', { disabledSurfaces: ['voice'] });
       await harness.deliverTool('cross-home-off-open', 'openSession', { sessionTitle: 'Other summary' });
@@ -1129,16 +1163,21 @@ describe('voice tool handlers', () => {
       sourceReadable = true;
 
       const { Modal } = await import('@/modal');
-      for (const [requestId, input] of [
-        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }],
-        ['reverse-open-other-title', { sessionTitle: 'Other summary' }],
+      let dismissedArtifactId: string | undefined;
+      for (const [requestId, input, decision] of [
+        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }, 'dismiss'],
+        ['reverse-open-other-id', { sessionId: 's_other', serverId: homeB }, 'approve'],
+        ['reverse-open-other-title', { sessionTitle: 'Other summary' }, 'approve'],
+        ['reverse-open-reject', { sessionTitle: 'Other summary' }, 'reject'],
       ] as const) {
-        const presentation = createDeferred<{ serverId: string; artifactId: string }>();
+        const presentation = createDeferred<{ serverId: string; artifactId: string; dismiss(): void }>();
         const unregister = Modal.registerProvider({
           showModal: config => {
             if (config.type === 'custom') {
-              const { serverId, artifactId } = config.props;
-              if (typeof serverId === 'string' && typeof artifactId === 'string') presentation.resolve({ serverId, artifactId });
+              const { serverId, artifactId } = config.props ?? {};
+              if (typeof serverId === 'string' && typeof artifactId === 'string' && config.onRequestClose) {
+                presentation.resolve({ serverId, artifactId, dismiss: config.onRequestClose });
+              }
             }
             return requestId;
           },
@@ -1155,10 +1194,24 @@ describe('voice tool handlers', () => {
           if (!('artifactId' in pending) || pending.serverId !== homeB) continue;
           expect(otherArtifacts.readPlainBody(pending.artifactId)).toBeTruthy();
           const beforeApproval = routerNavigate.mock.calls.length;
+          if (decision === 'dismiss') {
+            dismissedArtifactId = pending.artifactId;
+            pending.dismiss();
+            await expect(reverse).resolves.toMatchObject({ execution: { ok: false, errorCode: 'cancelled' } });
+            expect(ApprovalRequestSchema.parse(JSON.parse(otherArtifacts.readPlainBody(pending.artifactId) ?? 'null')).status).toBe('open');
+            expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval);
+            continue;
+          }
+          if (requestId === 'reverse-open-other-id') expect(pending.artifactId).toBe(dismissedArtifactId);
           const accepted = await createDefaultActionExecutor().execute(APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, {
-            artifactId: pending.artifactId, decision: 'approve',
+            artifactId: pending.artifactId, decision,
           }, { surface: 'ui', serverId: homeB });
-          expect(accepted).toMatchObject({ ok: true, result: { status: 'executed' } });
+          expect(accepted).toMatchObject({ ok: true, result: { status: decision === 'approve' ? 'executed' : 'rejected' } });
+          if (decision === 'reject') {
+            await expect(reverse).resolves.toMatchObject({ execution: { ok: false, errorCode: 'approval_rejected' } });
+            expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval);
+            continue;
+          }
           await expect(reverse).resolves.toMatchObject({ execution: { ok: true } });
           expect(routerNavigate).toHaveBeenCalledTimes(beforeApproval + 1);
           const route = new URL(String(routerNavigate.mock.calls.at(-1)?.[0]), 'https://app.example.test');

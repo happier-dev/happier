@@ -1,6 +1,6 @@
 import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 import { mergeAbortSignals } from '@happier-dev/protocol/abortSignal';
-import { isPrivateEntryOpen, readPrivateEntryMediaSignal, subscribeToPrivateEntry } from '@/components/ui/forms/privateEntry';
+import { isPrivateEntryOpen, readPrivateEntryMediaSignal } from '@/components/ui/forms/privateEntry';
 import type { VoiceAgentSelectionObserver } from '@/voice/binding/voiceConversationBindingTypes';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { createAttemptGuard } from '@/utils/timing/attemptGuard';
@@ -226,17 +226,6 @@ const localVoiceCaptureOwner = createLocalVoiceCaptureOwner({
   createRecordingMicSession: createExpoAudioRecordingMicSession,
   createDeviceSttController,
   createSherpaSttController: createSherpaStreamingSttController,
-});
-
-subscribeToPrivateEntry(() => {
-  const admission = captureAdmission;
-  if (!admission) return;
-  const applyingPrivacy = admission.heldInput
-    ? admission.heldInput.cancel()
-    : localVoiceCaptureOwner.setMuted({ sessionId: admission.controlSessionId });
-  fireAndForget(applyingPrivacy.catch(async () => {
-    if (captureAdmission === admission) await stopLocalVoiceSession();
-  }), { tag: 'localVoiceEngine.privateEntry' });
 });
 
 function detachCaptureCurrentUiContext(controlSessionId?: string): void {

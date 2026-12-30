@@ -298,14 +298,15 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
     const activationEntered = createDeferred<void>();
     if (!deferActivation) activationRelease.resolve(undefined);
     registerVoiceAdapters([]);
-    const activation = (async () => {
-        await activationRelease.promise;
+    let publishingAdapter: Promise<void> | undefined;
+    const publishReadyAdapter = () => publishingAdapter ??= (async () => {
         (await loadBundledVoiceRuntimeActivate(entry))(scope.api);
         await scope.commit();
         const adapter = getExternalVoiceProviderRegistration(entry.providerId)?.adapter;
         if (!adapter) throw new Error('Generated OpenAI adapter did not activate');
         registerVoiceAdapters([adapter]);
     })();
+    const activation = activationRelease.promise.then(publishReadyAdapter);
     if (!deferActivation) await activation;
     const unpublish = publishCommittedAppShellPluginUiProjection(() => null, undefined, undefined, undefined,
         providerId => {
@@ -333,6 +334,7 @@ async function createHarness(start = true, featureEnabled = true, deferActivatio
         peers: browser.peers, micTracks: browser.micTracks,
         sessionsByHome,
         releaseActivation: () => activationRelease.resolve(undefined),
+        publishReadyAdapter,
         activationEntered: activationEntered.promise,
         explicitServerId: home.homes.explicit!.id, focusedServerId: home.homes.focused!.id, competingServerId: home.homes.competing!.id,
         micTrack: () => browser.micTrack,
@@ -1163,6 +1165,174 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             await lifecycle.dispose();
         }
     });
+    it.each(['release', 'cancel', 'approved release'] as const)('settles only the originating keyboard hold after %s with a newer pointer hold', async outcome => {
+        const secureStorage = (await import('@/dev/testkit/mocks/desktopSecureStorage')).createDesktopSecureStorageBoundary();
+        vi.stubGlobal('__TAURI_INTERNALS__', {
+            metadata: { currentWindow: { label: 'main' } },
+            invoke: async (command: string, args?: Record<string, unknown>) => command.startsWith('desktop_secure_storage_')
+                ? secureStorage.invoke(command, args) : null,
+        });
+        runtimeCleanup.push(async () => { vi.unstubAllGlobals(); });
+        const { lifecycle, invoke, micTrack, sent, serverId, expectedAttempt } = await createHarness();
+        const { VoiceKeyboardRuntime } = await import('@/components/voice/attempt/VoiceKeyboardRuntime');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
+        const { Modal } = await import('@/modal');
+        const confirm = vi.mocked(Modal.confirm);
+        const decision = createDeferred<boolean>();
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        let accountReady = false;
+        function Runtime() {
+            accountReady = useMountedActionExecution({ serverId, accountId: 'voice-action-account' }).ready;
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return React.createElement(React.Fragment, null, React.createElement(VoiceKeyboardRuntime),
+                model && React.createElement(VoiceGlance, { model, presentation: 'companion' }));
+        }
+        const key = (phase: string) => desktopEvents.get('desktopWindow://action')!({
+            payload: { windowLabel: 'main', actionIdentifier: 'desktop.voice.hold', data: { phase } },
+        });
+        const commits = () => sent().filter(value => value.type === 'input_audio_buffer.commit');
+        const screen = await renderScreen(React.createElement(Runtime));
+        try {
+            await vi.waitFor(() => {
+                expect(desktopEvents.has('desktopWindow://action')).toBe(true);
+                expect(accountReady).toBe(true);
+            });
+            await act(async () => { key('press'); });
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().inputHeld).toBe(true));
+            if (outcome === 'approved release') {
+                confirm.mockImplementationOnce(() => decision.promise);
+                await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+                    actionsSettingsV1: normalizeActionsSettingsV1({
+                        v: 1, actions: { 'ui.voice_global.hold_release': { approvalRequiredSurfaces: ['ui'] } },
+                    }),
+                } })));
+                await act(async () => { key('release'); });
+                await vi.waitFor(() => expect(confirm).toHaveBeenCalledOnce());
+                expect(micTrack().enabled).toBe(false);
+            }
+            await act(async () => { await invoke('ui.voice_global.set_muted', { expectedAttempt, muted: true }); });
+            expect(micTrack().enabled).toBe(false);
+            const pointer = screen.findAllByTestId('voice-glance-hold').find(node => typeof node.props.onLongPress === 'function')!;
+            await act(async () => { pointer.props.onPressIn(); pointer.props.onLongPress(); });
+            await vi.waitFor(() => expect(micTrack().enabled).toBe(true));
+            await act(async () => {
+                if (outcome === 'approved release') decision.resolve(true);
+                else key(outcome);
+            });
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', inputHeld: true });
+            expect(micTrack().enabled).toBe(true);
+            expect(commits()).toHaveLength(0);
+
+            await act(async () => storage.setState(state => ({ settings: { ...state.settings,
+                actionsSettingsV1: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+            } })));
+            const pointerGesture = screen.findAllByTestId('voice-glance-hold-gesture').find(node => typeof node.props.onPointerUp === 'function')!;
+            await act(async () => { pointerGesture.props.onPointerUp(); });
+            await vi.waitFor(() => expect(commits()).toHaveLength(1));
+            expect(micTrack().enabled).toBe(false);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally {
+            decision.resolve(false);
+            await screen.unmount();
+            await lifecycle.dispose();
+        }
+    });
+    it('leaves a replacement Start pending when an ended idle hold is released', async () => {
+        const { lifecycle, invoke, micTracks, activationEntered, releaseActivation } = await createHarness(false, true, true);
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        try {
+            const hold = hook.getCurrent().beginHoldToTalk();
+            expect(hold).not.toBeNull();
+            await activationEntered;
+            const first = getVoiceSessionAttemptId();
+            const ended = await invoke('ui.voice_global.end', { expectedAttempt: first });
+            expect(ended).toMatchObject({ status: 'completed' });
+            const start = invoke('ui.voice_global.start', { expectedAttempt: null, target: { kind: 'global' }, muted: true });
+            try {
+                await vi.waitFor(() => expect(lifecycle.getSnapshot().status).toBe('connecting'));
+                const replacement = getVoiceSessionAttemptId();
+                expect(replacement).not.toBe(first);
+                // The old release reaches the live Action while the original activation has yet to exit.
+                const released = hold!.release();
+                releaseActivation();
+                await released;
+                expect(await start).toMatchObject({ status: 'completed', voice: { attemptId: replacement, status: 'connected' } });
+                expect(await hold!.ready).toBe(false);
+                expect(micTracks).toHaveLength(1);
+                expect(micTracks[0]!.enabled).toBe(false);
+            } finally { releaseActivation(); await start; }
+        } finally { releaseActivation(); await hook.unmount(); await lifecycle.dispose(); }
+    });
+    it('keeps a superseded muted Start from sending the card draft to a connected replacement', async () => {
+        const { lifecycle, invoke, sent, serverId, activationEntered, releaseActivation, publishReadyAdapter } =
+            await createHarness(false, true, true);
+        await presentBoundConversation(lifecycle, serverId);
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        function Card() {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? React.createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        }
+        const screen = await renderScreen(React.createElement(Card));
+        const field = () => screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function')!;
+        const text = 'These words were for the first call';
+        const typed = () => sent().filter(value => value.type === 'conversation.item.create'
+            && JSON.stringify(value).includes('"role":"user"') && JSON.stringify(value).includes('"input_text"'));
+        try {
+            await act(async () => { field().props.onChangeText(text); });
+            await pressVoiceControl(screen, 'new-session-composer-send');
+            await activationEntered;
+            const first = getVoiceSessionAttemptId();
+            expect(await invoke('ui.voice_global.end', { expectedAttempt: first })).toMatchObject({ status: 'completed' });
+            // The provider can be ready on the next entry while this caller is still awaiting its loader.
+            await publishReadyAdapter();
+            expect(await invoke('ui.voice_global.start', { expectedAttempt: null, target: { kind: 'global' }, muted: true }))
+                .toMatchObject({ status: 'completed', voice: { status: 'connected' } });
+            expect(getVoiceSessionAttemptId()).not.toBe(first);
+            releaseActivation();
+            await vi.waitFor(() => {
+                expect(screen.root.findAll(node => node.props.isSending !== undefined)[0]!.props.isSending).toBe(false);
+                expect(typed()).toEqual([]);
+                expect(field().props.textSource.getPrompt()).toBe(text);
+            });
+            await pressVoiceControl(screen, 'new-session-composer-send');
+            await vi.waitFor(() => expect(typed()).toHaveLength(1));
+            expect(JSON.stringify(typed()[0])).toContain(text);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally { releaseActivation(); await screen.unmount(); await lifecycle.dispose(); }
+    });
+    it('does not open a connected replacement microphone from an earlier idle hold', async () => {
+        const { lifecycle, invoke, micTracks, activationEntered, releaseActivation, publishReadyAdapter } =
+            await createHarness(false, true, true);
+        const { useVoiceAttemptControl } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { renderHook } = await import('@/dev/testkit');
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voiceHoldToTalkEnabled: true } }));
+        const hook = await renderHook(() => useVoiceAttemptControl({ kind: 'global' }));
+        try {
+            const hold = hook.getCurrent().beginHoldToTalk();
+            expect(hold).not.toBeNull();
+            await activationEntered;
+            const first = getVoiceSessionAttemptId();
+            expect(await invoke('ui.voice_global.end', { expectedAttempt: first })).toMatchObject({ status: 'completed' });
+            await publishReadyAdapter();
+            expect(await invoke('ui.voice_global.start', { expectedAttempt: null, target: { kind: 'global' }, muted: true }))
+                .toMatchObject({ status: 'completed', voice: { status: 'connected' } });
+            const replacement = getVoiceSessionAttemptId();
+            expect(replacement).not.toBe(first);
+            releaseActivation();
+            expect(await hold!.ready).toBe(false);
+            expect(micTracks).toHaveLength(1);
+            expect(micTracks[0]!.enabled).toBe(false);
+            await hold!.release();
+            expect(getVoiceSessionAttemptId()).toBe(replacement);
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+        } finally { releaseActivation(); await hook.unmount(); await lifecycle.dispose(); }
+    });
     it('types to Voice from its card, starting it from rest with the microphone closed and then in the same call', async () => {
         const { lifecycle, sent, serverId, answerInText } = await createHarness(false);
         await presentBoundConversation(lifecycle, serverId);
@@ -1225,7 +1395,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             let opened: unknown;
             await act(async () => { opened = await composer().props.voice.onStartMuted(); });
             expect(lifecycle.getSnapshot().errorPresentation).toBeTruthy();
-            expect(opened).toBe(false);
+            expect(opened).toBeNull();
             await pressVoiceControl(screen, 'new-session-composer-send');
             await vi.waitFor(() => expect(screen.root.findAll(node => node.props.isSending !== undefined)[0]!.props.isSending).toBe(false));
             expect(mints()).toBe(1);

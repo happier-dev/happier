@@ -115,9 +115,13 @@ function credentialElementExpression(locator: ParsedLocator): string {
 
 function waitForLocatorExpression(selector: string | ParsedLocator, condition: unknown): string {
   const locator = parseLocator(selector);
-  const elementExpression = synthesizeFirstLocatorReadExpression(locator);
-  if (condition === undefined) return `(() => !!(${elementExpression}))()`;
-  return `(${synthesizeBrowserWaitMatcher()})(${elementExpression}, ${JSON.stringify(condition)})`;
+  if (condition === undefined) return `(() => !!(${synthesizeFirstLocatorReadExpression(locator)}))()`;
+  return `${synthesizeBrowserWaitMatcher()}({
+    locator: ${JSON.stringify(locator)},
+    elements: ${synthesizeLocatorElementsExpression(locator, true)},
+    resolveTarget: (${resolveBrowserPointerTarget.toString()}),
+    readVisibility: element => getComputedStyle(element).visibility,
+  }, ${JSON.stringify(condition)})`;
 }
 
 function checkLocatorExpression(selector: ParsedLocator, expectation: BrowserCheckExpectationV1): string {
@@ -844,6 +848,7 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
             } else {
               if (query.deadlineMs !== undefined && Date.now() >= query.deadlineMs) return browserCdpOperationFailure(query);
               const match = value === true ? { present: true } : record(value);
+              if (match?.errorCode === 'selector_ambiguous') return { ok: false, errorCode: 'selector_ambiguous' };
               if (match) return { ok: true, data: match };
             }
             // Direct seam callers have no containing action; they can only request a single probe.

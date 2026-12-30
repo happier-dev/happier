@@ -2211,7 +2211,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it('updates Hosted Voice when a Computer window is shared and sends its marked picture before a spoken response', async () => {
+  it.each(['auto', 'live_watch'] as const)('updates Hosted Voice when a Computer window is shared in %s and sends its marked picture before a spoken response', async observationMode => {
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
@@ -2222,8 +2222,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
     serveHostedVoiceCalls();
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
-    expect(voice.visual.observationMode).toBe('auto');
-    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID });
+    await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
+      visual: { ...voice.visual, observationMode } });
     const mount = new AbortController();
     const screen = await renderScreen(React.createElement(VoiceSessionRuntime));
     try {
@@ -2282,12 +2282,16 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'response.created', event_id: 'point_reply', response: { id: 'point-reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'point_done', response: { id: 'point-reply', status: 'completed', output: [{
         type: 'function_call', call_id: 'draw-arrow', name: draw.name, arguments: JSON.stringify({
-          target, operations: [{ kind: 'mark.add', mark: { id: 'answer-arrow', kind: 'arrow', color: 'blue', size: 'm',
-            from: { x: 100, y: 100 }, to: { x: 500, y: 500 } } }],
+          target, operations: [
+            { kind: 'mark.add', mark: { id: 'answer-arrow', kind: 'arrow', color: 'blue', size: 'm',
+              from: { x: 100, y: 100 }, to: { x: 500, y: 500 } } },
+            { kind: 'mark.add', mark: { id: 'second-arrow', kind: 'arrow', color: 'blue', size: 'm',
+              from: { x: 600, y: 200 }, to: { x: 700, y: 300 } } },
+          ],
         }),
       }] } });
       await vi.waitFor(() => expect(binding.marks.read()).toMatchObject({
-        picture: { id: questionPicture.id }, voice: { marks: [{ id: 'answer-arrow' }] },
+        picture: { id: questionPicture.id }, voice: { marks: [{ id: 'answer-arrow' }, { id: 'second-arrow' }] },
       }));
 
       await vi.waitFor(() => {
@@ -2298,9 +2302,110 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       emit({ type: 'response.created', event_id: 'draw_reply', response: { id: 'draw-reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'draw_done', response: { id: 'draw-reply', status: 'completed', output: [] } });
       await vi.waitFor(() => expect(binding.marks.read()).toMatchObject({
-        person: { marks: [{ id: 'question' }] }, voice: { marks: [{ id: 'answer-arrow' }] },
+        person: { marks: [{ id: 'question' }] }, voice: { marks: [{ id: 'answer-arrow' }, { id: 'second-arrow' }] },
       }));
 
+      const { HeldComputerAnnotation } = await import('@/components/computer/HeldComputerAnnotation');
+      const { useMachineComputerVoiceShare } = await import('@/components/computer/useMachineComputerVoiceShare');
+      function HeldViewer() {
+        const { heldAnnotation } = useMachineComputerVoiceShare({ feature: feature!, accountLifetime: accountLifetime!,
+          scope: { serverId: accountLifetime!.scope.serverId, machineId: source.machineId,
+            source: { kind: 'machine-person', personId: accountLifetime!.scope.accountId } },
+          selection: { sourceId: binding.sourceId, selectedTarget: source.target, provider: source.provider,
+            access: 'use', consentGranted: true, approvalDisplay: { machineDisplayName: 'Machine', requiresTargetSelection: false } },
+          execute: async () => { throw new Error('Undo the held drawing without contacting the Machine'); },
+        });
+        return heldAnnotation ? React.createElement(HeldComputerAnnotation, { annotation: heldAnnotation }) : null;
+      }
+      const viewer = await renderScreen(React.createElement(HeldViewer));
+      const { EventEmitter, once } = await import('node:events');
+      const { createGeminiLlm } = await import('../../../../../packages/voice-realtime-bridge/src/adapters');
+      const { openVoiceSession } = await import('../../../../../packages/voice-realtime-bridge/src/session');
+      const { defaultVoiceBridgeLimits } = await import('../../../../../packages/voice-realtime-bridge/src/limits');
+      type GeminiPart = { inlineData?: { data: string }; text?: string };
+      const requests: { contents: { parts: GeminiPart[] }[] }[] = [];
+      const nextFetch = globalThis.fetch;
+      const gemini = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+        if (new URL(input instanceof Request ? input.url : input).hostname !== 'generativelanguage.googleapis.com') {
+          return nextFetch(input, init);
+        }
+        requests.push(JSON.parse(String(init?.body)));
+        return new Response('data: ' + JSON.stringify({
+          candidates: [{ content: { role: 'model', parts: [{ text: 'Ready.' }] }, finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 2 },
+        }) + '\n\n');
+      });
+      const wire = new EventEmitter();
+      const replies = new EventEmitter();
+      const stopBridge = openVoiceSession(wire as Parameters<typeof openVoiceSession>[0], 'hosted-computer-undo', 'conversation', {
+        llm: createGeminiLlm({ model: 'gemini-2.5-flash-lite', apiKey: 'fixture' }),
+        stt() { throw new Error('The App already transcribed the audio'); },
+        tts: { async *synthesize() {} },
+      }, defaultVoiceBridgeLimits, (type, fields) => { replies.emit(type, fields); },
+      code => { replies.emit('error', new Error(code)); }, undefined, {}, { imageInput: true, audioInput: false });
+      async function askAboutTheArrows(id: string) {
+        const start = sent().length;
+        emit({ type: 'input_audio_buffer.speech_started', item_id: id, event_id: `${id}_start` });
+        emit({ type: 'input_audio_buffer.speech_stopped', item_id: id, event_id: `${id}_end` });
+        emit({ type: 'input_audio_buffer.committed', item_id: id, event_id: `${id}_commit` });
+        emit({ type: 'conversation.item.input_audio_transcription.completed', item_id: id,
+          event_id: `${id}_text`, transcript: 'What did you mark?' });
+        await vi.waitFor(() => expect(sent().slice(start).map(event => event.type)).toEqual([
+          'conversation.item.create', 'response.create',
+        ]));
+        const frames = sent().slice(start);
+        const done = once(replies, 'response.done', { signal: AbortSignal.timeout(3000) });
+        wire.emit('message', Buffer.from(JSON.stringify(frames[0])));
+        wire.emit('message', Buffer.from(JSON.stringify({ type: 'session.update', session: { output_modalities: ['text'] } })));
+        wire.emit('message', Buffer.from(JSON.stringify(frames[1])));
+        expect((await done)[0].response.status).toBe('completed');
+        emit({ type: 'response.created', event_id: `${id}_reply`, response: { id: `${id}_answer`, status: 'in_progress' } });
+        emit({ type: 'response.done', event_id: `${id}_done`, response: { id: `${id}_answer`, status: 'completed', output: [] } });
+        const contents = requests.at(-1)?.contents ?? [];
+        expect(contents.flatMap(content => content.parts.filter(part => part.inlineData))).toHaveLength(1);
+        return contents.at(-1)?.parts ?? [];
+      }
+      try {
+        const beforeUndo = await askAboutTheArrows('arrows');
+        await viewer.pressByTestIdAsync('annotator-undo');
+        expect(binding.marks.read()).toMatchObject({
+          person: { marks: [{ id: 'question' }] }, voice: { marks: [{ id: 'answer-arrow' }] },
+        });
+        const afterUndo = await askAboutTheArrows('one-arrow');
+        const imageOf = (parts: GeminiPart[]) => parts.find(part => part.inlineData)?.inlineData?.data;
+        expect(imageOf(beforeUndo)).toBe(questionPicture.uri.split(',')[1]);
+        expect(imageOf(afterUndo)).toBe(imageOf(beforeUndo));
+        const marksOf = (parts: { text?: string }[]) => JSON.parse(parts.find(part => part.text?.startsWith('[Marks on preceding image]\n'))?.text?.split('\n')[1] ?? 'null');
+        expect(marksOf(beforeUndo)).toMatchObject({
+          marks: [{ id: 'question' }], voiceMarks: [{ id: 'answer-arrow' }, { id: 'second-arrow' }],
+        });
+        const remaining = marksOf(afterUndo);
+        expect(remaining).toMatchObject({
+          marks: [{ id: 'question' }], voiceMarks: [{ id: 'answer-arrow', from: { x: 100, y: 100 }, to: { x: 500, y: 500 } }],
+        });
+        const captureRef = afterUndo.find(part => part.text?.startsWith('[captureId of preceding image] '))?.text?.split(' ').at(-1);
+        expect(captureRef).toBe(questionPicture.id);
+        const [arrow] = remaining.voiceMarks;
+        const moved = { ...arrow, to: { x: 600, y: 700 } };
+        expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+          scope: accountLifetime.scope, target: { kind: 'capture', captureRef: captureRef! },
+          operations: [{ kind: 'mark.update', mark: moved }],
+        } })).toEqual({ status: 'replaced' });
+        expect(binding.marks.read()?.voice.marks).toMatchObject([{ id: arrow.id, to: { x: 72, y: 56 } }]);
+        expect(feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
+          scope: accountLifetime.scope, target: { kind: 'capture', captureRef: captureRef! },
+          operations: [{ kind: 'mark.remove', id: arrow.id }],
+        } })).toEqual({ status: 'replaced' });
+        const afterRemoval = marksOf(await askAboutTheArrows('removed'));
+        expect(afterRemoval).toMatchObject({ marks: [{ id: 'question' }], voiceMarks: [] });
+        expect(binding.marks.read()).toMatchObject({ person: { marks: [{ id: 'question' }] }, voice: { marks: [] } });
+      } finally {
+        stopBridge();
+        gemini.mockRestore();
+        await viewer.unmount();
+      }
+
+      if (observationMode === 'live_watch') return;
       const picture = { id: 'held-frame', image, uri: raster.noise(image.width, image.height) };
       binding.marks.present(picture);
       const marks = [

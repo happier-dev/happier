@@ -1160,7 +1160,9 @@ export function createLocalVoiceCaptureOwner(
                     if (!isCurrent()) return false;
                 } catch (error) {
                     if (!isCurrent()) return false;
-                    await syncMutedStateForSession(normalizedSessionId).catch(() => undefined);
+                    // Preserve acknowledged Mute on rejected Unmute. A rejected
+                    // Mute leaves the already closed track off until retirement.
+                    if (!nextMuted) await syncMutedStateForSession(normalizedSessionId).catch(() => undefined);
                     throw error;
                 }
             }

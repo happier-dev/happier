@@ -311,7 +311,7 @@ export function createVoiceToolHandlers(
     /** Undefined uses Local's host-owned tool-result playback. */
     playHostText?: VoiceHostTextPlayback;
     /** Carry the approval owner's exact scope into the caller's continuation. */
-    onApprovalCreated?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
+    onPendingApproval?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
     /** Present a setup refusal through the connected attempt's existing recovery owner. */
     onSetupRequired?: (error: VoiceMachineError) => void;
     /** Conversation-scoped host ledger binding spoken approval/permission decisions to a follow-up person turn. */
@@ -461,7 +461,7 @@ export function createVoiceToolHandlers(
         readInvocation: () => deps.readVoiceAgentHandle?.()?.actionInvocation,
       } : {}),
     },
-    onApprovalCreated: deps.onApprovalCreated,
+    onPendingApproval: deps.onPendingApproval,
     ...(deps.playHostText ? { onBlockingApprovalPending: ({ voiceApprovalGuidance, signal }) =>
       announceVoiceApprovalTap(voiceApprovalGuidance, deps.playHostText, signal) } : {}),
     trackSessionMessageSend: voiceHooks.trackSessionMessageSend,
@@ -718,6 +718,7 @@ export function createVoiceToolHandlers(
       }
     }
     const opensOrSends = sends || actionId === SESSION_OPEN_ACTION_ID_V1;
+    let resolvedAddress: SessionAddress | null = null;
     const recipientId = input?.sessionId;
     const hasSelector = recipientId !== undefined && typeof recipientId !== 'string';
     const invalidRecipient = hasTitle ? hasSelector : input?.serverId !== undefined || recipientId !== undefined;
@@ -766,7 +767,7 @@ export function createVoiceToolHandlers(
       if (sends) delete operands.serverId;
       input = { ...operands, sessionId: resolution.address.sessionId };
       parameters = input;
-      ctx = { ...ctx, serverId: resolution.address.serverId };
+      resolvedAddress = resolution.address;
     } else if (sends && input) {
       const { sessionTitle: _openSession, ...operands } = input;
       input = operands;
@@ -808,7 +809,7 @@ export function createVoiceToolHandlers(
     const approvalScope = decidesApproval ? waitingRequests?.read().find(card => card.artifactId === input?.artifactId)?.scope : undefined;
     const explicitOpenHome = actionId === SESSION_OPEN_ACTION_ID_V1
       ? getActionSpec(actionId).invocationServerIdForInput?.(parameters) : null;
-    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? explicitOpenHome ?? requestedHomeId
+    const serverId = approvalScope?.serverId ?? boundAddress?.serverId ?? resolvedAddress?.serverId ?? explicitOpenHome ?? requestedHomeId
       ?? boundHomeId ?? defaultTarget?.serverId
       ?? ctx?.serverId ?? (normalizeId(input?.sessionTitle) ? null : capturedTargetServerId) ?? (
       !hasNaturalSessionReference ? currentAddress?.serverId ?? deps.currentServerId : null
@@ -872,6 +873,9 @@ export function createVoiceToolHandlers(
       actionInput = request;
     }
     const defaultSessionId = gitSessionId ?? currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    const actionSessionAddress = opensOrSends
+      ? resolvedAddress ?? normalizeSessionAddress(serverId, normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId)
+      : null;
     // Without a Session these are the Runs of all of them: the one list the Run forms choose from.
     const isRunAction = (ACTION_ID_FAMILIES_V1.execution_run_control as readonly ActionId[]).includes(actionId) && !normalizeId(input?.sessionId);
     const allRuns = actionId === 'execution.run.list' && isRunAction;
@@ -898,13 +902,14 @@ export function createVoiceToolHandlers(
           ? { waitingBehindBlockedMessage: true }
           : { title: readSendRecipientTitle(target) }, signal)
       : undefined;
-    const onSessionReplyAwaited = ctx?.onSessionReplyAwaited;
-    const executeWithReply = onSessionReplyAwaited || announceReplyAwaited ? createFrontDoorActionExecute(undefined, {
-      ...actionExecuteOptions,
-      onSessionReplyAwaited(target, signal) {
-        onSessionReplyAwaited?.(target);
+    const onSessionReplyAwaited = ctx?.onSessionReplyAwaited || announceReplyAwaited
+      ? (target: SessionAddress, signal?: AbortSignal) => {
+        ctx?.onSessionReplyAwaited?.(target);
         announceReplyAwaited?.(target, signal);
-      },
+      }
+      : undefined;
+    const executeWithReply = onSessionReplyAwaited ? createFrontDoorActionExecute(undefined, {
+      ...actionExecuteOptions, onSessionReplyAwaited,
     }) : invocationExecute;
     const invoke = (sendExecute = executeWithReply, signal = ctx?.signal) => executeSpokenAction(sendExecute, allRuns ? 'action.options.resolve' : actionId, allRuns
       ? allRunsInput : actionInput, {
@@ -949,7 +954,8 @@ export function createVoiceToolHandlers(
         const gitTarget = gitTargetSessionId
           ? normalizeSessionAddress(serverId ?? actionExecuteOptions.resolveServerIdForSessionId(gitTargetSessionId), gitTargetSessionId)
           : null;
-        res = await waitingRequests.follow({ actionId, input: actionInput, target: gitTarget, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+        res = await waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress ?? gitTarget,
+          signal: ctx?.signal, stopSignal: ctx?.stopSignal,
           cardKey: actionRequestId, once: true, run: async ({ signal, ask, onSending }) => {
             const result = await invoke(undefined, signal);
             if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
@@ -969,13 +975,14 @@ export function createVoiceToolHandlers(
         const share = visual.computer;
         const message = asPlainObject(actionInput) ?? {};
         const sessionId = normalizeId(message.sessionId);
-        res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
-          subject: share.signal, cardKey: JSON.stringify([actionId, sessionId, heldItem.data]),
+        res = await visual.feature.waitingRequests.follow({ actionId, input: actionInput, target: actionSessionAddress,
+          signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+          subject: share.signal, cardKey: JSON.stringify([actionId, actionSessionAddress, heldItem.data]),
           run: async ({ signal, ask, isWanted, onSending }) => {
             const { prepareHeldItemSend } = await import('@/voice/visual/heldItemSend');
             const held = await prepareHeldItemSend({ share, item: heldItem.data, message: String(message.message ?? ''), sessionId, signal, isWanted, onSending });
             return held.ok ? await invoke(createFrontDoorActionExecute(undefined, { ...actionExecuteOptions,
-              ...(announceReplyAwaited ? { onSessionReplyAwaited: announceReplyAwaited } : {}), ...held.options,
+              ...(onSessionReplyAwaited ? { onSessionReplyAwaited } : {}), ...held.options,
               onBlockingApprovalPending: ({ artifactId, scope }) => { ask(artifactId, scope); } }), signal) : held;
           } });
       }
@@ -1001,10 +1008,7 @@ export function createVoiceToolHandlers(
         if (!arrived(delivery)) ctx?.stopFurtherEffects?.();
         else if (delivery.status !== 'held') {
           const receipt = delivery.status === 'replied' ? delivery.inputMessageRef?.session : undefined;
-          const sessionId = receipt?.sessionId ?? (normalizeId(asPlainObject(actionInput)?.sessionId) || defaultSessionId);
-          const target = sessionId
-            ? normalizeSessionAddress(serverId ?? receipt?.serverId ?? actionExecuteOptions.resolveServerIdForSessionId(sessionId), sessionId)
-            : null;
+          const target = receipt ?? actionSessionAddress;
           if (target) {
             const title = readSendRecipientTitle(target);
             const waitingBehindBlockedMessage = delivery.status === 'accepted' && input?.reply !== 'wait'

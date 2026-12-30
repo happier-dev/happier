@@ -4,8 +4,8 @@ import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage'
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { randomUUID } from '@/platform/randomUUID';
 import { resolveSessionActionDefaultBackend } from '@/sync/domains/session/resolveSessionActionDefaultBackend';
-import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
-import { readDeliveredAnswerSessionId } from '@/voice/context/spokenActionOutcome';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readDeliveredAnswerSessionAddress } from '@/voice/context/spokenActionOutcome';
 import type {
   BundledAdmittedCanonicalTranscriptPersistenceEvent,
   BundledDirectMediaBindingOwnership,
@@ -874,9 +874,7 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
       const binding = readBinding();
       const serverId = binding?.conversationSessionAddress.serverId;
       const noteDeliveredAnswer = (output: unknown) => {
-        const sessionId = readDeliveredAnswerSessionId(output);
-        const address = sessionId
-          ? normalizeSessionAddress(resolvePreferredServerIdForSessionId(sessionId) ?? serverId, sessionId) : null;
+        const address = readDeliveredAnswerSessionAddress(output);
         if (address) voiceHooks.onSessionAnswerDelivered(address);
       };
       return createDefaultRealtimeToolBarrier({
@@ -895,7 +893,11 @@ export function createBundledConversationRuntimeHostLease(input: Readonly<{
         beginSessionReply: deps.queueSessionReply && (address => {
           const settle = voiceHooks.onSessionReplyAwaited(address);
           if (!settle) return;
-          return result => settle(result.status === 'success' && Boolean(readDeliveredAnswerSessionId(result.output)));
+          return result => {
+            const delivered = result.status === 'success' ? readDeliveredAnswerSessionAddress(result.output) : undefined;
+            settle(delivered?.sessionId === address.sessionId
+              && areServerProfileIdentifiersEquivalent(delivered.serverId, address.serverId));
+          };
         }),
         resolveCurrentSessionAddress: async () => {
           const liveBinding = readBinding();

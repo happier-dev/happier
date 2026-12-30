@@ -9,6 +9,7 @@ import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/app
 import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
 import { describeSessionLastTurnFailure } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
@@ -90,7 +91,7 @@ function readSendPresentation(body: Record<string, unknown>) {
   };
 }
 
-export function readDeliveredAnswerSessionId(result: unknown): string | undefined {
+export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
   const envelope = record(result);
   if (envelope?.ok !== true) return undefined;
   const { body } = readOwnerOutput(envelope);
@@ -99,7 +100,7 @@ export function readDeliveredAnswerSessionId(result: unknown): string | undefine
   if (!reply || 'kind' in reply || reply.status !== 'replied' || reply.outcome.kind !== 'answer'
     || !('text' in reply.outcome) || !reply.outcome.text.trim()) return undefined;
   const messageRef = 'messageRef' in reply.outcome ? reply.outcome.messageRef : reply.inputMessageRef;
-  return messageRef?.session.sessionId;
+  return messageRef?.session;
 }
 
 /** While its request is open, no Action has done anything: say so, and what the person has to do. */

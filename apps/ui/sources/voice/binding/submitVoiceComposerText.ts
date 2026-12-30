@@ -35,6 +35,7 @@ function presentDirectPending(sent: DirectVoicePending): VoiceComposerAccepted {
  */
 export async function submitVoiceComposerText(input: Readonly<{
     conversationSessionId?: string;
+    expectedAttemptId?: string;
     text: string;
     sessionMetadata?: unknown;
     accountScope: ServerAccountScope;
@@ -42,6 +43,7 @@ export async function submitVoiceComposerText(input: Readonly<{
     onAcceptedLater?: (result: VoiceComposerAccepted) => void;
 }>): Promise<VoiceComposerSubmission> {
     const attemptId = getVoiceSessionAttemptId();
+    if (input.expectedAttemptId && input.expectedAttemptId !== attemptId) return { status: 'rejected' };
     if (attemptId) noteVoiceTurnTyped(attemptId);
     const sent = await sendVoiceSessionComposerText({
         conversationSessionId: input.conversationSessionId,

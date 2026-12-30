@@ -1,20 +1,22 @@
 import type { VoiceSessionSnapshot } from './types';
-import { getVoiceSessionSnapshot, getVoiceSessionPresentedAttemptId } from './voiceSessionStore';
+import { getVoiceSessionAttemptId, getVoiceSessionSnapshot, getVoiceSessionPresentedAttemptId } from './voiceSessionStore';
 import type { VoiceSessionLifecycleController } from './voiceSessionLifecycleController';
 import { areSessionAddressesEqual, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { VoiceConversationSelection, VoiceSessionBinding } from '@/voice/binding/voiceConversationBindingTypes';
-import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
+import type { VoiceCaptureHold } from '@/voice/runtime/controller/VoiceConversationController';
 
 export type VoiceSessionManager = Readonly<{
   bargeIn: (sessionId: string) => Promise<void>;
   retry: (sessionId: string, continuation?: VoiceSessionBinding) => Promise<void>;
   dismissFailedAttempt: (sessionId: string | null) => Promise<void>;
+  start: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean, signal?: AbortSignal) =>
+    Readonly<{ getAttemptId: () => string | null; wasCancelled: () => boolean; ready: Promise<void> }>;
   toggle: (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
   interrupt: (sessionId: string) => Promise<void>;
   commitInput: (sessionId: string) => Promise<void>;
-  beginHoldToTalk: (sessionId: string) => VoiceHeldInput | null;
-  closeHoldCapture: (attemptId: string) => VoiceHeldInput | null;
+  beginHoldToTalk: (sessionId: string) => VoiceCaptureHold | null;
+  closeHoldCapture: (attemptId: string, expected?: VoiceCaptureHold) => VoiceCaptureHold | null;
   getAttemptTargetSessionAddress: () => SessionAddress | null;
   matchesAttempt: (attemptId: string | null) => boolean;
   setMuted: (sessionId: string, muted: boolean) => Promise<void>;
@@ -32,41 +34,66 @@ export function createVoiceSessionManager(deps: Readonly<{
   }> | null;
 }>): VoiceSessionManager {
   const resolveLifecycleController = (): VoiceSessionLifecycleController | null => deps.getLifecycleController?.() ?? null;
-  let preparing: Readonly<{ cancellation: AbortController; target: SessionAddress | null }> | null = null;
+  let preparing: { cancellation: AbortController; target: SessionAddress | null; adopted: boolean } | null = null;
 
-  const toggle = async (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection, startMuted?: boolean) => {
-    if (preparing) {
-      const previous = preparing;
-      preparing = null;
-      previous.cancellation.abort();
-      if (previous.target === targetSessionAddress || areSessionAddressesEqual(previous.target, targetSessionAddress)) return;
-    }
-    if (deps.requestRuntime && !getVoiceSessionSnapshot().canStop) {
-      const request = { cancellation: new AbortController(), target: targetSessionAddress };
-      preparing = request;
-      const runtime = deps.requestRuntime(targetSessionAddress, request.cancellation.signal);
-      if (!runtime) { preparing = null; return; }
-      try {
-        const lifecycle = await runtime.ready.catch((error: unknown) => {
-          runtime.dispose(error);
-          return null;
-        });
-        if (!lifecycle || request.cancellation.signal.aborted) return;
-        // toggle synchronously admits this Start before handing presentation to its owner.
-        const starting = lifecycle.toggle(targetSessionAddress, conversationSelection, startMuted);
-        runtime.adopt(lifecycle.getSnapshot());
+  const start = (targetSessionAddress: SessionAddress | null, conversationSelection?: VoiceConversationSelection,
+    startMuted?: boolean, signal?: AbortSignal) => {
+    let attemptId: string | null = null;
+    const cancellation = new AbortController();
+    const ready = (async () => {
+      if (signal?.aborted) { cancellation.abort(); return; }
+      if (preparing) {
+        const previous = preparing;
         preparing = null;
-        await starting;
-      } finally {
-        if (preparing === request) preparing = null;
-        runtime.dispose();
+        previous.cancellation.abort();
+        if (!previous.adopted && (previous.target === targetSessionAddress
+          || areSessionAddressesEqual(previous.target, targetSessionAddress))) return;
       }
-      return;
-    }
-    const lifecycleController = resolveLifecycleController();
-    if (!lifecycleController) return;
-    await lifecycleController.toggle(targetSessionAddress, conversationSelection, startMuted);
+      if (deps.requestRuntime && !getVoiceSessionSnapshot().canStop) {
+        const request = { cancellation, target: targetSessionAddress, adopted: false };
+        preparing = request;
+        const runtime = deps.requestRuntime(targetSessionAddress, cancellation.signal);
+        if (!runtime) { if (preparing === request) preparing = null; return; }
+        let startingLifecycle: VoiceSessionLifecycleController | null = null;
+        const abandon = () => {
+          if (preparing !== request) return;
+          preparing = null;
+          cancellation.abort();
+          if (startingLifecycle) {
+            void startingLifecycle.stop(startingLifecycle.getSnapshot().sessionId ?? '').catch(() => undefined);
+          }
+        };
+        signal?.addEventListener('abort', abandon, { once: true });
+        if (signal?.aborted) abandon();
+        try {
+          const lifecycle = await runtime.ready.catch((error: unknown) => {
+            runtime.dispose(error);
+            return null;
+          });
+          if (!lifecycle || cancellation.signal.aborted) return;
+          // The same request owns Start through the lazy runtime handoff.
+          startingLifecycle = lifecycle;
+          const starting = lifecycle.toggle(targetSessionAddress, conversationSelection, startMuted);
+          runtime.adopt(lifecycle.getSnapshot());
+          request.adopted = true;
+          await starting;
+        } finally {
+          if (!cancellation.signal.aborted) attemptId = getVoiceSessionAttemptId();
+          signal?.removeEventListener('abort', abandon);
+          if (preparing === request) preparing = null;
+          runtime.dispose();
+        }
+        return;
+      }
+      const lifecycleController = resolveLifecycleController();
+      if (!lifecycleController) return;
+      await lifecycleController.toggle(targetSessionAddress, conversationSelection, startMuted);
+      attemptId = getVoiceSessionAttemptId();
+    })();
+    return { getAttemptId: () => attemptId, wasCancelled: () => cancellation.signal.aborted, ready };
   };
+
+  const toggle: VoiceSessionManager['toggle'] = (target, selection, startMuted) => start(target, selection, startMuted).ready;
 
   const bargeIn = async (sessionId: string) => {
     const lifecycleController = resolveLifecycleController();
@@ -128,14 +155,16 @@ export function createVoiceSessionManager(deps: Readonly<{
     dismissFailedAttempt: async (sessionId) => {
       await resolveLifecycleController()?.dismissFailedAttempt(sessionId);
     },
+    start,
     toggle,
     stop,
     interrupt,
     commitInput,
     beginHoldToTalk: (sessionId) => resolveLifecycleController()?.beginHoldToTalk(sessionId) ?? null,
-    closeHoldCapture: (attemptId) => getVoiceSessionPresentedAttemptId() === attemptId
-      ? resolveLifecycleController()?.closeHoldCapture() ?? null : null,
-    getAttemptTargetSessionAddress: () => preparing?.target ?? resolveLifecycleController()?.getAttemptTargetSessionAddress() ?? null,
+    closeHoldCapture: (attemptId, expected) => getVoiceSessionPresentedAttemptId() === attemptId
+      ? resolveLifecycleController()?.closeHoldCapture(expected) ?? null : null,
+    getAttemptTargetSessionAddress: () => preparing && !preparing.adopted
+      ? preparing.target : resolveLifecycleController()?.getAttemptTargetSessionAddress() ?? null,
     matchesAttempt: (attemptId) => getVoiceSessionPresentedAttemptId() === attemptId,
     setMuted,
     sendContextUpdate,

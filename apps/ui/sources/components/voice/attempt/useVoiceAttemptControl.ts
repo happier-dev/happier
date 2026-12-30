@@ -76,7 +76,7 @@ import { resolveVoicePresentedProviderId } from '@/voice/settings/resolveVoicePr
 import { resolveVoiceMicCaptureActive } from '@/voice/session/resolveVoiceMicCaptureActive';
 import { voiceSessionManager } from '@/voice/session/voiceSession';
 import { canVoiceAdapterStartNewConversation, getVoiceAdapterRegistry, resolveVoiceAdapterSurfaceCapabilities } from '@/voice/session/voiceAdapterRegistry';
-import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
+import type { VoiceCaptureHold, VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import { useFocusedSessionAddress } from '@/sync/domains/session/sessionSurfaceVisibility';
 import { getFocusedDesktopAppWindowSurface, subscribeFocusedDesktopAppWindowSurface } from '@/desktop/window/appWindowSurface';
 import { resolveDesktopWindowContext } from '@/desktop/window/isDesktopAuxiliaryWindowContext';
@@ -88,7 +88,7 @@ import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/trans
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextCommandBridge } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { VoiceConversationActionOutputSchemas, type VoiceConversationActionId } from '@happier-dev/protocol/actions/voiceConversationActionFamily';
-import { createFrontDoorUiActionExecutor, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
+import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, requireActionSuccess, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { projectVoiceAttemptPresentation } from './projectVoiceAttemptPresentation';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { useSettingsSelector } from '@/sync/store/settingsReadHooks';
@@ -325,7 +325,7 @@ export type VoiceAttemptControlProjection = VoiceAttemptControl & Readonly<{
     /** Starts the caller's idle target when idle; ends the running attempt otherwise. Never re-targets. */
     onToggle: () => void | Promise<boolean>;
     /** Starts the caller's idle target with the microphone closed, for words typed before any call runs. */
-    onStartMuted?: () => Promise<boolean>;
+    onStartMuted?: () => Promise<string | null>;
     onToggleMute: () => void;
     commitInputLabel?: string | null;
     onCommitInput?: () => void;
@@ -437,7 +437,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         }
     }, [offerControlRetry]);
     const executeControlForOutput = React.useCallback((
-        actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: UiActionOperation,
+        actionId: VoiceConversationActionId, input: unknown, tag: string, operation?: Parameters<typeof executeValue>[2],
     ): Promise<unknown> => runControlWithFeedback(async retry => {
         // Approval can await: retain the originating tab and focus-return target, not the then-focused destination.
         const navigation = actionId === 'ui.voice_global.recover' || actionId === 'ui.voice_global.open_conversation'
@@ -866,28 +866,32 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         if (!canHoldToTalk || (running ? !snapSessionId || !expectedAttempt : snap.status !== 'disconnected' || snap.canStop)
             || !voiceSessionManager.matchesAttempt(expectedAttempt)) return null;
         const admission = new AbortController();
-        const finishAction = createFrontDoorUiActionExecutor(undefined, currentAccountScope
-            ? { serverId: currentAccountScope.serverId, expectedAccountId: currentAccountScope.accountId } : undefined);
+        let capturedHold: VoiceCaptureHold | null = null;
         let heldAttempt: string | null = null;
         let finishing: Promise<void> | null = null;
         const ready = executeControlForOutput('ui.voice_global.hold_begin',
             running ? { expectedAttempt } : { expectedAttempt: null, target: resolvedIdleTarget }, 'VoiceAttemptControl.holdBegin',
-            { signal: admission.signal }).then(result => {
+            { signal: admission.signal, executorOptions: { voiceHold: { admit: (held) => { capturedHold = held; } } } }).then(result => {
             const output = VoiceConversationActionOutputSchemas['ui.voice_global.hold_begin'].safeParse(result);
             heldAttempt = output.success ? output.data.voice.attemptId : null;
-            return heldAttempt !== null;
+            return heldAttempt !== null && capturedHold !== null;
         });
         const finish = (outcome: 'release' | 'cancel'): Promise<void> => {
             if (finishing) return finishing;
             // Releasing before admission must never open capture later, including while Ask first is pending.
             if (heldAttempt === null) admission.abort();
             finishing = (async () => {
-                if (!await ready || heldAttempt === null) return;
-                const held = voiceSessionManager.closeHoldCapture(heldAttempt);
+                if (!await ready || heldAttempt === null || !capturedHold) return;
+                const held = voiceSessionManager.closeHoldCapture(heldAttempt, capturedHold);
+                if (!held) return;
+                const execute = createFrontDoorActionExecute(undefined, { voiceHold: { settle: held } });
+                const action = outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel';
                 try {
-                    await finishAction(outcome === 'release' ? 'ui.voice_global.hold_release' : 'ui.voice_global.hold_cancel', { expectedAttempt: heldAttempt });
+                    const result = await execute(action, { expectedAttempt: heldAttempt }, { surface: 'ui',
+                        serverId: currentAccountScope?.serverId, expectedAccountId: currentAccountScope?.accountId });
+                    requireActionSuccess(result, action);
                 } finally {
-                    try { await held?.cancel(); }
+                    try { await held.cancel(); }
                     catch { console.info('[VoiceConversation] held turn cleanup failed'); }
                 }
             })();
@@ -1003,11 +1007,11 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
     }, [canStart, canStop, control.primaryAction, executeControl, expectedAttempt, recoverStart, refusalRecoveryAction, snapSessionId, startVoice]);
 
     const onStartMuted = React.useCallback(async () => {
-        if (!canStart || !voiceSessionManager.matchesAttempt(expectedAttempt)) return false;
+        if (!canStart || !voiceSessionManager.matchesAttempt(expectedAttempt)) return null;
         const output = VoiceConversationActionOutputSchemas['ui.voice_global.start'].safeParse(await executeControlForOutput(
             'ui.voice_global.start', { target: resolvedIdleTarget, expectedAttempt: null, muted: true }, 'VoiceAttemptControl.startMuted'));
         // A declined start completes with its failure on the attempt; only an open call can take what was typed.
-        return output.success && output.data.voice.status === 'connected';
+        return output.success && output.data.voice.status === 'connected' ? output.data.voice.attemptId : null;
     }, [canStart, executeControlForOutput, expectedAttempt, resolvedIdleTarget]);
 
     // New differs from Start only for an executable conversation whose Start continues the last one.

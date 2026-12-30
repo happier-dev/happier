@@ -875,10 +875,10 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         const mode = end === 'once' ? undefined : 'continuous';
         storage.setState({ settingsScope: storage.getState().profileScope });
         expect(draft.shareAgain('see')).toBe(true);
-        document.body.insertAdjacentHTML('beforeend', '<output id="boxes">12</output>');
-        const boxes = document.querySelector('#boxes')!;
+        document.body.insertAdjacentHTML('beforeend', '<output class="boxes-status">12</output>');
+        const boxes = document.querySelector('.boxes-status')!;
         if (end === 'once') boxes.textContent = '12 https://example.test/boxes?token=one';
-        const started = await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '#boxes', ...(mode ? { mode } : {}) } });
+        const started = await draft.tool('startVoiceWatch', { target: { kind: 'browser', locator: '.boxes-status', ...(mode ? { mode } : {}) } });
         expect(started.status, JSON.stringify(started)).toBe('success');
         expect(started.output).toMatchObject({ status: 'completed' });
         const lastWait = () => machineEffect.mock.calls.flatMap(call => {
@@ -902,6 +902,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         }
         const beforeFirstReport = lastWait()!;
         expect(draft.heard).toEqual([]);
+        boxes.insertAdjacentHTML('beforebegin', '<output class="boxes-status" hidden>Another row</output>');
         boxes.textContent = '23';
         await vi.waitFor(() => expect(draft.announcements).toEqual([
             t('voicePresence.browser.textChanged', { text: '23' }),

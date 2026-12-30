@@ -2219,7 +2219,7 @@ describe('createVoiceSessionLifecycleController', () => {
             }
         });
 
-        it('keeps Local Voice muted after private entry until the person unmutes', async () => {
+        it.each(['acknowledges', 'rejects'] as const)('keeps Local Voice private when the recorder %s mute after private entry', async outcome => {
             const state = await getStorage();
             const settings = state.getState().settings;
             state.__setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_direct' } } });
@@ -2237,6 +2237,10 @@ describe('createVoiceSessionLifecycleController', () => {
                 if (!sessionId) throw new Error('Expected the Local Voice control Session');
                 expect(controller.getSnapshot().status).toBe('connected');
                 expect(controller.getSnapshot().micMuted).not.toBe(true);
+                const recording = localVoiceSpeechOutputBoundary.fileRecording;
+                recording.setMuted.mockClear();
+                const mute = createDeferred<void>();
+                recording.setMuted.mockImplementationOnce(() => mute.promise);
                 const form = await renderScreen(React.createElement(ConfidentialSecretApproval, {
                     artifactId: 'secret-approval', serverId: localVoiceHomeId, isOpen: true, isDeciding: false, blocked: null,
                     approval: { kind: 'action_inputs', actionId: 'secrets.request', requestId: 'test-secret', request: {}, machineId: null,
@@ -2244,18 +2248,22 @@ describe('createVoiceSessionLifecycleController', () => {
                     onDecision: async () => {},
                 }));
                 try {
-                    expect(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
-                        .toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
+                    expect(recording.setMuted).toHaveBeenCalledWith(expect.objectContaining({ muted: true }));
                 } finally {
                     await form.unmount();
                 }
-                expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
-                expect.soft(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
-                    .toHaveBeenLastCalledWith(expect.objectContaining({ muted: true }));
-                await act(async () => { await controller.setMuted(sessionId, false); });
-                expect(localVoiceSpeechOutputBoundary.fileRecording.setMuted)
-                    .toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
-                expect(controller.getSnapshot().micMuted).not.toBe(true);
+                if (outcome === 'rejects') {
+                    await act(async () => { mute.reject(new Error('file_recording_mute_failed')); });
+                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
+                    expect(controller.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+                } else {
+                    await act(async () => { mute.resolve(); });
+                    expect.soft(recording.setMuted.mock.calls.map(([input]) => input.muted)).toEqual([true]);
+                    expect.soft(controller.getSnapshot()).toMatchObject({ micMuted: true });
+                    await act(async () => { await controller.setMuted(sessionId, false); });
+                    expect(recording.setMuted).toHaveBeenLastCalledWith(expect.objectContaining({ muted: false }));
+                    expect(controller.getSnapshot().micMuted).not.toBe(true);
+                }
             } finally { await runtime.unmount(); }
         });
 

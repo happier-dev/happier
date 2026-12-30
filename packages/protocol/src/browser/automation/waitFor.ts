@@ -1,14 +1,21 @@
 import { stripBrowserDiagnosticUrlValues } from '../diagnostics/egress/url.js';
-import type { resolveBrowserPointerTarget } from './locators.js';
+import type { ParsedLocator, resolveBrowserPointerTarget } from './locators.js';
 import { browserContextSensitiveElementPredicate } from '../context/privacy.js';
 import type { BrowserCheckExpectationV1, BrowserCheckOutcomeV1, BrowserCheckReasonV1, BrowserWaitCondition } from './v1.js';
 
 function readWaitMatch(
-  element: Element | null,
+  page: {
+    locator: ParsedLocator | null;
+    elements: readonly Element[];
+    resolveTarget: typeof resolveBrowserPointerTarget;
+    readVisibility: (element: Element) => string;
+  },
   condition: BrowserWaitCondition | undefined,
-): { present: true } | { text: string; revision: number } | null {
-  if (!element) return null;
-  if (!condition) return { present: true };
+): { present: true } | { text: string; revision: number } | { errorCode: 'selector_ambiguous' } | null {
+  if (!condition) return page.elements.length > 0 ? { present: true } : null;
+  const target = page.resolveTarget(page.elements, page.readVisibility, false, page.locator ?? undefined);
+  if ('errorCode' in target) return target.errorCode === 'selector_ambiguous' ? { errorCode: target.errorCode } : null;
+  const { element } = target;
   const text = 'innerText' in element && typeof element.innerText === 'string'
     ? element.innerText
     : element.textContent ?? '';

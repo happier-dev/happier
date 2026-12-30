@@ -212,6 +212,26 @@ describe('injected automation command router', () => {
         expect(result.data.elementCount).toBe(40);
         expect(result.data.elements).toHaveLength(40);
     });
+    it('watches the visible status and refuses a second visible match in the installed collector', () => {
+        document.body.innerHTML = '<span class="status">12</span>';
+        const harness = createHarness();
+        const wait = (since?: number) => harness.run('waitFor', {
+            locator: { kind: 'css', value: '.status' }, condition: { kind: 'text_changed', since },
+        });
+        const baseline = wait();
+        expect(baseline).toMatchObject({ ok: true, data: { text: '12' } });
+        const revision = baseline.data.revision;
+        if (typeof revision !== 'number') throw new Error('Expected the observed status revision');
+        document.body.innerHTML = '<span class="status" style="display:none">another row</span><span class="status">23</span>';
+        const changed = wait(revision);
+        expect.soft(changed).toMatchObject({ ok: true, data: { text: '23' } });
+        const changeRevision = changed.data.revision;
+        if (typeof changeRevision !== 'number') throw new Error('Expected the changed status revision');
+        document.body.innerHTML = '<span class="status">another visible row</span><span class="status">24</span>';
+        expect.soft(wait(changeRevision)).toMatchObject({ ok: false, errorCode: 'selector_ambiguous', data: {} });
+        document.body.innerHTML = '<span class="status">24</span>';
+        expect(wait(changeRevision)).toMatchObject({ ok: true, data: { text: '24' } });
+    });
     it('publishes normalized element geometry and its accessible label before completing a click', () => {
         document.body.innerHTML = '<button id="go">Sign in<span hidden>Delete</span></button>';
         const button = document.querySelector('#go')!;

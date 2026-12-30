@@ -10,14 +10,17 @@ it('runs the Home source loader’s serialized matcher in the page realm', () =>
       import { runInNewContext } from 'node:vm';
       import { synthesizeBrowserWaitMatcher } from './packages/protocol/src/browser/automation/waitFor.ts';
       const read = runInNewContext(synthesizeBrowserWaitMatcher());
-      const element = { textContent: '12 https://example.test/boxes?token=one' };
-      const baseline = read(element, { kind: 'text_changed' });
+      const { parseLocator, resolveBrowserPointerTarget } = await import('./packages/protocol/src/browser/automation/locators.ts');
+      const element = { textContent: '12 https://example.test/boxes?token=one', getClientRects: () => [{ width: 10, height: 10 }] };
+      const page = { locator: parseLocator('.status'), elements: [element], resolveTarget: resolveBrowserPointerTarget,
+        readVisibility: () => 'visible' };
+      const baseline = read(page, { kind: 'text_changed' });
       assert.equal(baseline.text, element.textContent);
       assert.equal(typeof baseline.revision, 'number');
       const condition = { kind: 'text_changed', since: baseline.revision };
-      assert.equal(read(element, condition), null);
+      assert.equal(read(page, condition), null);
       element.textContent = '12 https://example.test/boxes?token=two';
-      const changed = read(element, condition);
+      const changed = read(page, condition);
       assert.equal(changed.text, element.textContent);
       assert.notEqual(changed.revision, baseline.revision);
     `,

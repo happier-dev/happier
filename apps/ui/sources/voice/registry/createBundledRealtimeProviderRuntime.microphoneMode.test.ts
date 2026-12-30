@@ -371,6 +371,32 @@ function createVendorConversation(id = 'mode-conversation') {
 }
 
 describe('generated ElevenLabs provider microphone authority', () => {
+  it('mutes the vendor microphone once on private entry and keeps it muted after close', async () => {
+    const conversation = createVendorConversation();
+    vendor.startSession.mockReset().mockResolvedValue(conversation);
+    await withGeneratedElevenLabs(async ({ lifecycle, getUserMedia }) => {
+      const { usePrivateEntry } = await import('@/components/ui/forms/privateEntry');
+      function PrivateEntry() {
+        usePrivateEntry(true);
+        return null;
+      }
+
+      await lifecycle.toggle(null);
+      expect(conversation.isMuted()).toBe(false);
+      conversation.setMicMuted.mockClear();
+      const form = await renderScreen(createElement(PrivateEntry));
+      try {
+        expect(conversation.isMuted()).toBe(true);
+      } finally {
+        await form.unmount();
+      }
+      expect(conversation.setMicMuted.mock.calls).toEqual([[true]]);
+      expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+      await lifecycle.setMuted(VOICE_AGENT_GLOBAL_SESSION_ID, false);
+      expect(conversation.isMuted()).toBe(false);
+      expect(getUserMedia).not.toHaveBeenCalled();
+    });
+  });
   it('sends the first typed turn once without writing audio settings to the text conversation', async () => {
     const { TextConversation } = await vi.importActual<typeof import('@elevenlabs/client/web')>('@elevenlabs/client/web');
     const conversation = {

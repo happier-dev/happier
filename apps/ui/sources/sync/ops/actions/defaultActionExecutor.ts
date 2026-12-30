@@ -988,6 +988,8 @@ function deferActionPort<T>(create: () => T): () => T {
   }>;
   /** Mounted History delivery; the consumer retains Account binding and delete-wins ownership. */
   voiceHistory?: import('@/voice/history/voiceHistoryActions').VoiceHistoryActionPorts;
+  /** Physical capture kept with the mounted Voice Action invocation. */
+  voiceHold?: import('./voiceConversationAction').VoiceHoldActionPort;
   /** Originating message presentation, private to this speech invocation. */
   voiceSpeechSource?: import('@/voice/backends/tts/localVoiceTtsProviderControllers').VoiceReadAloudSource;
   /** Mounted model-pack progress presentation; Action policy owns admission. */
@@ -1045,8 +1047,8 @@ function deferActionPort<T>(create: () => T): () => T {
   listedProjectSourceRequirements?: ListedProjectSourceRequirements;
   /** Native/process task transport for local client Actions; admission stays with this executor. */
   homeRuntimeRunner?: SystemTaskRunner;
-  /** Host-local continuation address for a newly created or reopened approval. */
-  onApprovalCreated?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
+  /** Host-local continuation address carried with an admitted pending approval. */
+  onPendingApproval?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope }>) => void;
   /** Mounted presentation only; the existing blocking executor retains input and decision custody. */
   onBlockingApprovalPending?: (input: Readonly<{ artifactId: string; scope: ServerAccountScope;
     signal?: AbortSignal; voiceApprovalGuidance?: VoiceApprovalGuidance }>) => void;
@@ -3896,7 +3898,7 @@ function deferActionPort<T>(create: () => T): () => T {
       throwIfAborted(context.signal);
       if ('ok' in modules) return modules;
       const [{ executeVoiceConversationAction }, { router }, { resolveHref }, { openWorkspaceHrefOrElse }] = modules;
-      const outcome = await executeVoiceConversationAction(actionId, input, { signal: context.signal,
+      const outcome = await executeVoiceConversationAction(actionId, input, { signal: context.signal, voiceHold: opts?.voiceHold,
         presentUser: context.surface === 'ui' && context.authority === 'present_user',
         run: { scope: accountContext.accountLifetime.scope, sessionId: context.defaultSessionId ?? null },
         isCurrent: () => accountContext.accountLifetime.isCurrent() && !context.signal?.aborted, navigate: async (href) => {
@@ -7145,7 +7147,6 @@ function deferActionPort<T>(create: () => T): () => T {
         create: async (artifactId, header, body, idScope) => (await context.createArtifactDocument({ artifactId, header, body, idScope })).artifact,
       });
       approvalCoordinator.notifyApprovalUpdated(created);
-      opts?.onApprovalCreated?.({ artifactId: created.artifactId, scope });
       return created;
     },
 
@@ -8765,6 +8766,13 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     : error instanceof ActionAdmissionHomeUnreachableError
       ? { ok: false as const, errorCode: 'server_unreachable', error: 'server_unreachable' }
       : null;
+  const reportPendingApproval = (account: LazyActionAccountContext, result: ActionExecuteResult): ActionExecuteResult => {
+    if (opts?.onPendingApproval && result.ok) {
+      const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+      if (approval.success) opts.onPendingApproval({ artifactId: approval.data.artifactId, scope: account.accountLifetime.scope });
+    }
+    return result;
+  };
   const executeAction = async (actionId: ActionId, input: unknown, context?: UiActionExecutorContext, confirmInFlow = false): Promise<ActionExecuteResult> => {
     const authorInput = actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 ? opts?.sessionMessageAuthoringInput : undefined;
     const prepareAuthoredInput = (settings?: ActionAdmissionSettings['settings']) => {
@@ -8833,13 +8841,14 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
         if (!native) {
           const run = confirmInFlow ? executor.executeConfirmed : executor.execute;
           const result = await run(actionId, input, capturedContext);
-          if (!shouldRetryNativeAnswerWithLegacyWake(actionId, result)) return result;
+          if (!shouldRetryNativeAnswerWithLegacyWake(actionId, result)) return reportPendingApproval(account, result);
           account.assertCurrent();
           throwIfAborted(signal);
           const legacyContext: typeof capturedContext & NativeAnswerDeliveryContext = { ...capturedContext, [nativeAnswerDelivery]: 'legacy' };
-          return await run(actionId, input, legacyContext);
+          return reportPendingApproval(account, await run(actionId, input, legacyContext));
         }
-        return await executor.executeNativeManagedAction(native.actionId, input, capturedContext, confirmInFlow, native.retainedMachine, true);
+        return reportPendingApproval(account, await executor.executeNativeManagedAction(
+          native.actionId, input, capturedContext, confirmInFlow, native.retainedMachine, true));
       }, actionId);
       return await execute(actionContext.signal);
     } catch (error) {
@@ -8919,11 +8928,13 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
           } };
         } else prepared = await executor.prepare(actionId, input, capturedContext, options);
         account.assertCurrent();
-        account.dispose();
         if (prepared.kind === 'settled') {
+          const result = reportPendingApproval(account, prepared.result);
+          account.dispose();
           finishSessionArchiveInvocation(archiveInvocation);
-          return prepared;
+          return { ...prepared, result };
         }
+        account.dispose();
         let result: ReturnType<typeof prepared.invocation.run> | undefined;
         return {
           kind: 'ready',
@@ -8947,7 +8958,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
                   const result = await prepared.invocation.run();
                   return shouldRetryNativeAnswerWithLegacyWake(actionId, result)
                     ? await executeAction(actionId, input, { ...context, serverId, expectedAccountId: account.accountId, [nativeAnswerDelivery]: 'legacy' })
-                    : result;
+                    : reportPendingApproval(account, result);
                 }
                 finally { finishSessionArchiveInvocation(archiveInvocation); }
               }, getActionSpec(actionId).sideEffectClass);

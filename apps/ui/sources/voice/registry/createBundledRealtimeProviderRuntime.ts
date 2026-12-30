@@ -1935,18 +1935,14 @@ export function createBundledRealtimeProviderRuntime(
     if (!controlSessionId || attemptId == null || !isCurrentGeneration()) return;
     const attempt = resourceAttempts.get(attemptId);
     if (!attempt || attempt.releasePromise) return;
+    // Close host capture synchronously, including any earlier Unmute still
+    // settling. The lifecycle applies the shared Mute control to the provider.
+    attempt.inputMuted = true;
     if (!usesProviderManagedMic) mic.setMuted(true);
     inputLevelWriter?.reset();
     spokenObservation?.abort();
     bargeInCoordinator?.discardInput();
-    fireAndForget((async () => {
-      await settleInputMute(controlSessionId, attemptId, attempt, () => true);
-      if (runtime?.getOwnedAttemptId() !== attemptId || !isPrivateEntryOpen()) return;
-      await runtime.cancelHoldToTalk?.();
-      if (runtime.getOwnedAttemptId() === attemptId && isPrivateEntryOpen()) {
-        await runtime.performTurnControl('clear_input');
-      }
-    })().catch(async error => {
+    fireAndForget(runtime!.performTurnControl('clear_input').catch(async error => {
       if (isPrivateEntryOpen() && runtime?.getOwnedAttemptId() === attemptId) {
         await runtime.fail('voice_input_mute_failed');
       }

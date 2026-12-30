@@ -1,4 +1,7 @@
 import { existsSync } from 'node:fs';
+import { createElement } from 'react';
+import { renderScreen } from '@/dev/testkit';
+import { usePrivateEntry } from '@/components/ui/forms/privateEntry';
 import { describe, expect, it, vi } from 'vitest';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
@@ -35,7 +38,7 @@ async function mountedBrowser(access: 'see' | 'use') {
     }, surface.signal);
     expect(picker?.disclose({ key: 'draft', access })?.share()).toBe(true);
     const selection = feature.readVoiceVisualSelection('attempt')!;
-    return { feature, attempt, surface, selection };
+    return { feature, attempt, surface, selection, picker };
 }
 
 async function mountBrowserControl(selection: Awaited<ReturnType<typeof mountedBrowser>>['selection']) {
@@ -106,6 +109,28 @@ async function mountBrowserDraft(
 }
 
 describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import.meta.url)))('mounted Browser Voice', () => {
+    it('withdraws the shared Browser tab on private entry until the person shares again', async () => {
+        const { feature, attempt, selection, picker } = await mountedBrowser('see');
+        function PrivateEntry() {
+            usePrivateEntry(true);
+            return null;
+        }
+        try {
+            expect(selection.signal.aborted).toBe(false);
+            const form = await renderScreen(createElement(PrivateEntry));
+            try {
+                expect(selection.signal.aborted).toBe(true);
+            } finally {
+                await form.unmount();
+            }
+            expect(feature.readVoiceVisualSelection('attempt')).toBeNull();
+            expect(picker?.disclose({ key: 'other', access: 'see' })?.share()).toBe(true);
+            expect(feature.readVoiceVisualSelection('attempt')?.target.viewId).toBe('other');
+        } finally {
+            attempt.abort();
+        }
+    });
+
     it('retires a prepared picture when the same shared tab changes page', async () => {
         const { feature, selection, attempt } = await mountedBrowser('see');
         const { viewId, navigationGeneration } = selection.target;
@@ -254,7 +279,8 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
         type Edit = { kind: 'mark.add' | 'mark.update'; mark: typeof arrow | typeof moved };
         type ToolInput = { target: { kind: 'capture'; captureRef: string }; operations: Edit[] };
         type ProviderPart = { inlineData?: { data: string }; text?: string;
-            functionCall?: { name: string; args: ToolInput } };
+            functionCall?: { name: string; args: ToolInput };
+            functionResponse?: { name: string; response: { output: unknown } } };
         type ProviderRequest = { contents: { parts: ProviderPart[] }[] };
         const requests: ProviderRequest[] = [];
         const readCaptureId = (parts: ProviderPart[]) =>
@@ -289,7 +315,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             expect(response.status).toBe('completed');
             return response;
         };
-        const ask = async (text: string, edit?: typeof fixtureInput) => {
+        const ask = async (text: string, ...edits: Array<(request: ProviderRequest) => ToolInput>) => {
             const turn = await feature.prepareSharedSpokenTurn(text, 'Happier Voice', attempt.signal);
             const image = turn?.status === 'sent' ? turn.result.images[0] : undefined;
             const input = image && encodeOpenAiInputImage(image);
@@ -297,20 +323,23 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
                 { type: 'input_text', text }, ...(input ? [input, { type: 'input_text', text: captureLabel + image.captureId }] : []),
             ] } });
             if (input && turn?.status === 'sent') turn.result.source.didSendImage?.();
-            fixtureInput = edit;
-            const response = await respond();
+            const toolCount = edits.length;
+            fixtureInput = edits.shift();
+            let response = await respond();
             const parts = requests.at(-1)?.contents.at(-1)?.parts ?? [];
-            let result;
-            if (edit) {
+            const results = [];
+            for (let toolIndex = 0; toolIndex < toolCount; toolIndex += 1) {
                 const call = response.output.find((item: { type: string }) => item.type === 'function_call');
                 expect(call?.name).toBe(toolName);
-                result = feature.executeComputerAnnotation({ actionId: 'media.annotation.apply',
+                const result = feature.executeComputerAnnotation({ actionId: 'media.annotation.apply',
                     input: MediaAnnotationApplyInputV1Schema.parse({ ...JSON.parse(call.arguments), scope }) });
+                results.push(result);
                 send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: call.call_id,
                     output: JSON.stringify(result) } });
-                await respond();
+                fixtureInput = edits.shift();
+                response = await respond();
             }
-            return { captureId: readCaptureId(parts), parts, images: parts.flatMap(part => part.inlineData ? [part.inlineData.data] : []), result };
+            return { captureId: readCaptureId(parts), parts, images: parts.flatMap(part => part.inlineData ? [part.inlineData.data] : []), results };
         };
         const apply = (captureId: string, operation: Edit) =>
             feature.executeComputerAnnotation({ actionId: 'media.annotation.apply', input: {
@@ -371,7 +400,7 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             }));
             expect(first.images).toEqual(['CQgH']);
             expect(first.captureId).toBeDefined();
-            expect(first.result).toEqual({ status: 'replaced' });
+            expect(first.results).toEqual([{ status: 'replaced' }]);
             const rectanglePaths = canvas.draws.splice(0);
             expect(rectanglePaths).toHaveLength(1);
             const followUp = await ask('Verschiebe den Pfeil.');
@@ -389,32 +418,47 @@ describe.runIf(existsSync(new URL('../../../../../packages/voice-visual', import
             expect(unrelated.images).toEqual(['CQgH']);
             expect(unrelated.captureId).toBe(first.captureId);
             expect(machineRpc).not.toHaveBeenCalled();
-            const afterUnrelated = await ask('And in a day?');
+            const wrongPicture = (request: ProviderRequest): ToolInput => {
+                const captureRef = readCaptureId(request.contents.at(-1)?.parts ?? []);
+                expect(captureRef).toBeDefined();
+                expect(captureRef).not.toBe(first.captureId);
+                return { target: { kind: 'capture', captureRef: captureRef! }, operations: [{ kind: 'mark.update', mark: arrow }] };
+            };
+            const heldPictureAfterRefusal = (request: ProviderRequest): ToolInput => {
+                const lastParts = request.contents.at(-1)?.parts ?? [];
+                expect(lastParts.map(part => part.functionResponse).filter(Boolean)).toMatchObject([{
+                    name: toolName, response: { output: { status: 'unavailable', reason: 'annotation.targetUnavailable' } },
+                }]);
+                const context = request.contents.flatMap(content => content.parts);
+                // The current picture is still available within this turn. The prior tool call names the held picture.
+                expect(context.flatMap(part => part.inlineData ? [part.inlineData.data] : []))
+                    .toEqual([freshBytes.toString('base64')]);
+                const captureIds = context.flatMap(part => part.text?.startsWith(captureLabel)
+                    ? [part.text.slice(captureLabel.length)] : []);
+                expect(captureIds).toHaveLength(1);
+                expect(captureIds).not.toContain(first.captureId);
+                const previous = context.find(part => part.functionCall?.name === toolName)?.functionCall;
+                if (!previous) throw new Error('Expected the prior model tool call in the next Gemini request');
+                expect(previous.args.target.captureRef).toBe(first.captureId);
+                expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
+                    .toEqual([{ ...moved, from: { x: 72, y: 48 }, to: { x: 96, y: 56 } }]);
+                expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
+                return { target: previous.args.target, operations: [{
+                    kind: 'mark.update', mark: { ...previous.args.operations[0]!.mark, to: arrow.to },
+                }] };
+            };
+            const afterUnrelated = observationMode === 'auto'
+                ? await ask('And in a day? Move that arrow again.', wrongPicture, heldPictureAfterRefusal)
+                : await ask('And in a day?');
             expect(afterUnrelated.images).toEqual(observationMode === 'auto' ? [freshBytes.toString('base64')] : []);
             expect(afterUnrelated.captureId).not.toBe(first.captureId);
             expect(canvas.encodeCount()).toBe(3);
 
             if (observationMode === 'auto') {
-                expect(afterUnrelated.captureId).toBeDefined();
-                expect(apply(afterUnrelated.captureId!, { kind: 'mark.update', mark: arrow }))
-                    .toEqual({ status: 'unavailable', reason: 'annotation.targetUnavailable' });
-                expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
-                    .toEqual([{ ...moved, from: { x: 72, y: 48 }, to: { x: 96, y: 56 } }]);
-                expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);
-
-                offerFreshPicture();
-                const recovery = await ask('Try moving the arrow again.', request => {
-                    // The retired image is gone. The model's own earlier tool call still names its arrow and capture.
-                    const previous = request.contents.flatMap(content => content.parts)
-                        .find(part => part.functionCall?.name === toolName)?.functionCall;
-                    if (!previous) throw new Error('Expected the prior model tool call in the next Gemini request');
-                    expect(previous.args.target.captureRef).not.toBe(afterUnrelated.captureId);
-                    return { target: previous.args.target, operations: [{
-                        kind: 'mark.update', mark: { ...previous.args.operations[0]!.mark, to: arrow.to },
-                    }] };
-                });
-                expect(recovery.captureId).not.toBe(first.captureId);
-                expect(recovery.result).toEqual({ status: 'replaced' });
+                expect(afterUnrelated.results).toEqual([
+                    { status: 'unavailable', reason: 'annotation.targetUnavailable' },
+                    { status: 'replaced' },
+                ]);
                 expect(feature.readBrowserPictures(scope, selection.target)?.readGuidance(adapter.readFrozenDraft?.() ?? null)?.voice.marks)
                     .toEqual([{ ...arrow, from: { x: 72, y: 48 }, to: { x: 108, y: 72 } }]);
                 expect(adapter.readFrozenDraft?.()?.document.marks).toEqual([personMark]);

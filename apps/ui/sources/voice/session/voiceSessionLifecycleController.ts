@@ -55,8 +55,8 @@ export type VoiceSessionLifecycleController = Readonly<{
     getAttemptTargetSessionAddress: () => SessionAddress | null;
     interrupt: (sessionId: string) => Promise<void>;
     commitInput: (sessionId: string) => Promise<void>;
-    beginHoldToTalk: (sessionId: string) => VoiceHeldInput | null;
-    closeHoldCapture: () => VoiceHeldInput | null;
+    beginHoldToTalk: (sessionId: string) => VoiceCaptureHold | null;
+    closeHoldCapture: (expected?: VoiceCaptureHold) => VoiceCaptureHold | null;
     rearmAfterCredentialAuthorityChange: (options?: Readonly<{
         exactSessionAccountScopeChanged?: boolean;
         globalBindingAuthorityChanged?: boolean;
@@ -1476,10 +1476,11 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             void handle.ready.then(publishSnapshot, () => undefined);
             return wrapper;
         },
-        closeHoldCapture: () => {
+        closeHoldCapture: (expected) => {
             const held = heldInput;
             const owned = resolveOwnedAdapter();
-            if (!held || owned?.adapter !== held.adapter || owned.snapshot.sessionId !== held.sessionId) return null;
+            if (!held || (expected && held.handle !== expected)
+                || owned?.adapter !== held.adapter || owned.snapshot.sessionId !== held.sessionId) return null;
             // Settlement observes any failure. The track closes before provider work settles.
             void held.handle.closeCapture().catch(() => undefined);
             publishSnapshot();

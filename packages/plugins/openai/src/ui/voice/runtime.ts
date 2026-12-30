@@ -538,16 +538,24 @@ function encodeUserTurnItem(text: string, images?: readonly VoiceMediaImagePart[
     if (!picture) return null;
     content.push(picture);
     if (image.captureId) content.push({ type: 'input_text', text: `[captureId of preceding image] ${image.captureId}` });
-    if (image.marks) content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(encodeHostedImageMarks(image.marks))}` });
+    if (image.marks || image.voiceMarks) {
+      content.push({ type: 'input_text', text: `[Marks on preceding image]\n${JSON.stringify(encodeHostedImageMarks(image))}` });
+    }
   }
   if (imageContext) content.push({ type: 'input_text', text: imageContext });
   return encodeOpenAiRealtimeClientEvent({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content } });
 }
 
 /** Hosted Voice addresses pictures in 0..1000 per side, for what it reads and for what it clicks. */
-function encodeHostedImageMarks({ image, marks }: NonNullable<VoiceMediaImagePart['marks']>) {
-  return { coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
-    marks: marks.map(mark => resizeImageMark(mark, image, NORMALIZED_IMAGE_SIZE_V1)) };
+function encodeHostedImageMarks({ marks, voiceMarks }: VoiceMediaImagePart) {
+  function normalize(document: NonNullable<VoiceMediaImagePart['marks']>) {
+    return document.marks.map(mark => resizeImageMark(mark, document.image, NORMALIZED_IMAGE_SIZE_V1));
+  }
+  return {
+    coordinateSpace: COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
+    marks: marks ? normalize(marks) : [],
+    ...(voiceMarks ? { voiceMarks: normalize(voiceMarks) } : {}),
+  };
 }
 
 type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string; audioItemId?: string }>;

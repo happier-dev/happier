@@ -1121,9 +1121,9 @@ export async function registerVoiceVisualFeature(
             const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person, true));
             if (once && initial && reuse && sentDrawings.has(initial)) return null;
             let drawing: typeof initial = null;
-            let disclosed: ImageMarksDocumentV1 | undefined;
+            let disclosed: typeof initial = null;
             const isCurrent = () => !privateEntry.aborted && !selection.signal.aborted
-                && disclosed !== undefined && selection.marks.read()?.person === disclosed;
+                && disclosed !== null && selection.marks.read() === disclosed;
             return {
                 label,
                 signal: selection.signal,
@@ -1143,7 +1143,7 @@ export async function registerVoiceVisualFeature(
                         if (held !== initial && sentDrawings.has(held)) return null;
                         drawing = held;
                     }
-                    disclosed = held.person;
+                    disclosed = held;
                     if (signal.aborted || !isCurrent()) return null;
                     const concealment = feature.readComputerPictureConcealment(held.person);
                     if ((sessionAttachment || (localVoice && concealment)) && hasDrawing) {
@@ -1177,7 +1177,7 @@ export async function registerVoiceVisualFeature(
                     if (sessionAttachment) return { kind: 'image', mimeType: `image/${data[1]}`, bytes };
                     const picture = await prepareVoicePicture({ kind: 'image', mimeType: `image/${data[1]}`, bytes, captureId: held.picture.id,
                         ...(held.person.marks.length ? { marks: held.person } : {}),
-                        ...(localVoice && held.voice.marks.length ? { voiceMarks: held.voice } : {}) });
+                        ...(held.voice.marks.length || (!localVoice && held.person.marks.length) ? { voiceMarks: held.voice } : {}) });
                     return !signal.aborted && isCurrent() ? picture : null;
                 },
             };
