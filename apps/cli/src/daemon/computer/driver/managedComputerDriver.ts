@@ -47,6 +47,10 @@ const nativeStateSchema = z.object({ pid: z.number().check(z.int(), z.positive()
   elements: z.optional(z.array(z.object({ element_index: z.number().check(z.int(), z.nonnegative()), role: z.string().check(z.minLength(1)),
     element_token: z.optional(z.string().check(z.regex(/^s[0-9a-f]{8}:[0-9]+$/))),
     label: z.optional(z.string()), value: z.optional(z.string()), frame: z.optional(z.object({ x: finite, y: finite, w: finite, h: finite })) }))),
+  observations: z.optional(z.array(z.object({
+    role: z.string().check(z.minLength(1)), label: z.optional(z.string()), value: z.optional(z.string()),
+  }))),
+  observations_truncated: z.optional(z.boolean()),
 });
 type WindowTarget = Extract<ComputerTargetV1, { kind: 'window' }>;
 const screenSizeSchema = z.object({ width: z.number().check(z.int(), z.positive()), height: z.number().check(z.int(), z.positive()), scale_factor: finite.check(z.positive()) });
@@ -168,12 +172,21 @@ async function createCuaComputerDriver(params: Readonly<{ displayId: string; exe
     const nodes = (state.data.elements ?? []).map(element => ComputerAccessibilityNodeV1Schema.parse({ id: String(element.element_index), role: element.role,
       ...(element.label !== undefined ? { name: element.label } : {}), ...(element.value !== undefined ? { value: element.value } : {}),
       ...(element.frame && element.frame.w > 0 && element.frame.h > 0 ? { bounds: { x: element.frame.x, y: element.frame.y, width: element.frame.w, height: element.frame.h } } : {}) }));
+    // Passive descriptions do not participate in click-target annotation or token binding.
+    for (const [index, observation] of (state.data.observations ?? []).entries()) {
+      nodes.push(ComputerAccessibilityNodeV1Schema.parse({
+        id: `observation:${index}`, role: observation.role,
+        ...(observation.label !== undefined ? { name: observation.label } : {}),
+        ...(observation.value !== undefined ? { value: observation.value } : {}),
+      }));
+    }
     const elementTokens = Object.fromEntries((state.data.elements ?? []).flatMap(element => element.element_token
       ? [[String(element.element_index), element.element_token] as const] : []));
     const scaleFactor = state.data.screenshot_scale;
     return { png, captureId, geometry, elementTokens,
       ...(scaleFactor === undefined ? {} : { nativeGeometry: { kind: 'window', bounds, scaleFactor } as const }),
-      accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true,
+      accessibility: { nodes, complete: state.data.elements_complete === true && state.data.truncated !== true
+        && state.data.observations_truncated !== true,
       ...(state.data.degraded_reason || state.data.truncation_reason ? { degradedReason: state.data.degraded_reason ?? state.data.truncation_reason } : {}) } };
   };
   const decodeDesktopCapture = (result: NativeToolResult): NativeCapture => {

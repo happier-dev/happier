@@ -463,6 +463,42 @@ describe('native computer route authority', () => {
     } finally { await routes.dispose(); }
   });
 
+  it.skipIf(process.platform !== 'linux')('reads a passive window label without making it an input target', async () => {
+    native.initialize.mockResolvedValueOnce({ protocolVersion: '2024-11-05', capabilities: { tools: {} },
+      serverInfo: { name: 'cua-driver', version: '0.89.0' } });
+    const result = captureResult();
+    native.call.mockImplementation(async ({ name }) => {
+      if (name === 'list_windows') return { structuredContent: { windows: [
+        { pid: cuaTarget.pid, window_id: cuaTarget.windowId, title: 'Probe' },
+      ] } };
+      if (name === 'get_window_state') return { ...result, structuredContent: { ...result.structuredContent,
+        elements_complete: true, degraded_reason: undefined,
+        elements: [{ ...result.structuredContent.elements[0], element_token: 's000000a2:0' }],
+        // The native AT-SPI serializer emits visible labels in observations without an element token.
+        observations: [{ role: 'label', depth: 2, label: 'Probe result 1', frame: { x: 2, y: 3, w: 10, h: 5 } }],
+      } };
+      if (name === 'click') return { structuredContent: { effect: 'unverifiable' } };
+      return { structuredContent: { x11: true, xsend_event: true } };
+    });
+    const routes = createComputerRoutes({ machineId: 'machine', registry: createMachineLiveStreamCaptureRegistry(),
+      executablePath: '/managed/cua-driver', defaultDisplayId: ':73' });
+    const request = { machineId: 'machine' };
+    const context = { ...agentContext, bypassApprovals: true };
+    try {
+      expect(await routes.dispatch('computer.target.select', { ...request, target: cuaTarget }, context))
+        .toMatchObject({ selectedTarget: cuaTarget });
+      const query = ComputerQueryResponseV1Schema.parse(await routes.dispatch('computer.query', request, context));
+      if (query.status !== 'queried' || !query.captureId) throw new Error('Expected a window query');
+      const label = query.accessibility.nodes.find(node => node.role === 'label');
+      expect(label).toMatchObject({ name: 'Probe result 1' });
+      if (!label) throw new Error('Expected the passive label');
+      const click = (elementId: string) => routes.dispatch('computer.input', { ...request, captureId: query.captureId,
+        operation: { kind: 'element', elementId, action: 'click' } }, context);
+      expect(await click(label.id)).toMatchObject({ status: 'failed', code: 'computer_element_stale' });
+      expect(await click('0')).toMatchObject({ status: 'dispatched' });
+    } finally { await routes.dispose(); }
+  });
+
   it.skipIf(process.platform !== 'linux')('selects and queries both providers in one Session and refuses elements bound to the other provider', async () => {
     const agentTarget = installBothDrivers();
     const registry = createMachineLiveStreamCaptureRegistry();
