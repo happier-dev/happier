@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import { afterEach, describe, expect, it } from 'vitest';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1 } from '@happier-dev/protocol/auth/accountDirectory';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
@@ -128,6 +129,104 @@ describe('organization Account Service setup admission', () => {
       const reopened = createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
       await expect(reopened.readSelection()).resolves.toMatchObject({ endpoint: saved.endpoint });
       await expect(reopened.readCredential(saved)).resolves.toEqual(savedCredential);
+    });
+  });
+
+  it.each([
+    { locked: true, changed: 'identity' },
+    { locked: true, changed: 'canonical URL' },
+    { locked: false, changed: 'canonical URL' },
+  ] as const)('preserves the saved authority when its $changed changes at the same address (locked=$locked)', async ({ locked, changed }) => {
+    await withTempDir('org-policy-account-authority-', async (homeDir) => {
+      scope.patch({ HAPPIER_HOME_DIR: homeDir });
+      reloadConfiguration();
+      const requests: string[] = [];
+      const automatic = { methodId: 'company', action: 'login', mode: 'keyless' } as const;
+      let endpoint = '';
+      let replaced = false;
+      const serverIdentityId = 'srv_saved_account_service';
+      const observedIdentity = () => replaced && changed === 'identity' ? 'srv_replacement_account_service' : serverIdentityId;
+      const observedCanonicalUrl = () => replaced && changed === 'canonical URL' ? endpoint + '/replacement' : endpoint + '/canonical';
+      server = createServer((request, response) => {
+        requests.push(request.url ?? '');
+        response.setHeader('content-type', 'application/json');
+        if (request.url === '/v1/features') {
+          response.end(JSON.stringify({
+            features: {},
+            capabilities: {
+              accountDirectory: {
+                version: 1, homeDirectory: true, homeEnrollment: true, deviceApproval: true,
+                homeLoginAssertion: { keyId: 'a'.repeat(64), publicKeyBase64Url: 'A'.repeat(43) },
+              },
+              server: { canonicalServerUrl: observedCanonicalUrl() },
+              serverIdentity: { serverIdentityId: observedIdentity() },
+            },
+          }));
+        } else if (request.url === '/v1/auth/entry') {
+          response.end(JSON.stringify({
+            v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: automatic,
+            actions: [{
+              ...automatic, kind: 'authenticate', origin: 'home', presentation: { displayName: 'Company', providerKind: 'oidc' },
+            }],
+          }));
+        } else if (request.url === ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1) {
+          response.end(JSON.stringify({
+            v: 1, accountId: 'person', encryptionMode: 'plain', displayName: null, avatar: null, linkedAuthenticationMethods: [],
+          }));
+        } else {
+          response.writeHead(404).end('{}');
+        }
+      });
+      await new Promise<void>((resolve) => server!.listen(0, '127.0.0.1', resolve));
+      const address = server.address();
+      if (!address || typeof address === 'string') throw new Error('Expected loopback TCP address');
+      endpoint = 'http://127.0.0.1:' + address.port;
+      Object.defineProperty(configuration, 'organizationPolicy', { value: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 1, organization: 'Example', accountService: { url: endpoint + '/', locked },
+      })) });
+      const saved = { endpoint, serverIdentityId, canonicalServerUrl: observedCanonicalUrl() };
+      const credential = { token: 'fixture-service-credential' };
+      const reopen = () => createCliAccountServiceSessionOwner({ happyHomeDir: homeDir });
+      const session = reopen();
+      await session.selectService({
+        ...saved, advertisedMethods: { keyLoginAvailable: false, oauthProviderIds: ['company'], preferredProvisionProviderId: null },
+      });
+      await session.replaceCredential({ service: saved, credential });
+      let prompts = 0;
+      const find = { promptInputFn: async () => { prompts++; return 'x'; } };
+      const signIn = { ...find, stopAfter: 'sign_in' as const };
+
+      await expect(runCliAccountServiceSetupEntry(signIn)).resolves.toEqual({ kind: 'signed_in', endpoint });
+      expect(requests.splice(0)).toEqual(['/v1/features', '/v1/auth/entry', ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1]);
+
+      replaced = true;
+      await expect(runCliAccountServiceSetupEntry(find)).resolves.toEqual({ kind: 'identity_mismatch' });
+      expect(requests.splice(0)).toEqual(['/v1/features']);
+      expect(prompts).toBe(0);
+      await expect(reopen().readSelection()).resolves.toEqual(saved);
+      expect((await reopen().readCredential(saved))?.token === credential.token).toBe(true);
+
+      replaced = false;
+      await expect(runCliAccountServiceSetupEntry(signIn)).resolves.toEqual({ kind: 'signed_in', endpoint });
+      expect(requests.splice(0)).toEqual(['/v1/features', '/v1/auth/entry', ACCOUNT_DIRECTORY_ME_HTTP_PATH_V1]);
+
+      await reopen().logout();
+      replaced = true;
+      await expect(runCliAccountServiceSetupEntry(find)).resolves.toEqual({ kind: 'identity_mismatch' });
+      expect(requests.splice(0)).toEqual(['/v1/features']);
+      expect(prompts).toBe(0);
+      await expect(reopen().hasDeliberateSignOut(saved)).resolves.toBe(true);
+
+      replaced = false;
+      await expect(runCliAccountServiceSetupEntry(find)).resolves.toEqual({ kind: 'cancelled' });
+      expect(requests.splice(0)).toEqual(['/v1/features', '/v1/auth/entry']);
+      expect(prompts).toBe(1);
+
+      replaced = true;
+      await expect(runCliAccountServiceSetupEntry({ endpoint })).resolves.toEqual({ kind: 'cancelled' });
+      await expect(reopen().readSelection()).resolves.toEqual({
+        endpoint, serverIdentityId: observedIdentity(), canonicalServerUrl: observedCanonicalUrl(),
+      });
     });
   });
 

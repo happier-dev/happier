@@ -93,7 +93,8 @@ vi.mock('@/server/serverProfiles', () => ({
     homeConnectionDescriptorAuthority: 'exact',
   }),
 }));
-vi.mock('./cliAccountServiceSession', () => ({
+vi.mock('./cliAccountServiceSession', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./cliAccountServiceSession')>(),
   createCliAccountServiceSessionOwner: () => sessionFixture.reopened ?? ({
     readSelection: readSelectionMock,
     readCredential: readCredentialMock,
@@ -130,6 +131,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
             },
           },
           serverIdentity: { serverIdentityId: 'srv_account_service' },
+          server: { canonicalServerUrl: 'https://accounts.example.test' },
         },
       },
     });
@@ -630,6 +632,7 @@ describe('linkCliHomeToAccountService production adapter', () => {
       expectedAccountServiceSelection: {
         endpoint: 'https://accounts.example.test',
         serverIdentityId: 'srv_account_service',
+        canonicalServerUrl: 'https://accounts.example.test',
       },
     })).resolves.toEqual({ kind: 'failed' });
 

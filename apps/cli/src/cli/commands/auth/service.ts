@@ -89,11 +89,12 @@ async function runAuthServiceCommand(
       console.log(`No sign-in service is selected. Run \`${readCliToolName()} auth service use <endpoint>\` to choose one.`);
       return;
     }
-    const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) }).catch((error: unknown) => {
-      if (error instanceof HomeClientCertificateUnavailableError) console.log(`Selected sign-in service: ${selection.endpoint}`);
-      throw error;
-    });
-    if (!presentation) {
+    const presentation = await resolvePresentation({ ...(signal ? { signal } : {}) });
+    if (presentation?.refusal) {
+      console.log(`Selected sign-in service: ${selection.endpoint}`);
+      throw presentation.refusal;
+    }
+    if (!presentation?.displayName) {
       // The pointer is stored, but the service did not verify as the same
       // Account-Service-capable identity it was selected as.
       console.log(`Selected sign-in service: ${selection.endpoint}`);
@@ -102,8 +103,8 @@ async function runAuthServiceCommand(
       return;
     }
     console.log(`Selected sign-in service: ${presentation.displayName}`);
-    console.log(`  Endpoint: ${presentation.endpoint}`);
-    console.log(`  Server identity: ${presentation.serverIdentityId}`);
+    console.log(`  Endpoint: ${presentation.selection.endpoint}`);
+    console.log(`  Server identity: ${presentation.selection.serverIdentityId}`);
     return;
   }
 

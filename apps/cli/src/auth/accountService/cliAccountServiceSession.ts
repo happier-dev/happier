@@ -352,6 +352,14 @@ function selectionsHaveSameCredentialAuthority(
     && left.canonicalServerUrl === right.canonicalServerUrl;
 }
 
+export function matchesCliAccountServiceAuthority(
+  saved: CliAccountServiceSelectionAuthority,
+  observation: Readonly<Record<keyof CliAccountServiceSelectionAuthority, unknown>>,
+): boolean {
+  const observed = normalizeSelectionAuthority(observation);
+  return observed !== null && selectionsHaveSameCredentialAuthority(saved, observed);
+}
+
 function selectionAuthority({ endpoint, serverIdentityId, canonicalServerUrl }: CliAccountServiceSelection): CliAccountServiceSelectionAuthority {
   return { endpoint, serverIdentityId, canonicalServerUrl };
 }

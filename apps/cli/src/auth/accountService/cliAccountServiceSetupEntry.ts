@@ -58,7 +58,13 @@ import { runWithServerProfileSelection } from '@/server/serverSelection';
 import { resolveCliHomeTarget } from '@/server/homeTarget';
 import { resolveAccountSettingsCachePath } from '@/settings/accountSettings/accountSettingsCache';
 import { hasUsableAccountSettingsEncryptionMaterial } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
-import { createCliAccountServiceSessionOwner, type CliAccountServiceSelection } from './cliAccountServiceSession';
+import { fetchExactCliAccountServiceFeatures } from './cliAccountServiceFeatures';
+import {
+  createCliAccountServiceSessionOwner,
+  matchesCliAccountServiceAuthority,
+  type CliAccountServiceSelection,
+  type CliAccountServiceSelectionAuthority,
+} from './cliAccountServiceSession';
 import { renewAccountServiceCredential } from './renewAccountServiceCredential';
 import {
   runCliAccountServiceHomeEntry,
@@ -327,12 +333,13 @@ async function discoverService(
     endpoint: string;
     requestOrigin: string;
     fetchImpl: typeof fetch;
+    expectedAuthority?: CliAccountServiceSelectionAuthority;
     selfTarget?: Awaited<ReturnType<typeof resolveCliHomeTarget>>;
     selfRuntime?: CliHomeEnrollmentTransport['runtime'];
   }>,
 ): Promise<CliAccountServiceDiscoveryResult> {
   const endpoint = input.endpoint.trim().replace(/\/+$/u, '');
-  const snapshot = await fetchServerFeaturesSnapshot({
+  const snapshot = await fetchExactCliAccountServiceFeatures({
     serverUrl: input.requestOrigin, signal: input.signal, timeoutMs: input.timeoutMs, fetchImpl: input.fetchImpl,
   });
   if (snapshot.status !== 'ready') return { kind: 'account_service_unavailable' };
@@ -351,9 +358,11 @@ async function discoverService(
   if (!capability.success || !capability.data.homeDirectory || !serverIdentityId || !canonicalServerUrl) {
     return { kind: 'account_service_unavailable' };
   }
-  if (input.expectedServerIdentityId && input.expectedServerIdentityId !== serverIdentityId) {
-    return { kind: 'identity_mismatch' };
-  }
+  const authority = { endpoint, serverIdentityId, canonicalServerUrl };
+  const matchesExpectedAuthority = input.expectedAuthority
+    ? matchesCliAccountServiceAuthority(input.expectedAuthority, authority)
+    : !input.expectedServerIdentityId || input.expectedServerIdentityId === serverIdentityId;
+  if (!matchesExpectedAuthority) return { kind: 'identity_mismatch' };
   const entry = await fetchCliHomeAuthEntry({
     serverUrl: input.requestOrigin,
     purpose: 'account_service',
@@ -372,7 +381,7 @@ async function discoverService(
   const methods = discoverMethods(catalog, entry.kind === 'ready' ? entry.projection : null, canUseCertificate);
   return {
     kind: 'ready',
-    service: { endpoint, serverIdentityId, canonicalServerUrl, advertisedMethods: methods.advertisedMethods },
+    service: { ...authority, advertisedMethods: methods.advertisedMethods },
     serviceIsAlsoHome: Boolean(snapshot.features.homeConnectionDescriptor),
     methods,
   };
@@ -644,6 +653,11 @@ export async function runCliAccountServiceSetupEntry(
     ? selfTarget!.canonicalAuthUrl
     : effectiveService.endpoint;
   assertOrganizationPolicyEndpointAllowed(organizationPolicy, 'accountService', canonicalEndpoint);
+  const expectedAuthority = effectiveService.kind === 'no_target_default'
+    && persistedSelection
+    && persistedSelection.endpoint === normalizeAccountServiceEndpoint(canonicalEndpoint)
+    ? persistedSelection
+    : undefined;
   const expectedServerIdentityId = effectiveService.kind === 'self'
     ? selfTarget!.homeServerIdentityId ?? undefined
     : effectiveService.expectedServerIdentityId;
@@ -654,6 +668,7 @@ export async function runCliAccountServiceSetupEntry(
       endpoint: canonicalEndpoint,
       requestOrigin,
       fetchImpl: accountServiceFetch,
+      ...(expectedAuthority ? { expectedAuthority } : {}),
       ...(expectedServerIdentityId ? { expectedServerIdentityId } : {}),
       ...(selfTarget && selfTransport
         ? { selfTarget, selfRuntime: selfTransport.runtime }

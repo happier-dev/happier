@@ -91,8 +91,11 @@ function expectJsonSafeSshTaskWithoutTrustedHostKey(spec: unknown): void {
 
 const selectedAccountServicePresentation = {
   displayName: 'Work Accounts',
-  endpoint: 'https://accounts.example.test',
-  serverIdentityId: 'srv_accounts',
+  selection: {
+    endpoint: 'https://accounts.example.test',
+    serverIdentityId: 'srv_accounts',
+    canonicalServerUrl: 'https://accounts.example.test',
+  },
 } as const;
 
 function erasePrompt(result: SystemTaskResult): ScriptedTaskResult {
@@ -388,10 +391,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: 'srv_personal_home',
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
     expect(process.exitCode).toBeUndefined();
   });
@@ -854,10 +854,7 @@ describe('handleHomeCommand', () => {
       homeServerIdentityId: descriptor.homeServerIdentityId,
       relink: false,
       signal: undefined,
-      expectedAccountServiceSelection: {
-        endpoint: selectedAccountServicePresentation.endpoint,
-        serverIdentityId: selectedAccountServicePresentation.serverIdentityId,
-      },
+      expectedAccountServiceSelection: selectedAccountServicePresentation.selection,
     });
   });
 

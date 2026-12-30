@@ -52,10 +52,13 @@ describe('resolveCliSelectedAccountServicePresentation', () => {
         ...(advertisedName ? { accountServicePresentation: { v: 1, displayName: advertisedName } } : {}),
       });
     });
-    await expect(resolveCliSelectedAccountServicePresentation()).resolves.toEqual(expectedName === null ? null : {
+    await expect(resolveCliSelectedAccountServicePresentation()).resolves.toEqual({
       displayName: expectedName,
-      endpoint: 'https://accounts.example.test',
-      serverIdentityId: 'srv_accounts',
+      selection: {
+        endpoint: 'https://accounts.example.test',
+        serverIdentityId: 'srv_accounts',
+        canonicalServerUrl: 'https://accounts.example.test',
+      },
     });
     if (expectedName === 'accounts.example.test') {
       const output = captureConsoleLogAndMuteStdout();

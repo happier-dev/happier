@@ -25,7 +25,8 @@ import type { SystemTaskEvent, SystemTaskJsonObject, SystemTaskJsonValue, System
 
 import { type CliSystemTasksRunnerAdapter, runSystemTaskToCompletion } from './systemTaskCliRunner';
 import type { CliDirectHomeQrResult } from '@/auth/directHomeQr/runCliDirectHomeQr';
-import type { CliHomeLinkResult, CliHomeLinkUnavailableReason } from '@/auth/accountService/linkCliHomeToAccountService';
+import type { CliHomeLinkResult, CliHomeLinkUnavailableReason, linkCliHomeToAccountService } from '@/auth/accountService/linkCliHomeToAccountService';
+import type { CliAccountServiceSelectionAuthority } from '@/auth/accountService/cliAccountServiceSession';
 import type { resolveCliSelectedAccountServicePresentation } from '@/auth/accountService/cliAccountServicePresentation';
 import { getRestoreOutcomeFailure } from '@/capabilities/systemTasks/relayRuntime/personalHomeRestoreOutcome';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
@@ -124,12 +125,7 @@ export type HomeCommandDeps = Readonly<{
     signal?: AbortSignal;
     onInvite?: (input: Readonly<{ link: string }>) => void;
   }>) => Promise<HomePairDeviceResult>;
-  linkAccount?: (input: Readonly<{
-    homeServerIdentityId?: string;
-    relink: boolean;
-    signal?: AbortSignal;
-    expectedAccountServiceSelection?: Readonly<{ endpoint: string; serverIdentityId: string }>;
-  }>) => Promise<HomeLinkAccountResult>;
+  linkAccount?: typeof linkCliHomeToAccountService;
   unlinkAccount?: (input: Readonly<{
     homeServerIdentityId?: string;
     signal?: AbortSignal;
@@ -172,13 +168,7 @@ const DEFAULT_DEPS: HomeCommandDeps = {
   resolveDefaultChannel: () => 'stable',
   resolveSelectedAccountServicePresentation: async (...args) => {
     const { resolveCliSelectedAccountServicePresentation } = await import('@/auth/accountService/cliAccountServicePresentation');
-    try {
-      return await resolveCliSelectedAccountServicePresentation(...args);
-    } catch (error) {
-      const { HomeClientCertificateUnavailableError } = await import('@/server/homeClientCertificateFiles');
-      if (!(error instanceof HomeClientCertificateUnavailableError)) throw error;
-      return null;
-    }
+    return await resolveCliSelectedAccountServicePresentation(...args);
   },
   readApprovalInput: async () => {
     process.stdin.setEncoding('utf8');
@@ -352,7 +342,7 @@ async function resolvePostCreateHomeLink(params: Readonly<{
   homeServerIdentityId: string;
   linkAccount?: HomeCommandDeps['linkAccount'];
   signal?: AbortSignal;
-  expectedAccountServiceSelection?: Readonly<{ endpoint: string; serverIdentityId: string }>;
+  expectedAccountServiceSelection?: CliAccountServiceSelectionAuthority;
 }>): Promise<HomePostCreateLinkResult> {
   if (params.mode === 'never' || !params.canAttempt || !params.linkAccount) {
     return { kind: params.mode === 'never' ? 'not_requested' : 'unable_to_attempt' };
@@ -898,6 +888,9 @@ export async function handleHomeCommand(
     const selectedAccountService = !json && linkAccountMode === 'auto'
         ? await deps.resolveSelectedAccountServicePresentation?.({ signal, timeoutMs: 6_000 })
         : null;
+    const expectedAccountServiceSelection = selectedAccountService?.selection;
+    const serviceDisplayName = selectedAccountService?.displayName;
+    const displayedServiceEndpoint = serviceDisplayName ? expectedAccountServiceSelection?.endpoint : undefined;
     if (!json) {
       const place = sshFlag.value ?? 'this computer';
       console.log([
@@ -905,8 +898,8 @@ export async function handleHomeCommand(
         `What it stores is readable on ${place}.`,
         linkAccountMode === 'never'
           ? 'Your other devices will not find it by themselves.'
-          : selectedAccountService
-            ? `Your other devices find it through ${selectedAccountService.displayName} (${selectedAccountService.endpoint}).`
+          : serviceDisplayName
+            ? `Your other devices find it through ${serviceDisplayName} (${displayedServiceEndpoint}).`
             : 'Your other devices find it once your sign-in service answers.',
         'This installs or reuses the managed server, creates its first account, closes signup, and sets up the background service.',
       ].join('\n'));
@@ -1004,12 +997,7 @@ export async function handleHomeCommand(
         homeServerIdentityId: created.homeServerIdentityId,
         linkAccount: deps.linkAccount,
         signal,
-        ...(selectedAccountService
-          ? { expectedAccountServiceSelection: {
-              endpoint: selectedAccountService.endpoint,
-              serverIdentityId: selectedAccountService.serverIdentityId,
-            } }
-          : {}),
+        ...(expectedAccountServiceSelection ? { expectedAccountServiceSelection } : {}),
       });
       const result: PersonalHomeCreateResult = {
         ...createdFacts,
@@ -1041,7 +1029,7 @@ export async function handleHomeCommand(
             invokingClientEnrollment.kind === 'enrolled'
               ? undefined
               : `${readCliToolName()} home create --ssh ${sshFlag.value} --link-account auto`,
-            selectedAccountService?.endpoint,
+            displayedServiceEndpoint,
           );
         }
       }
@@ -1078,12 +1066,7 @@ export async function handleHomeCommand(
       homeServerIdentityId: created.homeServerIdentityId,
       linkAccount: deps.linkAccount,
       signal,
-      ...(selectedAccountService
-        ? { expectedAccountServiceSelection: {
-            endpoint: selectedAccountService.endpoint,
-            serverIdentityId: selectedAccountService.serverIdentityId,
-          } }
-        : {}),
+      ...(expectedAccountServiceSelection ? { expectedAccountServiceSelection } : {}),
     });
     const result: PersonalHomeCreateResult = {
       status: 'complete',
@@ -1099,7 +1082,7 @@ export async function handleHomeCommand(
       await printPersonalHomeCreateJson(result);
     } else {
       console.log(`Personal Home ready at ${created.canonicalServerUrl}`);
-      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, selectedAccountService?.endpoint);
+      await renderPostCreateHomeLink(accountServiceLink, created.homeServerIdentityId, undefined, displayedServiceEndpoint);
     }
     return;
   }
