@@ -27042,6 +27042,8 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             title: "正在调试运行",
             failedAt: ({ step }) => `${step} 在这次运行中失败。请在这里修复并保存，然后从该步骤重新运行。`,
             rerunFromHere: "从这里重新运行",
+            rerunFromStep: ({ number }) => `从步骤 ${number} 重新运行`,
+            exit: "退出调试",
             saveFirst: "保存更改后才能从这里重新运行。",
             reuseNote: "前面的步骤会复用这次运行的结果，不会重复它们的文件和 Git 更改。",
         },

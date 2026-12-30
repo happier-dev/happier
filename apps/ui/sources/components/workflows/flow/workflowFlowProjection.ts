@@ -301,6 +301,23 @@ export function listWorkflowFlowNotTakenNodeIds(
   return notTaken;
 }
 
+/** The nodes a Run holds nothing of, neither the node's own occurrence nor one of anything inside it. */
+export function listWorkflowFlowUnreachedNodeIds(
+  projection: WorkflowFlowProjection,
+  runStates: ReadonlyMap<string, readonly WorkflowFlowNodeRunState[]>,
+): ReadonlySet<string> {
+  const unreached = new Set<string>();
+  const reached = (nodeId: string): boolean => {
+    // Every child is visited, so a node inside a reached group is still judged by itself.
+    const inside = (projection.nodesById.get(nodeId)?.childNodeIds ?? []).map(reached).includes(true);
+    if (inside || (runStates.get(nodeId)?.length ?? 0) > 0) return true;
+    unreached.add(nodeId);
+    return false;
+  };
+  for (const node of projection.nodes) if (node.parentNodeId === null) reached(node.nodeId);
+  return unreached;
+}
+
 /**
  * A Run's map without the work it did not take: an alternative keeps its caption ("Otherwise · Not taken") and folds
  * its steps, and a failure-only block a successful Run never needed is not drawn. The Run's Steps view keeps them all.

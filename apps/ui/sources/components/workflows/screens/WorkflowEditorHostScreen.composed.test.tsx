@@ -9880,6 +9880,20 @@ describe('WorkflowEditorHostScreen Debug in editor (Plan D UD4)', () => {
         await screen.unmount();
     });
 
+    it('leaves the debugged Run without leaving the workflow, and names the step the re-run starts at', async () => {
+        await prepareRunAdmissionFixture();
+        setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved',
+            definitionId: SAVED_TRIGGER_WORKFLOW_ID, debugRunSeedId: await storeDebugSeed() }} />);
+        await vi.waitFor(() => expect(readBodyProps()!.saveStatus).toMatchObject({ kind: 'saved' }));
+        expect(readBodyProps()!.debugRerun).toMatchObject({ stepNumber: '1', pending: false });
+        expect(screen.getTextContent()).toContain('workflows.run.debugRun.rerunFromStep');
+        await screen.pressByTestIdAsync('workflow-editor-debug-run-notice-exit');
+        expect(routerSpy.setParams).toHaveBeenCalledExactlyOnceWith({ debugRunSeedId: undefined });
+        expect(routerSpy.push).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
     it.each(['source-attempt', 'selected-attempt'])('re-runs the debugged Run from the selected occurrence %s through Run admission', async (sourceAttemptId) => {
         await prepareRunAdmissionFixture();
         setEditorMachines([createMachineFixture({ id: 'machine-1', activeAt: Date.now() })]);

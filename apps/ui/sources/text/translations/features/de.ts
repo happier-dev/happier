@@ -26674,6 +26674,8 @@ const de = translated(workflowValueReferenceTranslations.de, {
             title: "Ausführung wird untersucht",
             failedAt: ({ step }) => `${step} ist in dieser Ausführung fehlgeschlagen. Behebe es hier, speichere und führe ab diesem Schritt erneut aus.`,
             rerunFromHere: "Ab hier erneut ausführen",
+            rerunFromStep: ({ number }) => `Ab Schritt ${number} erneut ausführen`,
+            exit: "Debuggen beenden",
             saveFirst: "Speichere deine Änderungen, um ab hier erneut auszuführen.",
             reuseNote: "Frühere Schritte verwenden die Ergebnisse dieser Ausführung; ihre Datei- und Git-Änderungen werden nicht wiederholt.",
         },

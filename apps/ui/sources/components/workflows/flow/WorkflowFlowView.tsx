@@ -23,6 +23,7 @@ import { listWorkflowReusedFlowNodeIds } from '../run/workflowInvocationStructur
 import {
     foldWorkflowFlowNotTaken,
     listWorkflowFlowNotTakenNodeIds,
+    listWorkflowFlowUnreachedNodeIds,
     narrowWorkflowFlowToRunPath,
     resolveWorkflowFlowEditTarget,
     type WorkflowFlowEditTarget,
@@ -133,6 +134,8 @@ export function WorkflowFlowView(props: Readonly<{
      * that has no occurrence yet. Omitted for a settled Run and for authoring/preview maps.
      */
     notStartedLabel?: string;
+    /** The editor's Canvas shows this Run on purpose (a test, a debugged Run): what it never reached steps back. */
+    quietsUnreached?: boolean;
     /** The Run succeeded: its map folds the failure-only work it never needed. */
     runSucceeded?: boolean;
     /** The Agent mark of a step's accepted selection, when the caller knows it; else a neutral mark. */
@@ -174,6 +177,8 @@ export function WorkflowFlowView(props: Readonly<{
     const notTaken = React.useMemo(() => foldsRunPath
         ? listWorkflowFlowNotTakenNodeIds(props.projection, runStates, { runSucceeded: props.runSucceeded === true, reusedNodes })
         : EMPTY_NODE_IDS, [foldsRunPath, props.projection, runStates, props.runSucceeded, reusedNodes]);
+    const unreached = React.useMemo(() => props.quietsUnreached === true && runStates !== undefined
+        ? listWorkflowFlowUnreachedNodeIds(props.projection, runStates) : EMPTY_NODE_IDS, [props.quietsUnreached, props.projection, runStates]);
     // A Run's map keeps the "Not taken" caption on the path it did not take and folds its steps (DESIGN-REVIEW-DEPLOY-2).
     // A card's small map draws only the path itself.
     const projection = React.useMemo(() => foldWorkflowFlowNotTaken(compact && props.preview !== true && runStates !== undefined
@@ -216,6 +221,7 @@ export function WorkflowFlowView(props: Readonly<{
             preview: props.preview === true,
             notStartedLabel: props.notStartedLabel,
             notTaken: notTaken.has(node.nodeId),
+            unreached: unreached.has(node.nodeId),
             loopView: node.kind === 'loop' ? loopScope.loops.get(node.nodeId) : undefined,
             itemNamedBySelector: occurrences.some(state => state.repetitions?.some(repetition =>
                 (loopScope.loops.get(repetition.loopNodeId)?.items.length ?? 0) > 1) === true),
@@ -246,6 +252,7 @@ export function WorkflowFlowView(props: Readonly<{
         props.preview,
         props.notStartedLabel,
         notTaken,
+        unreached,
         loopScope.loops,
         loopScope.selectItem,
         loopScope.filterItems,

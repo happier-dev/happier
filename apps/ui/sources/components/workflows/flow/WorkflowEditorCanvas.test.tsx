@@ -62,6 +62,7 @@ async function renderCanvas(
   authoredDefinition = definition,
   projectionOptions?: Parameters<typeof projectWorkflowFlow>[3],
   touchViewport = false,
+  runShown?: React.ComponentProps<typeof WorkflowEditorCanvas>['runShown'],
 ) {
   const store = createWorkflowEditorReadable<WorkflowEditorDraft>(
     buildWorkflowEditorDraftFromDefinition({ draftId: 'draft-1', name: 'Weekly triage', definition: authoredDefinition }),
@@ -99,6 +100,7 @@ async function renderCanvas(
       result={null}
       runId={inspectedRun ?? null}
       {...(runTitle === undefined ? {} : { runTitle })}
+      {...(runShown === undefined ? {} : { runShown })}
       runDefinition={inspectedRun ? definition : null}
       runScope={dragScope}
       dragScope={dragScope}
@@ -330,6 +332,33 @@ describe('workflow canvas authoring', () => {
       expect(kindMarks).toHaveLength(1);
       expect(screen.findHostByTestId('canvas-run-provenance')?.props.children ?? '').toContain('Run 2 in history');
       expect(screen.findHostByTestId('canvas-node-fetch-engine')).not.toBeNull();
+    } finally {
+      await act(async () => storage.setState(previous));
+    }
+  });
+
+  it('says on the debugged Run\'s cards what failed, on which attempt, and what was never reached', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const previous = storage.getState();
+    const runId = 'canvas-debugged-run';
+    try {
+      previous.applyWorkflowRunInvocationPage({
+        runId, scope: dragScope, parentRevision: 1, mode: 'replace', nextCursor: null,
+        invocations: [
+          createWorkflowInvocationIndexFixture({ runId, id: 'root', lifecycle: 'failed' }),
+          createWorkflowInvocationIndexFixture({ runId, id: 'fetch-result', parentRecordId: 'root', memberOrdinal: '0', sequence: '1', lifecycle: 'failed', attempt: '1' }),
+        ],
+        invocationDetails: [],
+      });
+      const shown = await renderCanvas(null, runId, undefined, undefined, definition, undefined, false, { unreachedLabel: 'Not reached' });
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-attempt')).not.toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-state')).not.toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-fetch-not-started')).toBeNull();
+      expect(shown.screen.findHostByTestId('canvas-node-post-not-started')?.props.children).toBe('Not reached');
+      await shown.screen.unmount();
+      // The last Run behind ordinary editing takes nothing away from the steps it never reached.
+      const { screen } = await renderCanvas(null, runId);
+      expect(screen.findHostByTestId('canvas-node-post-not-started')).toBeNull();
     } finally {
       await act(async () => storage.setState(previous));
     }

@@ -64,7 +64,8 @@ import { bindPullRequestReviewSourceEventV1 } from '@happier-dev/protocol/workfl
 import { sameArtifactOwnerV1, type ArtifactCallerAccessV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowProjectTargetV1, WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows';
-import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { WorkflowDefinitionV1Schema, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { isWorkflowPoolProject, followWorkflowPlaceChoice, isWorkflowProjectTarget, readWorkflowAuthoringTarget, toWorkflowTriggerProject, withWorkflowRunDirectory, type WorkflowAuthoringTarget, type WorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectTarget';
 import { resolveWorkspaceTargetForSession } from '@/sync/domains/session/resolveWorkspaceTargetForSession';
 
@@ -153,6 +154,8 @@ import { editWorkflowTriggerDraft, EMPTY_WORKFLOW_TRIGGER_DRAFT, isWorkflowTrigg
 import { formatTriggerResultDecides } from '../triggers/formatTriggerSummary';
 import { useWorkflowEditorHistory, useWorkflowEditorHistoryLabels, workflowEditorSnapshotsEqual } from '../editor/useWorkflowEditorHistory';
 import { useWorkflowDebugOccurrence } from '../editor/stepIo/useWorkflowDebugOccurrence';
+import { WorkflowDebugRunBar, type WorkflowDebugRerun } from '../editor/stepIo/WorkflowDebugRunBar';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { createWorkflowEditorReadable, useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
 import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEditorDefinition';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
@@ -197,6 +200,7 @@ import { useEntityComposerMention } from '@/components/ui/treeDragDrop/useEntity
 import { applyStoreCopyWorkflowUpdate, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, updateStoreCopyStatusForSavedWorkflow, type StoreCopyUpdateCheckResult } from '@/components/store/community/storeCopyUpdate';
 
 const styles = StyleSheet.create((theme) => ({
+    debugNotice: { gap: theme.space.s8 },
     // The page's paper, as the editor body paints it (its loading and missing states included).
     root: {
         flex: 1,
@@ -632,6 +636,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     const draftId = useWorkflowEditorSelector(draftStore, (value) => value?.draftId ?? null);
     const hasStoreBundle = useWorkflowEditorSelector(draftStore, (value) => value?.storeBundle !== undefined);
     const debugBlockId = debugRun === null ? null : workflowEditorBlockIdForRunOccurrence(debugRun.fromOccurrencePath);
+    const debugStepNumber = useWorkflowEditorSelector(draftStore, draft => debugBlockId === null || draft === null ? null
+        : listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1(draft)).get(debugBlockId) ?? null);
     const debugBlockRemoved = useWorkflowEditorSelector(draftStore, draft =>
         debugBlockId !== null && draft !== null && findWorkflowBlock(draft, debugBlockId) === null);
     /** The body reads a present draft; between this screen's write and its re-render it keeps the last one. */
@@ -2755,6 +2761,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         router.pushRetainingCurrent(createWorkflowRunRoute(admitted.run.id, lifetime.scope.serverId) as never);
     }, [accountLifetime, captureSourceGeneration, debugRun, debugRunSeed, draftStore, rerunFromHere, routeDraftDirty, router, saved]);
     const rerunPending = rerunFromHere.isPending(rerunFromHere.pendingRunId ?? '');
+    const debugRerun: WorkflowDebugRerun | null = debugRunSeed === null || saved === null || debugRunSeed.testStep !== undefined
+        || ((debugBlockRemoved || !debugReplayEligible) && rerunFromHere.retainedRequest === null) ? null
+        : { stepNumber: debugStepNumber, pending: rerunPending, onPress: () => { void rerunDebuggedStep(); } };
     const selectDebugOccurrence = (occurrence: WorkflowDebugOccurrence) => {
         if (debugRunSeed === null || rerunFromHere.hasUnsettledAdmission(rerunFromHere.pendingRunId ?? '')) return;
         setDebugOccurrence(occurrence);
@@ -3591,31 +3600,24 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 documentPresentation={documentPresentation}
                 {...(!canEditDefinition || saved === null || !detailsPaneAvailable ? {} : { onEditWithAgent: editWithAgent, agentChatOpen })}
                 debugRun={debugRun}
+                debugRerun={debugRerun}
                 {...(debugRunSeed === null ? {} : {
                     onSelectDebugOccurrence: selectDebugOccurrence,
                     reviewNotice: (
-                        <View testID="workflow-editor-debug-run-notice">
-                            <ItemGroup title={t('workflows.run.debugRun.title')}>
-                                <Item
-                                    title={debugBlockRemoved
-                                        ? t('workflows.editor.removedBlock', { block: debugRunSeed.stepLabel })
-                                        : debugChildSource === undefined
-                                            ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
-                                            : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel })}
-                                    subtitle={!debugBlockRemoved && debugReplayEligible && debugRunSeed.testStep === undefined
-                                        ? t('workflows.run.debugRun.reuseNote') : undefined}
-                                    subtitleLines={0}
-                                    showChevron={false}
-                                    rightElement={saved === null || debugRunSeed.testStep !== undefined
-                                        || ((debugBlockRemoved || !debugReplayEligible) && rerunFromHere.retainedRequest === null) ? undefined : (
-                                        <RoundButton testID="workflow-editor-debug-rerun" size="small"
-                                            title={t('workflows.run.debugRun.rerunFromHere')}
-                                            loading={rerunPending} disabled={rerunPending}
-                                            onPress={() => { void rerunDebuggedStep(); }} />
-                                    )}
-                                />
-                                {debugChildSource === undefined ? null : <>
-                                    <Item testID="workflow-editor-debug-open-child-attempt" title={t('workflows.events.openRun')}
+                        <View style={styles.debugNotice}>
+                            <WorkflowDebugRunBar testID="workflow-editor-debug-run-notice"
+                                detail={[debugBlockRemoved
+                                    ? t('workflows.editor.removedBlock', { block: debugRunSeed.stepLabel })
+                                    : debugChildSource === undefined
+                                        ? t('workflows.run.debugRun.failedAt', { step: debugRunSeed.stepLabel })
+                                        : t('workflows.run.failedStepOnlySentence', { step: debugRunSeed.stepLabel }),
+                                    ...(!debugBlockRemoved && debugReplayEligible && debugRunSeed.testStep === undefined
+                                        ? [t('workflows.run.debugRun.reuseNote')] : [])].join(' ')}
+                                // The draft stays as it is; only the Run shown over it goes.
+                                onExit={() => router.setParams({ debugRunSeedId: undefined })}
+                                rerun={debugRerun}
+                                {...(debugChildSource === undefined ? {} : { links: <>
+                                    <TextLinkButton testID="workflow-editor-debug-open-child-attempt" label={t('workflows.events.openRun')} size="meta"
                                         onPress={() => {
                                             const lifetime = debugRunSeedState.lifetime;
                                             if (!lifetime?.isCurrent()) return;
@@ -3623,14 +3625,13 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                                 debugRunSeed.sourceRunId, debugRunSeed.sourceAttemptId, lifetime.scope.serverId,
                                             ) as never);
                                         }} />
-                                    <Item testID="workflow-editor-debug-open-child-workflow" title={t('workflows.run.openWorkflow')}
+                                    <TextLinkButton testID="workflow-editor-debug-open-child-workflow" label={t('workflows.run.openWorkflow')} size="meta"
                                         onPress={() => {
                                             const lifetime = debugRunSeedState.lifetime;
                                             if (!lifetime?.isCurrent()) return;
                                             router.push(createWorkflowDefinitionRoute(debugChildSource, lifetime.scope.serverId) as never);
                                         }} />
-                                </>}
-                            </ItemGroup>
+                                </> })} />
                             <WorkflowStartRefusal refusal={rerunFromHere.refusal} testID="workflow-editor-debug-refusal" />
                         </View>
                     ),

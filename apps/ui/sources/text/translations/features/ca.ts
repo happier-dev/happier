@@ -27183,6 +27183,8 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             title: "Depurant una execució",
             failedAt: ({ step }) => `${step} ha fallat en aquesta execució. Corregeix-ho aquí, desa i torna a executar des d'aquest pas.`,
             rerunFromHere: "Torna a executar des d'aquí",
+            rerunFromStep: ({ number }) => `Torna a executar des del pas ${number}`,
+            exit: "Surt de la depuració",
             saveFirst: "Desa els canvis per tornar a executar des d'aquí.",
             reuseNote: "Els passos anteriors reutilitzen els resultats d'aquesta execució; els seus canvis de fitxers i Git no es repeteixen.",
         },

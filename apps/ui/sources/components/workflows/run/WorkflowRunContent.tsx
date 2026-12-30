@@ -90,6 +90,7 @@ import { t } from '@/text';
 import { useStableValueBySignature } from '@/components/sessions/transcript/items/stableValueBySignature';
 import { projectWorkflowFlow, resolveWorkflowFlowScopedNodeId, type WorkflowFlowProjection } from '@/components/workflows/flow/workflowFlowProjection';
 import { WorkflowFlowView } from '@/components/workflows/flow/WorkflowFlowView';
+import { workflowUnreachedStepLabel } from '@/components/workflows/presentation/workflowUnreachedStepLabel';
 import { WorkflowRunStateMark } from '@/components/workflows/presentation/WorkflowLifecycleStatus';
 import { WordCrossFade } from '@/components/ui/motion/WordCrossFade';
 import { WorkflowRunOutcomeEmphasis } from './WorkflowRunOutcomeEmphasis';
@@ -2541,13 +2542,11 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
     });
 
     // Complete history distinguishes work the Run skipped from later work a failure prevented.
-    const notStartedLabel = !isTerminalWorkflowRunState(props.run.state) ? t('workflows.invocationState.pending')
-        : props.invocationsLoaded && props.invocationHistoryComplete
-            ? props.run.state === 'succeeded' ? t('workflows.invocationState.skipped')
-                : props.run.state === 'failed'
-                    // A test's steps say it in the word their test's row says it.
-                    ? purpose === undefined ? t('workflows.run.notReached') : t('workflowSuites.word.notRun') : undefined
-            : undefined;
+    const notStartedLabel = workflowUnreachedStepLabel(props.run.state, {
+        historyComplete: props.invocationsLoaded === true && props.invocationHistoryComplete === true,
+        // A test's steps say it in the word their test's row says it.
+        ...(purpose === undefined ? {} : { notReached: t('workflowSuites.word.notRun') }),
+    });
 
     // The queued Run's header already says what it waits for. No invocation can
     // load or fail to open while the Machine has yet to accept its content.

@@ -27166,6 +27166,8 @@ const it = translated(workflowValueReferenceTranslations.it, {
             title: "Debug di un'esecuzione",
             failedAt: ({ step }) => `${step} non è riuscito in questa esecuzione. Correggilo qui, salva e riesegui da quel passaggio.`,
             rerunFromHere: "Riesegui da qui",
+            rerunFromStep: ({ number }) => `Riesegui dal passaggio ${number}`,
+            exit: "Esci dal debug",
             saveFirst: "Salva le modifiche per rieseguire da qui.",
             reuseNote: "I passaggi precedenti riutilizzano i risultati di questa esecuzione; le loro modifiche a file e Git non vengono ripetute.",
         },

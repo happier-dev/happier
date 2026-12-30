@@ -27194,6 +27194,8 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             title: "Debugowanie uruchomienia",
             failedAt: ({ step }) => `${step} nie powiódł się w tym uruchomieniu. Popraw go tutaj, zapisz i uruchom ponownie od tego kroku.`,
             rerunFromHere: "Uruchom ponownie od tego miejsca",
+            rerunFromStep: ({ number }) => `Uruchom ponownie od kroku ${number}`,
+            exit: "Zakończ debugowanie",
             saveFirst: "Zapisz zmiany, aby uruchomić ponownie od tego miejsca.",
             reuseNote: "Wcześniejsze kroki używają wyników tego uruchomienia; ich zmiany w plikach i Git nie są powtarzane.",
         },

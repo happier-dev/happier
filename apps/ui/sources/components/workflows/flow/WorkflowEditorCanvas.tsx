@@ -139,6 +139,10 @@ type Props = Readonly<{
   runId: string | null;
   runTitle?: string;
   runContinuation?: React.ReactNode;
+  /** The Run is shown on purpose (a test, a debugged Run), with what a step it never reached says once it ended. */
+  runShown?: Readonly<{ unreachedLabel?: string }>;
+  /** The room a bar floating over the top of the drawing takes from it. */
+  topInsetPx?: number;
   runDefinition?: WorkflowDefinitionV1 | null;
   runFrozenChildren?: Readonly<Record<string, WorkflowDefinitionV1>> | undefined;
   runScope?: Parameters<typeof useWorkflowCanvasRunStates>[0]['scope'];
@@ -531,6 +535,8 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
         {...(runStates === undefined ? {} : { runStates })}
         agentMarkForNode={agentMarkForNode}
         canvasEdit={canvasEdit}
+        quietsUnreached={props.runShown !== undefined}
+        notStartedLabel={props.runShown?.unreachedLabel}
         intrinsicSpine={touchViewport}
         testIDPrefix={testIDPrefix}
       />
@@ -541,6 +547,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
       handleSelectNode,
       projection,
       props.onEditStep,
+      props.runShown,
       props.selectedBlockId,
       runStates,
       testIDPrefix,
@@ -570,6 +577,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
     style: [styles.canvas, { backgroundColor: ground }, dotGridWebStyle],
     testIDPrefix,
     runContinuation: props.runContinuation,
+    topInsetPx: props.topInsetPx ?? 0,
     runTitle: editable && (runStates?.size ?? 0) > 0 ? props.runTitle : undefined,
   };
   return touchViewport ? (
@@ -585,11 +593,12 @@ type CanvasViewportProps = Readonly<{
   style: StyleProp<ViewStyle>;
   testIDPrefix: string;
   runTitle: string | undefined;
+  topInsetPx: number;
   runContinuation?: React.ReactNode;
 }>;
 
 function WorkflowCanvasScrollViewport({
-  content, style, testIDPrefix, runTitle, runContinuation, dropDom,
+  content, style, testIDPrefix, runTitle, runContinuation, topInsetPx, dropDom,
 }: CanvasViewportProps & Readonly<{ dropDom: React.Ref<View> }>): React.ReactElement {
   const [zoom, setZoom] = React.useState(1);
   // Zoom lays the map out at the width it will be drawn at, then scales it, so it always fits across
@@ -608,7 +617,8 @@ function WorkflowCanvasScrollViewport({
   // The zoom floats over the drawing (lab `.wc-zoom`) while it stays clear of the card that heads it; a narrower pane, or
   // a Run's own words beside it, gives it a row of its own.
   const zoomFloats = floats && runTitle === undefined && !runContinuation;
-  const { paddingTop, paddingBottom } = zoomFloats ? styles.canvasUnderZoom : styles.canvasScrollContent;
+  const { paddingTop: ownTop, paddingBottom } = zoomFloats ? styles.canvasUnderZoom : styles.canvasScrollContent;
+  const paddingTop = ownTop + topInsetPx;
   const onFrameLayout = React.useCallback(
     (event: LayoutChangeEvent) => setWidth(event.nativeEvent.layout.width),
     [],
@@ -665,7 +675,7 @@ function WorkflowCanvasScrollViewport({
         onLayout={onViewportLayout}
         // Dragging the ground and the wheel move it, as any canvas; a scrollbar would say it is a page.
         showsVerticalScrollIndicator={false}
-        contentContainerStyle={[styles.canvasScrollContent, zoomFloats ? styles.canvasUnderZoom : null]}
+        contentContainerStyle={[styles.canvasScrollContent, zoomFloats ? styles.canvasUnderZoom : null, topInsetPx === 0 ? null : { paddingTop }]}
         keyboardShouldPersistTaps="handled"
       >
         {cancelNativePresses ? <GestureDetector gesture={cancelNativePresses}>{frame}</GestureDetector> : frame}

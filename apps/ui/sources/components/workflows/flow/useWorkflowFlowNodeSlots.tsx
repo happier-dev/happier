@@ -7,6 +7,7 @@ import { HAPPIER_POINTER_MINIMUM_INTERACTIVE_TARGET_SIZE } from '@happier-dev/pl
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { Text } from '@/components/ui/text/Text';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { ExecutionRunAgentMark } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { Typography } from '@/constants/Typography';
@@ -186,6 +187,8 @@ type FlowNodeInputs = Readonly<{
     notStartedLabel: string | undefined;
     /** The Run did not take the If alternative this node is, or sits in (`listWorkflowFlowNotTakenNodeIds`). */
     notTaken: boolean;
+    /** The Run the editor shows on purpose never came here: the card steps back. */
+    unreached: boolean;
     reused: boolean;
     /** A loop's item selection; the node's occurrences are already scoped to the selected item. */
     loopView: WorkflowFlowLoopView | undefined;
@@ -280,7 +283,7 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         presentNode: ((): HappierWorkMapNodePresentation => {
             const grammar = resolveHappierWorkflowMapNodePresentation(node, MAP_LABELS);
-            const layout = props.notTaken ? { ...grammar, muted: true } : grammar;
+            const layout = props.notTaken || props.unreached ? { ...grammar, muted: true } : grammar;
             // INT I3: the ring and tint come from the shared status tone, never a local colour rule.
             const toneOf = (state: (typeof occurrences)[number]) => resolveWorkflowFlowOccurrenceStatus(state, node.kind, props.invocationStatusContext).tone;
             let presentation: HappierWorkMapNodePresentation;
@@ -299,7 +302,12 @@ function createNodeSlots(props: FlowNodeInputs) {
         })(),
         renderStatus: (() => {
             const elapsed = formatWorkflowInvocationElapsedLabel(runState?.timing);
-            const fact = props.renderFact?.(node, props.block);
+            // On the editor's Canvas a failed step says so, and which attempt it was, where its configured retry stood
+            // (lab `run-debug`); the Run page says it once in its outcome.
+            const failedHere = props.hasSlots !== undefined && FLOW_MARKED_KINDS.has(node.kind) && runState?.lifecycle === 'failed' && runState.statusPresentation?.named !== true;
+            const attempt = failedHere && (runState.attempt ?? '0') !== '0' ? describeWorkflowInvocationAttempt(runState.attempt!).label : null;
+            const fact = attempt === null ? props.renderFact?.(node, props.block)
+                : <StatusPill testID={`${testIDPrefix}-node-${node.nodeId}-attempt`} variant="neutral" hideDot label={attempt} labelVariant="phrase" />;
             // The alternative the Run did not take says so once, on its own caption; its steps stay quiet.
             const status = props.notTaken ? (
                 node.kind === 'thenBranch' || node.kind === 'otherwiseBranch' ? (
@@ -339,9 +347,9 @@ function createNodeSlots(props: FlowNodeInputs) {
                                 presentation={runState.statusPresentation}
                                 blockKind={node.kind}
                                 context={props.invocationStatusContext}
-                                chrome="plain"
-                                markerOnly={!props.stateWordShown || runState.statusPresentation?.named !== true && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
-                                    || workflowLifecycleAwaitsDecision(runState.lifecycle))}
+                                chrome={failedHere ? 'pill' : 'plain'}
+                                markerOnly={!failedHere && (!props.stateWordShown || runState.statusPresentation?.named !== true && (runState.lifecycle === 'completed' || runState.lifecycle === 'failed'
+                                    || workflowLifecycleAwaitsDecision(runState.lifecycle)))}
                             />}
                         </View>
                     ) : reusedLabel !== null ? (
@@ -462,6 +470,7 @@ const FLOW_NODE_INPUT_KEYS: readonly (keyof FlowNodeInputs)[] = [
     'preview',
     'notStartedLabel',
     'notTaken',
+    'unreached',
     'reused',
     'loopView',
     'itemNamedBySelector',

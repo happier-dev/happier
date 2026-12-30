@@ -1155,6 +1155,8 @@ export const en = {
             title: "Debugging a run",
             failedAt: ({ step }: { step: string }) => `${step} failed in this run. Fix it here, save, then re-run from it.`,
             rerunFromHere: "Re-run from here",
+            rerunFromStep: ({ number }: { number: string }) => `Re-run from step ${number}`,
+            exit: "Exit debug",
             saveFirst: "Save your changes to re-run from here.",
             reuseNote: "Earlier steps reuse this run's results; their file and Git changes are not repeated.",
         },

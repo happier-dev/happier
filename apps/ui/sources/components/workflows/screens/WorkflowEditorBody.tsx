@@ -73,6 +73,9 @@ import {
 import { readSuiteRepairAgentPlace } from '@/sync/domains/workflows/workflowSuiteRepairAgent';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1, type WorkflowValidationIssue } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowDebugOccurrence } from '@/sync/domains/workflows/workflowDebugRunSeed';
+import type { WorkflowDebugRerun } from '../editor/stepIo/WorkflowDebugRunBar';
+import { workflowUnreachedStepLabel } from '../presentation/workflowUnreachedStepLabel';
+import { isTerminalWorkflowRunState } from '@/components/work/status/resolveWorkStatusTone';
 import { WorkflowHowAndWhereCard } from '../editor/WorkflowHowAndWhereCard';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { WorkflowSuitePage } from '../suite/WorkflowSuitePage';
@@ -260,6 +263,12 @@ const styles = StyleSheet.create((theme) => ({
     canvasViewport: {
         flex: 1,
         minHeight: 0,
+    },
+    debugBar: {
+        position: 'absolute',
+        top: theme.space.s12,
+        left: theme.space.s16,
+        right: theme.space.s16,
     },
     pageContent: {
         alignSelf: 'center',
@@ -519,6 +528,8 @@ export type WorkflowEditorBodyProps = Readonly<{
      */
     debugRun?: (Readonly<{ runId: string }> & WorkflowDebugOccurrence) | null;
     onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
+    /** Starts the debugged Run again from its step; absent where this Run can't be started again here. */
+    debugRerun?: WorkflowDebugRerun | null;
     /** Rare operations for the header `⋯`, in order (Delete workflow last). */
     menuActions?: readonly PageHeaderMenuAction[];
     /** True while the matching command is in flight, so it cannot be submitted twice. */
@@ -1720,6 +1731,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
         props.accountLifetime,
     );
     const testRunSelected = props.testRunId != null && props.testRunId === stepIoRunId;
+    // The debugged Run's bar floats over the wide Canvas and names the Run, so the zoom need not (lab `run-debug`).
+    const debugBarFloats = desktopCanvasFullBleed && props.debugRun != null && props.reviewNotice != null;
+    const [debugBarHeight, setDebugBarHeight] = React.useState(0);
+    const shownRun = explicitRunId !== null && explicitRunId === stepIoRunId ? inspectedRun.detail?.run : undefined;
+    const unreachedLabel = shownRun === undefined || !isTerminalWorkflowRunState(shownRun.state) ? undefined
+        : workflowUnreachedStepLabel(shownRun.state, { historyComplete: !inspectedRun.history.pending && inspectedRun.history.failure === null });
+    const canvasRunShown = React.useMemo(() => shownRun === undefined ? undefined
+        : unreachedLabel === undefined ? {} : { unreachedLabel }, [shownRun === undefined, unreachedLabel]);
     const runDefinition = inspectedRun.detail?.definition ?? (testRunSelected ? props.testRunDefinition ?? null : null);
     const testRunPresentation = useWorkflowTestRunPresentation({ runId: testRunSelected && !stepsHidden ? stepIoRunId : null,
         definition: runDefinition, editable: documentEditable,
@@ -1783,6 +1802,7 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             runHistory={inspectedRun.history}
             debugCut={props.debugRun?.runId === stepIoRunId ? props.debugRun ?? null : null}
             {...(props.onSelectDebugOccurrence === undefined ? {} : { onSelectDebugOccurrence: props.onSelectDebugOccurrence })}
+            debugRerun={props.debugRerun ?? null}
             canSeedRun={props.currentWorkflowRef != null && (testRunSelected || props.debugRun?.runId === stepIoRunId
                 || inspectedRun.detail?.run.sourceArtifactId === props.currentWorkflowRef)}
             testStepSource={testRunSelected ? props.testStepSource : undefined}
@@ -1926,7 +1946,9 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                 result: canvasResult,
                 runId: stepIoRunId,
                 runContinuation: runContinuation(`${testIDPrefix}-flow`),
-                ...(inspectedRunTitle === undefined ? {} : { runTitle: inspectedRunTitle }),
+                ...(inspectedRunTitle === undefined || (debugBarFloats && stepIoRunId === props.debugRun?.runId) ? {} : { runTitle: inspectedRunTitle }),
+                ...(canvasRunShown === undefined ? {} : { runShown: canvasRunShown }),
+                topInsetPx: debugBarFloats ? debugBarHeight : 0,
                 runDefinition,
                 runFrozenChildren: inspectedRun.detail?.acceptedContext?.frozenChildren,
                 runScope: inspectedRun.lifetime?.scope,
@@ -2377,12 +2399,14 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     {toolBand ? null : identity}
                     <View style={[styles.bodyColumn, maxWidthStyle]}>
                         {canvasAlone ? null : props.createOwnerField}
-                        {props.reviewNotice}
+                        {debugBarFloats ? null : props.reviewNotice}
                         {toolBand ? null : pageTabsNode}
                         {stepsPresentation}
                     </View>
                     <View ref={canvasStepAnchorRef} style={styles.canvasViewport}>
                         {flowContent}
+                        {debugBarFloats ? <View style={styles.debugBar} pointerEvents="box-none"
+                            onLayout={event => setDebugBarHeight(event.nativeEvent.layout.height)}>{props.reviewNotice}</View> : null}
                     </View>
                 </View>
             ) : (

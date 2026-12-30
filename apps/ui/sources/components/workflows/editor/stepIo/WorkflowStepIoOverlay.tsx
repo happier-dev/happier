@@ -90,6 +90,10 @@ import {
   useWorkflowStepIoPaneWidths,
 } from './workflowStepIoPaneWidths';
 import { useWorkflowTestStepResults } from './useWorkflowTestStepResults';
+import { WorkflowDebugRerunButton, type WorkflowDebugRerun } from './WorkflowDebugRunBar';
+import { WorkflowLifecycleStatus } from '../../presentation/WorkflowLifecycleStatus';
+import { describeWorkflowInvocationAttempt } from '../../presentation/workflowLifecyclePresentation';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import {
   canTestWorkflowStepOccurrence,
   filterWorkflowTestStepMockOutputs,
@@ -198,6 +202,8 @@ export function WorkflowStepIoOverlay(
     runHistory: WorkflowRunInvocationHistoryRead;
     runLifetime: ServerAccountScopeLifetime | null;
     debugCut: WorkflowDebugOccurrence | null;
+    /** The debugged Run's re-run, offered on the step it starts at. */
+    debugRerun?: WorkflowDebugRerun | null;
     onSelectDebugOccurrence?: (occurrence: WorkflowDebugOccurrence) => void;
     canSeedRun: boolean;
     testStepSource?: WorkflowTestStepSource | undefined;
@@ -459,6 +465,9 @@ export function WorkflowStepIoOverlay(
   const testStepNote = missingResults.length > 0
     ? missingResultsAsked && !lastResults.searching ? t('workflows.run.stepIo.testNeedsResult', { steps: stepNames(missingResults) }) : null
     : lastResults.results.length > 0 ? t('workflows.run.stepIo.testUsesLastResult', { steps: stepNames(lastResults.results) }) : null;
+  // The debugged occurrence says beside the name how it ended, in place of the retry it was configured with.
+  const debuggedFact = cut === null ? undefined : occurrences.find(({ fact }) => fact.id === invocationId)?.fact;
+  const failedAttempt = debuggedFact?.lifecycle === 'failed' ? debuggedFact.attempt : null;
   const header = (
     <>
       {kind === 'step' ? (
@@ -497,7 +506,11 @@ export function WorkflowStepIoOverlay(
         </View>
         {/* A quiet cue that the name is written here; the name itself is the control. */}
         {props.editable ? <StepIoRenameCue onPress={focusName} /> : null}
-        <StepIoRetryPill draftStore={draftStore} blockId={blockId} testID={`${id}-retry`} />
+        {failedAttempt === null ? <StepIoRetryPill draftStore={draftStore} blockId={blockId} testID={`${id}-retry`} /> : <>
+          <StatusPill testID={`${id}-debug-attempt`} variant="neutral" hideDot labelVariant="phrase"
+            label={describeWorkflowInvocationAttempt(failedAttempt, props.runHistory.pending || props.runHistory.failure !== null ? undefined : lastAttempt).label} />
+          <WorkflowLifecycleStatus testID={`${id}-debug-state`} lifecycle="failed" />
+        </>}
         </View>
         {kind === 'step' && kindLabel !== null ? (
           <StepIoEngineKindLine draftStore={draftStore} blockId={blockId} kindLabel={kindLabel}
@@ -585,6 +598,7 @@ export function WorkflowStepIoOverlay(
           testID={`${id}-test-step`}
         />
       ) : null}
+      {cut === null || props.debugRerun == null ? null : <WorkflowDebugRerunButton rerun={props.debugRerun} testID={`${id}-debug-rerun`} />}
       <WorkflowBlockActionsMenu blockLabel={label} actions={blockActions} testID={`${id}-actions`} />
     </>
   );

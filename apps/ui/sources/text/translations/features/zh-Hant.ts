@@ -27063,6 +27063,8 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             title: "正在偵錯執行",
             failedAt: ({ step }) => `${step} 在這次執行中失敗。請在這裡修正並儲存，然後從該步驟重新執行。`,
             rerunFromHere: "從這裡重新執行",
+            rerunFromStep: ({ number }) => `從步驟 ${number} 重新執行`,
+            exit: "結束偵錯",
             saveFirst: "儲存變更後才能從這裡重新執行。",
             reuseNote: "前面的步驟會沿用這次執行的結果，不會重複它們的檔案和 Git 變更。",
         },

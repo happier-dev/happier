@@ -27102,6 +27102,8 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             title: "実行をデバッグ中",
             failedAt: ({ step }) => `この実行で ${step} が失敗しました。ここで修正して保存し、そのステップから再実行してください。`,
             rerunFromHere: "ここから再実行",
+            rerunFromStep: ({ number }) => `ステップ ${number} から再実行`,
+            exit: "デバッグを終了",
             saveFirst: "ここから再実行するには変更を保存してください。",
             reuseNote: "前のステップはこの実行の結果を再利用します。ファイルや Git の変更は繰り返されません。",
         },

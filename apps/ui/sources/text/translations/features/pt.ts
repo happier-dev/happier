@@ -27151,6 +27151,8 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             title: "Depurando uma execução",
             failedAt: ({ step }) => `${step} falhou nesta execução. Corrija aqui, salve e execute novamente a partir dessa etapa.`,
             rerunFromHere: "Executar novamente a partir daqui",
+            rerunFromStep: ({ number }) => `Executar novamente a partir da etapa ${number}`,
+            exit: "Sair da depuração",
             saveFirst: "Salve suas alterações para executar novamente a partir daqui.",
             reuseNote: "As etapas anteriores reutilizam os resultados desta execução; suas alterações de arquivos e Git não são repetidas.",
         },

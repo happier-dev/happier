@@ -27243,6 +27243,8 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
             title: "Débogage d'une exécution",
             failedAt: ({ step }) => `${step} a échoué dans cette exécution. Corrigez-la ici, enregistrez, puis relancez à partir de cette étape.`,
             rerunFromHere: "Relancer à partir d'ici",
+            rerunFromStep: ({ number }) => `Relancer à partir de l'étape ${number}`,
+            exit: "Quitter le débogage",
             saveFirst: "Enregistrez vos modifications pour relancer à partir d'ici.",
             reuseNote: "Les étapes précédentes réutilisent les résultats de cette exécution ; leurs modifications de fichiers et Git ne sont pas rejouées.",
         },
