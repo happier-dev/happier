@@ -1446,6 +1446,12 @@ accounts, including a pool rotation; the storage change does not relax it.
 Configuration inheritance remains a separate policy. Discovery probes and other
 temporary materializers retain disposable roots.
 
+When a provider rotates a connected-service refresh token, the daemon keeps
+the replacement in memory across failed relay writes. The daemon's refresh
+loop retries pending saves when connectivity allows, including profiles with
+no running session. Each write requires the current relay credential revision
+and refresh lease. A daemon exit before delivery can still require a new sign-in.
+
 For an interactive Gemini session using native authentication, each ACP launch
 gets private settings and its own project registry. On an orderly stop,
 Happier waits for the ACP child to close and saves the matching conversation

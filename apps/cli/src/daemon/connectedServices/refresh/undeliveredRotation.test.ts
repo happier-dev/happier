@@ -14,7 +14,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ApiClient } from '@/api/api';
 import type { Credentials } from '@/persistence';
 
+import {
+  DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+  type ConnectedServiceAuthGroupMemberRuntimeState,
+} from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
+import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '../connectedServiceChildEnvironment';
 import { ConnectedServiceRefreshCoordinator } from './ConnectedServiceRefreshCoordinator';
+import { startConnectedServiceRefreshLoop } from './startConnectedServiceRefreshLoop';
 
 const secret = new Uint8Array(32).fill(9);
 const material = { type: 'legacy', secret } as const;
@@ -24,7 +30,7 @@ const START = 1_000_000;
 
 type SaveMode = 'store' | 'lose_request' | 'lose_response';
 
-/** A relay with one credential that enforces the revision and consumes the lease, like the real route. */
+/** A relay with one credential that fences writes by revision and can lose a request or its response. */
 function createRelay() {
   const record = (accessToken: string, refreshToken: string, expiresAt: number, updatedAt = START) => buildConnectedServiceCredentialRecord({
     now: updatedAt, ...binding, kind: 'oauth', expiresAt,
@@ -33,8 +39,15 @@ function createRelay() {
   const seal = (payload: ReturnType<typeof record>) => sealAccountScopedBlobCiphertext({
     kind: 'connected_service_credential', material, payload, randomBytes: (length) => randomBytes(length),
   });
-  const state = { ciphertext: seal(record('a0', 'r0', START + 10_000)), revision: 1, mode: 'store' as SaveMode, expiresAt: START + 10_000 };
+  const state = {
+    ciphertext: seal(record('a0', 'r0', START + 10_000)),
+    revision: 1,
+    mode: 'store' as SaveMode,
+    expiresAt: START + 10_000,
+    health: 'connected',
+  };
   const outage = { missing: false, leaseTaken: false };
+  const onRead: { run: (() => void) | null } = { run: null };
   const onLease: { run: (() => void) | null } = { run: null };
   const onSave: { run: (() => void) | null } = { run: null };
   const saves: Array<{ ciphertext: string; expiresAt: number }> = [];
@@ -42,10 +55,14 @@ function createRelay() {
   const metadata = () => ({ kind: 'oauth', providerEmail: null, providerAccountId: 'acct', expiresAt: state.expiresAt });
   const api = {
     getAccountEncryptionMode: vi.fn(async () => 'e2ee'),
-    getConnectedServiceCredentialSealed: vi.fn(async () => outage.missing ? null : ({
-      sealed: { format: 'account_scoped_v1', ciphertext: state.ciphertext }, metadata: metadata(),
-      revisionSemantics: 'revisioned', credentialRevision: revisionId(),
-    })),
+    getConnectedServiceCredentialSealed: vi.fn(async () => {
+      onRead.run?.();
+      onRead.run = null;
+      return outage.missing ? null : {
+        sealed: { format: 'account_scoped_v1', ciphertext: state.ciphertext }, metadata: metadata(),
+        revisionSemantics: 'revisioned', credentialRevision: revisionId(),
+      };
+    }),
     acquireConnectedServiceRefreshLease: vi.fn(async (input: { ownerId?: string }) => {
       onLease.run?.();
       onLease.run = null;
@@ -68,11 +85,15 @@ function createRelay() {
       if (state.mode === 'lose_response') throw new Error('timeout of 30000ms exceeded');
       return { success: true, credentialRevision: revisionId() };
     }),
-    updateConnectedServiceCredentialHealth: vi.fn(async () => {}),
-    listConnectedServiceProfiles: vi.fn(async () => ({ ...binding, profiles: [] })),
+    updateConnectedServiceCredentialHealth: vi.fn(async ({ health }: { health: { status: string } }) => {
+      state.health = health.status;
+    }),
+    listConnectedServiceProfiles: vi.fn(async () => ({
+      serviceId: binding.serviceId, profiles: [{ profileId: binding.profileId, status: state.health }],
+    })),
   };
   return {
-    api, state, outage, onLease, onSave,
+    api, state, outage, onRead, onLease, onSave,
     /** Another daemon adds provider context: new revision and time, same (already revoked) refresh token. */
     touchContext() { state.ciphertext = seal(record('a0', 'r0', state.expiresAt, START + state.revision)); state.revision += 1; },
     /** The first save, given up by the client, reaches the server after all. */
@@ -88,6 +109,7 @@ function createRelay() {
 
 describe('rotated credential whose storage is not confirmed', () => {
   let provider: ReturnType<typeof vi.fn>;
+  let loop: ReturnType<typeof startConnectedServiceRefreshLoop>;
 
   beforeEach(() => {
     vi.useFakeTimers({ now: START });
@@ -110,18 +132,26 @@ describe('rotated credential whose storage is not confirmed', () => {
         : { ok: false, status: 503, json: async () => ({}), text: async () => '' }
     )));
   });
-  afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+  afterEach(() => {
+    loop?.stop();
+    loop = null;
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
 
   async function createCoordinator(
     api: unknown,
     overrides: Partial<ConstructorParameters<typeof ConnectedServiceRefreshCoordinator>[0]> = {},
   ) {
-    return new ConnectedServiceRefreshCoordinator({
+    const coordinator = new ConnectedServiceRefreshCoordinator({
       api: api as ApiClient, credentials, machineIdProvider: () => 'machine-1', ownerIdProvider: () => 'machine-1:daemon-a',
       activeServerDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')), baseDir: await mkdtemp(join(tmpdir(), 'happier-undelivered-')),
       refreshWindowMs: 60_000, refreshLeaseMs: 120_000, now: () => Date.now(), logRefreshDiagnostic: vi.fn(),
       ...overrides,
     });
+    loop = startConnectedServiceRefreshLoop({ enabled: true, tickMs: 30_000, coordinator, onTickError: vi.fn() });
+    return coordinator;
   }
 
   it('stores the same rotation once the server answers again, without asking the provider twice', async () => {
@@ -227,6 +257,109 @@ describe('rotated credential whose storage is not confirmed', () => {
     expect(provider).toHaveBeenCalledTimes(1);
   });
 
+  it('hands out the rotation when a delayed write commits just before the retry writes', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+
+    relay.state.mode = 'store';
+    relay.onSave.run = relay.commitFirstSave;
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
+      .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a1' } } });
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('renews a committed credential that expires while the relay read is in flight', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_response';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+
+    relay.state.mode = 'store';
+    vi.setSystemTime(relay.state.expiresAt - 1);
+    relay.onRead.run = () => vi.setSystemTime(relay.state.expiresAt + 1);
+
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding))
+      .resolves.toMatchObject({ status: 'refreshed', credential: { oauth: { accessToken: 'a2' } } });
+    expect(relay.storedRefreshToken()).toBe('r2');
+  });
+
+  it('retries an untracked credential only while the daemon refresh loop is active', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+
+    loop?.pause();
+    relay.state.mode = 'store';
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(relay.storedRefreshToken()).toBe('r0');
+
+    loop?.resume();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(provider).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the stored reconnect requirement when renewing a pending credential fails transiently', async () => {
+    const relay = createRelay();
+    const coordinator = await createCoordinator(relay.api);
+    relay.state.mode = 'lose_request';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+
+    relay.state.health = 'needs_reauth';
+    vi.setSystemTime(START + 3_600_001);
+    provider.mockResolvedValueOnce({ ok: false, status: 503, json: async () => ({}), text: async () => '' });
+    await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+
+    expect(relay.state.health).toBe('needs_reauth');
+    expect(relay.storedRefreshToken()).toBe('r0');
+    relay.state.mode = 'store';
+    await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+    expect(relay.storedRefreshToken()).toBe('r2');
+  });
+
+  it.each(['older', 'newer'] as const)('uses the rotation time to reconcile pool failures after a lost response (%s failure)', async (age) => {
+    const relay = createRelay();
+    let memberState: ConnectedServiceAuthGroupMemberRuntimeState = {
+      authInvalidUntilMs: START + 60_000,
+      lastFailureKind: 'auth_failed',
+      lastObservedAtMs: age === 'older' ? START - 1 : START + 1,
+    };
+    const group = {
+      groupId: 'pool', activeProfileId: binding.profileId, generation: 1, runtimeStateRevision: 1,
+      policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V1,
+    };
+    const coordinator = await createCoordinator({
+      ...relay.api,
+      getConnectedServiceAuthGroup: async () => ({ ...group, members: [{ profileId: binding.profileId, state: memberState }] }),
+      updateConnectedServiceAuthGroupRuntimeState: async ({ memberStates }: { memberStates: Array<{ state: typeof memberState }> }) => {
+        memberState = memberStates[0]!.state;
+      },
+    });
+    coordinator.registerSpawnTarget({
+      pid: 123, agentId: 'claude', materializationKey: 'pool-evidence',
+      connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+        [binding.serviceId]: { source: 'connected', selection: 'group', groupId: group.groupId, profileId: binding.profileId },
+      } },
+      connectedServiceSelectionsEnv: {
+        [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: JSON.stringify([{
+          kind: 'group', serviceId: binding.serviceId, groupId: group.groupId,
+          activeProfileId: binding.profileId, fallbackProfileId: 'backup', generation: group.generation,
+        }]),
+      },
+    });
+    relay.state.mode = 'lose_response';
+    await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
+    vi.setSystemTime(START + 5_000);
+    await coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding);
+
+    expect(relay.storedRefreshToken()).toBe('r1');
+    expect(memberState.lastFailureKind).toBe(age === 'older' ? undefined : 'auth_failed');
+  });
+
   it('keeps the retained login while the server reports no credential', async () => {
     const relay = createRelay();
     const coordinator = await createCoordinator(relay.api);
@@ -259,7 +392,8 @@ describe('rotated credential whose storage is not confirmed', () => {
     const coordinator = await createCoordinator(relay.api);
     relay.state.mode = 'lose_request';
     await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
-    while (provider.mock.calls.length < 2) await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(3_720_000);
+    expect(provider).toHaveBeenCalledTimes(2);
     relay.commitFirstSave();
     expect(relay.storedRefreshToken()).toBe('r1');
     relay.state.mode = 'store';
@@ -322,7 +456,7 @@ describe('rotated credential whose storage is not confirmed', () => {
     expect(provider).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps the slow retry pace while a session of the account is ticked every minute', async () => {
+  it('keeps the slow retry pace while the refresh loop also checks a session of the account', async () => {
     const relay = createRelay();
     const coordinator = await createCoordinator(relay.api);
     coordinator.registerSpawnTarget({
@@ -335,10 +469,7 @@ describe('rotated credential whose storage is not confirmed', () => {
     await expect(coordinator.refreshConnectedServiceCredentialForRuntimeAuthFailure(binding)).rejects.toThrow('timeout');
     await vi.advanceTimersByTimeAsync(90 * 60_000);
     const saves = relay.api.registerConnectedServiceCredentialSealed.mock.calls.length;
-    for (let minute = 0; minute < 30; minute += 1) {
-      await coordinator.tickOnce().catch(() => {});
-      await vi.advanceTimersByTimeAsync(60_000);
-    }
-    expect(relay.api.registerConnectedServiceCredentialSealed.mock.calls.length - saves).toBeLessThanOrEqual(3);
+    await vi.advanceTimersByTimeAsync(30 * 60_000);
+    expect(relay.api.registerConnectedServiceCredentialSealed.mock.calls.length - saves).toBe(3);
   });
 });
