@@ -24140,6 +24140,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Basis-Branch", description: "Der Branch, in den der Pull Request geht." },
         independentReviewer: { title: "Prüfer", description: "Prüft die Arbeit, bevor der Pull Request geöffnet wird." },
         fixAnIncident: { title: "Einen Vorfall beheben", description: "Wähle die Aufgabe zum Vorfall, lass die Untersuchung unabhängig prüfen und öffne einen Pull Request mit der Korrektur." },
+        workThroughAJob: { title: "Einen Auftrag abarbeiten", description: "Bearbeite die verfügbaren Aufgaben eines Auftrags oder einer Phase nacheinander, lege die Ergebnisse zur Prüfung vor und zeige, was noch offen ist." },
+        jobTask: { title: "Auftrag oder Phase", description: "Die Aufgaben-ID des Auftrags oder der Phase." },
         checkFirstCiFailure: { title: "Zuerst CI-Fehler prüfen", description: "Prüfe zuerst leise auf fehlgeschlagene CI-Jobs; wecke einen Agenten nur auf, wenn tatsächlich etwas fehlschlägt." },
         checkFirstSentryRegression: { title: "Zuerst Sentry-Regression prüfen", description: "Filtere Sentry-Regressionen mit einem leisen Code-Check und wecke einen Agenten nur bei echtem Triage-Bedarf." },
         checkFirstDeploymentHealth: { title: "Zuerst Deployment-Zustand prüfen", description: "Prüfe den Deployment-Zustand leise nach Zeitplan und wecke einen Agenten nur bei Auffälligkeiten." },

@@ -24527,6 +24527,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "基礎分支", description: "拉取請求要合入的分支。" },
         independentReviewer: { title: "審查者", description: "在開啟拉取請求之前審查工作。" },
         fixAnIncident: { title: "修復一起事故", description: "選擇事故任務，請獨立審查者複核調查結果，再為修正開啟拉取請求。" },
+        workThroughAJob: { title: "依序處理工作", description: "逐一處理工作或階段中可開始的任務，將結果提交審查，並回報剩餘事項。" },
+        jobTask: { title: "工作或階段", description: "工作或階段的任務 ID。" },
         checkFirstCiFailure: { title: "先檢查 CI 失敗", description: "先靜默檢查失敗的 CI 工作；僅在確實發生失敗時才喚醒代理。" },
         checkFirstSentryRegression: { title: "先檢查 Sentry 回歸", description: "透過靜默程式碼檢查篩選 Sentry 回歸，僅在需要分類處理時喚醒代理。" },
         checkFirstDeploymentHealth: { title: "先檢查部署健康狀態", description: "依排程靜默檢查部署健康狀態，僅在發現異常時喚醒代理。" },

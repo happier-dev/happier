@@ -24645,6 +24645,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Branca base", description: "La branca on va la sol·licitud de canvis." },
         independentReviewer: { title: "Revisor", description: "Revisa la feina abans d’obrir la sol·licitud de canvis." },
         fixAnIncident: { title: "Resol un incident", description: "Tria una tasca d’incident, demana una revisió independent de la investigació i obre una sol·licitud de canvis amb la correcció." },
+        workThroughAJob: { title: "Fes les tasques d’una feina", description: "Fes d’una en una les tasques disponibles d’una feina o fase, deixa els resultats per revisar i indica què queda." },
+        jobTask: { title: "Feina o fase", description: "L’identificador de la tasca de la feina o fase." },
         checkFirstCiFailure: { title: "Comprova primer les fallades de CI", description: "Executa primer una comprovació silenciosa dels treballs de CI fallits; desperta un agent només quan alguna cosa falli." },
         checkFirstSentryRegression: { title: "Comprova primer les regressions de Sentry", description: "Filtra regressions de Sentry amb una comprovació silenciosa de codi i desperta un agent només quan calgui triatge." },
         checkFirstDeploymentHealth: { title: "Comprova primer la salut del desplegament", description: "Comprova silenciosament la salut del desplegament segons un horari i desperta un agent només si hi ha incidències." },

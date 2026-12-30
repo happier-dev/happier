@@ -5,6 +5,7 @@ import { createTodoItemV1 } from './todoSessionLinkV1.js';
 import { executeInternalTaskAction } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { encodeBase64 } from '../crypto/base64.js';
+import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../tasks/entryRefV1.js';
 import { SESSION_DATA_KEY_ENVELOPE_BYTES_V1 } from '../sessions/encryption/sessionDataKeyEnvelopes.js';
 
 describe('Task resource selected reads', () => {
@@ -54,6 +55,56 @@ describe('Task resource selected reads', () => {
     expect(opened).toHaveLength(999);
     expect(opened).not.toContain('others-child');
     expect(reads).toEqual([TODO_LABEL_CATALOG_KEY_V1]);
+  });
+
+  it('reports incomplete shared descendants without identifying hidden or unopened rows', async () => {
+    const descendantsOf = { ownerAccountId: 'owner', taskId: 'job' };
+    const task = (id: string, fields: Partial<Parameters<typeof createTodoItemV1>[0]> = {}, ownerAccountId = 'owner') => ({
+      ownerAccountId, taskId: id, version: 1, access: 'view', encryptionMode: 'plain', encryptedDataKey: null,
+      content: { t: 'plain', v: createTodoItemV1({ id, title: id, ...fields }, 1) },
+    });
+    const tasks = [
+      task('job', { group: true }),
+      task('phase', { group: true, parentId: 'job' }),
+      task('free', { parentId: 'phase', blockedBy: [{
+        source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('foreign-prerequisite', 'other-owner'),
+      }] }),
+      task('foreign-prerequisite', { state: 'completed' }, 'other-owner'),
+      task('known-child-with-hidden-parent', { parentId: 'private-phase' }),
+      task('other-owner-child', { parentId: 'phase' }, 'other-owner'),
+    ];
+    const unavailableTasks = [{ ownerAccountId: 'owner', taskId: 'unopened', error: 'task_content_unavailable', reason: 'recipient_key_pending' }];
+    const paths: string[] = [];
+    const list = (taskId: string) => executeInternalTaskAction({
+      actionId: 'tasks.internal.list', input: { descendantsOf: { ...descendantsOf, taskId }, ready: true },
+      scope: { serverId: 'home', accountId: 'reader' }, createId: () => 'unused', requireCurrent() {},
+      port: {
+        read: async () => ({ value: null, version: 0 }),
+        list: async () => { throw new Error('The resource Action owns this inventory'); },
+        mutate: async () => { throw new Error('A read must not write'); },
+      },
+      resources: {
+        accountId: 'reader', requireCurrent() {},
+        request: async ({ path }) => {
+          paths.push(path);
+          return { status: 200, body: { tasks, unavailableTasks } };
+        },
+        crypto: {
+          randomBytes: () => new Uint8Array(32),
+          openKey: async () => null, open: async () => null, openAccount: async () => null,
+          seal: async () => { throw new Error('A read must not seal'); },
+          sealAccount: async () => { throw new Error('A read must not seal'); },
+        },
+      },
+    });
+    const result = await list('job');
+    expect(result).toMatchObject({ status: 'ok', descendantsOf: { ...descendantsOf, complete: false }, todos: [{ id: 'free', ownerAccountId: 'owner' }] });
+    expect(result).not.toHaveProperty('unavailableTasks');
+    expect(result).not.toHaveProperty('notReadyTasks');
+    expect(paths).toEqual(['/v1/tasks']);
+    for (const inaccessible of ['private-phase', 'unopened', 'not-there']) {
+      expect(await list(inaccessible)).toEqual({ status: 'unavailable' });
+    }
   });
 
   it('selects exact owner-qualified ids before opening bodies in a 1,000-Task Account', async () => {

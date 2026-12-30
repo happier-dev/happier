@@ -12,8 +12,8 @@ export type Copy = Readonly<{
     investigateFailingPrCheck: ExampleCopy; reviewOpenedPullRequest: ExampleCopy;
     weeklyDependencyCheck: ExampleCopy; investigateNewSentryIssue: ExampleCopy;
     dailySelfRepair: ExampleCopy; repoHygieneSweep: ExampleCopy;
-    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy; taskResultPost: ExampleCopy;
-    incidentTask: ExampleCopy; incidentTaskOwner: ExampleCopy; watchCiUntil: ExampleCopy; pullRequestBase: ExampleCopy; independentReviewer: ExampleCopy;
+    workALabelledQueue: ExampleCopy; fixAnIncident: ExampleCopy; workThroughAJob: ExampleCopy; taskResultPost: ExampleCopy;
+    incidentTask: ExampleCopy; incidentTaskOwner: ExampleCopy; jobTask: ExampleCopy; watchCiUntil: ExampleCopy; pullRequestBase: ExampleCopy; independentReviewer: ExampleCopy;
     checkFirstCiFailure: ExampleCopy; checkFirstSentryRegression: ExampleCopy;
     checkFirstDeploymentHealth: ExampleCopy; checkFirstDependencyAdvisory: ExampleCopy;
     checkFirstFlakyTestEvidence: ExampleCopy;
@@ -48,6 +48,8 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         pullRequestBase: { title: 'Base branch', description: 'The branch the pull request goes into.' },
         independentReviewer: { title: 'Reviewer', description: 'Reviews the work before the pull request opens.' },
         fixAnIncident: { title: 'Fix an incident', description: 'Choose an incident Task, get an independent review of the investigation, and open a pull request with the fix.' },
+        workThroughAJob: { title: "Work through a job", description: "Work through the available Tasks in a job or phase one at a time, leave results for review, and report what remains." },
+        jobTask: { title: "Job or phase", description: "The Task ID of the job or phase." },
         checkFirstCiFailure: { title: 'Check-first CI failure', description: 'Run a quiet check for failing CI jobs first; wake an agent only when something actually fails.' },
         checkFirstSentryRegression: { title: 'Check-first Sentry regression', description: 'Filter Sentry regressions with a quiet code check and wake an agent only when triage is needed.' },
         checkFirstDeploymentHealth: { title: 'Check-first deployment health', description: 'Check deployment health quietly on a schedule and wake an agent only when findings appear.' },

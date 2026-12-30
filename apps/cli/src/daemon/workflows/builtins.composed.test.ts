@@ -39,6 +39,8 @@ import {
 import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { InternalTaskSnapshotSchema, InternalTaskTransitionInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
+import { executeInternalTaskAction, type AccountJsonKvCollectionPort, type AccountJsonKvRow } from '@happier-dev/protocol/todos/todoActionOperationsV1';
+import { createTodoItemV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { TRIAGE_TASKS_READ_ORIGIN_ERROR_ACTION_LOCAL_ID_V1 } from '@happier-dev/protocol/actions/internalTaskActionIdsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { createDeploymentApprovalScopeResolverV1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
@@ -1050,6 +1052,63 @@ function taskResultActionDefinitions() {
 }
 
 describe('built-ins through accepted materialization and native leaf adapters', () => {
+  it('works both free Tasks in a job once and leaves the waiting Task alone', async () => {
+    const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-through-a-job');
+    if (!starter) throw new Error('Expected the job starter');
+    const scope = { serverId: 'home', accountId: 'account' };
+    const todos = [
+      { id: 'job', title: 'Job', group: true },
+      { id: 'phase', title: 'Phase', group: true, parentId: 'job' },
+      { id: 'first', title: 'First free Task', parentId: 'phase' },
+      { id: 'second', title: 'Second free Task', parentId: 'job' },
+      { id: 'waiting', title: 'Waiting Task', parentId: 'phase', blockedBy: ['first'] },
+    ].map(fields => createTodoItemV1(fields, 1));
+    const rows = new Map<string, AccountJsonKvRow>(todos.map(todo => [
+      `todo.${todo.id}`, { key: `todo.${todo.id}`, value: todo, version: 1 },
+    ]));
+    const read = (key: string) => rows.get(key) ?? { key, value: null, version: -1 };
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => read(key),
+      list: async prefix => [...rows.values()].filter(row => row.key.startsWith(prefix)),
+      mutate: async mutations => {
+        const errors = mutations.map(row => read(row.key)).filter((row, i) => row.version !== mutations[i]!.version);
+        if (errors.length > 0) return { success: false, errors };
+        const results = mutations.map(row => ({ ...row, version: row.version + 1 }));
+        for (const row of results) rows.set(row.key, row);
+        return { success: true, results };
+      },
+    };
+    const h = harness({
+      workSessionId: 'job-work-session',
+      originalCommittedRevision: 'a'.repeat(40),
+      actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: {
+        'tasks.internal.transition': ['agent'],
+      } }),
+      workspaceScm: {
+        realizeWorktree: async () => ({ directory: '/fixture/job', checkoutRootPath: '/fixture/job', branchName: 'job' }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+      internalTaskAction: async ({ actionId, input, claimant }) => executeInternalTaskAction({
+        actionId, input, claimant, scope, port, requireCurrent() {}, createId: () => 'unused',
+      }),
+      session: () => 'Work and checks finished',
+      agentResult: 'Job summary',
+    });
+    const waiting = structuredClone(read('todo.waiting'));
+    const inputs = { taskId: 'job', ownerAccountId: scope.accountId };
+    await expect(h.run(starter.definition, inputs, false, 'job-first-start')).resolves.toMatchObject({ state: 'succeeded' });
+    for (const id of ['first', 'second']) {
+      expect(read(`todo.${id}`)).toMatchObject({ version: 3, value: {
+        state: 'ready_for_review', report: 'Work and checks finished',
+      } });
+    }
+    expect(read('todo.waiting')).toEqual(waiting);
+    const afterFirstStart = structuredClone(rows);
+    await expect(h.run(starter.definition, inputs, false, 'job-second-start')).resolves.toMatchObject({ state: 'succeeded' });
+    expect(rows).toEqual(afterFirstStart);
+    expect(h.sessionInputs.filter(input => input.stepId === 'work-task')).toHaveLength(2);
+  });
+
   it('compiles the labelled queue with Task result posting enabled', async () => {
     const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'work-a-labelled-queue');
     if (!starter) throw new Error('Expected the labelled queue starter');

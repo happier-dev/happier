@@ -166,7 +166,7 @@ describe('built-in workflow catalog', () => {
       'check-for-drift', 'run-a-job-on-a-schedule',
       'backup-verify', 'nightly-backups', 'deployment-move', 'deployment-data-move', 'restore-drill', 'daily-health-digest', 'restart-when-needed',
       'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
-      'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+      'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job',
       'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
       'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
       'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
@@ -358,7 +358,7 @@ describe('built-in workflow catalog', () => {
     });
   });
 
-  it.each(['work-a-labelled-queue', 'fix-an-incident'] as const)('names every input a person fills in for %s', key => {
+  it.each(['work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job'] as const)('names every input a person fills in for %s', key => {
     const starter = catalog.getWorkflowStarterExamplesV1().find(example => example.key === key)!;
     // `taskEntry` is structured: the start from a Task fills it and no form asks for it.
     const asked = starter.definition.inputs.filter(field => field.name !== 'taskEntry');

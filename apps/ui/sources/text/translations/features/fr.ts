@@ -24705,6 +24705,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Branche de base", description: "La branche qui reçoit la pull request." },
         independentReviewer: { title: "Relecteur", description: "Relit le travail avant l’ouverture de la pull request." },
         fixAnIncident: { title: "Corriger un incident", description: "Choisissez une tâche d’incident, faites relire l’enquête par un relecteur indépendant et ouvrez une pull request avec le correctif." },
+        workThroughAJob: { title: "Traiter les tâches d’un travail", description: "Traitez une à une les tâches disponibles d’un travail ou d’une phase, soumettez les résultats à validation et indiquez ce qu’il reste à faire." },
+        jobTask: { title: "Travail ou phase", description: "L’identifiant de la tâche du travail ou de la phase." },
         checkFirstCiFailure: { title: "Vérification CI avant agent", description: "Vérifiez d’abord discrètement les tâches CI en échec ; ne réveillez un agent que si quelque chose échoue réellement." },
         checkFirstSentryRegression: { title: "Vérification Sentry avant agent", description: "Filtrez les régressions Sentry par une vérification de code discrète et ne réveillez un agent qu’en cas de triage nécessaire." },
         checkFirstDeploymentHealth: { title: "Santé du déploiement avant agent", description: "Vérifiez discrètement la santé du déploiement selon un calendrier et ne réveillez un agent qu’en cas d’anomalie." },

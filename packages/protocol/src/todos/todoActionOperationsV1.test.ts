@@ -89,6 +89,40 @@ describe('Internal Task Action revisions', () => {
     expect(project()('owner', 'phase')).toBeUndefined();
   });
 
+  it('offers only free work beneath the selected job or phase and carries inherited waits', async () => {
+    const { rows, port } = planGraphFixture();
+    for (const [id, fields] of Object.entries({
+      job: { group: true },
+      phase: { group: true, parentId: 'job' },
+      nested: { group: true, parentId: 'phase', blockedBy: ['decision'] },
+      held: { parentId: 'nested' },
+      decision: { parentId: 'job' },
+      ordinary: { parentId: 'phase' },
+      child: { parentId: 'ordinary' },
+      review: { parentId: 'phase', state: 'ready_for_review' as const },
+      unrelated: {},
+    })) {
+      rows.set(`todo.${id}`, { key: `todo.${id}`, value: createTodoItemV1({ id, title: id, ...fields }, 1), version: 1 });
+    }
+    const list = (taskId: string, ready?: boolean) => executeInternalTaskAction({
+      actionId: 'tasks.internal.list', input: { descendantsOf: { ownerAccountId: 'account', taskId }, ready },
+      scope: { serverId: 'home', accountId: 'account' }, port, requireCurrent() {}, createId: () => 'unused',
+    });
+    const ids = (result: Awaited<ReturnType<typeof list>>) => {
+      expect(result.status).toBe('ok');
+      return result.status === 'ok' ? result.todos.map(todo => todo.id).sort() : [];
+    };
+    const job = await list('job', true);
+    expect(ids(job)).toEqual(['child', 'decision', 'ordinary']);
+    expect(job).toMatchObject({ descendantsOf: { ownerAccountId: 'account', taskId: 'job', complete: true }, notReadyTasks: expect.arrayContaining([
+      { ownerAccountId: 'account', taskId: 'held', reason: 'blocker_not_terminal' },
+      { ownerAccountId: 'account', taskId: 'review', reason: 'task_review_pending' },
+    ]) });
+    expect(ids(await list('phase', true))).toEqual(['child', 'ordinary']);
+    expect(ids(await list('phase'))).toEqual(['child', 'held', 'ordinary', 'review']);
+    expect(await list('ordinary', true)).toEqual({ status: 'unavailable' });
+  });
+
   it('uses the entire phase subtree for list and Take, including after a child reopens', async () => {
     const f = planGraphFixture();
     const write = (id: string, fields: Parameters<typeof createTodoItemV1>[0]) => {

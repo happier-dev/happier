@@ -26,6 +26,30 @@ export function readTodoParentVisibilityV1(row: TaskGraphRow, viewerAccountId: s
   });
 }
 
+export function indexTodoChildrenV1(rows: Iterable<{ todo: Pick<TodoItemV1, 'id' | 'parentId'> }>) {
+  const children = new Map<string, string[]>();
+  for (const { todo } of rows) {
+    if (todo.parentId === undefined) continue;
+    const siblings = children.get(todo.parentId) ?? [];
+    siblings.push(todo.id);
+    children.set(todo.parentId, siblings);
+  }
+  return children;
+}
+
+export function readTodoDescendantIdsV1(id: string, children: ReadonlyMap<string, readonly string[]>) {
+  const seen = new Set([id]);
+  const pending = [...children.get(id) ?? []];
+  while (pending.length > 0) {
+    const child = pending.pop()!;
+    if (seen.has(child)) continue;
+    seen.add(child);
+    pending.push(...children.get(child) ?? []);
+  }
+  seen.delete(id);
+  return seen;
+}
+
 /** Resolve admitted rows once, with one selection for each missing parent level. */
 export async function readTodoReadinessGraphV1(
   roots: readonly TaskGraphRow[],
@@ -161,6 +185,17 @@ export async function readTodoReadinessGraphV1(
   };
 
   return {
+    descendantsOf: (root: TaskResourceAddressV1) => {
+      if (!rows.get(buildTaskAddressKeyV1(root))?.todo.group) return undefined;
+      const ownerRows = [...rows.values()].filter(row => row.ownerAccountId === root.ownerAccountId);
+      const descendants = readTodoDescendantIdsV1(root.taskId, indexTodoChildrenV1(ownerRows));
+      return {
+        complete: root.ownerAccountId === ownerAccountId
+          && ![...unavailable.values()].some(address => address.ownerAccountId === root.ownerAccountId),
+        includes: (row: TaskGraphRow) => row.ownerAccountId === root.ownerAccountId
+          && !row.todo.group && descendants.has(row.todo.id),
+      };
+    },
     unfinishedBlockers: (row: TaskGraphRow) => (row.todo.blockedBy ?? [])
       .filter(blocker => !isTodoBlockerFinishedV1(blockerState(blocker, row.ownerAccountId))),
     readiness: (row: TaskGraphRow) => resolveTodoReadinessV1(row.todo, {

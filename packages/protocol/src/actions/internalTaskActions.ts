@@ -32,6 +32,7 @@ const expectedVersion = z.optional(TaskResourceV1Schema.shape.version);
 export const InternalTaskListInputSchema = lazyZodSchema(() => z.strictObject({
   selection: z.optional(TaskResourceSelectionV1Schema),
   parent: z.optional(TaskResourceAddressV1Schema),
+  descendantsOf: z.optional(TaskResourceAddressV1Schema),
   state: z.optional(TodoStateV1Schema),
   owner: z.optional(z.string().check(z.minLength(1))),
   label: z.optional(z.string().check(z.minLength(1))),
@@ -91,6 +92,7 @@ const failed = z.strictObject({ status: z.literal('failed'), reason: z.string() 
 const refused = z.strictObject({ status: z.literal('refused'), reason: z.string() });
 export const InternalTaskListOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), scope: InternalTaskScopeSchema, todos: z.array(InternalTaskSnapshotSchema), undoneOrder: z.array(z.string()), completedOrder: z.array(z.string()),
+    descendantsOf: z.optional(z.extend(TaskResourceAddressV1Schema, { complete: z.boolean() })),
     unavailableTasks: z.optional(z.array(TaskResourceUnavailableV1Schema)), labelCatalog: z.optional(z.array(TodoLabelColorV1Schema)),
     notReadyTasks: z.optional(z.array(z.extend(TaskResourceAddressV1Schema, { reason: asProtocolZod(TodoReadinessReasonV1ProtocolSchema) }))) }),
   unavailable, failed, refused,

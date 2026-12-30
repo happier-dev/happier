@@ -1,37 +1,13 @@
 import type { InternalTaskGraphPreviewV1 } from '../actions/internalTaskActions.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { buildTaskAddressKeyV1, readTaskBlockerAddressV1, type TaskResourceAddressV1 } from './taskResourceV1.js';
-import { readTodoReadinessGraphV1, type TaskGraphRow } from './todoReadinessGraphV1.js';
+import { indexTodoChildrenV1, readTodoDescendantIdsV1, readTodoReadinessGraphV1, type TaskGraphRow } from './todoReadinessGraphV1.js';
 import { resolveTodoStateV1, type TodoItemV1 } from './todoSessionLinkV1.js';
 
 export type VersionedTodoV1 = Readonly<{ todo: TodoItemV1; version: number }>;
 type Blocker = NonNullable<TodoItemV1['blockedBy']>[number];
 
 const byId = (a: VersionedTodoV1, b: VersionedTodoV1) => a.todo.id < b.todo.id ? -1 : a.todo.id > b.todo.id ? 1 : 0;
-
-function indexChildren(rows: Iterable<VersionedTodoV1>) {
-  const children = new Map<string, string[]>();
-  for (const { todo } of rows) {
-    if (todo.parentId === undefined) continue;
-    const siblings = children.get(todo.parentId) ?? [];
-    siblings.push(todo.id);
-    children.set(todo.parentId, siblings);
-  }
-  return children;
-}
-
-function descendantsOf(id: string, children: ReadonlyMap<string, readonly string[]>) {
-  const seen = new Set([id]);
-  const pending = [...children.get(id) ?? []];
-  while (pending.length > 0) {
-    const child = pending.pop()!;
-    if (seen.has(child)) continue;
-    seen.add(child);
-    pending.push(...children.get(child) ?? []);
-  }
-  seen.delete(id);
-  return seen;
-}
 
 async function previewGraphChange(
   ownerAccountId: string,
@@ -123,7 +99,7 @@ export async function planTodoRemovalV1(
     : undefined;
   const inheritedWaits = previousGraph?.unfinishedBlockers({ todo: deleted.todo, ownerAccountId }) ?? [];
   if (childIds.length > 0 && (inheritedWaits.length > 0 || waiters.length > 0)) {
-    const childrenByParent = indexChildren(after.values());
+    const childrenByParent = indexTodoChildrenV1(after.values());
     if (inheritedWaits.length > 0) {
       const pending = [...childIds];
       const seen = new Set<string>();
@@ -154,7 +130,7 @@ export async function planTodoRemovalV1(
       const waiter = after.get(original.todo.id)!;
       const blockedBy = waiter.todo.blockedBy!;
       const existing = new Set(blockedBy.map(keyOf));
-      const affected = descendantsOf(waiter.todo.id, childrenByParent);
+      const affected = readTodoDescendantIdsV1(waiter.todo.id, childrenByParent);
       affected.add(waiter.todo.id);
       // A replacement is inherited by descendants too. Install candidates in a stable order and
       // retain each edge only when the replacement graph has no route back to a newly waiting Task.
@@ -168,7 +144,7 @@ export async function planTodoRemovalV1(
           seen.add(next);
           const todo = after.get(next)?.todo;
           if (!todo) continue;
-          if (todo.group) pending.push(...descendantsOf(todo.id, childrenByParent));
+          if (todo.group) pending.push(...readTodoDescendantIdsV1(todo.id, childrenByParent));
           const ancestors = new Set<string>();
           let source: TodoItemV1 | undefined = todo;
           while (source && !ancestors.has(source.id)) {
@@ -204,7 +180,7 @@ export async function previewTodoMoveV1(
   completeOwnerAccountId: string,
 ) {
   const before = [...inventory].sort(byId);
-  const children = descendantsOf(current.todo.id, indexChildren(before));
+  const children = readTodoDescendantIdsV1(current.todo.id, indexTodoChildrenV1(before));
   const { parentId: _parent, ...rest } = current.todo;
   const todo: TodoItemV1 = rest;
   if (parentId !== null) todo.parentId = parentId;

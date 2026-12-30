@@ -24567,6 +24567,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "ベースブランチ", description: "プルリクエストの取り込み先のブランチ。" },
         independentReviewer: { title: "レビュー担当", description: "プルリクエストを開く前に作業をレビューします。" },
         fixAnIncident: { title: "インシデントを修正", description: "インシデントのタスクを選び、調査を第三者にレビューしてもらい、修正のプルリクエストを開きます。" },
+        workThroughAJob: { title: "ジョブのタスクを進める", description: "ジョブまたはフェーズの着手可能なタスクを一つずつ進め、結果をレビューに回し、残っている作業を報告します。" },
+        jobTask: { title: "ジョブまたはフェーズ", description: "ジョブまたはフェーズのタスク ID。" },
         checkFirstCiFailure: { title: "CI失敗を先にチェック", description: "失敗したCIジョブを先に静かに確認し、実際に問題がある場合のみエージェントを起動します。" },
         checkFirstSentryRegression: { title: "Sentry回帰を先にチェック", description: "静かなコードチェックでSentryの回帰を絞り込み、トリアージが必要な場合のみエージェントを起動します。" },
         checkFirstDeploymentHealth: { title: "デプロイ状態を先にチェック", description: "スケジュールでデプロイ状態を静かに確認し、異常が見つかった場合のみエージェントを起動します。" },

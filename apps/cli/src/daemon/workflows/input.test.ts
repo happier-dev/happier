@@ -461,6 +461,22 @@ describe('workflow input materialization', () => {
       },
     })).resolves.toEqual(actionResult);
   });
+  it('stops the job starter before any claim when a list cannot confirm the exact job scope', async () => {
+    const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'work-through-a-job')!;
+    const stop = definition.blocks[1];
+    if (stop?.kind !== 'finish' || !stop.onlyWhen) throw new Error('Missing stop before work');
+    const whenUnconfirmed = stop.onlyWhen;
+    const inputs = { taskId: 'phase', ownerAccountId: 'owner' };
+    const exactScope = { ...inputs, complete: false };
+    const shouldStop = (response: WorkflowJsonValue) => evaluateWorkflowCondition(whenUnconfirmed, {
+      ...runtime, inputs, resolveResult: async () => response,
+    });
+    await expect(shouldStop({ status: 'ok', todos: [{ id: 'outside' }] })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: { ...exactScope, ownerAccountId: 'other' } })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: { ...exactScope, taskId: 'other' } })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'unavailable' })).resolves.toBe(true);
+    await expect(shouldStop({ status: 'ok', descendantsOf: exactScope })).resolves.toBe(false);
+  });
   it.each([undefined, false, true])('requests a restart only with positive native evidence (%s)', async rebootNeeded => {
     const { definition } = getWorkflowStarterExamplesV1().find(example => example.key === 'restart-when-needed')!;
     const restart = definition.blocks.find(block => block.id === 'restart');

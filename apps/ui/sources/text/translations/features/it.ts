@@ -24630,6 +24630,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Branch di base", description: "Il branch in cui va la pull request." },
         independentReviewer: { title: "Revisore", description: "Rivede il lavoro prima che la pull request venga aperta." },
         fixAnIncident: { title: "Risolvi un incidente", description: "Scegli un’attività relativa a un incidente, fai verificare l’indagine da un revisore indipendente e apri una pull request con la correzione." },
+        workThroughAJob: { title: "Svolgi le attività di un lavoro", description: "Svolgi una alla volta le attività disponibili di un lavoro o di una fase, lascia i risultati da rivedere e indica cosa resta da fare." },
+        jobTask: { title: "Lavoro o fase", description: "L’ID dell’attività del lavoro o della fase." },
         checkFirstCiFailure: { title: "Controlla prima i fallimenti CI", description: "Esegui prima un controllo silenzioso dei job CI falliti; sveglia un agente solo quando qualcosa fallisce davvero." },
         checkFirstSentryRegression: { title: "Controlla prima le regressioni Sentry", description: "Filtra le regressioni Sentry con un controllo di codice silenzioso e sveglia un agente solo quando serve il triage." },
         checkFirstDeploymentHealth: { title: "Controlla prima lo stato del deploy", description: "Controlla silenziosamente lo stato del deploy a orario programmato e sveglia un agente solo se emergono problemi." },

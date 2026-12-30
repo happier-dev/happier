@@ -312,6 +312,19 @@ describe('i18n integrity', () => {
         expect(missing).toEqual([]);
     });
 
+    it('ships the job Workflow example and job input copy in every locale', () => {
+        for (const [locale, root] of Object.entries({ en, ru, pl, es, fr, it: itLocale, pt, ca, de, zhHans, zhHant, ja })) {
+            for (const key of [
+                'workflows.examples.workThroughAJob.title',
+                'workflows.examples.workThroughAJob.description',
+                'workflows.examples.jobTask.title',
+                'workflows.examples.jobTask.description',
+            ]) {
+                expect(readTranslationLeaf(root, key), `${locale}.${key}`).toEqual(expect.stringMatching(/\S/));
+            }
+        }
+    });
+
     it('keeps plural Automation trigger and exact-turn copy localized with stable identities', () => {
         const locales = [
             { code: 'ru', root: ru }, { code: 'pl', root: pl }, { code: 'es', root: es },

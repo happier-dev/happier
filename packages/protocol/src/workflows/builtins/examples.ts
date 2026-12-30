@@ -16,7 +16,7 @@ import { createBackupVerifyWorkflowV1, createDailyHealthDigestWorkflowV1, create
 import { PROJECT_READINESS_HEALTH_CHECKS_OBSERVED_REASON_V1 } from '../../projects/readinessV1.js';
 import { createPullRequestReviewWorkflowV1, REVIEW_PULL_REQUEST_WORKFLOW_V1 } from './pullRequestReview.js';
 import { REPOSITORY_REVIEW_WORKFLOW_V1 } from './repositoryReview.js';
-import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1 } from './taskWorkExamples.js';
+import { FIX_AN_INCIDENT_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1, WORK_A_LABELLED_QUEUE_EXAMPLE_V1, WORK_THROUGH_A_JOB_EXAMPLE_V1 } from './taskWorkExamples.js';
 
 export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'ask-once', 'review-pull-request', 'work-through-each-file', 'repair-until-it-passes',
@@ -25,7 +25,7 @@ export const WORKFLOW_STARTER_EXAMPLE_KEYS_V1 = [
   'check-for-drift', 'run-a-job-on-a-schedule',
   'backup-verify', 'nightly-backups', 'restore-drill', 'daily-health-digest', 'restart-when-needed', 'deployment-move', 'deployment-data-move',
   'investigate-failing-pr-check', 'review-opened-pull-request', 'weekly-dependency-check', 'investigate-new-sentry-issue',
-  'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident',
+  'daily-self-repair', 'repo-hygiene-sweep', 'work-a-labelled-queue', 'fix-an-incident', 'work-through-a-job',
   'check-first-ci-failure', 'check-first-sentry-regression', 'check-first-deployment-health',
   'check-first-dependency-advisory', 'check-first-flaky-test-evidence',
   'notify-when-session-blocked', 'triage-session-questions', 'summarize-arrived-file',
@@ -690,6 +690,7 @@ export const WORKFLOW_STARTER_EXAMPLES_V1 = Object.freeze([
   example('repo-hygiene-sweep', 'repoHygieneSweep', REPOSITORY_REVIEW_WORKFLOW_V1),
   example('work-a-labelled-queue', 'workALabelledQueue', WORK_A_LABELLED_QUEUE_EXAMPLE_V1, LABELLED_TASK_EVENT_SEED_V1),
   example('fix-an-incident', 'fixAnIncident', FIX_AN_INCIDENT_EXAMPLE_V1),
+  example('work-through-a-job', 'workThroughAJob', WORK_THROUGH_A_JOB_EXAMPLE_V1),
   example('check-first-ci-failure', 'checkFirstCiFailure', checkFirstCiFailure, checksCompleted),
   example('check-first-sentry-regression', 'checkFirstSentryRegression', checkFirstSentryRegression, sentryIssueTransition),
   example('check-first-deployment-health', 'checkFirstDeploymentHealth', checkFirstDeploymentHealth, offUntilConfigured('*/10 * * * *')),

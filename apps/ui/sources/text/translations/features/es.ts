@@ -24567,6 +24567,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Rama base", description: "La rama a la que va la solicitud de cambios." },
         independentReviewer: { title: "Revisor", description: "Revisa el trabajo antes de abrir la solicitud de cambios." },
         fixAnIncident: { title: "Resolver un incidente", description: "Elige una tarea de incidente, solicita una revisión independiente de la investigación y abre una solicitud de cambios con la corrección." },
+        workThroughAJob: { title: "Realizar las tareas de un trabajo", description: "Realiza una por una las tareas disponibles de un trabajo o una fase, deja los resultados para revisión e indica lo que queda." },
+        jobTask: { title: "Trabajo o fase", description: "El ID de la tarea del trabajo o la fase." },
         checkFirstCiFailure: { title: "Comprobar fallo de CI primero", description: "Ejecuta primero una comprobación silenciosa de tareas de CI fallidas; despierta un agente solo cuando algo falle." },
         checkFirstSentryRegression: { title: "Comprobar regresión de Sentry primero", description: "Filtra regresiones de Sentry con una comprobación de código silenciosa y despierta un agente solo cuando requiera triaje." },
         checkFirstDeploymentHealth: { title: "Comprobar salud del despliegue primero", description: "Comprueba silenciosamente la salud del despliegue según un horario y despierta un agente solo si hay hallazgos." },

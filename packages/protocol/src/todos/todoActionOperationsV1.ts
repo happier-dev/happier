@@ -293,9 +293,12 @@ export async function executeInternalTaskAction(args: Readonly<{
       return { status: 'applied', scope: args.scope, labelCatalog: projectTodoLabelColorsV1(Object.keys(colors), { v: 1, colors }) };
     }
     if (args.actionId === 'tasks.internal.list') {
-      const { selection, parent, state, owner, label, ready } = InternalTaskListInputSchema.parse(args.input);
+      const { selection, parent, descendantsOf, state, owner, label, ready } = InternalTaskListInputSchema.parse(args.input);
+      if (descendantsOf !== undefined && (selection !== undefined || parent !== undefined)) {
+        return { status: 'refused', reason: 'invalid_input' };
+      }
       const isInParentScope = (todo: TodoItemV1) => parent === undefined || todo.parentId === parent.taskId;
-      const needsIndexRow = resources !== null && selection === undefined && parent === undefined;
+      const needsIndexRow = resources !== null && selection === undefined && parent === undefined && descendantsOf === undefined;
       let prefetchedIndexRow: Readonly<{ value: unknown; version: number }> | undefined;
       let catalog: ReturnType<typeof TodoLabelCatalogV1StoredSchema.parse>;
       if (needsIndexRow && args.port.readMany) {
@@ -317,7 +320,10 @@ export async function executeInternalTaskAction(args: Readonly<{
           && (label === undefined || todo.labels?.includes(label)));
         const graphRows = matching.map(todo => ({ todo, ownerAccountId: todo.ownerAccountId ?? args.scope.accountId }));
         const graph = await readTodoReadinessGraphV1(graphRows, inventory, args.scope.accountId, partial ? graphLoader(true) : undefined);
+        const descendants = descendantsOf && graph.descendantsOf(descendantsOf);
+        if (descendantsOf && !descendants) return { status: 'unavailable' as const };
         const projected = graphRows.flatMap(row => {
+          if (descendants && !descendants.includes(row)) return [];
           const visible = graph.canReadParent(row);
           if (parent !== undefined && !visible) return [];
           return [withColors({ ...includeVisibleParent(row.todo, visible), readiness: graph.readiness(row) })];
@@ -330,6 +336,7 @@ export async function executeInternalTaskAction(args: Readonly<{
           displayed.filter(todo => (todo.ownerAccountId ?? args.scope.accountId) === args.scope.accountId), index,
         );
         return { status: 'ok' as const, scope: args.scope, todos: displayed, undoneOrder, completedOrder, labelCatalog,
+          ...(descendantsOf && descendants ? { descendantsOf: { ...descendantsOf, complete: descendants.complete } } : {}),
           ...(notReadyTasks.length ? { notReadyTasks } : {}) };
       };
       if (resources) {
@@ -337,7 +344,7 @@ export async function executeInternalTaskAction(args: Readonly<{
           const result = await resources.list({ ...(selection === undefined ? {} : { selection }),
             ...(parent === undefined ? {} : { ownerAccountId: parent.ownerAccountId }) });
           const tasks = parent === undefined ? result.tasks : result.tasks.filter(task => isInParentScope(task.todo));
-          const indexRow = selection === undefined && parent === undefined
+          const indexRow = needsIndexRow
             ? (prefetchedIndexRow ?? await args.port.read('todo.index'))
             : { value: null };
           const index = indexRow.value === null ? { undoneOrder: [], completedOrder: [] } : indexSchema.parse(indexRow.value);
@@ -345,10 +352,11 @@ export async function executeInternalTaskAction(args: Readonly<{
             { rows: result.tasks.map(toGraphRow), unavailable: result.unavailableTasks }, selection !== undefined || parent !== undefined);
           args.requireCurrent();
           return { ...projected,
-            ...(result.unavailableTasks.length ? { unavailableTasks: result.unavailableTasks } : {}) };
+            ...(descendantsOf === undefined && result.unavailableTasks.length ? { unavailableTasks: result.unavailableTasks } : {}) };
         } catch (error) { if (!(error instanceof TaskResourceClientErrorV1) || error.code !== 'task_resource_unsupported') throw error; }
       }
-      if (selection !== undefined || (parent !== undefined && parent.ownerAccountId !== args.scope.accountId)) {
+      const scopeOwner = (parent ?? descendantsOf)?.ownerAccountId;
+      if (selection !== undefined || (scopeOwner !== undefined && scopeOwner !== args.scope.accountId)) {
         throw new TaskResourceClientErrorV1('task_selection_unsupported', 'failed');
       }
       const rows = await args.port.list('todo.');
@@ -364,11 +372,11 @@ export async function executeInternalTaskAction(args: Readonly<{
           unavailable.push({ ownerAccountId: args.scope.accountId, taskId });
         }
       }
-      const indexRow = parent === undefined ? rows.find(row => row.key === 'todo.index') : undefined;
+      const indexRow = parent === undefined && descendantsOf === undefined ? rows.find(row => row.key === 'todo.index') : undefined;
       const index = indexRow ? indexSchema.parse(indexRow.value) : { undoneOrder: [], completedOrder: [] };
       return { ...await finishList(todos.filter(isInParentScope), index, {
         rows: todos.map(todo => ({ ownerAccountId: args.scope.accountId, todo })), unavailable,
-      }, false), ...(unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
+      }, false), ...(descendantsOf === undefined && unavailable.length ? { unavailableTasks: unavailable.map(address => ({ ...address, error: 'task_content_unavailable' as const, reason: 'task_content_invalid' as const })) } : {}) };
     }
     const executePlan = (plan: Parameters<typeof executeTodoPlanSaveV1>[0]['plan'], lookUpOnly: boolean) => executeTodoPlanSaveV1({
       plan, lookUpOnly, scope: args.scope, port: args.port, resources, requireCurrent: args.requireCurrent,

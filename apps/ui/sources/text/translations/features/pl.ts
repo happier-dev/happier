@@ -24658,6 +24658,8 @@ const workflowExamplesTranslations: Pick<Record<'en'|'de'|'es'|'fr'|'it'|'pt'|'c
         pullRequestBase: { title: "Gałąź bazowa", description: "Gałąź, do której trafia pull request." },
         independentReviewer: { title: "Recenzent", description: "Sprawdza pracę przed otwarciem pull requesta." },
         fixAnIncident: { title: "Napraw incydent", description: "Wybierz zadanie dotyczące incydentu, zleć niezależny przegląd analizy i otwórz pull request z poprawką." },
+        workThroughAJob: { title: "Wykonaj zadania w ramach pracy", description: "Wykonuj po kolei dostępne zadania w ramach pracy lub etapu, przekazuj wyniki do przeglądu i wskaż, co pozostało." },
+        jobTask: { title: "Praca lub etap", description: "Identyfikator zadania dla pracy lub etapu." },
         checkFirstCiFailure: { title: "Najpierw sprawdź błędy CI", description: "Najpierw po cichu sprawdź nieudane zadania CI; obudź agenta dopiero, gdy coś naprawdę zawiedzie." },
         checkFirstSentryRegression: { title: "Najpierw sprawdź regresje Sentry", description: "Odfiltruj regresje Sentry cichym sprawdzeniem kodu i obudź agenta dopiero, gdy potrzebny jest triaż." },
         checkFirstDeploymentHealth: { title: "Najpierw sprawdź stan wdrożenia", description: "Po cichu sprawdzaj stan wdrożenia według harmonogramu i obudź agenta dopiero, gdy pojawią się problemy." },
