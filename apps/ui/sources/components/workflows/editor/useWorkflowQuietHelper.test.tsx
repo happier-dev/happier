@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { renderHook, standardCleanup } from '@/dev/testkit';
@@ -32,6 +33,8 @@ async function openHome(projectSays: number | null = 20) {
     const serverId = await homes.addHome({ name: 'Studio', serverUrl: 'https://studio.example', accountId: 'nora' });
     const scope = { serverId, accountId: 'nora' };
     homes.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+    // This person chose nothing for the Project. A Home says so; an unanswered read counts as a place that can't be read.
+    homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`, { body: { status: 'absent' } });
     homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: {
         ok: true, canManage: true, canManageSessionDefaults: true,
         source: { id: 'source-app', revision: 1, name: 'App', owner: { kind: 'account', accountId: 'nora' }, audience: [], createdByAccountId: 'nora' },
@@ -68,7 +71,7 @@ it('says the Project’s value for work in its folder and yours elsewhere, with 
         expect(inApp.getCurrent()).toEqual([known(20, 'project'), known(30, 'workflow'), known(null, 'step'), known(5, 'preset'),
             // A preset this catalog doesn't hold may say something, and a step that goes on with a conversation has what that one started with.
             { state: 'unknown' }, { state: 'unknown' }]);
-        expect(homes.requestsFor('GET /v1/projects/sources/source-app')).toHaveLength(1);
+        expect(homes.requests.filter(request => request.path.split('?')[0] === '/v1/projects/sources/source-app')).toHaveLength(1);
         await inApp.unmount();
 
         target = 'notes';
