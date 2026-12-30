@@ -15,7 +15,7 @@ const sameIds = (left: readonly string[], right: readonly string[]) => left.leng
 
 /** The person's computers that are on now and can take a Session, without the one that is off. */
 export function useOfficeComputerChoice({ scope, away }: Readonly<{ scope: ServerAccountScope | null; away: string }>): readonly OfficeChoiceComputer[] {
-    const inventory = useMachineListForServer(scope?.serverId ?? null, scope !== null, true, 'launch');
+    const inventory = useMachineListForServer(scope?.serverId ?? '', scope !== null, true, 'launch');
     const machines = useMemo(() => scope ? inventory?.filter(machine => machine.id !== away) ?? EMPTY_MACHINES : EMPTY_MACHINES, [inventory, away, scope]);
     const readMachines = useCallback(() => machines, [machines]);
     const readEligible = useCallback((nowMs: number) => machines.filter(machine =>
