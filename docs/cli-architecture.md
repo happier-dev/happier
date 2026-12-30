@@ -9401,8 +9401,10 @@ channels and exits when the holder closes that connection.
     runner (`createSparedHeldAgentCustody().restoreRelays` → `restoreSessionTargetRelay`:
     only an address of this Machine's holder directory, only that runner's pid, under a
     Session authority of the daemon's own), and the runner's next use of a holder whose
-    reattach met no relay attaches again. The restored relay is released at that runner's
-    exit (a crash: the respawn places the Session anew). A reattached runner whose relay
+    reattach met no relay attaches again. In current development source, a replacement
+    daemon can reclaim an issued Unix socket after a crash when the kernel confirms
+    that its same-user socket entry has no listener. The restored relay is released at
+    that runner's exit (a crash: the respawn places the Session anew). A reattached runner whose relay
     could not be restored and that leaves without a spare has its Agent ended in the
     target (`endStranded`). A Session opened again later reads its
     placement from its private creation record (`readRetainedSessionPlacement`):

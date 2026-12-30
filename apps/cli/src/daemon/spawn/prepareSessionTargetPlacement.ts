@@ -255,7 +255,7 @@ export async function restoreSessionTargetRelay(input: SessionTargetAuthorityReq
         if (!target) return null;
         const controllerWorkspace = input.controllerWorkspace;
         await serveSessionTargetRelay({ operations: target, lifetime: lifetime.signal, readTrustedCallerPid: input.readTrustedCallerPid,
-            socketPath: input.socketPath, ...(controllerWorkspace
+            socketPath: input.socketPath, reclaimStaleUnixSocket: true, ...(controllerWorkspace
                 ? { workspaceOnly: { holderPath: target.holderPath, rootPath: controllerWorkspace.rootPath } } : {}) });
         if (controllerWorkspace && input.requesterAccountId) {
             registerManagedWorkspaceTarget({ workspace: controllerWorkspace, requesterAccountId: input.requesterAccountId, target });

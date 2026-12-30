@@ -631,20 +631,42 @@ describe('Session placement on a managed target at spawn', () => {
         const targetWorkspace = { v: 2 as const, kind: 'managed' as const, serverId: 'home', workspaceId: 'actual-native-workspace',
             managedId: 'row-1', controller: { machineId: 'controller', installationId: 'installation' }, rootPath: '/guest/project' };
         const baseline = { entries: [] };
-        const release = await restoreSessionTargetRelay({ ...request, committedSessionId: 'reattached-project-files', socketPath,
+        const placement = { id: 'managed:row-1', holderPath: '/h', socketDirectory: '/g/run', relaySocketPath: socketPath };
+        const originalDaemon = spawn(process.execPath, ['-e',
+            'require("node:net").createServer(socket => socket.end("original listener\\n")).listen(process.argv[1], () => process.send("listening"));',
+            socketPath,
+        ], { stdio: ['ignore', 'ignore', 'ignore', 'ipc'] });
+        const exited = once(originalDaemon, 'exit');
+        const restore = () => restoreSessionTargetRelay({ ...request, committedSessionId: 'reattached-project-files', socketPath,
             workspace: { sessionId: 'reattached-project-files', primarySocketPath: '/guest/primary.sock',
                 roots: { hostRoot: sourceWorkspace.rootPath, targetRoot: targetWorkspace.rootPath },
                 readBaseline: async () => baseline } });
-        expect(release).toBeTypeOf('function');
-        expect(custody.requests[0]!.committedSessionId).toBe('reattached-project-files');
-        expect(resolveSessionTargetWorkspaceTransfer('reattached-project-files')).toMatchObject({
-            workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: targetWorkspace.rootPath }, baseline });
-        const reply = await connectSessionTarget({ id: 'managed:row-1', holderPath: '/h', socketDirectory: '/g/run', relaySocketPath: socketPath }).exec('true');
-        expect(reply.stdout).toBe('ran:true');
-        release!();
+        let release: Awaited<ReturnType<typeof restore>> = null;
+        try {
+            await once(originalDaemon, 'message');
+            await stat(socketPath).then(entry => expect(entry.isSocket()).toBe(true));
+            // An occupied live endpoint must remain bound to the existing listener.
+            await expect(restore()).resolves.toBeNull();
+            expect(existsSync(socketPath)).toBe(true);
+        } finally {
+            originalDaemon.kill('SIGKILL');
+            await exited;
+        }
+        try {
+            // SIGKILL leaves the real Unix socket entry after its listener ends.
+            expect(existsSync(socketPath)).toBe(true);
+            release = await restore();
+            expect(release).toBeTypeOf('function');
+            expect(custody.requests.at(-1)?.committedSessionId).toBe('reattached-project-files');
+            expect(resolveSessionTargetWorkspaceTransfer('reattached-project-files')).toMatchObject({
+                workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: targetWorkspace.rootPath }, baseline });
+            await expect(connectSessionTarget(placement).exec('true')).resolves.toMatchObject({ stdout: 'ran:true' });
+        } finally {
+            release?.();
+            await rm(socketPath, { force: true });
+        }
         expect(resolveSessionTargetWorkspaceTransfer('reattached-project-files')).toBeNull();
-        expect(custody.requests[0]!.lifetime.aborted).toBe(true);
-        await expect.poll(() => existsSync(socketPath)).toBe(false);
+        expect(custody.requests.every(request => request.lifetime.aborted)).toBe(true);
     });
 });
 
