@@ -287,6 +287,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         state, saved,
+        account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,
         /** The Account is bound, so a save can be sent. */
         ready,
         prepareStart,

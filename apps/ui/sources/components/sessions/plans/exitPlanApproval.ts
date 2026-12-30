@@ -13,6 +13,7 @@ import { SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverSco
 import { t } from '@/text';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { planTasksHoldStart } from './planTaskSaveState';
+import { useNativePlanTaskLinks } from './useNativePlanTaskLinks';
 import { usePlanStart } from './usePlanStart';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
@@ -47,6 +48,8 @@ export type ExitPlanApproval = Readonly<{
     taskSave: ReturnType<typeof usePlanTaskSave> | null;
     taskCount: number;
     startHeld: boolean;
+    taskStartApproved: boolean;
+    retryTaskLinks?: () => void;
     decline: (send: SendAnswer) => Promise<boolean>;
     state: ReturnType<typeof usePlanStart>['state'];
     currentRequestId: string | null;
@@ -80,7 +83,7 @@ async function approvalCanReleaseTakes(
 
 export function useExitPlanApproval(
     request: NativePlanRequest,
-    { tasks, invalidTasks }: Pick<ExitPlanInput, 'tasks' | 'invalidTasks'>,
+    { plan, tasks, checks, watchOut, invalidTasks }: ExitPlanInput,
 ): ExitPlanApproval {
     const source = useSessionTranscriptSource();
     const presented = useLayoutPresentationActive();
@@ -89,10 +92,12 @@ export function useExitPlanApproval(
         sessionId: source.sessionId, serverId: source.serverId, source: { kind: 'native_exit_plan', id: request.id },
         tasks: tasks ?? NO_TASKS, visible: source.kind === 'app' && presented && tasks !== null, answered,
     });
-    const offerKey = pendingRequestOccurrenceKey({
+    const occurrence = {
         sessionId: source.sessionId, serverId: source.serverId, requestId: request.id,
         turnId: request.turnId, requestCreatedAt: request.createdAt,
-    });
+    };
+    const offerKey = pendingRequestOccurrenceKey(occurrence);
+    const taskLinks = useNativePlanTaskLinks(taskSave.account, occurrence);
     const { start, state } = usePlanStart(offerKey);
     const currentRequestId = source.useAgentStateSelection(agentState => {
         if (state.status !== 'overtaken') return null;
@@ -111,9 +116,9 @@ export function useExitPlanApproval(
     const answer = (send: SendAnswer, approving: boolean) => start(async () => {
         const prepared = approving && tasks ? await taskSave.prepareStart() : null;
         if (approving && tasks && !prepared) return 'not_released';
+        let outcome: Awaited<ReturnType<SendAnswer>>;
         try {
-            const outcome = await send();
-            return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
+            outcome = await send();
         } catch (error) {
             if (prepared?.release && await approvalCanReleaseTakes(error, source.actions?.readRequestOutcome, request)) {
                 await prepared.release();
@@ -121,11 +126,17 @@ export function useExitPlanApproval(
             if (readActionErrorCodeV1(error) !== 'permission_request_not_found') throw error;
             return 'overtaken';
         }
+        if (prepared?.forAgent) {
+            taskLinks.deliver({ summary: plan ?? '', checks: [...checks], risks: [...watchOut] }, prepared.forAgent, prepared.account, outcome === 'waiting');
+        }
+        return outcome === 'waiting' ? 'queued_native_answer' : approving ? 'native_answer' : 'revision_requested';
     });
     return {
         start: async send => invalidTasks ? rejectInvalidTasks() : answer(send, true),
         taskSave: tasks ? taskSave : null,
         taskCount: tasks?.length ?? 0,
+        taskStartApproved: Boolean(tasks && (state.status === 'started' || taskLinks.approved)),
+        retryTaskLinks: taskLinks.retry,
         startHeld: tasks !== null && planTasksHoldStart(taskSave.state),
         decline: send => answer(send, false),
         state,

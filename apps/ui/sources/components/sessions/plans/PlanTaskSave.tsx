@@ -90,6 +90,25 @@ export function PlanTaskSave(props: Readonly<{
     );
 }
 
+/** The plan started, but its Agent was never told which saved Tasks belong to it. */
+export function PlanTasksNotSent({ onSendAgain }: Readonly<{ onSendAgain: () => void }>) {
+    const styles = stylesheet;
+    const { theme } = useUnistyles();
+    return (
+        <View testID="plan-task-links" style={styles.row}>
+            <View style={styles.words}>
+                <View style={styles.mark}><Icon name="warning-circle" size={16} color={theme.colors.text.secondary} /></View>
+                <View accessibilityLiveRegion="polite" style={styles.text}>
+                    <Text style={styles.title}>{t('session.planOutput.tasksNotSent')}</Text>
+                </View>
+            </View>
+            <View style={styles.actions}>
+                <RoundButton testID="plan-task-links-retry" size="small" display="secondary" title={t('session.pendingMessages.actions.sendAgain')} onPress={onSendAgain} />
+            </View>
+        </View>
+    );
+}
+
 const stylesheet = StyleSheet.create((theme) => ({
     // Buttons stand beside the words and move below them where the card is narrow.
     row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s10, paddingTop: theme.space.s10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: theme.colors.border.default },

@@ -51,6 +51,7 @@ export type PlanCardProps = Readonly<{
     hideHeading?: boolean;
     /** Source details that are outside the plan itself, such as a delivery notice. */
     supplement?: React.ReactNode;
+    settlementNotice?: React.ReactNode;
     /** The Run page keeps the card's actions below its scroll view. */
     renderFrame?: (body: React.ReactNode, footer?: React.ReactNode, headerAction?: React.ReactNode) => React.ReactNode;
     /** The frame around it already names the plan and its Agent, and draws the card. */
@@ -87,7 +88,7 @@ export function PlanCard(props: PlanCardProps) {
         const body = (
             <SurfaceCard testID={testID} padding="sm">
                 <HappierPressable accessibilityRole="button" expanded={false} onPress={() => setShown(true)} style={styles.closedRow}>
-                    {props.folded && !props.answered ? <>
+                    {props.folded && !props.answered && !settled ? <>
                         <Text style={styles.title}>{t('session.planOutput.title')}</Text>
                         <Text style={[styles.quiet, styles.grow]} numberOfLines={1}>{stripMarkdown(content.text)}</Text>
                     </> : <>
@@ -101,6 +102,7 @@ export function PlanCard(props: PlanCardProps) {
                     <Icon name="caret-down" size={12} color={theme.colors.text.secondary} />
                 </HappierPressable>
                 {model.taskSaveNews ? props.tasks : null}
+                {props.settlementNotice}
             </SurfaceCard>
         );
         return props.renderFrame ? props.renderFrame(body) : body;
@@ -181,6 +183,7 @@ export function PlanCard(props: PlanCardProps) {
             {!editing && !tasksWithStart ? tasks : null}
 
             {props.supplement}
+            {props.settlementNotice}
             {props.renderFrame ? null : footer}
         </>
     );
@@ -468,7 +471,7 @@ function PlanFooter(props: Readonly<{
     const note = !phone && state.kind === 'waiting' ? null : footerNote(model);
     const savedWords = saved ? (
         <Text testID={`${testID}-state`} accessibilityLiveRegion="polite" style={[styles.quiet, styles.grow]}>
-            <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{` ${t('session.planOutput.nothingStartedSentence')}`}
+            <Text style={styles.value}>{t('session.planOutput.tasksSavedSentence', { count: saved.count })}</Text>{`${phone ? '\n' : ' '}${t('session.planOutput.nothingStartedSentence')}`}
         </Text>
     ) : null;
     const decline = decidable && model.onDecline ? (

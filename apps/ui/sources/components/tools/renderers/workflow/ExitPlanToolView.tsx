@@ -27,6 +27,7 @@ import { shouldShowGenericPermissionPromptForRequest } from '@/utils/sessions/pe
 import { changedPlanAnswer, declinedPlanAnswer, readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope, useNativePlanAnsweredByCard, useScopedNativePlanApproval } from '@/components/sessions/plans/NativePlanApprovalScope';
 import { OfferedPlanTasks, savedPlanTasks } from '@/components/sessions/plans/OfferedPlanTasks';
+import { PlanTasksNotSent } from '@/components/sessions/plans/PlanTaskSave';
 import { canSavePlanTasks } from '@/components/sessions/plans/planTaskSaveState';
 import { SleepingComputerNotice } from '@/components/tools/shell/permissions/SleepingComputerNotice';
 import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice, resolveSessionPermissionChoices, selectPrimaryPermissionChoice, type SessionPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
@@ -95,6 +96,7 @@ function ExitPlanToolBody({ renderFrame, ...props }: ToolViewProps & Pick<React.
             tasks={card.tasks}
             saved={card.saved}
             supplement={card.supplement}
+            settlementNotice={card.settlementNotice}
         />
     );
     return renderFrame ? plan : <ToolSectionView>{plan}</ToolSectionView>;
@@ -114,6 +116,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
     tasks: React.ReactNode;
     saved: ReturnType<typeof savedPlanTasks>;
     supplement: React.ReactNode;
+    settlementNotice: React.ReactNode;
 }> {
     const source = useSessionTranscriptSource();
     const { plan, tasks, checks, watchOut } = resolvePlan(tool);
@@ -148,7 +151,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         accountId }), [accountId, requestCreatedAt, turnId]);
     const waitingAnswer = source.useWaitingAnswer?.(isRunning && executionRun === undefined && permissionRequestId
         ? { id: permissionRequestId, turnId } : null) ?? null;
-    const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
+    const canInteract = approval !== null && approval.state.status !== 'overtaken' && approval.state.status !== 'started' && !approval.taskStartApproved && answersHere && isRunning && !isResponded && !waitingAnswer && sessionId && canApprovePermissions && hasActivePlanRequest;
     // Start and decline press the Agent's own offered answers. A lasting grant is no answer to a plan.
     const nativeChoices = activeRequest?.nativeChoices ?? tool.permission?.nativeChoices;
     const offered = React.useMemo(() => {
@@ -389,6 +392,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         kind: 'overtaken',
         onOpenCurrent: replacement && address ? () => setPendingNavigationLanding(address, replacement) : undefined,
     }
+        : approval?.taskStartApproved ? { kind: 'started' }
         : queued ? { kind: 'queued' }
         : tool.permission?.status === 'denied' || tool.permission?.status === 'canceled' ? { kind: 'closed' }
         : tool.permission?.status === 'approved' ? { kind: 'started' }
@@ -417,6 +421,7 @@ function useNativePlanCardModel({ tool, sessionId, messageId, interaction, execu
         tasks: taskSave && tasks && (!overtaken || taskSave.state.kind === 'saved')
             ? <OfferedPlanTasks save={taskSave} titles={tasks.map(task => task.title)} fromEarlierPlan={overtaken} /> : null,
         saved: hasDecision ? savedPlanTasks(taskSave) : undefined,
+        settlementNotice: approval?.retryTaskLinks ? <PlanTasksNotSent onSendAgain={approval.retryTaskLinks} /> : null,
         supplement: <>
             {sleepingComputer ? <SleepingComputerNotice computer={sleepingComputer} testIDPrefix="exit-plan" /> : null}
             {answersHere && waitingAnswer ? <PermissionAnswerWaitingNotice testIDPrefix="exit-plan"

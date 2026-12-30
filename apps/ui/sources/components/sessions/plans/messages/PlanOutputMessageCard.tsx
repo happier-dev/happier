@@ -25,7 +25,7 @@ import {
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { StructuredFindText, useStructuredFindState, type StructuredFindTextBlock } from '@/components/sessions/transcript/structured/structuredFindText';
 import { Typography } from '@/constants/Typography';
-import { sync } from '@/sync/sync';
+import { sendPlanAdoption } from '../sendPlanAdoption';
 import { t } from '@/text';
 import { getErrorMessage } from '@/utils/errors/getErrorMessage';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -178,21 +178,10 @@ function useRunPlanCardModel(props: PlanOutputBodyProps): Readonly<{
         fireAndForget(start(async () => {
             const prepared = taskSave ? await taskSave.prepareStart() : null;
             if (taskSave && !prepared) return 'not_released';
-            const forAgent = prepared?.forAgent;
-            const wire = {
-                ...props.payload,
-                kind: 'plan_output.v1',
-                risks: props.payload.risks ?? [],
-                milestones: props.payload.milestones ?? [],
-                taskIds: forAgent?.tasks,
-                jobTaskId: forAgent?.jobTaskId,
-            };
-            const text = `@happier/plan.adopt\n${JSON.stringify(wire)}`;
-            const delivery = await sync.submitMessage(props.sessionId, text, 'Adopt plan', undefined, {
-                callerSurface: 'plan_output_adopt',
+            const delivery = await sendPlanAdoption({
+                sessionId: props.sessionId, serverId: props.serverId, localId: offerKey,
+                plan: props.payload, saved: prepared?.forAgent ?? null, displayText: t('session.planOutput.startPlanMessage'),
                 ...(prepared?.forAgent ? { accountLifetime: prepared.account } : {}),
-                ...(offerKey ? { localId: offerKey } : {}),
-                ...(props.serverId ? { serverId: props.serverId } : {}),
             });
             return delivery.persistence === 'pending' || delivery.providerAcceptancePending ? 'queued_input' : 'delivered_input';
         }).catch(() => undefined), { tag: 'PlanOutputMessageCard.adoptPlan' });

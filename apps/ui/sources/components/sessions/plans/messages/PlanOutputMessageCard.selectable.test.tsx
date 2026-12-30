@@ -250,7 +250,9 @@ describe('PlanOutputMessageCard (selection)', () => {
     if (accessLevel) {
       // The Tasks are in this person's list; the agent of somebody else's Session never hears of them.
       for (const id of [job, implementation, verification]) expect(submitted).not.toContain(id);
+      expect(adopted).not.toHaveProperty('taskInstructions');
     } else {
+      expect(adopted.taskInstructions).toContain('completed');
       expect(adopted).toMatchObject({ jobTaskId: job, taskIds: [
         { planTaskId: 'implement', taskId: implementation },
         { planTaskId: 'verify', taskId: verification },
