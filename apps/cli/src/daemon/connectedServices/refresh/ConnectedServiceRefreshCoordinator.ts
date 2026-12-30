@@ -96,6 +96,7 @@ import type {
 import {
   buildResolvedSelectionsForTarget,
   canonicalizeTargetSelectionsForRematerialization,
+  type CanonicalGroupStateForRematerialization,
   resolveSpawnTargetMaterializationIdentity,
 } from './rematerialization';
 import type {
@@ -265,7 +266,7 @@ export class ConnectedServiceRefreshCoordinator {
   >();
   private readonly canonicalGroupStateCache = new Map<string, Readonly<{
     atMs: number;
-    group: Readonly<{ activeProfileId: string | null; generation: number }> | null;
+    group: CanonicalGroupStateForRematerialization;
   }>>();
   private readonly credentialHealthReprobeState = new Map<string, CredentialHealthReprobeState & Readonly<{
     pendingHealth?: Readonly<{ result: ConnectedServiceCredentialRefreshResult; attemptedAt: number }>;
@@ -947,7 +948,8 @@ export class ConnectedServiceRefreshCoordinator {
           candidate.serviceId === binding.serviceId && candidate.profileId === binding.profileId
         )),
       );
-      if (listSessionTargets().length === 0) {
+      const observedTargetKeys = new Set(listSessionTargets().map((target) => target.runtimeIdentityKey));
+      if (observedTargetKeys.size === 0) {
         this.invalidateProjectedCredentialCaches(binding, input.credentialBoundary);
         return;
       }
@@ -960,7 +962,7 @@ export class ConnectedServiceRefreshCoordinator {
       })).get(profileId);
       input.signal?.throwIfAborted();
       if (input.isCurrent?.() === false) return;
-      const sessionTargets = listSessionTargets();
+      const sessionTargets = listSessionTargets().filter((target) => observedTargetKeys.has(target.runtimeIdentityKey));
       if (sessionTargets.length === 0) return;
       if (!health || health.kind === 'unknown') {
         throw new ConnectedServiceCredentialRefreshError(buildRefreshDiagnostic({
@@ -1148,7 +1150,7 @@ export class ConnectedServiceRefreshCoordinator {
   private async resolveCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     now: number,
-  ): Promise<Readonly<{ activeProfileId: string | null; generation: number }> | null> {
+  ): Promise<CanonicalGroupStateForRematerialization> {
     const key = `${input.serviceId}::${input.groupId}`;
     const cached = this.canonicalGroupStateCache.get(key);
     if (cached && now - cached.atMs < 15_000) return cached.group;
@@ -1158,15 +1160,17 @@ export class ConnectedServiceRefreshCoordinator {
   private async refreshCanonicalGroupStateForRefresh(
     input: Readonly<{ serviceId: ConnectedServiceId; groupId: string }>,
     now: number,
-  ): Promise<Readonly<{ activeProfileId: string | null; generation: number }> | null> {
+    signal?: AbortSignal,
+  ): Promise<CanonicalGroupStateForRematerialization> {
     const key = `${input.serviceId}::${input.groupId}`;
-    let group: Readonly<{ activeProfileId: string | null; generation: number }> | null = null;
+    let group: CanonicalGroupStateForRematerialization;
     const reader = this.params.api.getConnectedServiceAuthGroup;
     if (typeof reader === 'function') {
       try {
         const value = await reader.call(this.params.api, {
           serviceId: input.serviceId,
           groupId: input.groupId,
+          ...(signal ? { signal } : {}),
         });
         group = value
           ? {
@@ -1177,7 +1181,7 @@ export class ConnectedServiceRefreshCoordinator {
             }
           : null;
       } catch {
-        group = null;
+        signal?.throwIfAborted();
       }
     }
     this.canonicalGroupStateCache.set(key, { atMs: now, group });
@@ -2222,9 +2226,10 @@ export class ConnectedServiceRefreshCoordinator {
       const target = await canonicalizeTargetSelectionsForRematerialization({
         target: rawTarget,
         resolveCanonicalGroupState: async (input) =>
-          await this.refreshCanonicalGroupStateForRefresh(input, this.params.now()),
+          await this.refreshCanonicalGroupStateForRefresh(input, this.params.now(), delivery?.signal),
       });
-      if (!target) {
+      if (target === null) continue;
+      if (target === undefined) {
         failed.push({
           target: rawTarget,
           binding,

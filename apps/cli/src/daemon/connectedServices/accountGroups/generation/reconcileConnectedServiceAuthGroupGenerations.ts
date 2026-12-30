@@ -521,6 +521,7 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
     profileId: string,
   ) => ConnectedServiceProjectedCredentialBoundary;
   executionAuthority: ConnectedServiceGenerationExecutionAuthority;
+  omitGroupScopes?: readonly ConnectedServiceAuthGroupScope[];
   signal?: AbortSignal;
   isCurrent?: () => boolean;
 }>) {
@@ -546,8 +547,11 @@ export async function reconcileConnectedServiceAuthGroupGenerationForRuntimeTarg
       });
     }
   }
+  const omittedScopes = new Set(params.omitGroupScopes?.map(groupScopeKey));
+  const scopes = listRuntimeSessionScopes([params.target], () => params.isCurrent?.() !== false)
+    .filter((scope) => !omittedScopes.has(groupScopeKey(scope)));
   return await reconcileConnectedServiceAuthGroupScopes({
-    scopes: listRuntimeSessionScopes([params.target], () => params.isCurrent?.() !== false).map((scope) => {
+    scopes: scopes.map((scope) => {
       // Provider-owned verification is stronger evidence, but an exact target that already came
       // through the successful materialization/spawn owner is sufficient application settlement.
       // Provider acceptance remains a separate later fact and is not required to avoid re-applying

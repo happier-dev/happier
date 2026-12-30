@@ -2672,7 +2672,12 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           registration: ConnectedServiceRuntimeTargetRegistration,
           snapshot: ConnectedServiceProjectionSnapshot,
           signal?: AbortSignal,
-          domains: Readonly<{ group: boolean; credential: boolean }> = { group: true, credential: true },
+          domains: Readonly<{
+            group: boolean;
+            credential: boolean;
+            omitGroupScopes?: ReturnType<typeof listRuntimeTargetAuthGroupScopes>;
+            groupChangeFailed?: boolean;
+          }> = { group: true, credential: true },
         ): Promise<ConnectedServiceProjectionReconciliationFailures> => {
           const failures: ConnectedServiceProjectionReconciliationFailures = { group: [], credential: [] };
           // Run pool truth must never be addressed to the parent session's auth consumer.
@@ -2700,14 +2705,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                 listCurrentGroups: async (serviceId) => snapshot.groups.filter((group) => group.serviceId === serviceId),
                 resolveCredentialBoundary: snapshot.resolveCredentialBoundary,
                 executionAuthority: 'passive_projection',
+                omitGroupScopes: domains.omitGroupScopes,
                 isCurrent,
                 ...(signal ? { signal } : {}),
               });
-              stampConnectedServiceRuntimeTargetReconciliationEpoch(
-                initialRegistration,
-                lastReconciledGroupEpochByRuntimeTarget,
-                groupEpoch,
-              );
+              if (!domains.groupChangeFailed) {
+                stampConnectedServiceRuntimeTargetReconciliationEpoch(
+                  initialRegistration,
+                  lastReconciledGroupEpochByRuntimeTarget,
+                  groupEpoch,
+                );
+              }
             } catch (error) {
               signal?.throwIfAborted();
               failures.group.push(error);
@@ -9093,13 +9101,17 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                     scopes: typeof changedGroupScopes,
                     targetScope: typeof changedGroupScopes[number],
                   ) => scopes.some((scope) => scope.serviceId === targetScope.serviceId && scope.groupId === targetScope.groupId);
-                  // A late target can join the delta only if the delta covers all of its declared and
-                  // active pools. Otherwise its registration owner applies the full current projection.
-                  const groupDeltaRegistrations = projectionRegistrations.filter((registration) => (
+                  // Every pending target receives changed scopes under the notice's authority.
+                  // Full coverage only determines which targets can skip registration catch-up.
+                  const groupCoveredRegistrations = projectionRegistrations.filter((registration) => (
                     groupReconciledRegistrationSet.has(registration)
                     || targetGroupScopes.get(registration)!.every((scope) => containsGroupScope(changedGroupScopes, scope))
                   ));
-                  const groupDeltaRegistrationSet = new Set(groupDeltaRegistrations);
+                  const groupCoveredRegistrationSet = new Set(groupCoveredRegistrations);
+                  const pendingGroupRegistrations = projectionRegistrations.filter((registration) => (
+                    lastReconciledGroupEpochByRuntimeTarget.get(registration.target) !== connectedServiceGroupProjectionEpoch
+                  ));
+                  const pendingGroupRegistrationSet = new Set(pendingGroupRegistrations);
                   const credentialReconciledRegistrations = listRegistrationsReconciledSince(
                     lastReconciledCredentialEpochByRuntimeTarget,
                     connectedServiceCredentialBaselineEpoch,
@@ -9113,9 +9125,6 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   };
                   const failedGroupScopes: typeof changedGroupScopes[number][] = [];
                   if (changedGroupScopes.length > 0) {
-                    const pendingGroupRegistrations = groupDeltaRegistrations.filter((registration) => (
-                      lastReconciledGroupEpochByRuntimeTarget.get(registration.target) !== connectedServiceGroupProjectionEpoch
-                    ));
                     try {
                       await reconcileConnectedServiceAuthGroupGenerations({
                         consumer: connectedServiceAuthGroupGenerationConsumer,
@@ -9162,7 +9171,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   // replay is a no-op while a rejection leaves its epoch and baseline eligible for retry.
                   const appliedChanges = changedGroupScopes.length > 0 || changedCredentialBoundaries.length > 0;
                   if (appliedChanges && !groupsNeverReconciled) {
-                    for (const registration of groupDeltaRegistrations) {
+                    for (const registration of groupCoveredRegistrations) {
                       if (targetGroupScopes.get(registration)!.some((scope) => containsGroupScope(failedGroupScopes, scope))) continue;
                       stampConnectedServiceRuntimeTargetReconciliationEpoch(
                         registration,
@@ -9183,11 +9192,20 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   // The registration sweep delivers current truth to recipients behind the baseline.
                   // Direct credentials that are still behind catch up on every pass: a pool that never
                   // acknowledges keeps its change open, so an unchanged replay may never come.
+                  const sweepCredentials = failures.credential.length === 0;
                   for (const registration of projectionRegistrations) {
                     notification.signal.throwIfAborted();
                     const sweepDomains = {
-                      group: groupsNeverReconciled || !appliedChanges || !groupDeltaRegistrationSet.has(registration),
-                      credential: failures.credential.length === 0,
+                      group: groupsNeverReconciled || !appliedChanges || !groupCoveredRegistrationSet.has(registration),
+                      credential: sweepCredentials,
+                      // Recovery authority belongs only to the changed scopes. Catch-up applies the rest passively.
+                      ...(notification.executionAuthority !== 'passive_projection' && pendingGroupRegistrationSet.has(registration)
+                        ? {
+                            omitGroupScopes: changedGroupScopes,
+                            groupChangeFailed: targetGroupScopes.get(registration)!
+                              .some((scope) => containsGroupScope(failedGroupScopes, scope)),
+                          }
+                        : {}),
                     };
                     // Its own registration reconciliation is still delivering the credential.
                     if (!sweepDomains.group && activeRegistrationReconciliationByRuntimeTarget.has(registration.target)) continue;

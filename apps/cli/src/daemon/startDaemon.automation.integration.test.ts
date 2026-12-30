@@ -3195,7 +3195,7 @@ describe('startDaemon automation wiring (integration)', () => {
     }
   });
 
-  it('delivers a rotated direct credential although an earlier pool session cannot acknowledge', async () => {
+  it.each(['pool', 'direct'] as const)('delivers a rotated direct credential although an earlier %s session cannot acknowledge', async (blocked) => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     harness.setAutoShutdownAfterAutomationStart(false);
     const credentialRevisionB = 'csr_bbbbbbbbbbbbbbbbbbbbbb';
@@ -3228,16 +3228,18 @@ describe('startDaemon automation wiring (integration)', () => {
         listener,
       ) {
         const cleanup = originalSubscribe.call(this, listener);
-        // Registrations are reconciled in pid order. The pool of this first session no longer exists and
-        // its runner rejects the notification, so its pool truth stays unacknowledged on every pass.
+        // The first registration cannot settle its pool truth or credential lookup.
         this.registerTarget({
           pid: 7410,
           agentId: 'codex',
-          sessionId: 'unacknowledged-pool-target',
+          sessionId: `unacknowledged-${blocked}-target`,
+          materializationKey: `unacknowledged-${blocked}-target`,
           connectedServicesBindingsRaw: {
             v: 1,
             bindingsByServiceId: {
-              'openai-codex': { source: 'connected', selection: 'group', groupId: 'removed-pool', profileId: 'member' },
+              'openai-codex': blocked === 'pool'
+                ? { source: 'connected', selection: 'group', groupId: 'removed-pool', profileId: 'member' }
+                : { source: 'connected', selection: 'profile', profileId: 'unavailable' },
             },
           },
         });
@@ -3271,32 +3273,41 @@ describe('startDaemon automation wiring (integration)', () => {
       applySpy.mockClear();
       const signal = new AbortController().signal;
       const project = async (credentialRevision: string, accessToken: string) => {
-        harness.getConnectedServiceCredentialPlain.mockResolvedValue({
-          revisionSemantics: 'revisioned',
-          credentialRevision,
-          content: {
-            t: 'plain',
-            v: buildConnectedServiceCredentialRecord({
-              now: 1_000, serviceId: 'openai-codex', profileId: 'direct', kind: 'oauth',
-              oauth: {
-                accessToken, refreshToken: 'direct-fixture-refresh', idToken: null,
-                scope: null, tokenType: null, providerAccountId: null, providerEmail: null,
-              },
-            }),
-          },
+        harness.getConnectedServiceCredentialPlain.mockImplementation(async ({ profileId }) => {
+          if (profileId === 'unavailable') throw new Error('credential lookup unavailable');
+          return {
+            revisionSemantics: 'revisioned',
+            credentialRevision,
+            content: {
+              t: 'plain',
+              v: buildConnectedServiceCredentialRecord({
+                now: 1_000, serviceId: 'openai-codex', profileId: 'direct', kind: 'oauth',
+                oauth: {
+                  accessToken, refreshToken: 'direct-fixture-refresh', idToken: null,
+                  scope: null, tokenType: null, providerAccountId: null, providerEmail: null,
+                },
+              }),
+            },
+          };
         });
         await harness.connectedServicesProjectionChangeListeners[0]?.({
           source: 'startup',
           executionAuthority: 'passive_projection',
           signal,
           connectedServicesV2: [],
-          connectedServiceCredentialRevisionsV1: [{
-            serviceId: 'openai-codex',
-            profileId: 'direct',
-            credentialRevision,
-          }],
+          connectedServiceCredentialRevisionsV1: [
+            { serviceId: 'openai-codex', profileId: 'direct', credentialRevision },
+            ...(blocked === 'direct' ? [{ serviceId: 'openai-codex' as const, profileId: 'unavailable', credentialRevision }] : []),
+          ],
         });
       };
+      if (blocked === 'direct') {
+        await expect(project(credentialRevisionB, 'rotation-b')).rejects.toMatchObject({
+          kind: 'unknown', profileId: 'unavailable',
+        });
+        expect(readMaterializedAccessToken()).toBe('rotation-b');
+        return;
+      }
       const poolStillUnacknowledged = 'connected_service_generation_reconciliation_not_acknowledgeable';
 
       await expect(project(credentialRevisionB, 'rotation-b')).rejects.toThrow(poolStillUnacknowledged);
@@ -3405,6 +3416,69 @@ describe('startDaemon automation wiring (integration)', () => {
       harness.requestShutdown('happier-cli');
       await run;
     } finally {
+      exitSpy.mockRestore();
+    }
+  });
+
+  it('preserves live recovery authority for the changed pool of a late multi-pool session', async () => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    harness.setAutoShutdownAfterAutomationStart(false);
+    let run: Promise<void> | undefined;
+    try {
+      const { ConnectedServiceRuntimeRegistry } = await import('./connectedServices/runtimeRegistry/registry');
+      const { ConnectedServiceAuthGroupGenerationConsumer } = await import(
+        './connectedServices/accountGroups/generation/ConnectedServiceAuthGroupGenerationConsumer'
+      );
+      const consumeGeneration = vi.spyOn(ConnectedServiceAuthGroupGenerationConsumer.prototype, 'consume');
+      let runtimeRegistry: InstanceType<typeof ConnectedServiceRuntimeRegistry> | undefined;
+      const subscribe = ConnectedServiceRuntimeRegistry.prototype.onTargetRegistration;
+      vi.spyOn(ConnectedServiceRuntimeRegistry.prototype, 'onTargetRegistration').mockImplementation(function (
+        this: InstanceType<typeof ConnectedServiceRuntimeRegistry>, listener,
+      ) {
+        runtimeRegistry = this;
+        return subscribe.call(this, listener);
+      });
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      await waitForCondition(
+        () => harness.connectedServicesProjectionChangeListeners.length === 2 && runtimeRegistry !== undefined,
+        'Expected connected-services projection and runtime-registry composition',
+      );
+      const activeProfileId = 'member';
+      const notificationFor = (generation: number) => ({
+        source: 'reconnect',
+        executionAuthority: 'runtime_recovery' as const,
+        signal: new AbortController().signal,
+        connectedServicesV2: [
+          { serviceId: 'openai-codex' as const, profiles: [], groups: [{
+            groupId: 'changed-pool', activeProfileId, generation, memberProfileIds: [activeProfileId],
+          }] },
+          { serviceId: 'anthropic' as const, profiles: [], groups: [{
+            groupId: 'unchanged-pool', activeProfileId, generation: 1, memberProfileIds: [activeProfileId],
+          }] },
+        ],
+        connectedServiceCredentialRevisionsV1: [],
+      });
+      const listener = harness.connectedServicesProjectionChangeListeners[0]!;
+      await listener(notificationFor(1));
+      runtimeRegistry!.registerTarget({
+        pid: 7414, agentId: 'opencode', sessionId: 'late-multi-pool',
+        connectedServicesBindingsRaw: { v: 1, bindingsByServiceId: {
+          'openai-codex': { source: 'connected', selection: 'group', groupId: 'changed-pool', profileId: activeProfileId },
+          anthropic: { source: 'connected', selection: 'group', groupId: 'unchanged-pool', profileId: activeProfileId },
+        } },
+      });
+      // Neither generation can settle without the runner. Inspect the authority passed to the real consumer.
+      await expect(listener(notificationFor(2))).rejects.toThrow('connected_service_generation_reconciliation_not_acknowledgeable');
+      expect(consumeGeneration.mock.calls.map(([input]) => [
+        input.committedGeneration.decisionCommittedTarget.groupId, input.executionAuthority,
+      ])).toContainEqual(['changed-pool', 'runtime_recovery']);
+      expect(consumeGeneration.mock.calls.map(([input]) => [
+        input.committedGeneration.decisionCommittedTarget.groupId, input.executionAuthority,
+      ])).not.toContainEqual(['unchanged-pool', 'runtime_recovery']);
+    } finally {
+      harness.requestShutdown('happier-cli');
+      if (run) await run;
       exitSpy.mockRestore();
     }
   });

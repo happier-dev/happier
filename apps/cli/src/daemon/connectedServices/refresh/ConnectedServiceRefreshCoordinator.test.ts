@@ -868,7 +868,8 @@ afterEach(() => {
     }));
   });
 
-  it.each([false, true])('rematerializes available targets on credential replacement (blocked sibling: %s)', async (blockedSibling) => {
+  it.each(['direct-only', 'pool-unavailable', 'pool-missing', 'pool-unselected'] as const)(
+    'rematerializes available targets on credential replacement (%s)', async (groupState) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-update-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-update-'));
 
@@ -903,7 +904,10 @@ afterEach(() => {
       randomBytes: (length) => randomBytes(length),
     });
     const api = {
-      getConnectedServiceAuthGroup: vi.fn(async () => null),
+      getConnectedServiceAuthGroup: vi.fn(async () => {
+        if (groupState === 'pool-unavailable') throw new Error('Pool read unavailable');
+        return groupState === 'pool-unselected' ? { activeProfileId: null, generation: 1 } : null;
+      }),
       getConnectedServiceCredentialSealed: vi.fn(async () => ({
         sealed: { format: 'account_scoped_v1' as const, ciphertext: sealedCiphertext },
         metadata: {
@@ -939,7 +943,7 @@ afterEach(() => {
       materializationKey: 'session-openai',
     });
 
-    if (blockedSibling) {
+    if (groupState !== 'direct-only') {
       coordinator.registerSpawnTarget({
         pid: 124,
         agentId: 'codex',
@@ -967,7 +971,7 @@ afterEach(() => {
     const delivery = coordinator.handleExternalCredentialUpdate(
       revisionedExternalCredentialUpdate('openai-codex', 'work'),
     );
-    if (blockedSibling) {
+    if (groupState === 'pool-unavailable') {
       await expect(delivery).rejects.toMatchObject({
         diagnostic: { providerErrorCode: 'canonical_group_state_unavailable' },
       });
@@ -985,7 +989,7 @@ afterEach(() => {
     }));
   });
 
-  it.each(['missing', 'present', 'unavailable'] as const)('checks current profile presence before applying projected deletion (%s)', async (profilePresence) => {
+  it.each(['missing', 'present', 'unavailable', 'new-recipient'] as const)('checks current profile presence before applying projected deletion (%s)', async (profilePresence) => {
     const baseDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-external-delete-'));
     const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-connected-services-server-external-delete-'));
     const credentials = {
@@ -994,6 +998,7 @@ afterEach(() => {
     } satisfies Credentials;
     const listConnectedServiceProfiles = vi.fn(async () => {
       if (profilePresence === 'unavailable') throw new Error('profile list temporarily unavailable');
+      if (profilePresence === 'new-recipient') registerTarget(457);
       return {
         serviceId: 'openai-codex' as const,
         profiles: profilePresence === 'present'
@@ -1020,15 +1025,16 @@ afterEach(() => {
       now: () => 1_000_000,
       onAuthUpdated,
     });
-    coordinator.registerSpawnTarget({
-      pid: 456,
+    const registerTarget = (pid: number) => coordinator.registerSpawnTarget({
+      pid,
       agentId: 'codex',
       connectedServicesBindingsRaw: {
         v: 1,
         bindingsByServiceId: { 'openai-codex': { source: 'connected', profileId: 'work' } },
       },
-      materializationKey: 'session-openai',
+      materializationKey: `session-openai-${pid}`,
     });
+    registerTarget(456);
 
     const delivery = coordinator.handleExternalCredentialUpdate({
       serviceId: 'openai-codex',
@@ -1046,7 +1052,7 @@ afterEach(() => {
 
     expect(listConnectedServiceProfiles).toHaveBeenCalledWith({ serviceId: 'openai-codex', forceRefresh: true });
     expect(api.getConnectedServiceCredentialSealed).not.toHaveBeenCalled();
-    if (profilePresence !== 'missing') {
+    if (profilePresence === 'present' || profilePresence === 'unavailable') {
       expect(onAuthUpdated).not.toHaveBeenCalled();
       return;
     }
@@ -8046,7 +8052,7 @@ afterEach(() => {
         providerEmail: 'codex@example.com',
       },
     });
-    const getConnectedServiceAuthGroup = vi.fn(async () => null);
+    const getConnectedServiceAuthGroup = vi.fn(async () => { throw new Error('Pool read unavailable'); });
     const updateConnectedServiceCredentialHealth = vi.fn(async () => {});
     const api = {
       getAccountEncryptionMode: vi.fn(async () => 'plain' as const),

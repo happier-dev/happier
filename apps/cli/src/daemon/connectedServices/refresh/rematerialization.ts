@@ -67,18 +67,20 @@ export function buildResolvedSelectionsForTarget(
   return selectionsByServiceId;
 }
 
-/**
- * Rewrites a target's GROUP selections to the group's canonical current active profile and
- * generation before rematerialization. Returns null (fail closed — skip the target) when the
- * canonical state of any group selection cannot be read; profile selections pass through.
- */
+/** A null group is authoritatively absent. An undefined group could not be read. */
+export type CanonicalGroupStateForRematerialization = Readonly<{
+  activeProfileId: string | null;
+  generation: number;
+}> | null | undefined;
+
+/** Rewrites group selections before rematerialization. Null skips a settled group without an active profile. */
 export async function canonicalizeTargetSelectionsForRematerialization(input: Readonly<{
   target: SpawnTarget;
   resolveCanonicalGroupState: (group: Readonly<{
     serviceId: ConnectedServiceId;
     groupId: string;
-  }>) => Promise<Readonly<{ activeProfileId: string | null; generation: number }> | null>;
-}>): Promise<SpawnTarget | null> {
+  }>) => Promise<CanonicalGroupStateForRematerialization>;
+}>): Promise<SpawnTarget | null | undefined> {
   let changed = false;
   const canonicalSelections = new Map<ConnectedServiceId, ConnectedServiceChildSelection>();
   const canonicalProfileIds = new Map<ConnectedServiceId, string>();
@@ -88,6 +90,7 @@ export async function canonicalizeTargetSelectionsForRematerialization(input: Re
       continue;
     }
     const canonical = await input.resolveCanonicalGroupState({ serviceId, groupId: selection.groupId });
+    if (canonical === undefined) return undefined;
     if (!canonical?.activeProfileId) return null;
     canonicalProfileIds.set(serviceId, canonical.activeProfileId);
     if (
