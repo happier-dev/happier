@@ -89,6 +89,7 @@ function readTriageBulkStartResumeV1(
     const result = previous.outcome.start;
     const creationResume = readTriageCreationResumeV1(result);
     if (creationResume !== undefined) return creationResume;
+    if (result.type === 'openPending' && result.restartRequired === true) return undefined;
     if (result.type === 'linkPending' || result.type === 'openPending') {
         return {
             phase: result.type,
@@ -191,12 +192,24 @@ export async function runTriageBulkEntrySessionStartsV1(input: Readonly<{
                 placementCandidates: input.placementCandidatesForUnit?.(unit) ?? [],
             }) : { status: 'settled' as const, destination: retained.destination };
             if (destination.status === 'refused') throw new Error('triage:bulk:destinationRefused');
-            const start = retained ?? projectTriageBulkEntrySessionStartInputV1({ action: input.action, unit,
+            const original = retained ?? projectTriageBulkEntrySessionStartInputV1({ action: input.action, unit,
                 destination: input.destination as Exclude<TriageBulkSessionDestinationV1, 'attachAllToNewSession'>,
                 sessionDestination: destination.destination, promptText });
             const previous = input.previousResults?.find(
                 (candidate) => candidate.unit.creationKey === unit.creationKey,
             );
+            const previousStart = previous?.status === 'settled' ? previous.outcome.start : undefined;
+            let start = original;
+            if (previousStart?.type === 'openPending' && previousStart.restartRequired === true
+                && original.destination.kind !== 'existing') {
+                // A lost reply leaves the prior settled result in batch custody.
+                // The abandoned Session gives the next dispatch a repeatable, fresh identity.
+                const creationKey = `triage-restart-${previousStart.sessionId}`;
+                start = { ...original, destination: { ...original.destination, creationKey },
+                    ...(original.delivery === undefined ? {} : { delivery: { ...original.delivery, idempotencyKey: creationKey } }),
+                    ...(previousStart.takeExpectedVersion === undefined ? {} : { take: { expectedVersion: previousStart.takeExpectedVersion } }),
+                };
+            }
             const resume = readTriageBulkStartResumeV1(previous);
             let preparationSelection: TriageStartEntrySessionInputV1['prepareReviewWorkspaceSelection'];
             let startOptions: PluginUiActionExecutionOptions = { signal: input.signal };

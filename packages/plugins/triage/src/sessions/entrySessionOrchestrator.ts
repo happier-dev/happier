@@ -204,6 +204,8 @@ export type TriageEntrySessionStartResultV1 = (
     | Readonly<{
         type: 'openPending';
         retryDelivery?: true;
+        restartRequired?: true;
+        cleanupFailure?: TriageNewSessionFailureV1;
         takeExpectedVersion?: number;
         failure?: TriageNewSessionFailureV1;
         sessionId: SessionId;
@@ -423,6 +425,26 @@ async function linkDeliverThenOpen(
     return await deliverThenOpen(deps, input, linkTag, taskClaim, claimOwnedByCall);
 }
 
+/** Puts away an empty Session owned by this start and reports cleanup separately. */
+async function putAwayEmptySession(
+    deps: TriageEntrySessionDepsV1,
+    input: Pick<LinkedSessionDeliveryInput, 'sessionId' | 'serverId'>,
+): Promise<TriageNewSessionFailureV1 | undefined> {
+    try {
+        await deps.execute('session.archive', { sessionId: input.sessionId }, {
+            ...(input.serverId === undefined ? {} : { sessionAddress: { serverId: input.serverId, sessionId: input.sessionId } }),
+            ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+        });
+        return undefined;
+    } catch (error) {
+        const failure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
+        if (failure.codes.includes('session_not_found') || failure.codes.includes('session_access_session_not_found')) {
+            return undefined;
+        }
+        return failure;
+    }
+}
+
 /** Every linked start/retry shares the same delivery and final-navigation decision. */
 async function deliverThenOpen(
     deps: TriageEntrySessionDepsV1,
@@ -442,6 +464,8 @@ async function deliverThenOpen(
     }
     const requested = input.delivery;
     let retryDelivery = false;
+    let restartRequired = false;
+    let cleanupFailure: TriageNewSessionFailureV1 | undefined;
     let takeExpectedVersion: number | undefined;
     let releaseFailure: TriageNewSessionFailureV1 | undefined;
     let deliveryFailure: TriageEntrySessionDeliveryFailureV1 | undefined;
@@ -487,6 +511,10 @@ async function deliverThenOpen(
                     releaseFailure = projectSessionInputLifecycleFailureV1(error) ?? { codes: ['action_failed'] };
                 }
             }
+            if (refused && retryDelivery && taskClaim === undefined && input.disposition === 'created') {
+                restartRequired = true;
+                cleanupFailure = await putAwayEmptySession(deps, input);
+            }
             return { delivery, ...(deliveryResult === undefined ? {} : { deliveryResult }) };
         } }),
         open: () => retryDelivery ? Promise.resolve({ status: 'failed' }) : openLinkedSession({ execute: deps.execute, sessionId: input.sessionId,
@@ -498,6 +526,8 @@ async function deliverThenOpen(
         ...result,
         ...(taskClaim === undefined ? {} : { taskClaim }),
         ...(retryDelivery ? { type: 'openPending' as const, retryDelivery: true as const } : {}),
+        ...(restartRequired ? { restartRequired: true as const } : {}),
+        ...(cleanupFailure === undefined ? {} : { cleanupFailure }),
         ...(takeExpectedVersion === undefined ? {} : { takeExpectedVersion }),
         ...(releaseFailure === undefined ? {} : { failure: releaseFailure }),
         ...(deliveryFailure === undefined ? {} : { deliveryFailure }),

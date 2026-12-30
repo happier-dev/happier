@@ -720,6 +720,8 @@ const startEntrySessionOpenPendingMembers = {
     takeExpectedVersion: TriageTaskVersionV1Schema.optional(),
     failure: TriageNewSessionFailureV1Schema.optional(),
     retryDelivery: defineProtocolLiteral(true).optional(),
+    restartRequired: defineProtocolLiteral(true).optional(),
+    cleanupFailure: TriageNewSessionFailureV1Schema.optional(),
     taskClaim: TriageTaskClaimReceiptV1Schema.optional(),
     sessionAddress: ActionSessionAddressV1Schema.optional(),
     deliveryFailure: triageEntrySessionDeliveryFailure.optional(),

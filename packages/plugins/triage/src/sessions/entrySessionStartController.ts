@@ -624,6 +624,7 @@ export function createTriageEntrySessionStartController(
     let admittedReview = false;
     let phase: TriageEntrySessionStartPhaseV1 = IDLE;
     let authoringResult: 'seeded' | 'cancelled' | undefined;
+    let releasedTakeVersion: Readonly<{ entryRef: TriageEntryRefV1; from: number; to: number }> | undefined;
     const listeners = new Set<() => void>();
     let snapshot: TriageEntrySessionStartControllerV1;
     let deliverDetachedSettlement: ((phase: TriageEntrySessionStartPhaseV1) => void) | undefined;
@@ -736,6 +737,12 @@ export function createTriageEntrySessionStartController(
         // Keep the original creation and delivery identities for any phase retry.
         const retained = retainedStartInput(input);
         const creationResume = readTriageCreationResumeV1(result);
+        const restart = result.type === 'openPending' && result.restartRequired === true;
+        if (restart && result.takeExpectedVersion !== undefined && input.take !== undefined && 'expectedVersion' in input.take) {
+            releasedTakeVersion = {
+                entryRef: input.entryRef, from: input.take.expectedVersion, to: result.takeExpectedVersion,
+            };
+        } else releasedTakeVersion = undefined;
         const resumeHome = input.destination.kind === 'crew' && 'sessionAddress' in result && result.sessionAddress !== undefined
             ? { serverId: result.sessionAddress.serverId } : {};
         const resumable: TriageEntrySessionStartCustodyV1 | null = creationResume !== undefined
@@ -745,7 +752,7 @@ export function createTriageEntrySessionStartController(
                 pending: creationResume,
                 ...(reviewInstructions === undefined ? {} : { reviewInstructions }),
             }
-            : result.type === 'linkPending' || result.type === 'openPending'
+            : result.type === 'linkPending' || (result.type === 'openPending' && !restart)
                 ? {
                     actionId: request.action.actionId,
                     input: retained,
@@ -1168,8 +1175,12 @@ export function createTriageEntrySessionStartController(
                 // carries its source preparation.
                 const composes = request.comparisonDestination === undefined
                     && action.target.kind === 'agent' && action.target.delivery === 'compose';
-                const take = composes || request.comparisonDestination !== undefined || request.orchestrationPrompt !== undefined
+                const plannedTake = composes || request.comparisonDestination !== undefined || request.orchestrationPrompt !== undefined
                     ? undefined : planTriageEntryTaskTakeV1(request.action, request);
+                const released = releasedTakeVersion;
+                const take = released !== undefined && plannedTake != null && 'expectedVersion' in plannedTake
+                    && plannedTake.expectedVersion === released.from && sameTriageEntryReference(released.entryRef, request.entryRef)
+                    ? { expectedVersion: released.to } : plannedTake;
                 // The composer sends later, so its draft carries the take of a Happier Task.
                 const composerTake = composes && isInternalTaskReferenceV1(request.entryRef)
                     ? planTriageEntryTaskTakeV1(request.action, request) : undefined;

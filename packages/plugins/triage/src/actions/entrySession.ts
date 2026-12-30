@@ -217,6 +217,8 @@ function projectStartResult(
                 type: result.type,
                 ...(result.failure === undefined ? {} : { failure: result.failure }),
                 ...deliveryResult, ...deliveryFailure, ...sessionAddress, ...linkReceipt, ...taskClaim, ...retryDelivery, ...takeExpectedVersion,
+                ...(result.restartRequired === true ? { restartRequired: true } : {}),
+                ...(result.cleanupFailure === undefined ? {} : { cleanupFailure: result.cleanupFailure }),
                 sessionId: result.sessionId,
                 disposition: result.disposition,
                 delivery: result.delivery,
