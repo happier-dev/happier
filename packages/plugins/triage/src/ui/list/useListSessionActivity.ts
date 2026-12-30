@@ -106,6 +106,30 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
   };
 }
 
+export function readTriageStartedTaskGroup(
+  claim: Readonly<{ attemptBinding: Readonly<{ sessionId: string }>; claimedAt?: number }> | undefined,
+  states: readonly AgentStateWithTaskFacts[] | undefined,
+  readiness: PieceGroupInput['readiness'],
+): PieceGroup | null {
+  if (claim?.claimedAt === undefined || states === undefined) return null;
+  // The admitted claimant supplies the attempt facts; another linked Session can still be working or asking.
+  const taker = states.find(state => state.sessionId === claim.attemptBinding.sessionId);
+  if (taker === undefined) return null;
+  const agent = readTriageEntryAgentStateV1(states) ?? states[0];
+  const failed = taker.lifecycle === 'failed' || taker.operational === 'failed';
+  const stopped = taker.hasExplicitStopHold === true || taker.lifecycle === 'cancelled';
+  return resolvePieceGroup({
+    state: 'started',
+    readiness,
+    resting: taker.pieceFacts.resting,
+    held: taker.pieceFacts.held,
+    running: states.some(state => state.pieceFacts.running === true),
+    questionWaiting: agent?.taskClaimFacts?.questionPending === true
+      || agent?.operational === 'permission_required' || agent?.operational === 'action_required',
+    lastAttempt: failed ? 'failed' : stopped ? 'stopped' : undefined,
+  });
+}
+
 /** Only the Agents lens says what a Session is about, so a renamed Session re-renders no other list. */
 function selectAgentStateWithTitle(state: SessionStateV1): AgentStateWithTaskFacts {
   return { ...selectAgentState(state), ...(state.title === undefined ? {} : { title: state.title }) };
@@ -531,27 +555,8 @@ export function useTriageListSessionActivityV1(input: Readonly<{
     previousAgentStates.current = byEntry;
     return byEntry;
   }, [keysIdentity, currentRead.links, sessions]);
-  const readStartedTaskGroup = useCallback((key: string, readiness: PieceGroupInput['readiness']) => {
-    const claim = observedClaims.get(key);
-    const states = agentStates.get(key);
-    if (claim?.claimedAt === undefined || states === undefined) return null;
-    // The admitted claimant supplies the attempt facts; another linked Session can still be working or asking.
-    const taker = states.find(state => state.sessionId === claim.attemptBinding.sessionId);
-    if (taker === undefined) return null;
-    const agent = readTriageEntryAgentStateV1(states) ?? states[0];
-    const failed = taker.lifecycle === 'failed' || taker.operational === 'failed';
-    const stopped = taker.hasExplicitStopHold === true || taker.lifecycle === 'cancelled';
-    return resolvePieceGroup({
-      state: 'started',
-      readiness,
-      resting: taker.pieceFacts.resting,
-      held: taker.pieceFacts.held,
-      running: states.some(state => state.pieceFacts.running === true),
-      questionWaiting: agent?.taskClaimFacts?.questionPending === true
-        || agent?.operational === 'permission_required' || agent?.operational === 'action_required',
-      lastAttempt: failed ? 'failed' : stopped ? 'stopped' : undefined,
-    });
-  }, [agentStates, observedClaims]);
+  const readStartedTaskGroup = useCallback((key: string, readiness: PieceGroupInput['readiness']) =>
+    readTriageStartedTaskGroup(observedClaims.get(key), agentStates.get(key), readiness), [agentStates, observedClaims]);
   // Failed enumeration cannot establish that any listed row has a link. Only
   // known linked Sessions can have unreadable activity; empty rows stay quiet.
   const unavailable = currentRead.linkedReadFailed || displayedSessionIds.some((id) => {

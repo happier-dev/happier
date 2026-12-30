@@ -162,6 +162,7 @@ import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraft
 import { useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import {
+  admitTriagePageSubPathV1,
   applyTriageSettledSubPathV1,
   canonicalTriageSubPathV1,
   useTriageSettledLocation,
@@ -566,7 +567,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     const opened = props.actionEditor;
     if (opened !== undefined) setEditingActions(opened.actionId === undefined ? {} : { actionId: opened.actionId });
   }, [props.actionEditor]);
-  const pageLocation = props.subPath;
+  const viewerAccountId = surfaceContext.accountScope?.accountId;
+  const pageLocation = React.useMemo(() => admitTriagePageSubPathV1(props.subPath, viewerAccountId),
+    [props.subPath, viewerAccountId]);
   const launchActionEditor = React.useCallback((actionId?: string) => {
     return openTriageActionEditorV1(hostApi, { ...(actionId === undefined ? {} : { actionId }), subPath: pageLocation ?? '' });
   }, [hostApi, pageLocation]);
@@ -596,7 +599,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     reduceTriageSurfaceV1(state, action, props.tasksPage ? 'mine' : undefined), [props.tasksPage]);
   const [surface, dispatch] = React.useReducer(
     reduceSurface,
-    props.subPath,
+    pageLocation,
     (subPath) => {
       const state = seedFromLocation(subPath);
       return reduceSurface(state, { kind: 'settledRouteApplied', state });
@@ -656,12 +659,12 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     intent: TriageSettledRouteV1;
   } | null>(null);
   if (routeRef.current === null) {
-    const initial = { subPath: canonicalTriageSubPathV1(props.subPath), state: surface };
-    routeRef.current = { observed: props.subPath, settled: initial, intent: initial };
+    const initial = { subPath: canonicalTriageSubPathV1(pageLocation), state: surface };
+    routeRef.current = { observed: pageLocation, settled: initial, intent: initial };
   }
   const route = routeRef.current;
   // The location owns which detail is visible before the read owns its connection.
-  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
+  const detailSubPath = route.observed === pageLocation ? route.intent.subPath : pageLocation;
   const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
   const openEntry = surface.selection?.entryRef ?? routedEntry;
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
@@ -2362,7 +2365,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   });
   useTriageSettledLocation({
     observeRoute,
-    subPath: props.subPath,
+    subPath: pageLocation,
     launch: props.launch,
     pageLaunch: props.pageLaunch,
     configuredSources: effectiveConfiguredSources,

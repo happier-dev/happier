@@ -147,6 +147,7 @@ import { TriageTaskOrigin } from './taskOrigin.js';
 import { TriageTaskDiscussionLink } from './taskDiscussionLink.js';
 import { readTriageTaskShareRefV1 } from './taskProperties.js';
 import { useTriageJob } from './job/useTriageJob.js';
+import { readTriageStartedTaskGroup, selectAgentState } from '../list/useListSessionActivity.js';
 import type { TriageTaskInventory } from './job/useTriageTaskInventory.js';
 import { useHostTaskOwnWork, useHostTaskShareSheet } from '@happier-dev/plugin-ui/hostApi';
 import { TriageSourceMark } from '../list/sourceMark.js';
@@ -1383,7 +1384,16 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const liveSession = linkedSessionStates.get(liveSessionId ?? '') ?? { status: 'unavailable' as const, state: null };
   // A Happier Task's own read (state, last Run, live claim); its claiming Session is one of its links, so a released
   // claim is read from the same Session states.
-  const taskReview = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? readInternalTaskDetailDataV1(detail.input.detailData) : null;
+  const taskDetailData = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? detail.input.detailData : undefined;
+  const taskReview = React.useMemo(() => readInternalTaskDetailDataV1(taskDetailData), [taskDetailData]);
+  const startedTaskReadyForReview = React.useMemo(() => {
+    if (taskReview?.state !== 'started' || taskReview.claim === undefined) return false;
+    const states = linkedSessionIds.flatMap(sessionId => {
+      const state = linkedSessionStates.get(sessionId)?.state;
+      return state == null ? [] : [selectAgentState(state)];
+    });
+    return readTriageStartedTaskGroup(taskReview.claim, states, snapshot?.taskReadiness) === 'ready_for_review';
+  }, [taskReview?.state, taskReview?.claim, linkedSessionIds, linkedSessionStates, snapshot?.taskReadiness]);
   const pause = taskReview?.pause;
   const pausePersonId = pause?.by.kind === 'person' ? pause.by.accountId : undefined;
   const pauseSelfName = useTriageSelfAssigneeLabel(context.accountScope?.accountId);
@@ -1936,6 +1946,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // story holds a second copy of its state.
   return (
     <TriageEditTaskScope key={`task-fields:${selected === null ? 'unavailable' : deriveTriageDetailMountInstanceKey(row.entryRef, selected.sourceInstanceId)}`}
+      startedTaskReadyForReview={startedTaskReadyForReview}
       taskFields={props.exactRead?.taskFields}
       taskVersion={props.exactRead?.taskVersion}
       {...(taskReview === null ? {} : { reportDetail: taskReview })}

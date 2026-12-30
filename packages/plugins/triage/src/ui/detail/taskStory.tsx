@@ -104,9 +104,8 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   const agent = props.renderAgentStep();
   // Ready for review (work-loop R3 detail:A): the agent's finished report leads the story, and completing the task is
   // the view's one primary step, through the source's own completed transition.
-  const readyForReview = props.review?.state === 'ready_for_review';
   const runLink = props.review?.runLink;
-  const complete = readyForReview ? task.complete ?? null : null;
+  const complete = task.complete ?? null;
   const hero = runLink === undefined && complete === null ? null : (
     <Stack gap="small" testID={TRIAGE_TASK_REVIEW_TEST_ID_V1}>
       {runLink === undefined ? null : <>

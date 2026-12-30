@@ -161,9 +161,8 @@ it('attributes a Run report to Save only when the result was recorded at Save', 
   }
 });
 
-it('keeps the report but offers no Mark completed outside Ready for review', async () => {
-  const fixture = await mountStory(HAPPIER_TASK, true, { review: { state: 'started', runLink: { sessionId: 'lead', runId: 'run-7' } } },
-    { ...placement(true), complete: COMPLETE });
+it('keeps the report when the Task has no completion step', async () => {
+  const fixture = await mountStory(HAPPIER_TASK, true, { review: { state: 'started', runLink: { sessionId: 'lead', runId: 'run-7' } } });
   expect(await fixture.getByRole('group', { name: 'Run report run-7' })).toBeTruthy();
   expect(await fixture.queryByRole('button', { name: 'Mark completed' })).toBeUndefined();
 });

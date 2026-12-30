@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { internalTaskStateV1 } from '../../internalTasks/source.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
@@ -1149,6 +1150,7 @@ function TriageTaskTextEditor(props: Readonly<{
  */
 export function TriageEditTaskScope(props: Readonly<{
   row: TriageListRowV1; instance?: TriageConfiguredSourceInstanceV1; disabled: boolean; onApplied: TriageDetailRefresh;
+  startedTaskReadyForReview?: boolean;
   taskVersion?: number;
   reportDetail?: Pick<InternalTaskDetailDataV1, 'notes' | 'earlierResult'>;
   /**
@@ -1253,8 +1255,13 @@ export function TriageEditTaskScope(props: Readonly<{
   // merged…): what a pull request leads with, and a task whose source offers no Status control (delta check 31).
   const stateGlyph = state === undefined || kind === undefined ? null
     : readTriageEntryGlyphV1(state.presentation, kind.workflowSubject, kind.glyph ?? null);
-  const statePill = state?.nativeLabel === undefined ? [] : [{ id: 'state',
-    label: text('plugins.triage.tasks.column.status', 'Status'), value: presentTriageStatusWordV1(state.nativeLabel, text),
+  const reviewLabel = internalTaskStateV1('ready_for_review').nativeLabel;
+  const readyForReview = sameTriageSourceIdentity(props.row.entryRef.source, INTERNAL_TASK_SOURCE_V1)
+    && (state?.nativeLabel === reviewLabel
+      || props.startedTaskReadyForReview === true && state?.nativeLabel === internalTaskStateV1('started').nativeLabel);
+  const displayedStatus = readyForReview ? reviewLabel : state?.nativeLabel;
+  const statePill = displayedStatus === undefined ? [] : [{ id: 'state',
+    label: text('plugins.triage.tasks.column.status', 'Status'), value: presentTriageStatusWordV1(displayedStatus, text),
     ...(stateGlyph === null ? {} : { valueLeading: <Icon name={stateGlyph} size="small" tone="secondary"
       testID={`triage-entry-state-glyph:${stateGlyph}`} /> }) }];
   if (!isTask || selected === null || snapshot === undefined) {
@@ -1318,14 +1325,13 @@ export function TriageEditTaskScope(props: Readonly<{
     if (current === null) return;
     setEditingDraft({ fields: current, version: write.rebase === null ? props.taskVersion : write.rebase.version });
   };
-  // The status control says the task's current status in the source's own word ("In Review"); its menu is that
-  // source's workflow. Its name keeps the operation for assistive technology.
+  // The chip can show live readiness. Its menu still edits the source's saved state.
   const currentState = transitionRead?.state ?? snapshot.state;
   const currentStatus = currentState.nativeLabel ?? null;
   const currentCategory = triageTaskStatusCategoryV1(currentState);
   const transitionLabel = text('plugins.triage.tasks.transition', 'Change status');
-  const transitionTrigger = currentStatus === null ? transitionLabel : presentTriageStatusWordV1(currentStatus, text);
-  const transitionAccessibilityLabel = currentStatus === null ? transitionLabel : `${transitionLabel}, ${transitionTrigger}`;
+  const transitionTrigger = displayedStatus === undefined ? transitionLabel : presentTriageStatusWordV1(displayedStatus, text);
+  const transitionAccessibilityLabel = displayedStatus === undefined ? transitionLabel : `${transitionLabel}, ${transitionTrigger}`;
   const statusMenu = taskStatusMenu(transitions, { label: currentStatus, state: currentState }, transitionLabel, workflow.action<string>, text);
   const selectStatus = (value: string) => {
     const transition = transitions.find(candidate => candidate.id === value);
@@ -1464,8 +1470,8 @@ export function TriageEditTaskScope(props: Readonly<{
       : textFields.includes('title') ? text('plugins.triage.tasks.editTitle', 'Edit title')
         : text('plugins.triage.tasks.editNotes', 'Edit notes'),
   } : null;
-  const completeTransition = currentCategory === 'completed' ? undefined : transitions.find(transition => transition.state !== undefined
-    && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0);
+  const completeTransition = readyForReview ? transitions.find(transition => transition.state !== undefined
+    && triageTaskStatusCategoryV1(transition.state) === 'completed' && (transition.requiredFields?.length ?? 0) === 0) : undefined;
   const complete = completeTransition === undefined ? null
     : { label: presentTriageStatusWordV1(completeTransition.label, text), action: TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
       controller: workflow.control(completeTransition), disabled: statusDisabled };

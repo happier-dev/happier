@@ -772,7 +772,8 @@ function createHarness(options: Readonly<{
             const result = await readTriageEntryDetail(
                 detailInput,
                 {
-                    sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted }),
+                    sourceRelations: createTestkitSourceSessionRelations({ collections, contributions: admitted,
+                        executeAction: options.taskGraph?.invoke }),
                 },
             );
             if (detailInput.linkedSessionsCursor !== undefined && repeatNextLinkedSessionCursor) {
@@ -1066,6 +1067,7 @@ async function mountShell(
         fixPullRequestState?: 'unprojected' | 'unreachable';
         taskEdit?: boolean;
         sharedTask?: boolean; taskGraph?: TaskGraphFixture;
+        readSession?: PluginUiTestkitHostHandlers['readSession'];
         uninstalledSource?: boolean;
         onTaskEdit?: (input: unknown) => void;
         onTaskDraft?: (input: unknown) => void;
@@ -1200,12 +1202,12 @@ async function mountShell(
                     const current = await fixture.context.hostApi.context();
                     await fixture.updateSurface({ ...current, page: projectPage() });
                 } }),
-                readSession: ({ sessionId }) => ({
+                readSession: options.readSession ?? (({ sessionId }) => ({
                     sessionId, title: options.sessionTitle ?? harness.readSessionTitle(sessionId),
                     lifecycle: sessionId === options.archivedSessionId ? 'archived' : 'active',
                     runtime: 'waiting', operational: 'ready',
                     workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' }, pendingPermissions: [],
-                }),
+                })),
                 notify: async (notification) => { options.onNotification?.(notification); },
                 diagnostic: ({ data }) => { options.onDiagnostic?.(data); },
                 publishCurrentUiContext: ({ enrichment }) => options.publishCurrentUiContext?.(enrichment),
@@ -5137,6 +5139,8 @@ describe('opening a row into the source detail', () => {
 
 
 async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
+    selection?: ReturnType<TaskGraphFixture['ref']>;
+    readSession?: PluginUiTestkitHostHandlers['readSession'];
     query?: string;
     watchAccountData?: PluginUiDataClient['watchAccountData'];
     onOpenTaskGraphDestination?: (subPath: string) => void;
@@ -5145,11 +5149,12 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
     return await mountShell({ taskGraph, sharedTask: true, accountData: true, noScannedEntries: true,
         automaticDemandOnly: options.query === undefined,
         watchAccountData: options.watchAccountData,
+        readSession: options.readSession,
         subPath: buildTriageRouteSubPathV1({
             ...(taskGraph.viewer.accountId === 'guest' ? TRIAGE_ROUTE_DEFAULT_LENS_V1 : TRIAGE_MY_TASKS_ROUTE_LENS_V1),
             ...(options.query === undefined ? {} : { filters: { ...TRIAGE_MY_TASKS_ROUTE_LENS_V1.filters, tasks: 'everyone' } }),
             query: options.query ?? '',
-            selection: options.query === undefined ? taskGraph.ref(id) : null,
+            selection: options.query === undefined ? options.selection ?? taskGraph.ref(id) : null,
         }),
         onNotification: options.onNotification,
         ...(options.onOpenTaskGraphDestination === undefined ? {} : { detailHost: { openSurface: ({ subPath }) => {
@@ -5157,6 +5162,78 @@ async function openGraphPage(taskGraph: TaskGraphFixture, id: string, options: {
         } } }),
     });
 }
+
+function startGraphTaskWithPi(graph: TaskGraphFixture, id: string) {
+    const { parentId: _parent, ...task } = graph.readStored(id);
+    graph.rows.get(`todo.${id}`)!.value = {
+        ...task, state: 'started', assignee: { kind: 'session', sessionId: 'session' },
+        linkedSessions: { session: { title: 'Pi work', linkedAt: 2 } },
+        claimedAt: 2, attemptBinding: { sessionId: 'session' },
+    };
+}
+
+function graphPiSession(failed = false): NonNullable<PluginUiTestkitHostHandlers['readSession']> {
+    return ({ sessionId }) => ({
+        sessionId, title: 'Pi work', agent: { agentId: 'pi', displayName: 'Pi' },
+        lifecycle: failed ? 'failed' : 'active', runtime: 'waiting', operational: 'ready',
+        workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
+        settled: true, pendingPermissions: [],
+    });
+}
+
+it('shows FOLLOW readiness once on the Task page while keeping the saved status in the menu', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession() });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await vi.waitFor(async () => {
+            expect(await page.queryByRole('button', { name: 'Change status, Ready for review' }),
+                document.body.textContent ?? '').toBeDefined();
+        });
+        await expect(page.getByRole('button', { name: 'Mark completed' })).resolves.toBeDefined();
+        expect((await page.queryAllByRole('button')).filter(button => button.name === 'Mark completed')).toHaveLength(1);
+        await pressGraphButton(page, 'Change status, Ready for review');
+        await expect(page.getByRole('menuitemradio', { name: 'In progress', state: { checked: true } })).resolves.toBeDefined();
+        expect(graph.readStored('old').state).toBe('started');
+    } finally { await graph.kit.dispose(); }
+});
+
+it('preserves Pi and its Session tab on a viewer-qualified own Task address', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const selection = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('old', graph.viewer.accountId) };
+        const page = await openGraphPage(graph, 'old', { selection, readSession: graphPiSession() });
+        await expect(page.getByRole('heading', { name: 'Existing task' })).resolves.toBeDefined();
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await vi.waitFor(() => expect(document.body.textContent).toContain('Pi’s work'));
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps a failed Pi attempt In progress on the Task page', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const page = await openGraphPage(graph, 'old', { readSession: graphPiSession(true) });
+        await expect(page.findByRole('tab', { name: 'Session' })).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Change status, In progress' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark completed' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('keeps the job page To do when its Task has settled Pi work', async () => {
+    const graph = await graphFixture();
+    try {
+        startGraphTaskWithPi(graph, 'old');
+        const task = graph.rows.get('todo.old')!;
+        task.value = { ...graph.readStored('old'), parentId: 'other' };
+        const page = await openGraphPage(graph, 'other', { readSession: graphPiSession() });
+        await expect(page.getByRole('heading', { name: 'Existing job' })).resolves.toBeDefined();
+        await expect(page.getByRole('button', { name: 'Change status, To do' })).resolves.toBeDefined();
+        await expect(page.queryByRole('button', { name: 'Mark completed' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
 
 async function pressGraphButton(shell: PluginUiTestkit, name: string) {
     const target = await vi.waitFor(async () => {
