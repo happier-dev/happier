@@ -466,7 +466,7 @@ export const SideChatContextChip = React.memo(function SideChatContextChip(props
   return (
     <View style={styles.contextRow}>
       <View style={[styles.contextChip, recordPin ? styles.pinnedChip : null]} testID="side-chat-window-context">
-        <Icon name={recordPin ? 'push-pin' : 'eye'} color={recordPin ? theme.colors.text.link : theme.colors.text.secondary} size={13} />
+        <Icon name={recordPin ? 'push-pin' : 'eye'} color={recordPin ? theme.colors.state.info.border : theme.colors.text.secondary} size={13} />
         {recordPin ? <Text variant="meta" emphasis="medium" style={styles.title}>{t('projects.groups.pinned')}</Text> : null}
         {detail ? <Text variant="meta" numberOfLines={1} style={styles.contextDetail}>{detail}</Text> : null}
       </View>
@@ -554,7 +554,7 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0, flexShrink: 1, minHeight: SIDE_CHAT_CONTEXT_CHIP_MIN_HEIGHT, borderRadius: 13,
     paddingHorizontal: theme.space.s8, backgroundColor: theme.colors.surface.selected,
   },
-  pinnedChip: { backgroundColor: theme.colors.surface.selectedFocused },
+  pinnedChip: { backgroundColor: theme.colors.state.info.background },
   contextDetail: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0 },
   contextNote: { color: theme.colors.text.secondary, flexShrink: 1, minWidth: 0, alignSelf: 'center', marginLeft: 'auto' },
 }));
