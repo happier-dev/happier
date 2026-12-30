@@ -173,8 +173,10 @@ export function normalizeAskUserQuestionInput(value: unknown): AskUserQuestionIn
             : normalizeLegacyQuestion(question);
     });
     if (questions.some((question) => question === null)) return null;
+    const title = readOptionalString(value.title);
     return {
-        ...(typeof value.title === 'string' && value.title.trim().length > 0 ? { title: value.title } : {}),
+        // An agent often gives its only question as the title too: say it once.
+        ...(title?.trim() && !questions.some((question) => question?.question.trim() === title.trim()) ? { title } : {}),
         questions: questions as Question[],
         ...('happierDialog' in value ? { happierDialog: value.happierDialog } : {}),
     };

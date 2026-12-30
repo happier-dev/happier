@@ -57,11 +57,13 @@ export type InboxSharedCauseProjection = Readonly<{
 }>;
 export const EMPTY_INBOX_SHARED_CAUSES: InboxSharedCauseProjection = { rows: Object.freeze([]), outages: new Map() };
 
+/** The viewer's workers by Machine, and which ones were interrupted, their Machine readable yet or not. */
 export function collectInboxMachineWorkers(
     candidates: readonly SessionActivityAttention[],
     audience: ReadonlyMap<string, ServerAccountScope>,
-): readonly MachineWorkers[] {
+): Readonly<{ groups: readonly MachineWorkers[]; interrupted: readonly SessionAddress[] }> {
     const groups = new Map<string, MachineWorkers>();
+    const interrupted: SessionAddress[] = [];
     for (const candidate of candidates) {
         const { address, presentationSource, session } = candidate;
         if (!address || session.archivedAt != null || !isSessionAccessOwner(session.access, session.accessLevel)
@@ -69,6 +71,9 @@ export function collectInboxMachineWorkers(
         const scope = audience.get(address.serverId);
         if (!scope || (session.ownerAccountId && session.ownerAccountId !== scope.accountId)) continue;
         if ((presentationSource?.baseSession?.runtimePlacement ?? session.runtimePlacement)?.kind === 'home') continue;
+        const turn = presentationSource?.lifecycle ?? session;
+        const stalled = turn.latestTurnStatus === 'in_progress' && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness });
+        if (stalled) interrupted.push(address);
         const machineId = (presentationSource
             ? readSessionListPresentationOwnerMetadataField(presentationSource, 'machineId')
             : 'agentState' in session ? readSessionOwnerMetadataView(session)?.machineId : null)?.trim();
@@ -79,11 +84,9 @@ export function collectInboxMachineWorkers(
             group = { key, serverId: address.serverId, machineId, workers: [] };
             groups.set(key, group);
         }
-        const turn = presentationSource?.lifecycle ?? session;
-        group.workers.push({ address, candidate, turnId: turn.latestTurnId ?? null,
-            stalled: turn.latestTurnStatus === 'in_progress' && sessionWorkStalledFromStatus(turn, { awareness: candidate.awareness }) });
+        group.workers.push({ address, candidate, turnId: turn.latestTurnId ?? null, stalled });
     }
-    return [...groups.values()];
+    return { groups: [...groups.values()], interrupted };
 }
 
 function hasIndependentRequest(worker: Worker): boolean {
@@ -91,7 +94,7 @@ function hasIndependentRequest(worker: Worker): boolean {
 }
 
 function workerStanding(worker: Worker, interruptedTurn: string, blocked: boolean,
-    repairedAtMs: number | null, previous: AffectedStanding | undefined): AffectedStanding {
+    outageAtMs: number | null, repairedAtMs: number | null, previous: AffectedStanding | undefined): AffectedStanding {
     const { session, presentationSource } = worker.candidate;
     if (previous === 'stopped') return 'stopped';
     const turn = presentationSource?.lifecycle ?? session;
@@ -100,12 +103,14 @@ function workerStanding(worker: Worker, interruptedTurn: string, blocked: boolea
     if (hasIndependentRequest(worker)) return 'needs_you';
     if (blocked) return sameTurn && worker.stalled ? 'waiting' : 'unknown';
     if (previous === 'resumed' && sameTurn) return 'resumed';
-    if (repairedAtMs === null || !sameTurn) return 'unknown';
+    if (!sameTurn) return 'unknown';
+    // A waking Machine's Session often ends its turn at Home before the Machine itself is announced as back.
+    if (outageAtMs !== null && turn.latestTurnStatus === 'completed' && (turn.latestTurnStatusObservedAt ?? 0) > outageAtMs) return 'resumed';
+    if (repairedAtMs === null) return 'unknown';
     const input = session.latestTurnAuthorityInput;
     const hydratedInput = presentationSource?.baseSession?.latestTurnAuthorityInput;
     if ((input?.turnId === interruptedTurn && input.observedAt > repairedAtMs)
         || (hydratedInput?.turnId === interruptedTurn && hydratedInput.observedAt > repairedAtMs)) return 'resumed';
-    if (turn.latestTurnStatus === 'completed' && (turn.latestTurnStatusObservedAt ?? 0) > repairedAtMs) return 'resumed';
     return 'unknown';
 }
 
@@ -143,24 +148,28 @@ export function projectInboxSharedCauses(
         const repairedAtMs = blocked ? null : before?.row.repairedAtMs ?? machine.onlineAtMs;
         const priorStanding = new Map(sameOutage ? before.row.affected.map(entry =>
             [sessionAddressKey({ serverId, sessionId: entry.address.id }), entry.standing] as const) : []);
+        const sinceMs = sameOutage ? before.row.sinceMs : machine.sinceMs;
         let idleCount = 0;
-        const affected = workers.flatMap(worker => {
+        const byWorker = new Map<string, AffectedSession>();
+        for (const worker of workers) {
             const addressKey = sessionAddressKey(worker.address);
             const turnId = interrupted.get(addressKey);
             if (!turnId) {
                 if (worker.candidate.awareness.operational.primary === 'idle' || !worker.turnId
                     && !hasIndependentRequest(worker)) idleCount++;
-                return [];
+                continue;
             }
-            return [{
+            byWorker.set(addressKey, {
                 itemKey: itemKeyBySession.get(addressKey) ?? addressKey,
                 address: { kind: 'session' as const, serverId, id: worker.address.sessionId },
                 titleSource: worker.address,
-                standing: workerStanding(worker, turnId, blocked, repairedAtMs, priorStanding.get(addressKey)),
-            }];
-        });
+                standing: workerStanding(worker, turnId, blocked, sinceMs ?? repairedAtMs, repairedAtMs, priorStanding.get(addressKey)),
+            });
+        }
+        // The order of the interruption, so nobody moves while the Machine comes back.
+        const affected = [...interrupted.keys()].flatMap(addressKey => byWorker.get(addressKey) ?? []);
         if (!affected.length) return;
-        const row = { key, kind: 'machine' as const, serverId, machineId, sinceMs: sameOutage ? before.row.sinceMs : machine.sinceMs,
+        const row = { key, kind: 'machine' as const, serverId, machineId, sinceMs,
             standing: blocked ? 'blocked' as const : 'repaired' as const, repairedAtMs, idleCount, affected };
         outages.set(key, { row, interrupted });
         rows.push(row);

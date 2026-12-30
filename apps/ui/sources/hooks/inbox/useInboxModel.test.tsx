@@ -777,6 +777,62 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('names the Machine of interrupted workers a cold App has not read yet, and says who went on once it wakes', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const { sync } = await import('@/sync/sync');
+        const serverId = appliedSnapshot().serverId;
+        const at = Date.now();
+        const machineId = 'cold-outage-machine';
+        const worker = (id: string, overrides: Partial<Session> = {}) => createSessionFixture({
+            id, serverId, ownerAccountId: 'account-a', encryptionMode: 'plain', createdAt: at - 100, updatedAt: at - 5,
+            metadata: { path: '/project', host: 'cold-host', machineId }, manager: { sessionId: 'cold-lead' },
+            active: false, activeAt: at - 5, presence: 0, latestTurnId: id + '-turn', latestTurnStatus: 'in_progress',
+            latestTurnStatusObservedAt: at - 10, ...overrides,
+        });
+        const sessions = [worker('cold-first'), worker('cold-second'), worker('cold-idle', { latestTurnId: null, latestTurnStatus: null })];
+        const rows = (list: typeof sessions, opened: boolean) => Object.fromEntries(list.map(session => [session.id,
+            buildSessionListRenderableFromSession(opened ? session : { ...session, metadata: null })]));
+        storage.setState({
+            sessionListRowsByServerId: { [serverId]: rows(sessions, false) },
+            ordinarySessionListMembershipByServerId: { [serverId]: sessions.map(({ id }) => id) },
+        });
+        const offline = { revision: 1, occurredAt: at };
+        const publishMachine = (active: boolean) => storage.getState().applyMachines([createMachineFixture({
+            id: machineId, active, activeAt: active ? at + 10 : at - 5, presenceProtocolVersion: 1,
+            presenceTransitions: { v: 1, revision: active ? 2 : 1, offline, online: active ? { revision: 2, occurredAt: at + 10 } : null },
+        })], true, { sourceServerId: serverId });
+        publishMachine(false);
+        const asked: string[] = [];
+        const hydrate = vi.spyOn(sync, 'hydrateSessionListRows').mockImplementation(async (addresses) => {
+            asked.push(...addresses.map(({ sessionId }) => sessionId));
+            storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [serverId]: {
+                ...state.sessionListRowsByServerId[serverId],
+                ...rows(sessions.filter(({ id }) => addresses.some(address => address.sessionId === id)), true),
+            } } }));
+        });
+        const screen = await renderModel();
+        try {
+            await vi.waitFor(() => expect(model?.sharedCauses).toMatchObject([{ machineId, standing: 'blocked', affected: [{ standing: 'waiting' }, { standing: 'waiting' }] }]));
+            expect(asked.sort()).toEqual(['cold-first', 'cold-second']);
+            const listed = () => model!.sharedCauses[0]!.affected.map(row => row.address.id);
+            const order = listed();
+            // A waking Machine's Sessions reach Home before the Machine itself is announced as back.
+            await act(async () => {
+                const state = storage.getState();
+                const renderable = state.sessionListRowsByServerId[serverId]['cold-first'];
+                state.applyServerScopedSessionListRowPatches(serverId, [{ sessionId: 'cold-first', patch: await buildUpdatedSessionListRenderablePatchFromSocketUpdate({
+                    renderable, sessionEncryption: null, updateSeq: renderable.seq + 1, updateCreatedAt: at + 5,
+                    updateBody: { latestTurnId: 'cold-first-turn', latestTurnStatus: 'completed', latestTurnStatusObservedAt: at + 5 },
+                }) }]);
+            });
+            await act(async () => publishMachine(true));
+            expect(Object.fromEntries(model!.sharedCauses[0]!.affected.map(row => [row.address.id, row.standing])))
+                .toEqual({ 'cold-first': 'resumed', 'cold-second': 'unknown' });
+            // Nobody moves under a finger while the Machine comes back.
+            expect(listed()).toEqual(order);
+        } finally { hydrate.mockRestore(); await screen.unmount(); }
+    });
+
     it('keeps an observed Machine outage separate from each interrupted worker’s own progress and requests', async () => {
         listRuns.mockResolvedValue(page([]));
         const serverId = appliedSnapshot().serverId;

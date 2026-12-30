@@ -13,11 +13,15 @@ import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { resolveMachinePresence } from '@/sync/domains/machines/reachability/machinePresence';
 import { useOrderedMachinePresence } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
+import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage } from '@/sync/domains/state/storage';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
 
 type Target = Readonly<{ key: string; serverId: string; machineId: string }>;
+const NOTHING_COLLECTED: ReturnType<typeof collectInboxMachineWorkers> = { groups: [], interrupted: [] };
+const NO_SESSIONS: readonly SessionAddress[] = [];
 type Presence = (InboxMachinePresence & Readonly<{ key: string }>) | null;
 
 export function useInboxSharedCauses(
@@ -27,9 +31,14 @@ export function useInboxSharedCauses(
 ) {
     const presented = useLayoutPresentationActive();
     const previous = React.useRef(EMPTY_INBOX_SHARED_CAUSES);
-    const groups = React.useMemo(() => presented && audience ? collectInboxMachineWorkers(candidates, audience)
-        .filter(group => previous.current.outages.has(group.key) || group.workers.filter(worker => worker.stalled && worker.turnId).length >= 2) : [],
+    const collected = React.useMemo(() => presented && audience ? collectInboxMachineWorkers(candidates, audience) : NOTHING_COLLECTED,
         [candidates, audience, presented]);
+    // An App opened on the Inbox knows that a worker was interrupted before it has read on which Machine.
+    useSessionContentDemand(collected.interrupted.length >= 2 ? collected.interrupted : NO_SESSIONS,
+        { tag: 'inbox.hydrateInterruptedWorkers', hydrate: 'unsettled', contentDemand: 'list-display', active: presented });
+    const groups = React.useMemo(() => collected.groups
+        .filter(group => previous.current.outages.has(group.key) || group.workers.filter(worker => worker.stalled && worker.turnId).length >= 2),
+        [collected]);
     const heldTargets = React.useRef<readonly Target[]>([]);
     const targets = React.useMemo(() => retainDeep(heldTargets.current,
         groups.map(({ key, serverId, machineId }) => ({ key, serverId, machineId }))), [groups]);

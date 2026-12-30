@@ -615,7 +615,8 @@ it('shares the pending occurrence order across Inbox, Next, Voice and inbox.get,
                     item.destination.kind === 'session' ? item.destination.address.sessionId : null)).toEqual(expected);
                 const read = AppShellActionOutputSchemas['inbox.get'].parse(await invokeMountedWorkRead({ actionId: 'inbox.get', input: {}, context }));
                 expect(read).toMatchObject({ status: 'ready',
-                    items: expected.map(id => ({ source: { id } })),
+                    // Somebody reading the list without the App learns how long each request has waited.
+                    items: expected.map(id => ({ source: { id }, createdAt: { approval: 1100, B: 1020, A: firstA === 'waiting' ? 1030 : 1000 }[id] })),
                     groups: [{ items: expected.map(sessionId => ({ sessionId })) }] });
                 for (const [index, id] of expected.entries()) {
                     expect(await nextPendingRequest({ source, inbox: { ...model, items: queue.slice(index) }, nowMs: now }))

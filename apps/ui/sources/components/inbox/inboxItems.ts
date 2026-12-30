@@ -320,7 +320,8 @@ export function buildInboxItems(input: InboxItemsInput, previous: readonly Inbox
                 ...(onceDelivery?.transcriptSeq ? { jumpSeq: onceDelivery.transcriptSeq } : {}) } as const;
             rows.push({ key: item.key, producer: 'live', type, view, title: candidate.title,
                 appearanceColor: item.entry.appearanceColor ?? null,
-                context: candidate.subtitle || null, createdAt: candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt, read: false, focus,
+                context: candidate.subtitle || null, read: false, focus,
+                createdAt: pending?.createdAt ?? candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt,
                 ...(pending ? { pending: rankPendingRequest(pending) } : {}),
                 workStatus: candidate.workStatus,
                 ...readSessionFacts(candidate.session, serverId, candidate.presentationSource),

@@ -12,6 +12,15 @@ const question = normalizeAskUserQuestionInput({ questions: [{
 }] })!.questions[0]!;
 const [everybody, onlyNew, later] = question.options.map((option) => option.answerValue);
 
+describe('the title over a question', () => {
+    const ask = (title: string) => normalizeAskUserQuestionInput({ title, questions: [{ question: 'Where should we put the offer?', options: [] }] });
+
+    it('is left out when it only repeats the question', () => {
+        expect(ask(' Where should we put the offer? ')?.title).toBeUndefined();
+        expect(ask('Loyalty page')?.title).toBe('Loyalty page');
+    });
+});
+
 describe('what a recorded choice means', () => {
     it('says the chosen choice’s own meaning, also after a reload', () => {
         const values = readRecordedChoiceValues(question, { answers: { [question.answerKey]: onlyNew } });
