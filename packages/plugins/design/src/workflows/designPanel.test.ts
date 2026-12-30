@@ -6,7 +6,9 @@ import { designPanelStartAction } from '../actions/designPanelActions.js';
 import { createPricingHeroResult } from '../testkit/designResults.js';
 import { normalizePluginWorkflowContributionV1 } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
 import { DESIGN_PLUGIN_ID } from '../actions/designActionIds.js';
-import { DESIGN_PANEL_WORKFLOW } from './designPanel.js';
+import { inlineDesignCascade, retainDesignLockedStylesheet } from '../artifacts/designCode.js';
+import { DESIGN_PANEL_IMPROVE_JUDGE_ID, DESIGN_PANEL_PREPARE_DRAFT_ID } from './designPanelResults.js';
+import { DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PANEL_WORKFLOW } from './designPanel.js';
 
 it('binds parallel candidates to different visual directions using the resolved slot and count', () => {
     const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_WORKFLOW, DESIGN_PLUGIN_ID);
@@ -72,4 +74,54 @@ it('preserves the selected drawing mode at the prompt boundary or refuses the wh
     expect(last.values.some(value => value === 'approaches'
         || (typeof value === 'object' && value !== null && 'mode' in value && value.mode === 'approaches'))).toBe(true);
     await expect(materialize(refuses)).rejects.toMatchObject({ code: 'workflow_input_too_large' });
+});
+
+it('retains the locked selector scope once and fits the complete Improve judgment', async () => {
+    const seed = createPricingHeroResult();
+    const frame = seed.frames.f1!;
+    const element = { kind: 'element', namespace: 'html', tag: 'section', attributes: {}, styles: {} } as const;
+    const ids = Array.from({ length: 64 }, (_, index) => `card-${index}`);
+    const authorRules = ids.map((_, index) => `.wrap > .c${index} { padding: ${index + 1}px }`);
+    const layerTree = {
+        roots: ['wrap', 'elsewhere'],
+        nodes: {
+            ...Object.fromEntries(ids.map((id, index) => [id, {
+                ...element, children: [], attributes: { class: `c${index}` },
+            }])),
+            wrap: { ...element, children: ids, attributes: { class: 'wrap', 'data-design-lock': 'full' } },
+            elsewhere: { ...element, children: ['unlocked'], attributes: { class: 'wrap' } },
+            unlocked: { ...element, children: [], attributes: { class: 'c0' } },
+        },
+    };
+    const stylesheet = authorRules.join('\n') + '\n@media (max-width: 500px) { .c0 { color: red } }';
+    const original = { ...frame, layerTree, stylesheet };
+    const scoped = { ...original, stylesheet: retainDesignLockedStylesheet(original) };
+    const protectedStyles = inlineDesignCascade(scoped);
+    expect(protectedStyles.get('card-0')).toEqual({ padding: '1px' });
+    expect(protectedStyles.get('card-63')).toEqual({ padding: '64px' });
+    expect(protectedStyles.get('unlocked')).toEqual({});
+    expect(scoped.stylesheet).toContain('@media (max-width: 500px)');
+    expect(scoped.stylesheet.match(/="card-0"/gu)).toHaveLength(2);
+    expect(retainDesignLockedStylesheet(scoped)).toEqual(scoped.stylesheet);
+
+    const draft = { ...seed, frames: { ...seed.frames, f1: scoped } };
+    const best = { ...seed, frames: { ...seed.frames, f1: original } };
+    const { definition } = normalizePluginWorkflowContributionV1(DESIGN_PANEL_IMPROVE_WORKFLOW, DESIGN_PLUGIN_ID);
+    const loop = definition.blocks.find(block => block.kind === 'loop');
+    const judge = loop?.kind === 'loop' ? loop.body.find(block => block.id === DESIGN_PANEL_IMPROVE_JUDGE_ID) : undefined;
+    if (judge?.kind !== 'step') throw new Error('Expected the Improve judge');
+    const materialized = await materializeWorkflowStepInput({
+        document: { text: judge.document.text, references: judge.document.references ?? [], attachments: judge.document.attachments ?? [] },
+        references: judge.input,
+        runtime: {
+            inputs: { request: { brief: 'Explain the plans' } },
+            resolveResult: async producer => {
+                if (producer.blockId === 'improveBest') return { source: { frameId: 'f1' }, best: { scene: best } };
+                if (producer.blockId === DESIGN_PANEL_PREPARE_DRAFT_ID) return { draft };
+                return {};
+            },
+            resolveWorkspace: async () => { throw new Error('Judge unexpectedly opened a workspace'); },
+        },
+    });
+    expect(materialized.values).toContainEqual(draft);
 });

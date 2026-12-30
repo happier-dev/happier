@@ -9,7 +9,7 @@ import { DESIGN_MEDIA_CREDIT_ATTRIBUTES, remapDesignMediaAsset } from './designU
 import { DesignBreakpointsV1Schema, DesignTokenModesV1Schema, DesignTokensV1Schema, type DesignTokenModeV1 } from './designSystemV1.js';
 import { DesignParameterKeyV1Schema, DesignParametersV1Schema, type DesignParameterV1 } from './designParameterSchema.js';
 export { DesignParameterV1Schema, DesignParametersV1Schema, isDesignParameterRangeValue, type DesignParameterV1 } from './designParameterSchema.js';
-import { inlineDesignCascade } from './designCode.js';
+import { inlineDesignCascade, projectDesignStylesheetForLocks } from './designCode.js';
 import { designDefinitionSvg, designGradeId, designGradeReference, isDesignGradeId, readDesignLayerMaskReferenceIds, remapDesignCopyMasks, remapDesignGradeReference, resolveDesignCopyMasks } from './designReferences.js';
 
 export { DesignLayerTreeV1Schema, type DesignLayerTreeV1, type DesignLayerV1 } from './designMarkup.js';
@@ -715,15 +715,15 @@ export function assertDesignFrameReplacementPreservesLocks(
 function assertDesignStylesheetPreservesLocks(
     before: DesignFrameV1, after: DesignFrameV1, locks?: ReadonlyMap<string, DesignLayerLock>,
 ) {
-    if (before.stylesheet === after.stylesheet) return;
+    if ((!before.stylesheet && !after.stylesheet) || (before.stylesheet === after.stylesheet && before.layerTree === after.layerTree)) return;
     const lockedLayers = locks ?? designLayerLocks(before.layerTree);
     if (!lockedLayers.size) return;
-    const beforeStyles = inlineDesignCascade(before);
-    const afterStyles = inlineDesignCascade(after);
+    const beforeStyles = projectDesignStylesheetForLocks(before, lockedLayers);
+    const afterStyles = projectDesignStylesheetForLocks(after, lockedLayers);
     for (const [id, lock] of lockedLayers) {
         const previous = beforeStyles.get(id);
         const replacement = afterStyles.get(id);
-        if (previous && replacement && !sameDesignInlineStyles(previous, replacement)) {
+        if (previous && replacement && !pluginJsonValuesEqual(previous, replacement)) {
             assertDesignLockAllows(lock, id, false);
         }
     }
@@ -733,10 +733,9 @@ function assertDesignStylesheetPreservesLocks(
 export function assertDesignFrameWritePreservesLocks(before: DesignFrameV1, after: DesignFrameV1) {
     const locks = designLayerLocks(before.layerTree);
     if (!locks.size) return;
-    if (!sameDesignLayerTree(before.layerTree, after.layerTree)) {
-        assertDesignFrameReplacementPreservesLocks(before.layerTree, after.layerTree, locks);
-    }
-    assertDesignStylesheetPreservesLocks(before, after, locks);
+    const sameTree = sameDesignLayerTree(before.layerTree, after.layerTree);
+    if (!sameTree) assertDesignFrameReplacementPreservesLocks(before.layerTree, after.layerTree, locks);
+    if (!sameTree || before.stylesheet !== after.stylesheet) assertDesignStylesheetPreservesLocks(before, after, locks);
 }
 
 type DesignLayerEditForLock = Pick<Extract<DesignLayerEditV1, { op: 'set_attributes' }>, 'op' | 'attributes'>
@@ -1060,8 +1059,12 @@ function applyDesignLayerEdits(frame: DesignFrameV1, operations: readonly Design
     if (structuralChanged && !isDesignForest(tree.roots, nodes, layer => layer.kind === 'element' ? layer.children : [])) {
         invalidEdit('The batch contains invalid layer properties.');
     }
+    const replacement = { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: tree };
+    if (!allowLocked && (structuralChanged || operations.some(edit => edit.op === 'set_attributes' || edit.op === 'set_text'))) {
+        assertDesignStylesheetPreservesLocks(frame, replacement);
+    }
     return {
-        frame: { ...frame, frameRevision, styles: frameStyles, stylesheet, layerTree: { roots: tree.roots, nodes } },
+        frame: replacement,
         inverse: inverse.reverse().flat(),
         changedModes,
         parametersChanged,

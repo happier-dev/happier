@@ -11,7 +11,8 @@
  * object identity, so the keyed frame renderer patches only the rewritten nodes.
  */
 import valueParser from 'postcss-value-parser';
-import { AttributeAction, parse, SelectorType, stringify, type Selector } from 'css-what';
+import { AttributeAction, SelectorType, type Selector } from 'css-what';
+import { readDesignRuleSelectorTokens, writeDesignRuleSelectorTokens } from './designScopedSelectors.js';
 import {
   designReferenceId,
   designSvgPresentationAttributes,
@@ -332,7 +333,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
   css?.walkRules(rule => {
     if (!rule.selector.includes('#') && !rule.selector.includes('id')) return;
     let selectors: Selector[][];
-    try { selectors = parse(rule.selector); }
+    try { selectors = readDesignRuleSelectorTokens(rule); }
     catch { return; }
     let changed = false;
     const rewrite = (selector: Selector): Selector => {
@@ -347,7 +348,7 @@ function projectReferences(tree: DesignLayerTreeV1, scope: string, source: strin
       return copies.length === 1 ? copies[0]! : { type: SelectorType.Pseudo, name: 'is', data: copies.map(copy => [copy]) };
     };
     const projected = selectors.map(group => group.map(rewrite));
-    if (changed) rule.selector = stringify(projected);
+    if (changed) rule.selector = writeDesignRuleSelectorTokens(rule, projected);
   });
   const stylesheet = css?.toString() ?? source;
   return {

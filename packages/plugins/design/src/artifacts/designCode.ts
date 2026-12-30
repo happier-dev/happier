@@ -9,6 +9,7 @@ import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsp
 import type { DesignPackageAssetV1, DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_GRADIENT_VECTOR_ATTRIBUTE } from '../render/designGradients.js';
 import { projectDesignFrameReferenceScene, projectDesignReferences } from './designReferences.js';
+import { isDesignScope, readDesignScopedSelectors, scopeDesignSelector } from './designScopedSelectors.js';
 import { collectDesignLayerSubtree, designLayerLocks, type DesignFrameV1 } from './designWorkV1.js';
 
 function designDom(tree: DesignLayerTreeV1, layerIdAttribute?: string) {
@@ -311,40 +312,56 @@ type ParsedCascadeRule = Readonly<{
     decls: readonly ParsedCascadeDecl[];
 }>;
 
-const PARSED_CASCADE_CACHE_MAX = 64;
-const parsedCascadeCache = new Map<string, readonly ParsedCascadeRule[]>();
+type CascadeRules = ReadonlyMap<string, readonly ParsedCascadeRule[]>;
 
-function extractCascadeRules(stylesheet: postcss.Root): readonly ParsedCascadeRule[] {
-    const rules: ParsedCascadeRule[] = [];
+const UNCONDITIONAL_CASCADE = '';
+const PARSED_CASCADE_CACHE_MAX = 64;
+const parsedCascadeCache = new Map<string, CascadeRules>();
+
+function cascadeCondition(rule: postcss.Rule): string | undefined {
+    const conditions: [name: string, params: string][] = [];
+    for (let parent = rule.parent; parent && parent.type !== 'root'; parent = parent.parent) {
+        if (parent.type !== 'atrule') continue;
+        const name = parent.name.toLowerCase();
+        if (name !== 'media' && name !== 'container') return undefined;
+        conditions.push([name, parent.params.trim()]);
+    }
+    return conditions.length ? JSON.stringify(conditions.reverse()) : UNCONDITIONAL_CASCADE;
+}
+
+function extractCascadeRules(stylesheet: postcss.Root): CascadeRules {
+    const rules = new Map<string, ParsedCascadeRule[]>();
     let order = 0;
     stylesheet.walkRules(rule => {
-        if (rule.parent?.type !== 'root') return;
-        let parsedSelectors: Selector[][];
-        try { parsedSelectors = parse(rule.selector); }
+        if (!rule.some(node => node.type === 'decl')) return;
+        const condition = cascadeCondition(rule);
+        if (condition === undefined) return;
+        let parsedSelectors: Selector[][] | undefined;
+        try { parsedSelectors = readDesignScopedSelectors(rule); }
         catch { return; }
+        if (!parsedSelectors?.length) return;
         const decls: ParsedCascadeDecl[] = [];
-        rule.walkDecls(declaration => {
+        rule.each(declaration => {
+            if (declaration.type !== 'decl') return;
             decls.push({ prop: declaration.prop, value: declaration.value, important: declaration.important === true, order: order++ });
         });
-        if (decls.length === 0) return;
-        const single = parsedSelectors.length === 1;
-        const selectors: ParsedCascadeSelector[] = new Array(parsedSelectors.length);
-        for (let i = 0; i < parsedSelectors.length; i += 1) {
-            const selector = parsedSelectors[i]!;
+        const selectors = parsedSelectors.map((selector, index): ParsedCascadeSelector => {
             const rank = specificity(selector);
-            selectors[i] = {
+            return {
                 selector,
-                cacheKey: single ? `1:${rule.selector}` : `n:${i}:${rule.selector}`,
+                cacheKey: rule.parent?.type === 'root' ? `root:${index}:${rule.selector}` : `nested:${stringify([selector])}`,
                 normalWeight: [0, rank[1], rank[2], rank[3]],
                 importantWeight: [2, rank[1], rank[2], rank[3]],
             };
-        }
-        rules.push({ selectors, decls });
+        });
+        const group = rules.get(condition);
+        if (group) group.push({ selectors, decls });
+        else rules.set(condition, [{ selectors, decls }]);
     });
     return rules;
 }
 
-function getParsedCascadeRules(stylesheetText: string): readonly ParsedCascadeRule[] {
+function getParsedCascadeRules(stylesheetText: string): CascadeRules {
     const cached = parsedCascadeCache.get(stylesheetText);
     if (cached !== undefined) return cached;
     const rules = extractCascadeRules(postcss.parse(stylesheetText));
@@ -355,7 +372,7 @@ function getParsedCascadeRules(stylesheetText: string): readonly ParsedCascadeRu
 /** Apply author rules in specificity and source order, then author inline declarations. */
 export function inlineDesignCascade(frame: DesignFrameV1): ReadonlyMap<string, DesignStylesV1> {
     if (!frame.stylesheet.trim()) return inlineStylesOnly(frame);
-    return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet));
+    return applyDesignCascadeRules(frame, getParsedCascadeRules(frame.stylesheet).get(UNCONDITIONAL_CASCADE) ?? []);
 }
 
 /** Retained selectors use the identity already present in rendered scenes. */
@@ -377,26 +394,52 @@ export function retainDesignLockedStylesheet(frame: DesignFrameV1): string {
         [{ type: SelectorType.Pseudo, name: 'not', data: rendererIdentity }, attribute(designRepoMarkup.layerIdAttribute, id)],
     ]) };
     const stylesheet = postcss.parse(frame.stylesheet);
-    let retained = false;
-    stylesheet.walkRules(rule => {
-        let selectors: Selector[][];
-        try { selectors = parse(rule.selector); }
-        catch { rule.remove(); return; }
-        const scoped = selectors.flatMap(selector => {
-            if (selector.some(token => token.type === SelectorType.Pseudo && token.name === 'where'
-                && designStylesheetLayerIdAttribute(stringify([[token]])))) return [selector];
-            if (!protectedIds.length) return [];
-            const authored = [...selector];
-            const pseudoElement = authored.findIndex(token => token.type === SelectorType.PseudoElement);
-            authored.splice(pseudoElement === -1 ? authored.length : pseudoElement, 0, guard);
-            return [authored];
-        });
-        if (scoped.length === 0) { rule.remove(); return; }
-        retained = true;
-        rule.selector = stringify(scoped);
-    });
-    return retained ? stylesheet.toString() : '';
+    const prefix = stringify([[guard]]);
+    const retain = (container: postcss.Container) => {
+        let pending: postcss.Rule | undefined;
+        // A retained group is already tied to the identities captured when it was written.
+        // Leave it in place and preserve source order around newly scoped rules.
+        for (const node of [...container.nodes ?? []]) {
+            if (node.type !== 'rule' && node.type !== 'atrule') continue;
+            const authoredRules: postcss.Rule[] = [];
+            if (node.type === 'rule') {
+                authoredRules.push(node);
+            } else {
+                node.walkRules(rule => { authoredRules.push(rule); });
+            }
+            if (authoredRules.some(hasRetainedDesignScope)) {
+                if (node.type === 'atrule') retain(node);
+                pending = undefined;
+                continue;
+            }
+            if (!protectedIds.length) {
+                node.remove();
+                continue;
+            }
+            for (const rule of authoredRules) {
+                try { rule.selector = parse(rule.selector).map(scopeDesignSelector).join(', '); }
+                catch { rule.remove(); }
+            }
+            if (!node.parent || node.type === 'atrule' && !node.nodes?.length) {
+                node.remove();
+                continue;
+            }
+            if (!pending) {
+                pending = postcss.rule({ selector: prefix });
+                container.insertBefore(node, pending);
+            }
+            pending.append(node);
+        }
+    };
+    retain(stylesheet);
+    return stylesheet.toString();
 }
+
+function hasRetainedDesignScope(rule: postcss.Rule): boolean {
+    try { return parse(rule.selector).some(selector => selector.some(isDesignScope)); }
+    catch { return false; }
+}
+
 
 export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame.frameId, nodeId?: string): DesignFrameV1 {
     let cascade: ReadonlyMap<string, DesignStylesV1> | undefined;
@@ -406,17 +449,17 @@ export function projectDesignFrameReferences(frame: DesignFrameV1, scope = frame
 }
 
 function computeDesignCascade(frame: DesignFrameV1, stylesheet: postcss.Root): ReadonlyMap<string, DesignStylesV1> {
-    return applyDesignCascadeRules(frame, extractCascadeRules(stylesheet));
+    return applyDesignCascadeRules(frame, extractCascadeRules(stylesheet).get(UNCONDITIONAL_CASCADE) ?? []);
 }
 
-function applyDesignCascadeRules(
-    frame: DesignFrameV1,
+type CascadeDeclaration = Readonly<{ weight: Specificity; value: string; order: number }>;
+
+function matchDesignCascadeRules(
     rules: readonly ParsedCascadeRule[],
-): ReadonlyMap<string, DesignStylesV1> {
-    if (rules.length === 0) return inlineStylesOnly(frame);
-    const domIndex = indexDesignDom(frame.layerTree, designStylesheetLayerIdAttribute(frame.stylesheet));
-    const { elements } = domIndex;
-    const matchesById = new Map<string, Map<string, { weight: Specificity; value: string; order: number }>>();
+    domIndex: DesignDomIndex,
+    lockedLayers?: ReadonlyMap<string, unknown>,
+): Map<string, Map<string, CascadeDeclaration>> {
+    const matchesById = new Map<string, Map<string, CascadeDeclaration>>();
     for (let r = 0; r < rules.length; r += 1) {
         const { selectors, decls } = rules[r]!;
         for (let i = 0; i < selectors.length; i += 1) {
@@ -427,6 +470,7 @@ function applyDesignCascadeRules(
             if (!exact && !matches) continue;
             for (let c = 0; c < candidates.length; c += 1) {
                 const [id, element] = candidates[c]!;
+                if (lockedLayers && !lockedLayers.has(id)) continue;
                 if (matches && !matches(element)) continue;
                 let properties = matchesById.get(id);
                 if (!properties) {
@@ -444,25 +488,42 @@ function applyDesignCascadeRules(
             }
         }
     }
+    return matchesById;
+}
+
+function compareCascadeDeclarations(a: CascadeDeclaration, b: CascadeDeclaration) {
+    return compare(a.weight, b.weight) || a.order - b.order;
+}
+
+function addInlineCascadeDeclarations(properties: Map<string, CascadeDeclaration>, styles: DesignStylesV1) {
+    let order = 0;
+    for (const property in styles) {
+        if (!Object.hasOwn(styles, property)) continue;
+        if ((properties.get(property)?.weight[0] ?? 0) < 2) {
+            properties.set(property, { value: styles[property]!, weight: [1, 0, 0, 0], order: order++ });
+        }
+    }
+}
+
+function applyDesignCascadeRules(
+    frame: DesignFrameV1,
+    rules: readonly ParsedCascadeRule[],
+): ReadonlyMap<string, DesignStylesV1> {
+    if (rules.length === 0) return inlineStylesOnly(frame);
+    const domIndex = indexDesignDom(frame.layerTree, designStylesheetLayerIdAttribute(frame.stylesheet));
+    const matchesById = matchDesignCascadeRules(rules, domIndex);
     const out = new Map<string, DesignStylesV1>();
-    for (const id of elements.keys()) {
+    for (const id of domIndex.elements.keys()) {
         const layer = frame.layerTree.nodes[id]!;
         const properties = matchesById.get(id);
+        if (layer.kind !== 'element') continue;
         if (!properties) {
-            if (layer.kind === 'element') out.set(id, layer.styles);
+            out.set(id, layer.styles);
             continue;
         }
-        if (layer.kind === 'element') {
-            let order = 0;
-            for (const property in layer.styles) {
-                if (!Object.hasOwn(layer.styles, property)) continue;
-                if ((properties.get(property)?.weight[0] ?? 0) < 2) {
-                    properties.set(property, { value: layer.styles[property]!, weight: [1, 0, 0, 0], order: order++ });
-                }
-            }
-        }
+        addInlineCascadeDeclarations(properties, layer.styles);
         // Emit lower precedence first so winning longhands can override shorthands.
-        const ordered = [...properties].sort(([, a], [, b]) => compare(a.weight, b.weight) || a.order - b.order);
+        const ordered = [...properties].sort(([, a], [, b]) => compareCascadeDeclarations(a, b));
         const merged: DesignStylesV1 = {};
         for (const [property, declaration] of ordered) {
             merged[property] = declaration.value;
@@ -470,6 +531,49 @@ function applyDesignCascadeRules(
         out.set(id, merged);
     }
     return out;
+}
+
+/** Compare matched winners with their conditions and relative precedence, independent of the current viewport. */
+export function projectDesignStylesheetForLocks(frame: DesignFrameV1, lockedLayers: ReadonlyMap<string, unknown>) {
+    const rules = getParsedCascadeRules(frame.stylesheet);
+    const dom = rules.size ? indexDesignDom(frame.layerTree, designStylesheetLayerIdAttribute(frame.stylesheet)) : undefined;
+    const unconditional = dom
+        ? matchDesignCascadeRules(rules.get(UNCONDITIONAL_CASCADE) ?? [], dom, lockedLayers)
+        : new Map<string, Map<string, CascadeDeclaration>>();
+    const conditional = new Map<string, { condition: string; property: string; declaration: CascadeDeclaration }[]>();
+    if (dom) {
+        for (const [condition, group] of rules) {
+            if (condition === UNCONDITIONAL_CASCADE) continue;
+            for (const [id, properties] of matchDesignCascadeRules(group, dom, lockedLayers)) {
+                let declarations = conditional.get(id);
+                if (!declarations) {
+                    declarations = [];
+                    conditional.set(id, declarations);
+                }
+                for (const [property, declaration] of properties) {
+                    declarations.push({ condition, property, declaration });
+                }
+            }
+        }
+    }
+    const projection = new Map<string, [condition: string, property: string, value: string][]>();
+    for (const id of lockedLayers.keys()) {
+        const layer = frame.layerTree.nodes[id];
+        if (layer?.kind !== 'element') continue;
+        const properties = unconditional.get(id) ?? new Map<string, CascadeDeclaration>();
+        addInlineCascadeDeclarations(properties, layer.styles);
+        const declarations = [...properties].map(([property, declaration]) =>
+            ({ condition: UNCONDITIONAL_CASCADE, property, declaration }));
+        for (const entry of conditional.get(id) ?? []) {
+            const unconditionalProperty = properties.get(entry.property);
+            if (!unconditionalProperty || compareCascadeDeclarations(unconditionalProperty, entry.declaration) < 0) {
+                declarations.push(entry);
+            }
+        }
+        projection.set(id, declarations.sort((a, b) => compareCascadeDeclarations(a.declaration, b.declaration))
+            .map(({ condition, property, declaration }) => [condition, property, declaration.value]));
+    }
+    return projection;
 }
 
 const utilities: Readonly<Record<string, Readonly<Record<string, string>>>> = {

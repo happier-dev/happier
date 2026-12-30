@@ -29,6 +29,7 @@ import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.
 import type { DesignPanelMix } from './designPanelCard.js';
 import type { DesignPanelCandidateSelection } from './mountDesignPanelWidget.js';
 import { designMixDraftSaveFailure, designPanelMixDraft } from './designPanelMixDraft.js';
+import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { createDesignExploreComposer } from './designExploreComposer.js';
 import { designActionFailureWords, designCheckoutOfflineMessage, errorMessage, isDesignCheckoutOffline, presentDesignActionFailure, readDesignHandoff, readableDesignMessage, refusalText, sayRefusedDesignActions } from './designMessages.js';
 import { mountDesignStudioView, type DesignStudioView } from './systems/mountDesignStudioViews.js';
@@ -704,10 +705,8 @@ export async function mountDesignPage(context: RenderContext) {
                 ? await untilReadRetires(basis.breakpointProjection, signal) : undefined);
             return requested ? { ...current, revision: requested } : current;
         }
-        let regenerating = false;
-        async function regenerate(runId: string, sessionId: string) {
-            if (regenerating) return;
-            regenerating = true;
+        const startControl = createDesignPanelStartControl();
+        const regenerate = (runId: string, sessionId: string) => startControl('regenerate', async () => {
             status.textContent = say('plugins.design.ui.startingDesignPanel', 'Starting Design panel…');
             try {
                 const { regenerateDesignPanel } = await import('./mountDesignPanelWidget.js');
@@ -722,10 +721,8 @@ export async function mountDesignPage(context: RenderContext) {
                 }
             } catch (error) {
                 unavailable(error);
-            } finally {
-                regenerating = false;
             }
-        }
+        });
         // The canvas editor owns the opened Work from here: Studio on a Project page, Details in a Session, touch on a phone.
         detachView?.();
         detachEditor?.();

@@ -423,6 +423,89 @@ it('drops earlier parts for an empty new round while Try again carries them to o
 });
 
 describe('mounted Design panel result', () => {
+    it('admits one card retry per pending variant and reopens it after settlement', async () => {
+        const engines = ['codex', 'claude', 'gemini', 'opencode'].map(localId => ({
+            agentTarget: { kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId } },
+        }));
+        const inputs = { request: { brief: 'Explain the plans' }, judgeSelection: [], engines,
+            target: { ref: { serverId: session.serverId, artifactId: centered.artifactId }, revision: centered.revision,
+                frames: [{ frameId: 'f1', frameRevision: 1 }] } };
+        const retained = get({ finished: true, inputs, output: { variants: [
+            candidate(0, centered), candidate(1, split),
+            { index: 2, status: 'failed', reason: 'Engine unavailable' },
+            { index: 3, status: 'failed', reason: 'Engine unavailable' },
+        ] } });
+        const retryReply = Promise.withResolvers<never>();
+        const starts: { runId: string; inputs: { engines: typeof engines } }[] = [];
+        const started = { kind: 'started' } as const;
+        let holdReplies = true;
+        const context = {
+            plugin: { id: DESIGN_PLUGIN_ID, version: '0.0.0' }, signal: new AbortController().signal,
+            sessionTargetsV1: { targets: [session] },
+            accountScope: { serverId: session.serverId, accountId: 'account-a' },
+            services: { actions: { async execute(id: string, value: (typeof starts)[number]) {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return retained;
+                if (id === 'session.board.get') return { layout: null };
+                expect(id).toBe(WORKFLOW_RUN_START_ACTION_ID_V1);
+                starts.push(value);
+                if (holdReplies && value.inputs.engines[0]?.agentTarget.identity.localId === 'gemini') return retryReply.promise;
+                return started;
+            } } },
+        } as unknown as PluginAccountActionContext;
+        const panel = await fixture(async (id, value) => {
+            if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return retained;
+            if (id === 'discussion.list') return { discussions: [], nextCursor: null };
+            expect(id).toBe(DESIGN_ACTION_IDS.panelStart);
+            return designPanelStartAction.run(value, context);
+        });
+        const retry = (variant: number) => act(async () => panel.button(`Try Variant ${variant} again`).click());
+        await act(async () => panel.tab(3).click());
+        await retry(3);
+        await retry(3);
+        await act(async () => panel.tab(4).click());
+        await retry(4);
+        const key = ({ inputs }: (typeof starts)[number]) => inputs.engines[0]?.agentTarget.identity.localId;
+        const whilePending = starts.map(key);
+
+        await act(async () => retryReply.reject(new Error('The receiving Home refused to start.')));
+        holdReplies = false;
+        await act(async () => panel.tab(3).click());
+        await retry(3);
+
+        expect(whilePending).toEqual(['gemini', 'opencode']);
+        expect(starts.map(key)).toEqual([...whilePending, 'gemini']);
+        expect(new Set(starts.map(({ runId }) => runId)).size).toBe(starts.length);
+    });
+
+    it.each(['displayed read', 'Details opening', 'Details refusal', 'immediate open'] as const)(
+        'keeps the newer pick after %s for another design', async completion => {
+        const release = Promise.withResolvers<void>();
+        let openingDetails = false;
+        const panel = await fixture(async id => {
+            if (id === 'discussion.list') return { discussions: [], nextCursor: null };
+            expect(id).toBe(WORKFLOW_RUN_GET_ACTION_ID_V1);
+            return get({ finished: true, output: { variants: [candidate(0, centered), candidate(1, split)] } });
+        }, launchInput, undefined, undefined, {
+            async readDisplayedRevision(ref) {
+                if (openingDetails && ref.artifactId === centered.artifactId && completion === 'displayed read') await release.promise;
+                return { revision: ref.revision };
+            },
+        });
+        panel.onOpenInDetails.mockImplementation(async () => {
+            if (completion !== 'immediate open' && completion !== 'displayed read') await release.promise;
+            if (completion === 'Details refusal') throw new PluginError({ code: 'unavailable' });
+        });
+        openingDetails = true;
+        await act(async () => panel.button('Open in Details').click());
+        await act(async () => panel.tab(2).click());
+        await act(async () => release.resolve());
+
+        expect(panel.onOpenInDetails).toHaveBeenCalledWith(expect.objectContaining({ ref: centered }), expect.anything());
+        expect(panel.tab(2).getAttribute('aria-selected')).toBe('true');
+        await act(async () => panel.button('Open in Details').click());
+        expect(panel.onOpenInDetails).toHaveBeenLastCalledWith(expect.objectContaining({ ref: split }), expect.anything());
+    });
+
     it('keeps an action failure through passive focus and clears it on a successful retry', async () => {
         const panel = await fixture(async () => get({ finished: true, output: { variants: [candidate(0, centered)] } }));
         panel.onImplement.mockRejectedValueOnce(new Error('Could not send this revision.'));
@@ -3105,6 +3188,110 @@ describe('Design Panel journeys from the mounted card', () => {
         expect(selectedIn(reopened, 1)).toContain('1 selected');
         expect(selectedIn(reopened, 2)).toContain('2 selected');
     });
+
+    it.each(['pending', 'ready', 'unavailable'] as const)(
+        'keeps the Details pick when removing a displayed part after a %s return read', async returned => {
+            const { native, hostApi, openSurface } = await mixedDesigns();
+            const destination = importDesignHtml('<header>A plan</header><main>More of the plan</main>');
+            native.rows.get('destination')!.frames[frameId]!.layerTree = destination;
+            const source = native.rows.get('first')!.frames[frameId]!.layerTree;
+            const captured = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            let returning = false;
+            const snapshot: ComposerSnapshotV1 = {
+                revision: 1, text: '', ref: { kind: 'session', sessionId: targetSession.sessionId },
+                references: [], attachments: [], layout: 'wrap',
+                capabilities: { text: true, references: true, attachments: true, submit: true },
+                state: { focused: false, editable: true, submittable: true, submitting: false, running: false },
+            };
+            const applyComposer = vi.fn<NonNullable<typeof hostApi.applyComposer>>(async () => ({ status: 'applied', revision: 2 }));
+            const host = {
+                ...hostApi,
+                async deviceState(request, options) {
+                    const result = await hostApi.deviceState!(request, options);
+                    if (returning && request.operation === 'read' && request.key.startsWith('panelMix:')) {
+                        returning = false;
+                        if (returned === 'unavailable') return { status: 'unavailable', reason: 'storage_unavailable' } as const;
+                        if (returned === 'pending') {
+                            captured.resolve();
+                            await release.promise;
+                        }
+                    }
+                    return result;
+                },
+                applyComposer,
+                readComposer: async () => ({ status: 'ready', snapshot }),
+                focusComposer: async () => ({ status: 'focused' }),
+            } satisfies typeof hostApi;
+            const card = await mountJourney(runId, host);
+            await card.click('Select parts');
+            await card.pick(['ArrowDown', ' ', 'ArrowRight', ' ']);
+            expect(selectedIn(card, 1)).toContain('2 selected');
+            await card.click('Open in Details');
+            const details = await mountJourney(runId, host, openSurface.mock.lastCall![1]);
+            await act(async () => findVariantTab(details.element, 2)!.click());
+            await details.pick(['ArrowDown', ' ']);
+            expect(selectedIn(details, 2)).toContain('1 selected');
+            await act(async () => details.close());
+
+            returning = true;
+            await comeBack();
+            if (returned === 'pending') await captured.promise;
+            await card.pick(['ArrowLeft', 'ArrowRight', ' ']);
+            expect(selectedIn(card, 1)).toContain('1 selected');
+            await act(async () => release.resolve());
+
+            const reopened = await mountJourney(runId, host);
+            await reopened.click('Explore again');
+            const operation = applyComposer.mock.lastCall?.[1].operations[0];
+            const value = DesignExploreAttachmentValueSchema.parse(operation?.kind === 'attachment.add' ? operation.value.value : undefined);
+            expect(designExploreDispatchContext(value).keep).toEqual([
+                { ...pinned('destination'), nodeIds: [destination.roots[0]] },
+                { ...pinned('first'), nodeIds: [source.roots[0]] },
+            ]);
+        },
+    );
+
+    it.each(['Cancel', 'Cancel and select again', 'keep selecting'] as const)(
+        'reopens only the picks still intended when I %s during a part version read', async action => {
+            const { hostApi } = await mixedDesigns();
+            const captured = Promise.withResolvers<void>();
+            const release = Promise.withResolvers<void>();
+            let delayRead = false;
+            const host = {
+                ...hostApi,
+                async deviceState(request, options) {
+                    const result = await hostApi.deviceState!(request, options);
+                    if (delayRead && request.operation === 'read' && request.key.startsWith('displayedRevision:')) {
+                        delayRead = false;
+                        captured.resolve();
+                        await release.promise;
+                    }
+                    return result;
+                },
+            } satisfies typeof hostApi;
+            const card = await mountJourney(runId, host);
+            await card.click('Select parts');
+            await card.pick(['ArrowDown']);
+            delayRead = true;
+            await card.pick([' ']);
+            await captured.promise;
+            if (action !== 'keep selecting') await card.click('Cancel');
+            if (action !== 'Cancel') {
+                await act(async () => findVariantTab(card.element, 2)!.click());
+                if (action === 'Cancel and select again') await card.click('Select parts');
+                await card.pick(['ArrowDown', ' ']);
+                expect(selectedIn(card, 2)).toContain('1 selected');
+            }
+            await act(async () => release.resolve());
+            await act(async () => card.close());
+
+            const reopened = await mountJourney(runId, host);
+            expect(picking(reopened)).toBe(action !== 'Cancel');
+            expect(selectedIn(reopened, 1).includes('1 selected')).toBe(action === 'keep selecting');
+            expect(selectedIn(reopened, 2).includes('1 selected')).toBe(action !== 'Cancel');
+        },
+    );
 
     it('does not reopen parts when an earlier return read finishes after Cancel', async () => {
         const { hostApi, openSurface } = await mixedDesigns();

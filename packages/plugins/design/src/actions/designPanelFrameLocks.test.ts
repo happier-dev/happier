@@ -168,7 +168,10 @@ it.each(['direct', 'proposal'] as const)('keeps CSS on the originally protected 
     expect(check().get('new-footer')).toEqual({});
 });
 
-it('refuses to promote an older winner that would roll back the current locked stylesheet', async () => {
+const cssConditions = ['', '@media (min-width: 600px)', '@container (min-width: 300px)'] as const;
+const conditionalCss = (condition: typeof cssConditions[number], rules: string) => condition ? `${condition} { ${rules} }` : rules;
+
+it.each(cssConditions)('refuses to promote an older winner that rolls back locked CSS (%s)', async condition => {
     const home = await createDesignMixFixture();
     onTestFinished(home.dispose);
     const { ref, revision } = pinned('destination');
@@ -178,7 +181,7 @@ it('refuses to promote an older winner that would roll back the current locked s
     if (card.kind !== 'element') throw new Error('Expected the card element');
     card.attributes.class = 'brand';
     card.attributes['data-design-lock'] = 'full';
-    originalFrame.stylesheet = '.brand { padding: 41px; color: red }';
+    originalFrame.stylesheet = conditionalCss(condition, '.brand { padding: 41px; color: red }');
     home.rows.set(ref.artifactId, original);
     const editLock = (lock: 'full' | null) => home.invoke(DESIGN_ACTION_IDS.edit, {
         ref, expectedRevision: home.revisions.get(ref.artifactId)!, frameId,
@@ -190,13 +193,12 @@ it('refuses to promote an older winner that would roll back the current locked s
     const { frameRevision: _frameRevision, ...unlockedFrame } = home.rows.get(ref.artifactId)!.frames[frameId]!;
     await home.invoke(DESIGN_ACTION_IDS.frame, {
         ref, expectedRevision: home.revisions.get(ref.artifactId)!, title: 'Main',
-        frame: { ...unlockedFrame, stylesheet: '.brand { padding: 77px; color: red }' },
+        frame: { ...unlockedFrame, stylesheet: conditionalCss(condition, '.brand { padding: 77px; color: red }') },
     });
     await editLock('full');
 
     const headRevision = home.revisions.get(ref.artifactId)!;
     expect(headRevision.bodyVersion).toBe(4);
-    expect(inlineDesignCascade(home.rows.get(ref.artifactId)!.frames[frameId]!).get('card')).toMatchObject({ padding: '77px' });
     const source = { ref, revision, frameId, rounds: 2 };
     const { work: seed } = await home.invoke(DESIGN_ACTION_IDS.read, {
         ref, revision, renderTarget: { frameId },
@@ -225,11 +227,18 @@ it('refuses to promote an older winner that would roll back the current locked s
     const { best } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
         source: { ...source, revision: currentRevision }, seed: current,
     }) as typeof selected;
-    expect.soft(inlineDesignCascade(best.scene.frames[frameId]!).get('card')).toMatchObject({ padding: '77px' });
+    const currentFrame = best.scene.frames[frameId]!;
+    expect.soft(currentFrame.stylesheet).toContain('77px');
+    expect.soft(inlineDesignCascade(currentFrame).get('card')?.padding).toBe(condition ? undefined : '77px');
     expect(currentRevision).toEqual(headRevision);
 });
 
-it.each(['replacement', 'stylesheet edit'] as const)('protects locked authored CSS during a %s', async route => {
+it.each([
+    ['replacement', ''],
+    ['replacement', '@media (min-width: 600px)'],
+    ['stylesheet edit', ''],
+    ['stylesheet edit', '@container (min-width: 300px)'],
+] as const)('protects locked authored CSS during a %s (%s)', async (route, condition) => {
     const home = await createDesignMixFixture();
     onTestFinished(home.dispose);
     const { ref } = pinned('destination');
@@ -240,7 +249,7 @@ it.each(['replacement', 'stylesheet edit'] as const)('protects locked authored C
     card.attributes = { class: 'brand', 'data-design-lock': 'content' };
     frame.layerTree.roots.push('footer');
     frame.layerTree.nodes.footer = { kind: 'element', namespace: 'html', tag: 'footer', children: [], attributes: {}, styles: {} };
-    original.frames[frameId]!.stylesheet = '.brand { padding: 77px; color: var(--sc-brand) } footer { color: red }';
+    original.frames[frameId]!.stylesheet = conditionalCss(condition, '.brand { padding: 77px; color: var(--sc-brand) }') + ' footer { color: red }';
     original.themeModes = [{ id: 'light', name: 'Light', kind: 'light', tokens: { '--sc-brand': '#141a17' } }];
     home.rows.set(ref.artifactId, original);
 
@@ -254,7 +263,7 @@ it.each(['replacement', 'stylesheet edit'] as const)('protects locked authored C
             mutationId: `stylesheet-${expectedRevision.bodyVersion}`, operations: [{ op: 'set_stylesheet', stylesheet }],
         });
     };
-    const rescope = 'section.brand { padding: 77px; color: var(--sc-brand) } footer { color: blue }';
+    const rescope = conditionalCss(condition, 'section.brand { padding: 77px; color: var(--sc-brand) }') + ' footer { color: blue }';
     await put(rescope);
     const tokens = { '--sc-brand': '#ffaa00' };
     await home.invoke(DESIGN_ACTION_IDS.setTokens, {
@@ -263,11 +272,66 @@ it.each(['replacement', 'stylesheet edit'] as const)('protects locked authored C
     const current = home.rows.get(ref.artifactId)!;
     expect(current.themeModes[0]!.tokens).toEqual(tokens);
     const styles = inlineDesignCascade(current.frames[frameId]!);
-    expect(styles.get('card')).toMatchObject({ padding: '77px', color: 'var(--sc-brand)' });
+    if (condition) expect(styles.get('card')).toEqual({ 'font-size': '20px' });
+    else expect(styles.get('card')).toMatchObject({ padding: '77px', color: 'var(--sc-brand)' });
     expect(styles.get('footer')).toMatchObject({ color: 'blue' });
 
     const headRevision = home.revisions.get(ref.artifactId)!;
     await expect(put(rescope.replace('77px', '41px')))
         .rejects.toMatchObject({ code: 'design_layer_locked', details: { nodeId: 'card' } });
     expect(home.revisions.get(ref.artifactId)).toEqual(headRevision);
+});
+
+it.each(['Keep improving', 'layer edit'] as const)('protects a locked card when %s changes only an unlocked ancestor class', async route => {
+    const home = await createDesignMixFixture();
+    onTestFinished(home.dispose);
+    const { ref, revision } = pinned('destination');
+    const original = work('Original copy');
+    const frame = original.frames[frameId]!;
+    const card = frame.layerTree.nodes.card!;
+    if (card.kind !== 'element') throw new Error('Expected the card element');
+    card.attributes = { class: 'brand', 'data-design-lock': 'full' };
+    frame.layerTree.nodes.wrap = {
+        kind: 'element', namespace: 'html', tag: 'main', children: ['card'], attributes: { class: 'wrap' }, styles: {},
+    };
+    frame.layerTree.roots = ['wrap'];
+    frame.stylesheet = '.wrap .brand { padding: 77px; color: red }';
+    home.rows.set(ref.artifactId, original);
+    const { layerIdAttribute: id, repoFrameAttribute, repoTextPrefix } = designRepoMarkup;
+    const source = { ref, revision, frameId, rounds: 2 };
+    const prepare = async (scene: typeof original, bestRevision: typeof revision, ancestorClass: string) => {
+        const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+            source, best: { ref, revision: bestRevision, scene }, draft: {
+                title: 'Reviewed', hypothesis: 'Add help beside the header.',
+                html: `<div ${repoFrameAttribute}=""><main ${id}="wrap" class="${ancestorClass}"><section ${id}="card" class="brand" data-design-lock="full" style="font-size:20px"><!--${repoTextPrefix}"copy"-->Original copy</section></main><footer ${id}="help">New help</footer></div>`,
+            },
+        }) as { draft: typeof original };
+        return draft;
+    };
+    const save = (bestRevision: typeof revision, draft: typeof original) => home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source, bestRef: ref, bestRevision, saveRevision: bestRevision, draft, title: 'Reviewed',
+        decision: { consumedImageCount: 0, value: { decision: 'continue', better: true, reason: 'Easier to scan.', notes: [] } },
+    });
+    await save(revision, await prepare(original, revision, 'wrap'));
+    const headRevision = home.revisions.get(ref.artifactId)!;
+    const head = home.rows.get(ref.artifactId)!;
+    const headFrame = head.frames[frameId]!;
+    expect(headFrame.layerTree.nodes.help).toBeDefined();
+    expect(inlineDesignCascade(headFrame).get('card')).toMatchObject({ padding: '77px' });
+
+    const editClass = (nodeId: string, value: string) => home.invoke(DESIGN_ACTION_IDS.edit, {
+        ref, expectedRevision: headRevision, frameId, expectedFrameRevision: headFrame.frameRevision,
+        mutationId: `class-${nodeId}`, operations: [{ op: 'set_attributes', nodeId, attributes: { class: value } }],
+    });
+    let mutation;
+    if (route === 'Keep improving') {
+        const draft = await prepare(head, headRevision, 'other');
+        expect(draft.frames[frameId]!.stylesheet).toEqual(headFrame.stylesheet);
+        mutation = save(headRevision, draft);
+    } else {
+        mutation = editClass('wrap', 'other');
+    }
+    await expect(mutation).rejects.toMatchObject({ code: 'design_layer_locked', details: { nodeId: 'card' } });
+    expect(home.revisions.get(ref.artifactId)).toEqual(headRevision);
+    expect(home.rows.get(ref.artifactId)).toEqual(head);
 });

@@ -306,6 +306,15 @@ function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof pl
     }
 }
 
+function replacePlacementTextDefault(work: DesignWorkV1, parameter: PlacementParameter,
+    operations: DesignLayerEditV1[], value: string) {
+    if (!operations.length || parameter.kind !== 'text' || parameter.defaultValue === undefined
+        || parameter.defaultValue === value) return;
+    const updated = { ...parameter, defaultValue: parameter.required && !value.trim() ? undefined : value };
+    operations.push({ op: 'set_parameters', parameters: work.parameters!.map(field =>
+        field.key === parameter.key ? updated : field) });
+}
+
 /** Reset only this binding's properties and direct text, through the ordinary reversible layer writer. */
 export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: string, rootId: string, key: string) {
     const placement = placementParameterTargets(work, frameId, rootId);
@@ -331,6 +340,15 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
             const id = globalThis.crypto.randomUUID();
             operations.push({ op: 'insert_layers', parentId: nodeId, index: child.index,
                 layerTree: { roots: [id], nodes: { [id]: { kind: 'text', text: child.text } } } });
+        }
+    }
+    if (operations.length && field.parameter.kind === 'text' && field.parameter.defaultValue !== undefined) {
+        const originalValues = new Set(field.targets
+            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), true))
+            .map(([, , original]) => original && readPlacementValue(baseline, original, field.parameter)));
+        const [original] = originalValues;
+        if (originalValues.size === 1 && typeof original === 'string') {
+            replacePlacementTextDefault(work, field.parameter, operations, original);
         }
     }
     return { operations };
@@ -449,6 +467,7 @@ export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: st
             }
         }
     }
+    if (binding.kind === 'text') replacePlacementTextDefault(work, field.parameter, operations, binding.text);
     return { operations, asset: added.values().next().value };
 }
 

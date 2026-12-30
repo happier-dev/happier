@@ -29,6 +29,7 @@ import { useDesignPanelEngines, type DesignImproveSetup } from './editor/DesignW
 import { DesignPanelCard, DesignPanelCardStatus, type DesignPanelMix, type DesignPanelNotice, type DesignPanelPreview, type DesignPanelReview, type DesignPanelVariant } from './designPanelCard.js';
 import { designMixPart, designMixPartKey, toggleDesignMixPart } from './editor/designNavigation.js';
 import { sameDesignRevision, type DesignImprovementRoundIdentity, type DesignRevisionReadOptions, type DisplayedDesignRevision } from './designDisplayedRevision.js';
+import { createDesignPanelStartControl } from './designPanelStartControl.js';
 import { designPanelEngineFor } from './designWorkIntents.js';
 import { designWorkWithEffectiveViewports } from './editor/designWorkProjection.js';
 import type { DesignMixPart } from './editor/designNavigation.js';
@@ -339,7 +340,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     useEffect(() => { readFocusedComments(); }, [focusedRef?.artifactId]);
     const [mixOpen, setMixOpen] = useState(Boolean(inDetails));
     const [mixParts, setMixParts] = useState<readonly DesignMixPart[]>([]);
-    const latestMixParts = useRef(mixParts);
+    const latestSelection = useRef({ parts: mixParts });
     const draftWrites = useRef<{
         unsettled: boolean;
         pending?: ReturnType<DesignPanelMixDraft['update']>;
@@ -394,14 +395,20 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         return input.onOpenInDetails(candidate, candidates);
     }
 
-    async function actOn(candidate: DesignPanelCandidateSelection | undefined, action: OpenCandidates, opensDetails = false) {
+    function openInDetails(id: string) {
+        const candidate = find(id);
+        if (!candidate) return;
+        setFocus(id);
+        void actOn(candidate, details);
+    }
+
+    async function actOn(candidate: DesignPanelCandidateSelection | undefined, action: OpenCandidates) {
         if (!candidate) return;
         setFailure(null);
         try {
             const fresh = await refreshSelected(candidate.index);
             if (!fresh) return;
             await action(fresh, results.candidates);
-            if (opensDetails) setFocus(String(candidate.index));
         } catch (error) {
             const message = await failureText(error, say('plugins.design.ui.theDesignVariantCouldNot', 'The Design variant could not be opened.'), input.presentFailure, signal);
             if (!signal.aborted) setFailure(message);
@@ -449,11 +456,11 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     const draft = input.mixDraft;
 
     function reconcileDraft(value: { selecting: boolean; parts: readonly DesignMixPart[] }) {
-        if (!value.selecting || !sameMixParts(latestMixParts.current, value.parts)) {
+        if (!value.selecting || !sameMixParts(latestSelection.current.parts, value.parts)) {
             setMixPreview(preview => preview?.outcome ? preview : undefined);
             setRefusal(undefined);
         }
-        latestMixParts.current = value.parts;
+        latestSelection.current.parts = value.parts;
         setMixParts(value.parts);
         setMixOpen(value.selecting);
     }
@@ -463,15 +470,12 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         function readDraft() {
             const written = draftWrites.current;
             if (written.unsettled || !draft) return;
+            // An edit made before this read settles applies to the visible picks.
+            written.baseParts ??= latestSelection.current.parts;
             const read = draft.read();
             latestRead = read;
             void read.then(value => {
-                if (retired || latestRead !== read || written !== draftWrites.current) return;
-                if (!value) {
-                    // The visible picks are the edit base until the shared draft can be read again.
-                    written.baseParts ??= latestMixParts.current;
-                    return;
-                }
+                if (!value || retired || latestRead !== read || written !== draftWrites.current) return;
                 delete written.baseParts;
                 reconcileDraft(value);
             });
@@ -526,9 +530,9 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         const written = draftWrites.current;
         const baseParts = written.baseParts;
         if (!baseParts) return;
-        const parts = latestMixParts.current;
+        const parts = latestSelection.current.parts;
         const current = await draft?.read();
-        if (signal.aborted || written !== draftWrites.current || parts !== latestMixParts.current) return;
+        if (signal.aborted || written !== draftWrites.current || parts !== latestSelection.current.parts) return;
         if (!current) {
             showDraftRetry(reconcilePartEdit);
             return;
@@ -558,8 +562,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     function setParts(parts: readonly DesignMixPart[]) {
         const write = draftWrites.current;
-        const baseParts = write.baseParts ?? latestMixParts.current;
-        latestMixParts.current = parts;
+        const baseParts = write.baseParts ?? latestSelection.current.parts;
+        latestSelection.current.parts = parts;
         setMixParts(parts);
         if (write.baseParts && !write.pending) {
             draftWrites.current = { unsettled: true, baseParts };
@@ -569,15 +573,17 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     function removePart(part: DesignMixPart) {
         const key = designMixPartKey(part);
-        setParts(latestMixParts.current.filter(pick => designMixPartKey(pick) !== key));
+        setParts(latestSelection.current.parts.filter(pick => designMixPartKey(pick) !== key));
         setRefusal(undefined);
     }
 
     function clearSelection(onSaved?: () => void, onRetry?: () => Promise<void>,
-        baseParts = draftWrites.current.baseParts ?? latestMixParts.current) {
+        baseParts = draftWrites.current.baseParts ?? latestSelection.current.parts) {
+        // Retire pending gestures at the clear request, including when its write needs Retry.
+        latestSelection.current = { parts: latestSelection.current.parts };
         return saveDraft({ selecting: false, parts: [] }, { baseParts, onRetry, onSaved() {
             setMixOpen(false);
-            latestMixParts.current = [];
+            latestSelection.current.parts = [];
             setMixParts([]);
             setRefusal(undefined);
             onSaved?.();
@@ -586,13 +592,13 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     async function clearCurrentSelection(parts: readonly DesignMixPart[], onSaved?: () => void,
         failedBase?: readonly DesignMixPart[]) {
-        if (!sameMixParts(latestMixParts.current, parts)) return;
+        if (!sameMixParts(latestSelection.current.parts, parts)) return;
         if (!draft) return clearSelection(onSaved);
         const written = draftWrites.current;
         await written.pending;
-        if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
+        if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestSelection.current.parts, parts)) return;
         const current = await draft.read();
-        if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestMixParts.current, parts)) return;
+        if (signal.aborted || written !== draftWrites.current || !sameMixParts(latestSelection.current.parts, parts)) return;
         const base = failedBase ?? written.baseParts;
         const retry = () => clearCurrentSelection(parts, onSaved, base);
         if (!current) {
@@ -615,7 +621,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             void retry();
             return;
         }
-        const parts = latestMixParts.current;
+        const parts = latestSelection.current.parts;
         const close = () => setMixPreview(undefined);
         void clearSelection(close, () => clearCurrentSelection(parts, close));
     }
@@ -639,7 +645,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
 
     async function explore(parts: DesignExploreAttachmentValue['parts']) {
         setNotice(undefined);
-        const selection = latestMixParts.current;
+        const selection = latestSelection.current.parts;
         const value = await input.explore?.open({ intent: 'explore', previous: current, mode, parts });
         if (finishExplore(value) && parts.length) {
             await clearCurrentSelection(selection, () => setMixPreview(undefined));
@@ -647,10 +653,12 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     }
 
     function actOnPart(candidate: DesignPanelCandidateSelection | undefined, part: DesignMixPart,
-        action: (candidate: DesignPanelCandidateSelection, part: DesignMixPart) => void | Promise<void>) {
+        action: (candidate: DesignPanelCandidateSelection, part: DesignMixPart) => void | Promise<void>,
+        selection?: typeof latestSelection.current) {
         if (!candidate) return;
         void runControl(async () => {
             const fresh = await refreshSelected(candidate.index);
+            if (selection && selection !== latestSelection.current) return;
             const frame = fresh?.opened.work.frames[part.frameId];
             if (fresh && !fresh.retainedDraft && frame && Object.hasOwn(frame.layerTree.nodes, part.layerId)) {
                 const { revision, ...ref } = fresh.ref;
@@ -667,9 +675,9 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     function togglePart(part: DesignMixPart, openSelection = false) {
         actOnPart(find(focus), part, (_candidate, pinned) => {
             setRefusal(undefined);
-            setParts(toggleDesignMixPart(latestMixParts.current, pinned));
+            setParts(toggleDesignMixPart(latestSelection.current.parts, pinned));
             if (openSelection) setMixOpen(true);
-        });
+        }, latestSelection.current);
     }
 
     async function previewMix() {
@@ -678,7 +686,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         try {
             await input.prepareMix?.(mixParts, results.candidates, {
                 preview(value) {
-                    if (!value || value.outcome || sameMixParts(latestMixParts.current, mixParts)) setMixPreview(value);
+                    if (!value || value.outcome || sameMixParts(latestSelection.current.parts, mixParts)) setMixPreview(value);
                 },
                 clearSelection: () => clearCurrentSelection(mixParts),
                 notice: setNotice,
@@ -688,7 +696,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
                 },
             });
         } catch (error) {
-            if (!sameMixParts(latestMixParts.current, mixParts)) return;
+            if (!sameMixParts(latestSelection.current.parts, mixParts)) return;
             const details = isPluginError(error) ? error.details : undefined;
             const source = isRecord(details) ? DesignPinnedFrameSchema.safeParse(details.source).data : undefined;
             const layerId = isRecord(details) && typeof details.nodeId === 'string' ? details.nodeId : undefined;
@@ -704,7 +712,7 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
         <DesignPanelCard inDetails={Boolean(inDetails)} title={improvement ? say('plugins.design.ui.keepImproving3', 'Keep improving {name}', { name: improvement.name }) : say('plugin.design.workflows.panel.title', 'Design panel')} variants={results.variants}
             density="B" focusVariantId={focus} partPresentation={input.feedbackPresentation}
             onFocusVariant={id => { setFocus(id); if (focusedStale) setStale(undefined); }}
-            onOpenInDetails={id => { void actOn(find(id), details, true); }}
+            onOpenInDetails={openInDetails}
             onImplement={id => { void actOn(find(id), implement); }}
             onRefine={input.onRefine ? id => { void actOn(find(id), candidate => refine(candidate)); } : undefined}
             onFeedbackPart={input.onFeedbackPart && canPick ? (id, part, audience) => {
@@ -910,6 +918,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             }
             return pending;
         }
+        const startControl = createDesignPanelStartControl();
         async function start(value: JsonValue) {
             const result = await input.executeAction(DESIGN_ACTION_IDS.panelStart, value, options);
             if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveTheNewDesignPanel', 'Approve the new Design panel to start it.'));
@@ -1098,7 +1107,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
                 previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}
                 tooLarge={tooLarge} refreshSelected={refreshSelected} readPinned={readPinned}
                 stop={pendingRun && run.availability.cancel ? stop : undefined} observationFailure={observationFailure}
-                retry={engines.length ? retry : undefined} reopen={reopen}
+                retry={engines.length ? index => startControl(index, () => retry(index)) : undefined} reopen={reopen}
                 listEngines={listEngines}
                 improveSetup={candidate => improveSetup({ ref: { serverId: candidate.ref.serverId, artifactId: candidate.ref.artifactId },
                     revision: async () => candidate.ref.revision, frameId: candidate.frameId, name: candidate.opened.title || `Variant ${candidate.index + 1}`,

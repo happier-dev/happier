@@ -246,3 +246,36 @@ it('fills an empty placement, undoing, redoing and resetting its image through r
     expect(image(resetWork)).toEqual(image(unfilled));
     expect(projectDesignPlacementParameters(resetWork, frameId, root)).toMatchObject([{ value: undefined, edited: false }]);
 });
+
+it.each(['reset', 'edit'] as const)('uses the placement caption on a later Fill after a field %s and after Undo', operation => {
+    const source = template();
+    const placed = placeDesignBlock({ id: 'hero', title: 'Hero', revision: 1,
+        layerTree: importDesignHtml('<article><h1 data-design-param="caption">Template</h1><p data-design-param="credit">Studio</p></article>'),
+        parameters: [
+            { key: 'caption', kind: 'text', label: 'Caption', required: true, defaultValue: 'Template' },
+            { key: 'credit', kind: 'text', label: 'Credit', defaultValue: 'Studio' },
+        ] }, 'library', id => `placed-${id}`);
+    const frameId = 'og';
+    const root = placed.layerTree.roots[0]!;
+    const [caption, credit] = placed.parameters.map(parameter => parameter.key);
+    const reopen = (work: unknown) => DesignWorkV1Schema.parse(JSON.parse(JSON.stringify(work)));
+    const unfilled = reopen({ ...source, parameters: placed.parameters,
+        frames: { ...source.frames, og: { ...source.frames.og, layerTree: placed.layerTree } } });
+    const fill = (work: typeof unfilled, values: Record<string, string>, selected: string) =>
+        reopen(applyDesignParameters(work, media, { frameIds: [selected], rows: [{ values }] })[0]!.work);
+    const filled = fill(unfilled, { [caption!]: 'Personal', [credit!]: 'Designer' }, frameId);
+    const sheet = filled.roots[0]!;
+    const commit = (work: typeof unfilled, operations: Parameters<typeof editDesignWorkLayers>[2]) =>
+        editDesignWorkLayers(work, sheet, operations, work.frames[sheet]!.frameRevision + 1);
+    const plan = operation === 'reset'
+        ? planDesignPlacementParameterReset(filled, sheet, root, caption!)
+        : planDesignPlacementParameterEdit(filled, sheet, root, caption!, 'New headline');
+    const changed = commit(filled, plan.operations);
+    const expected = operation === 'reset' ? 'Template' : 'New headline';
+    const captions = (work: typeof unfilled) =>
+        projectDesignPlacementParameters(work, work.roots[0]!, root).map(field => field.value);
+    const saved = reopen(changed.work);
+    expect(captions(saved)).toEqual([expected, 'Designer']);
+    expect(captions(fill(saved, {}, sheet))).toEqual([expected, 'Designer']);
+    expect(captions(fill(reopen(commit(saved, changed.inverse).work), {}, sheet))).toEqual(['Personal', 'Designer']);
+});
