@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { useSessionMachineAway } from '@/components/sessions/model/useSessionMachineAway';
 import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/appSessionTranscriptSource';
 import { InlineQuestionSet, useInlineQuestionSendGroup } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import type { QuestionSetMember } from '@/components/tools/renderers/workflow/questionSet';
@@ -26,8 +27,9 @@ function BoundCard({ member, session }: Readonly<{ member: QuestionSetMember; se
     const { request, address } = member;
     const group = useInlineQuestionSendGroup(true);
     const processLost = isSessionProcessLost(session);
-    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({ access: session.access, active: session.active, presence: session.presence, processLost }),
-        [processLost, session.access, session.active, session.presence]);
+    const { machineAway } = useSessionMachineAway(address.sessionId, address.serverId);
+    const interaction = React.useMemo(() => deriveTranscriptInteractionFromSession({ access: session.access, active: session.active, presence: session.presence, processLost },
+        machineAway ? 'unreachable' : undefined), [machineAway, processLost, session.access, session.active, session.presence]);
     const pendingPrompt = React.useMemo(() => ({ session, requests: { permissionRequests: [], userActionRequests: [request] } }), [request, session]);
     if (!group) return null;
     return (
