@@ -4,7 +4,7 @@ import renderer from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen as renderCanonicalScreen } from '@/dev/testkit/render/renderScreen';
 import { createReactNavigationNativeMock } from '@/dev/testkit/mocks/reactNavigation';
-import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -545,6 +545,50 @@ describe('SessionView composer typing', () => {
         expect(alert.mock.calls[0]![0]).not.toBe('session.abortFailed.title');
       } finally { await screen.unmount(); }
     });
+  });
+
+  it('hides composer Stop when the process is lost while a question still needs an answer', async () => {
+    const current = storage.getState().sessions.s1;
+    const now = Date.now();
+    storage.getState().applySessions([{
+      ...current, activeAt: now, presence: 'online',
+      pendingUserActionRequestCount: 1,
+      agentStateVersion: current.agentStateVersion + 1,
+      agentState: AgentStateSchema.parse({
+        controlledByUser: false,
+        requests: { waiting: { tool: 'AskUserQuestion', kind: 'user_action', arguments: {}, createdAt: now } },
+      }),
+    }]);
+    const screen = await renderScreen();
+    try {
+      expect(findAgentInput(screen).props.showAbortButton).toBe(true);
+      const live = storage.getState().sessions.s1;
+      await renderer.act(async () => {
+        storage.getState().applySessions([{
+          ...live, active: false, activeAt: now + 1, presence: now + 1,
+          viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, primary: 'user_action_required', reasons: ['user_action_required'], presentation: 'full' },
+          }),
+          latestTurnStatus: 'failed', latestTurnStatusObservedAt: now + 1,
+          lastRuntimeIssue: {
+            v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost',
+            source: 'stream_error', occurredAt: now + 1,
+          },
+        }]);
+      });
+      expect(findAgentInput(screen).props.showAbortButton).toBe(false);
+      const lost = storage.getState().sessions.s1;
+      await renderer.act(async () => {
+        storage.getState().applySessions([{
+          ...lost, active: true, activeAt: now + 2, presence: 'online',
+          latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now + 2,
+          pendingUserActionRequestCount: 0, viewer: createSessionViewerFixture(),
+          agentStateVersion: lost.agentStateVersion + 1,
+          agentState: AgentStateSchema.parse({ controlledByUser: false }),
+        }]);
+      });
+      expect(findAgentInput(screen).props.showAbortButton).toBe(true);
+    } finally { await screen.unmount(); }
   });
 
   it.each(['succeeded', 'failed'] as const)('keeps the admitted creation run and composer line on the destination Session as progress is pushed: %s', async (state) => {

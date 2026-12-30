@@ -7823,7 +7823,7 @@ export function useSessionComposerController({
         </ComposerAuxiliaryFrame>
     ) : null;
     // The editor mounts once this Session's draft is hydrated, so nothing typed can race its first load.
-    const stopRelevant = hasComposerInput && !isReadOnly && (
+    const stopRelevant = hasComposerInput && !isReadOnly && !transcriptInteraction.processLost && (
         shouldShowAbortButtonForSessionState(sessionStatus.state, sessionStatus.actionRequiredReason)
         || (session.active && contextCompactionRunning)
     );
