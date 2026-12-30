@@ -1,6 +1,8 @@
 import { expect, it, vi } from 'vitest';
 
 import { getAgentSessionModeDescriptor } from '@happier-dev/agents';
+import { createReducer, reducer } from '@happier-dev/session-core/reducer';
+import { normalizeToolCallForRendering } from '@happier-dev/session-core/tools';
 import {
   withAntigravityEngine, withCodeBuddyEngine, withCodexAcpEngine, withCopilotEngine, withCursorEngine,
   withDevinEngine, withGeminiEngine, withGrokEngine, withKiloEngine, withKimiPlanEngine, withOhMyPiEngine,
@@ -269,7 +271,7 @@ it.each([
     } finally { await session.dispose(); }
   }, undefined, ['default', 'plan']));
 
-const nativePlan = '# Plan\n\n1. Write made.txt\n';
+const nativePlan = '# Plan\n\n1. Write made.txt SAYPLAN\n';
 
 it('shows the Grok native plan and preserves the saved permission after review', () =>
   withGrokEngine(async engine => {
@@ -280,8 +282,17 @@ it('shows the Grok native plan and preserves the saved permission after review',
       await vi.waitFor(() => expect(vendor.prompts[0]?.mode).toBe('plan'));
       const permissionUpdatedAt = session.readMetadata()?.permissionModeUpdatedAt;
       for (const decision of ['denied', 'approved'] as const) {
+        // The recorded Grok plan tool announces itself under the same id as the later review.
+        const toolCallId = decision === 'denied' ? 'call_ckhxbnybp2' : 'call_ckhxbnybp3';
+        const title = 'CreatePlan';
+        await vendor.replay!([
+          { method: 'session/update', params: { sessionId: '$conversation',
+            update: { sessionUpdate: 'tool_call', toolCallId, title } } },
+          { method: 'session/update', params: { sessionId: '$conversation',
+            update: { sessionUpdate: 'tool_call_update', toolCallId, kind: 'think', title, locations: [] } } },
+        ]);
         const reply = vendor.requestAcpExtension!('cursor/create_plan', {
-          overview: 'Write made.txt', plan: nativePlan, todos: [],
+          toolCallId, name: 'Plan', overview: 'Write made.txt', plan: nativePlan, todos: [], isProject: false,
         }).then(
           response => ({ response }),
           (error: unknown) => ({ error }),
@@ -293,6 +304,15 @@ it('shows the Grok native plan and preserves the saved permission after review',
           })),
         ]);
         expect(seen).toMatchObject({ ask: { tool: 'ExitPlanMode', nativeChoices: { source: 'grok' }, arguments: { plan: `Write made.txt\n\n${nativePlan}` } } });
+        await vi.waitFor(() => {
+          const { rows, agentState } = session.readAppTranscriptSources();
+          const { messages } = reducer(createReducer(), rows, agentState);
+          const planRows = messages.flatMap(row => row.kind === 'tool-call' && row.tool.permission?.id === toolCallId
+            ? [normalizeToolCallForRendering(row.tool)] : []);
+          expect(planRows).toMatchObject([{
+            name: 'ExitPlanMode', input: { plan: `Write made.txt\n\n${nativePlan}` },
+          }]);
+        });
         await session.answer(decision);
         await expect(reply).resolves.toEqual({ response: { outcome: { outcome: decision === 'approved' ? 'accepted' : 'rejected' } } });
         expect(session.readMetadata()).toMatchObject({
