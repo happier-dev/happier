@@ -1,5 +1,6 @@
 import { installationRecipientAnswerFixture, installationXWingFixture } from '../../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { SESSION_CONFIG_OPTION_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed/embedSessionOptionsV1';
 import type { ExternalSessionTakeoverDialogResult } from '@/components/sessions/external/takeover/showExternalSessionTakeoverDialog';
 import 'fake-indexeddb/auto';
 import * as React from 'react';
@@ -485,6 +486,7 @@ readyAgentInventory.projection = DaemonContributionRegistryProjectionDescribeRes
 const { pressTestInstanceAsync, renderScreen } = await import('@/dev/testkit/render/renderScreen');
 const { answerTeamCredentialDiscoveryForTests, createAccountTokenForTests, createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 const { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } = await import('@/dev/testkit/harness/serverAccountConnectionHarness');
+const { createEmptyAccountBootstrapHttpResponse } = await import('@/dev/testkit/fixtures/accountBootstrapHttpBoundary');
 
 // Composer admission and restoration now share the synchronized draft repository.
 // Exercise that canonical owner instead of the shell testkit's lightweight draft stub.
@@ -1290,11 +1292,21 @@ describe('SessionView (direct sessions)', () => {
     return detail.root.findByType(SessionModelPicker);
   }
 
+  async function answerEmptySessionRoster(serverId: string) {
+    for (const path of ['/v2/sessions', '/v2/sessions/active']) {
+      const response = createEmptyAccountBootstrapHttpResponse(path);
+      if (!response) throw new Error(`Missing Account bootstrap fixture for ${path}`);
+      const body: unknown = await response.json();
+      homes.answer(serverId, `GET ${path}`, { body });
+    }
+  }
+
   /** The present person's Account on a Home that publishes its identity; reviewed host Actions prove both. */
   async function restorePresentUserAccount(home: Readonly<{ name: string; serverUrl: string; serverIdentityId: string }>) {
     await accountConnection?.dispose();
     const credentials = { token: createAccountTokenForTests('account-route-1', { currentAccount: true }) };
     const homeServerId = await homes.addHome({ ...home, accountId: 'account-route-1', credentials });
+    await answerEmptySessionRoster(homeServerId);
     accountConnection = await restoreServerAccountForTest({ serverUrl: home.serverUrl,
       accountId: 'account-route-1', credentials, request: homes.request });
     return { homeServerId, serverId: accountConnection.serverId };
@@ -2545,6 +2557,7 @@ describe('SessionView (direct sessions)', () => {
       await homes.addHome({ name: serverId, serverUrl: `https://${serverId}`, accountId: 'account-route-1', active: false });
     }
     await homes.addHome({ name: 'Session Home', serverUrl: 'https://server-route-1', accountId: 'account-route-1' });
+    await answerEmptySessionRoster('server-route-1');
     homes.answer('server-route-1', '/v1/account/encryption/currentness', {
       body: createPlainAccountEncryptionCurrentnessFixture(),
     });
@@ -8223,9 +8236,8 @@ describe('SessionView (direct sessions)', () => {
 
     await act(async () => {
       const current = storage.getState().sessions.s1;
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
-        modelSelectionIntentV2: { v: 2, updatedAt: 12, ref: next },
-      } }]);
+      const metadata = { ...current.metadata!, modelSelectionIntentV2: { v: 2 as const, updatedAt: 12, ref: next } };
+      storage.getState().applySessions([{ ...current, metadata, composerOptionsInput: projectComposerOptionsInputV1(metadata) }]);
     });
     await settleDirectSessionView();
     expect(findAgentInput(screen).props.armedRouteContinuation).toBeTruthy();
@@ -8250,13 +8262,14 @@ describe('SessionView (direct sessions)', () => {
 
     await act(async () => {
       const current = storage.getState().sessions.s1;
-      storage.getState().applySessions([{ ...current, metadata: { ...current.metadata!,
-        sessionModelsV1: { v: 1, agentId: 'codex', updatedAt: 13, currentModelId: next.modelId,
+      const metadata = { ...current.metadata!,
+        sessionModelsV1: { v: 1 as const, agentId: 'codex', updatedAt: 13, currentModelId: next.modelId,
           availableModels: [{ id: next.modelId, name: 'Next model' }],
-          activeSelectionV1: { v: 2, source: 'runtime_readback', runner,
+          activeSelectionV1: { v: 2 as const, source: 'runtime_readback' as const, runner,
             selection: tuple(next.modelId), connectedAccountSelection: next },
         },
-      } }]);
+      };
+      storage.getState().applySessions([{ ...current, metadata, composerOptionsInput: projectComposerOptionsInputV1(metadata) }]);
     });
     await settleDirectSessionView();
     if (newerChoice) {
@@ -10008,6 +10021,9 @@ describe('SessionView (direct sessions)', () => {
       homes.answer(homeServerId, '/v2/sessions/second-peer', { body: createPlainSessionByIdResponseFixture(second) });
       const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true,
         filteredListing: { enabled: true } } }, capabilities: { serverIdentity: { serverIdentityId: 'srv_composer_ask_home' } } });
+      if (!tryWriteServerEnabledBitInPlace(features, 'sessions.agentSwitching', true)) {
+        throw new Error('Missing feature fixture for sessions.agentSwitching');
+      }
       homes.answer(homeServerId, '/v1/features', { body: features });
       homes.answer(homeServerId, '/v1/features/authenticated', { body: features });
       const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
