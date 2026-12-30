@@ -1306,6 +1306,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
   const catalogTitle = props.sourceTitle ?? ownCatalog.sourceTitle;
   const empty = !props.list.loading && rows.length === 0;
   const section = props.emptyState !== undefined;
+  // Nothing else stands on this page: the outage is its state, and "everything else is here" would be untrue.
+  const outageIsPage = empty && !section && props.showEmptyState !== false;
   return (
     <View style={styles.body}>
       {/* Said once above the results (lab h:unreachable, as Discover does), so rows arriving later only ever land under it.
@@ -1314,7 +1316,8 @@ export function Directory<Row extends DirectoryRow = DirectoryRow>(
       {failures.length === 0 ? null : <View style={!section && props.kind !== 'search' ? styles.pageStatus : null}>
       <RegistrySourcesUnavailable
         testID={`store.kind.${props.kind}.failure`}
-        size="line"
+        size={outageIsPage ? 'page' : 'line'}
+        showHiddenNote={!empty || props.showEmptyState === false}
         // One owner for the words: "Couldn't reach {source}" (the failing catalog, else the one this page is
         // narrowed to, else the catalogs), with what the source said behind Details (the Plugins pattern).
         failures={failures.map((failure) => ({

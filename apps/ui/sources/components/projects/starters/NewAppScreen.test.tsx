@@ -176,11 +176,11 @@ it('reads starters only when the gallery opens and keeps the deep-linked starter
   }
 });
 
-it('names the failed app catalog without saying visible catalog apps are hidden', async () => {
+it.each([true, false])('names the failed app catalog without claiming the rest is here (another catalog answers: %s)', async anotherAnswers => {
   const { deriveMarketplaceSourceId } = await import('@happier-dev/protocol/marketplace');
   const { BUILT_IN_REGISTRY_SOURCES_V1 } = await import('@happier-dev/protocol/registries');
   const { t } = await import('@/text');
-  const serverUrl = 'https://new-app-app-catalog-failure.test';
+  const serverUrl = `https://new-app-app-catalog-failure-${anotherAnswers}.test`;
   const readyUrl = serverUrl + '/ready.json';
   const failedUrl = serverUrl + '/failed.json';
   const readySource = deriveMarketplaceSourceId(readyUrl);
@@ -195,7 +195,7 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
     key: 'registry-sources', value: { v: 2,
       disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id),
       sources: [
-        { id: readySource, url: readyUrl, title: 'Public catalog', format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
+        { id: readySource, url: readyUrl, title: 'Public catalog', format: 'happier-catalog', kinds: ['app'], enabled: anotherAnswers, addedAt: 1 },
         { id: failedSource, url: failedUrl, title: failedTitle, format: 'happier-catalog', kinds: ['app'], enabled: true, addedAt: 1 },
       ],
     },
@@ -205,13 +205,13 @@ it('names the failed app catalog without saying visible catalog apps are hidden'
     try {
       await waitForHomeGovernance(() => {
         expect(failed).toHaveBeenCalled();
-        expect(screen.getTextContent()).toContain('Workshop Web');
+        if (anotherAnswers) expect(screen.getTextContent()).toContain('Workshop Web');
         expect(screen.findByTestId('newApp.appCatalogFailure:' + failedSource)).not.toBeNull();
       });
       const text = screen.getTextContent();
       expect(text).not.toContain(t('capabilities.store.sourcesHidden', { count: 1 }));
       expect(text).toContain(t('promptLibrary.registriesStatus.unreachableSource', { source: failedTitle }));
-      expect(sourceReads).toHaveBeenCalledTimes(1);
+      expect(sourceReads).toHaveBeenCalledTimes(anotherAnswers ? 1 : 0);
     } finally { await screen.unmount(); }
   } finally {
     await standardCleanup();

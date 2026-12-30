@@ -1765,11 +1765,12 @@ function NewAppCatalogReadFailure(props: Readonly<{
   testID: string;
 }>) {
   const { read } = props;
-  // The listing already carries the failing source's name. The rows it still serves take precedence over empty-state copy.
+  // The listing already carries the failing source's name. Rows it still shows aren't hidden, and with none there is no
+  // "everything else" beside the line either, so the line never adds that note.
   if (read.loading) return null;
   const failures = read.sourceFailures.map(failure => ({ key: failure.sourceId,
     ...registrySourceFailureLine(failure, failure.sourceTitle ?? t('capabilities.store.unnamedCatalog')), onRetry: failure.onRetry }));
-  if (failures.length > 0) return <RegistrySourcesUnavailable size="line" failures={failures} showHiddenNote={!props.hasVisibleItems}
+  if (failures.length > 0) return <RegistrySourcesUnavailable size="line" failures={failures} showHiddenNote={false}
     testID={failures.length === 1 ? `${props.testID}:${failures[0]!.key}` : props.testID} />;
   // A failed refresh over items still shown hides nothing: the line would say their items are hidden above them
   // (PAGE-ACCEPT-176 R3-D3). The Store keeps the refresh failure and its Retry; here the tiles stand.

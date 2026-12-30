@@ -477,6 +477,50 @@ describe('RegistrySourcesView through real registry Actions', () => {
             expect(reads).toEqual([]);
         } finally { observer.mockRestore(); }
     });
+    it('says in the list which source that is on didn\'t answer, reads each once, and clears it after Retry there', async () => {
+        const catalogs = ['answers', 'fails', 'off'].map(name => ({ id: `catalog-${name}`, title: `Catalog ${name}`,
+            url: `https://registry.acme.test/${name}.json`, format: 'happier-catalog' as const, kinds: ['app' as const],
+            enabled: name !== 'off', addedAt: 1 }));
+        const { createPromptLibraryCatalogBoundary } = await import('@/dev/testkit/harness/promptLibraryCatalogBoundary');
+        const records = createPromptLibraryCatalogBoundary({ records: [{ key: 'registry-sources', value: { v: 2,
+            disabledSourceIds: BUILT_IN_REGISTRY_SOURCES_V1.map(source => source.id), sources: catalogs } }] });
+        let down = true;
+        const reads: string[] = [];
+        await createRegistrySourcesUiHome('row-outage', {
+            handleRequest: async (path, init) => path.startsWith('/v1/account/entity-rows/prompt-library')
+                ? records.handle(path, init) : null,
+            external: async url => {
+                if (!catalogs.some(source => source.url === url)) return null;
+                reads.push(url);
+                return down && url === catalogs[1]!.url ? new Response(null, { status: 503 })
+                    : Response.json({ v: 1, kind: 'happier-catalog', items: [] });
+            },
+        });
+        device.current = 'phone';
+        onTestFinished(() => { device.current = null; });
+        const view = (open: string | null) => <RegistrySourcesView kind="app" pageSheet testID="registries"
+            selection={{ value: open, onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />;
+        const screen = await renderScreen(view(null));
+        const row = (id: string, part: string) => screen.findByTestId(`registries:row:${id}:${part}`);
+        await waitForHomeGovernance(() => expect(reads).toHaveLength(2));
+        await waitForHomeGovernance(() => expect(row('catalog-fails', 'retry')).not.toBeNull());
+        expect([...reads].sort()).toEqual([catalogs[0]!.url, catalogs[1]!.url]);
+        for (const id of ['catalog-answers', 'catalog-off']) expect(row(id, 'failure')).toBeNull();
+        expect(screen.getTextContent()).toContain('promptLibrary.registriesStatus.unreachable');
+
+        // Opening it says the same from the same read.
+        await screen.update(view('catalog-fails'));
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:refresh-now')).not.toBeNull());
+        expect(screen.getTextContent()).toContain('promptLibrary.registriesStatus.unreachable');
+        expect(reads).toHaveLength(2);
+
+        await screen.update(view(null));
+        down = false;
+        await screen.pressByTestIdAsync('registries:row:catalog-fails:retry');
+        await waitForHomeGovernance(() => expect(row('catalog-fails', 'failure')).toBeNull());
+        expect(row('catalog-fails', 'retry')).toBeNull();
+        expect(reads.filter(url => url === catalogs[0]!.url)).toHaveLength(1);
+    });
     it('keeps a title changed on another device when the untouched field blurs', async () => {
         const { home, source, catalog } = await createRegistrySourcesUiHome('external-rename');
         const { buildPromptLibraryPhysicalKeyV1 } = await import('@happier-dev/protocol/prompts/library/promptLibraryRowsV1');
