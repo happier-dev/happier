@@ -33,20 +33,42 @@ describe('testkit: timing.waitFor', () => {
 });
 
 describe('testkit: waiting for an API read', () => {
-  it('leaves room for Machine reads by the daemon while the fixture waits', async () => {
+  it.each([['waitForApi', waitForApi], ['waitFor', waitFor]] as const)('leaves room for Machine reads by the daemon while the fixture waits (%s)', async (_name, wait) => {
     vi.useFakeTimers();
     try {
       let reads = 0;
-      const machineBudget = API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS.machines.defaultMax;
+      const budget = Math.min(API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS.machines.defaultMax,
+        API_HOT_ENDPOINT_RATE_LIMIT_DEFAULTS['sessions.list'].defaultMax);
       const readyAt = Date.now() + 60_000;
-      const waiting = waitForApi(() => {
+      const waiting = wait(() => {
         reads++;
         return Date.now() >= readyAt;
       }, { timeoutMs: 65_000 });
 
       await vi.advanceTimersByTimeAsync(60_000);
       await waiting;
-      expect(reads).toBeLessThan(machineBudget);
+      expect(reads).toBeLessThan(budget);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('notices a quick change at once and keeps an interval the test chose', async () => {
+    vi.useFakeTimers();
+    try {
+      const startedAt = Date.now();
+      let noticedAt = 0;
+      const quick = waitFor(() => Date.now() - startedAt >= 1_000).then(() => { noticedAt = Date.now() - startedAt; });
+      await vi.advanceTimersByTimeAsync(3_000);
+      await quick;
+      expect(noticedAt).toBeLessThanOrEqual(1_050);
+
+      let reads = 0;
+      const chosen = expect(waitFor(() => { reads += 1; return false; }, { timeoutMs: 10_000, intervalMs: 100 }))
+        .rejects.toThrow('Timed out');
+      await vi.advanceTimersByTimeAsync(10_000);
+      await chosen;
+      expect(reads).toBe(100);
     } finally {
       vi.useRealTimers();
     }
