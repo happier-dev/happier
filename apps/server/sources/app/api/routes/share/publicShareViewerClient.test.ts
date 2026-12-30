@@ -719,6 +719,41 @@ describe("isolated public viewer browser boundary", () => {
             .toEqual({ 'agent-event': true, 'agent-text': false });
     });
 
+    it('gives a reader the words a helper and an Ask left in the Session, and never the cause of a failure', () => {
+        const { root, elements } = createBrowserBoundary();
+        const event = (id: string, seq: number, data: unknown) => ({ id, publishedSessionId: 'session', seq, localId: null, createdAt: seq,
+            reference: null, raw: { role: 'agent', content: { type: 'event', id, data } } });
+        const update = { v: 1, workerKind: 'session', workerId: 'internal-helper-id', ownerState: 'settled', wake: 'finished',
+            headline: 'Footer checked', result: 'It is right on all pages.', canInspect: false };
+        const ask = (reply: string) => ({ type: 'message', message: `Is the footer right? (${reply})`, sessionMessageInvocationV1: { v: 1, localId: 'ask', reply,
+            target: 'internal-helper-id', targets: [{ target: { serverId: 'home', sessionId: 'internal-helper-id' }, localId: 'in', immediate: { status: 'accepted' } }] } });
+        const messages = [
+            event('report', 1, { type: 'worker-report', summary: 'Half of the pages are done.' }),
+            event('finished', 2, { type: 'worker-update', update }),
+            event('failed', 3, { type: 'worker-update', update: { ...update, ownerState: 'failed', headline: 'Failed', result: 'ENOENT /home/private/cause' } }),
+            event('stopped', 8, { type: 'worker-update', update: { ...update, ownerState: 'cancelled', headline: 'Stopped after the first page' } }),
+            event('held', 4, { type: 'worker-update', update: { ...update, workerKind: 'workflow_run', workerId: 'run', ownerState: 'waiting_for_review', wake: 'needs_you',
+                headline: 'Workflow needs your attention', result: 'raw private cause' } }),
+            event('ask', 5, ask('return')), event('sent', 6, ask('none')),
+            event('notice', 7, { type: 'message', message: 'A notice for the owner' }),
+        ];
+        renderPublicShareViewer(root as unknown as HTMLElement, { status: 'ready', title: 'Shared Session', text: '',
+            messages, nextBeforeSeq: null, messagesAccessToken: null });
+        const rows = attachedElements(elements).filter(element => element.attributes['data-message-id'] !== undefined);
+        expect(Object.fromEntries(rows.filter(row => !row.hidden).map(row => [row.attributes['data-message-id'],
+            [...row.childNodes.filter(child => child.tag === 'h2').map(child => child.textContent), ...openedTexts([row])]]))).toEqual({
+            report: ['Published an update', 'Half of the pages are done.'],
+            finished: ['Footer checked', 'It is right on all pages.'],
+            failed: ['Helper failed'],
+            stopped: ['Stopped after the first page'],
+            held: ['Workflow needs your attention'],
+            ask: ['Asked', 'Is the footer right? (return)'],
+            sent: ['Sent', 'Is the footer right? (none)'],
+        });
+        expect(readPublicSessionTranscriptText(messages)).toBe(['Published an update\nHalf of the pages are done.', 'Footer checked\nIt is right on all pages.', 'Helper failed',
+            'Workflow needs your attention', 'Asked\nIs the footer right? (return)', 'Sent\nIs the footer right? (none)', 'Stopped after the first page'].join('\n\n'));
+    });
+
     it('gives a guest what people and the Agent said, never what the host wrote for the Agent', () => {
         const admission = buildTrustedHostSessionInputAdmissionV1('agent');
         const hostLine = (id: string, seq: number, localId: string, text: string, extra: Partial<SessionInputRequestV1> = {}) => {

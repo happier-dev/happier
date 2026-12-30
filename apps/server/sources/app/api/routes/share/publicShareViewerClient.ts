@@ -17,6 +17,8 @@ import { renderArtifactHtmlViewer } from './artifactHtmlViewer';
 import { StoredContentPublicShareVisualReadResponseV1Schema } from '@happier-dev/protocol/sharing/public-viewer';
 import { isSessionSurfaceItemIdentityCorrespondingV1, SessionSurfaceItemV1StoredSchema, type SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board/item';
 import { readSessionTranscriptSurfaceItemReferencesV1, type SessionTranscriptSurfaceItemReferenceInputV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { classifyWorkerUpdateEventV1, composeSessionWorkerUpdateHeadlineV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
+import { readSessionMessageInvocationV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageInvocationV1';
 import type { SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { SESSION_MEDIA_IMAGE_MIME_TYPES_V1 } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
@@ -79,11 +81,33 @@ function isPublicShareNetworkFailure(status: number): boolean {
     return status === 503 || status === 504;
 }
 
+/** What an Agent event says to a reader; null when it has no words and its row only keeps its place in the transcript. */
+function readTranscriptEventWords(event: Extract<Message, { kind: 'agent-event' }>['event']):
+    Readonly<{ heading: string; text: string | null }> | null {
+    if (event.type === 'worker-report') return {
+        heading: composeSessionWorkerUpdateHeadlineV1({ ownerState: 'published', wake: 'published' }), text: event.summary,
+    };
+    if (event.type === 'worker-update') {
+        const { update } = event;
+        const outcome = classifyWorkerUpdateEventV1(update);
+        // As in the app: a reader learns that a helper failed, never the raw cause it left behind.
+        const cause = update.runtimeIssueV1 !== undefined || outcome === 'failed_or_stopped'
+            || (update.workerKind === 'workflow_run' && outcome !== 'finished');
+        // "Failed" or "Stopped" alone would read as the outcome of the shared Session itself.
+        const unnamed = update.workerKind === 'session' && outcome === 'failed_or_stopped'
+            && update.headline.trim() === composeSessionWorkerUpdateHeadlineV1(update);
+        return { heading: unnamed ? `Helper ${update.headline.trim().toLowerCase()}` : update.headline, text: cause ? null : update.result ?? null };
+    }
+    const sent = event.type === 'message' ? readSessionMessageInvocationV1(event) : null;
+    return sent && event.type === 'message' ? { heading: sent.reply === 'none' ? 'Sent' : 'Asked', text: event.message } : null;
+}
+
 export function readPublicSessionTranscriptText(messages: readonly PublicSessionOpenedMessage[]): string {
     return readPublishedSessionTranscript(messages).messages.flatMap(message => {
         if (message.kind === 'user-text' || message.kind === 'agent-text') return [readMessageDisplayText(message)];
         if (message.kind === 'tool-call') return [resolveToolRowPresentation(normalizeToolCallForRendering(message.tool)).title];
-        return [];
+        const words = readTranscriptEventWords(message.event);
+        return words ? [[words.heading, words.text].filter(part => part !== null).join('\n')] : [];
     }).join('\n\n');
 }
 
@@ -262,7 +286,7 @@ type SessionVisualRow = { body: HTMLElement; source: PublicSessionOpenedMessage;
 type MountedTranscriptMessage =
     | { kind: 'user-text' | 'agent-text'; source: string; thinking: boolean }
     | { kind: 'tool-call'; title: string; status: ToolStatusIndicatorKind }
-    | { kind: 'agent-event' };
+    | { kind: 'agent-event'; heading: string | null; text: string | null };
 type SessionMessageRow = { element: HTMLElement; body: HTMLElement; visuals: Map<string, SessionVisualRow>;
     transcript?: MountedTranscriptMessage; disposePictures?: () => void };
 type SessionPresentation = { active: boolean; rows: Map<string, SessionMessageRow> };
@@ -333,7 +357,7 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
     const show = (next: MountedTranscriptMessage, ...nodes: HTMLElement[]): void => {
         row.transcript = next;
         element.setAttribute('data-message-kind', next.kind);
-        element.hidden = next.kind === 'agent-event';
+        element.hidden = next.kind === 'agent-event' && next.heading === null;
         if (next.kind === 'tool-call') element.setAttribute('data-tool-status', next.status);
         else if (mounted?.kind === 'tool-call') element.removeAttribute('data-tool-status');
         // Keep the transcript row and any attached visuals mounted.
@@ -386,8 +410,16 @@ function renderTranscriptMessage(document: Document, message: Message, renderTex
         show({ kind: message.kind, title, status: statusKind }, heading, status);
         return;
     }
-    // A lifecycle event has no words for a reader; the row only keeps its place in the transcript.
-    if (mounted?.kind !== message.kind) show({ kind: message.kind });
+    const { heading, text } = readTranscriptEventWords(message.event) ?? { heading: null, text: null };
+    if (mounted?.kind === message.kind && mounted.heading === heading && mounted.text === text) return;
+    const nodes: HTMLElement[] = [];
+    if (heading !== null) {
+        const title = document.createElement('h2');
+        title.textContent = heading;
+        nodes.push(title);
+    }
+    if (text !== null) nodes.push(renderOpenedText(document, projectInlineReferenceLabelsV1(text), renderText));
+    show({ kind: message.kind, heading, text }, ...nodes);
 }
 
 function sessionRowKey(messageId: string, blockIndex = 0): string {
