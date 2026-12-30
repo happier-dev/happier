@@ -9435,14 +9435,14 @@ async function pullRequestPublicationFixture() {
         envelope: parseWorkflowStoredContentEnvelopeV1(await readAccepted()),
       });
       expect(accepted).toMatchObject({ kind: 'available', content: { origin: {
-        actionPolicy: { approvalProfileId: null, approvalProfileSource: 'trigger' },
+        actionPolicy: { approvalProfileId: triggerAsks ? 'builtin:external_restricted' : null, approvalProfileSource: 'trigger' },
       } } });
       const missingControl = rowFor(storageFixture, 'save');
       if (!missingControl) throw new Error('Expected the failed Browser click');
       expect(openRowProgress(storageFixture, missingControl)).toMatchObject({ reason: { code: 'selector_not_found' } });
       expect(repairHandoffs, fork ? 'fork after commit approval' : 'own pull request').toEqual(fork ? [] : [[missingControl.id]]);
     }
-    return { runId, readRun, replay: async () => {
+    return { runId, readRun, repairHandoffs, replay: async () => {
       const result = await coordinate({ ...claim, expectedRevision: storage.run().revision, acceptedEnvelope: await readAccepted() });
       await published;
       return result;
@@ -9535,6 +9535,21 @@ it('publishes the admitted requester’s QA suite through GitHub and edits its c
   await run(forkHead, requester, true, false, requester, false, true);
   expect(kit.asks.map(ask => ask.qualifiedActionId.split('/actions/')[1])).toEqual([status, status]);
   expect(kit.provider.statuses.get(forkHead)).toMatchObject({ state: 'success' });
+}, 120_000);
+
+it.each(['approve', 'reject'] as const)('looks for a repair once when the person answers the GitHub question with %s', async decision => {
+  const { commit, kit, requester, run } = await pullRequestPublicationFixture();
+  const head = commit('Missing control while GitHub waits for an answer');
+  kit.provider.setHead(head);
+  const red = await run(head, requester, false, false, requester, true, false, false, true);
+  expect(kit.asks).toHaveLength(1);
+  expect(kit.provider.writes).toEqual([]);
+  await red.replay();
+  await expect(kit.approve(0, decision)).resolves.toMatchObject({ ok: true });
+  await red.replay();
+  expect(red.repairHandoffs).toHaveLength(1);
+  if (decision === 'reject') expect(kit.provider.writes).toEqual([]);
+  else expect(kit.provider.statuses.get(head)).toMatchObject({ state: 'failure' });
 }, 120_000);
 
 it.each(['own pull request', 'approved fork'] as const)(

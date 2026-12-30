@@ -252,8 +252,8 @@ export async function createWorkflowPullRequestPublicationTestkit(requester: str
     }),
   });
   return { provider, prepare: executor.prepare, asks, invocations, accountRegistry: registry,
-    approve: (index: number) => executor.execute('approval.request.decide',
-      { artifactId: artifactIdAt(index), decision: 'approve' },
+    approve: (index: number, decision: 'approve' | 'reject' = 'approve') => executor.execute('approval.request.decide',
+      { artifactId: artifactIdAt(index), decision },
       { surface: 'ui', authority: 'present_user', runtimeAccountId: requester, serverIdentityId: 'srv_qa-home', serverId: 'server-1' }),
     dispose: async () => {
       targets.dispose();
