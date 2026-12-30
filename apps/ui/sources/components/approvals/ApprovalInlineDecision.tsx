@@ -14,6 +14,8 @@ import { describeApprovalRequestFields } from './approvalFieldValues';
 import type { ApprovalFieldsPresentation } from './approvalFieldRows';
 import { useActionApprovalReview, type ActionApprovalReview } from './actionApprovalReview';
 import { ApprovalDecisionBar } from './ApprovalDecisionBar';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
+import { Text } from '@/components/ui/text/Text';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 
 function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
@@ -99,25 +101,31 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
   /** What is read before deciding, at the start of the bar's own line; declining is plain text there. On a phone it stands
    * above, and the two answers share the line under it at their full height. */
   leading?: React.ReactNode;
+  /** The card's own words for an answer that didn't get through. They stand over `leading`, and the answer itself says "Try again". */
+  notArrived?: Readonly<{ title: string; reason: string; again: string }>;
 }>) {
-  const { decision } = props;
+  const { decision, notArrived } = props;
   useCurrentUiContextLocalCommands(!decision.decidesHere && decision.deciding === null ? [{
     key: 'approval.review.open', title: props.openPageLabel, invoke: props.onOpenPage,
   }] : [], { contextKey: props.testIDPrefix });
-  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause) : null;
+  const failure = decision.failure ? presentApprovalFailure(decision.failure.cause, notArrived?.reason, notArrived?.reason) : null;
   const refusal = readApprovalDecisionFailure(decision.failure?.cause);
   const diagnosticDetail = refusal && failure?.code
     ? presentActionExecutionFailure(refusal, failure.reason, { closedCodesOnly: true }).technicalDetails
         .filter(line => line.key !== 'code').map(line => `${line.label}: ${line.value}`).join('\n')
     : undefined;
+  const retried = failure && decision.failure ? decision.failure.decision : null;
+  // Only a failure without words of its own is "it didn't arrive"; a named refusal says what it is.
+  const lost = notArrived !== undefined && failure?.reason === notArrived.reason;
   const bar = <ApprovalDecisionBar
       size={props.leading && props.layout === 'stacked' ? 'normal' : 'small'}
       quiet={props.leading ? 'reject' : undefined}
+      primaryFills={props.leading !== undefined}
       layout={props.leading ? 'inline' : props.layout}
       disabled={decision.deciding !== null}
       irreversible={decision.decidesHere && decision.review?.irreversible === true}
       approve={decision.decidesHere ? {
-        label: props.approveLabel ?? decision.review?.approveVerb ?? undefined,
+        label: (retried === 'approve' ? notArrived?.again : undefined) ?? props.approveLabel ?? decision.review?.approveVerb ?? undefined,
         testID: `${props.testIDPrefix}-approve`,
         busy: decision.deciding === 'approve',
         disabled: props.approveDisabled,
@@ -134,23 +142,29 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
         onPress: () => { void decision.answer('reject'); },
       }}
     />;
-  return (
-    <>
-    {props.leading ? <View style={props.layout === 'stacked' ? styles.stacked : styles.line}>
-      {props.leading}
-      {bar}
-    </View> : bar}
-    {failure && decision.failure ? <SurfaceStateCard
+  const failed = failure && decision.failure ? <SurfaceStateCard
       testID={`${props.testIDPrefix}-failure`}
       size="line"
       kind="error"
-      title={failure.reason}
+      title={lost ? notArrived.title : failure.reason}
+      titleContent={lost ? <Text variant="meta" emphasis="semiBold" style={styles.lost}>{notArrived.title}</Text> : undefined}
+      reason={lost ? failure.reason : undefined}
       diagnosticCode={failure.code}
       diagnosticDetail={diagnosticDetail}
       // More readers than were shown: they are named above now, and the answer is a new one.
-      action={refusal?.errorCode === 'discussion_audience_changed' || decision.failure.decision === 'approve' && props.approveDisabled ? undefined
-        : { label: t('common.retry'), onPress: () => { if (decision.failure) void decision.answer(decision.failure.decision); } }}
-    /> : null}
+      action={refusal?.errorCode === 'discussion_audience_changed' || notArrived && retried === 'approve'
+        || retried === 'approve' && props.approveDisabled ? undefined
+        : { label: t('common.retry'), onPress: () => { if (retried) void decision.answer(retried); } }}
+    /> : null;
+  return (
+    <>
+    {props.leading ? <>
+      {failed ? <HappierBodyEdgeContext.Provider value>{failed}</HappierBodyEdgeContext.Provider> : null}
+      <View style={props.layout === 'stacked' ? styles.stacked : styles.line}>
+        {props.leading}
+        {bar}
+      </View>
+    </> : <>{bar}{failed}</>}
     </>
   );
 }
@@ -158,4 +172,5 @@ export function ApprovalInlineDecisionBar(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
   line: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', gap: theme.space.s12 },
   stacked: { gap: theme.space.s10 },
+  lost: { color: theme.colors.state.danger.foreground },
 }));

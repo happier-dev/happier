@@ -3815,7 +3815,7 @@ function taskReturnContent(taskId: string, ownerAccountId: string, title = taskR
     ] });
 }
 
-it.each(['waiting card', 'request page'] as const)('reviews the new readers before retrying Post from the %s', async surface => {
+it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the new readers before retrying Post from the %s', async surface => {
     const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
     const { ApprovalDetailScreen } = await import('@/components/approvals/ApprovalDetailScreen');
     const { answerExternalActionAccountForHome } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -3871,11 +3871,21 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
         },
     });
     const card = surface === 'waiting card';
-    const post = card ? 'session-discussion-waiting-approval-approve' : 'approvals.approve';
-    const draft = card ? 'session-discussion-waiting-approval-draft' : 'approvals.discussion-draft';
+    const inSession = surface === 'Session card';
+    const { ApprovalPromptCard } = await import('@/components/tools/shell/approvals/ApprovalPromptCard');
+    const { SessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/SessionTranscriptSourceContext');
+    const { createTestSessionTranscriptSource } = await import('@/dev/testkit/sessionTranscriptSource');
+    const post = card ? 'session-discussion-waiting-approval-approve' : inSession ? 'approval-prompt-approve' : 'approvals.approve';
+    const draft = card ? 'session-discussion-waiting-approval-draft' : inSession ? 'approval-prompt-discussion-draft' : 'approvals.discussion-draft';
     // Discussion Details discovers the stored request before the inline card can ask for its body.
     const screen = await renderScreen(<AppPaneProvider>{card
         ? <DiscussionDetailsView target={{ kind: 'discussion', address: { serverId }, discussionId }} active standaloneSurface />
+        : inSession ? <SessionTranscriptSourceProvider source={createTestSessionTranscriptSource({ sessionId, serverId,
+            interaction: { canSendMessages: true, canApprovePermissions: true },
+            actions: { respondToPermission: async () => {}, answerUserAction: async () => {}, abort: async () => {}, submitMessage: async () => {} } })}>
+            <ApprovalPromptCard artifact={{ ...artifact, sourceServerId: serverId }} approval={request} sessionId={sessionId}
+                canApprovePermissions chrome="inline" />
+        </SessionTranscriptSourceProvider>
         : <ApprovalDetailScreen artifactId={artifactId} serverId={serverId} />}</AppPaneProvider>);
     const postControl = () => screen.findHostByTestId(post);
     const unavailable = () => {
@@ -3895,6 +3905,8 @@ it.each(['waiting card', 'request page'] as const)('reviews the new readers befo
             expect(audienceReads).toBe(1);
         });
         expect(decisions).toEqual([]);
+        // Every result is read before it is posted, so no surface offers to post the next one unread.
+        expect(screen.findByTestId('approvals.session-consent')).toBeNull();
 
         for (const [index, audience] of audiences.entries()) {
             await act(async () => { audience.release.resolve(); });

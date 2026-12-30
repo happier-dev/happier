@@ -29,6 +29,8 @@ export type HappierDecisionBarProps = Readonly<{
   busy?: boolean;
   layout?: 'inline' | 'stacked';
   compact?: boolean;
+  /** On a compact line a plain refusal keeps its own width and the primary takes the rest. */
+  primaryFills?: boolean;
   size?: 'normal' | 'small';
   Button: ComponentType<HappierDecisionButtonProps>;
   testID?: string;
@@ -49,7 +51,7 @@ export function HappierDecisionBar(props: HappierDecisionBarProps) {
     gap={size === 'small' ? 8 : 12}
     phoneSheet={layout === 'stacked'}
     preservePhoneActionOrder={!props.approve}
-    wrapping={props.compact && props.approve !== undefined ? 'fillPair' : 'fit'}
+    wrapping={props.compact && props.approve !== undefined ? props.primaryFills ? 'fillLast' : 'fillPair' : 'fit'}
     actions={actions.flatMap(({ kind, action, emphasis }) => {
       if (!action) return [];
       const disabled = props.disabled === true || busy || action.disabled === true;

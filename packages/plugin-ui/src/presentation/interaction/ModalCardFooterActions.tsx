@@ -58,7 +58,7 @@ export function HappierModalCardFooterActions(props: HappierModalCardFooterActio
 export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsProps, 'children'> & Readonly<{
   actions: readonly HappierModalCardFooterAction[];
   surfaceBinding?: ReturnType<typeof useThemeSurfaceBinding>;
-  wrapping?: 'fit' | 'fillPair';
+  wrapping?: 'fit' | 'fillPair' | 'fillLast';
   testID?: string;
 }>) {
   const { actions, surfaceBinding, testID, gap } = props;
@@ -78,13 +78,14 @@ export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsPro
         style={stacked ? null : styles.phoneAction}>{action}</View>)}
     </View>;
   }
-  const fillPair = props.wrapping === 'fillPair' && actions.length === 2;
+  const fillLast = props.wrapping === 'fillLast' && actions.length === 2;
+  const fillPair = fillLast || props.wrapping === 'fillPair' && actions.length === 2;
   return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
     style={[styles.row, fillPair ? styles.wrappingPair : props.wrapping && styles.wrappingRow, { gap }, surfaceBinding?.style]}>
     {props.note != null || !props.wrapping ? <View style={styles.lead}>{props.note}</View> : null}
     {props.cancel ? <View style={styles.fixedAction}>{props.cancel}</View> : null}
     {actions.map(({ key, action }, index) => (
-      <View key={key} style={fillPair ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
+      <View key={key} style={fillPair && !(fillLast && index === 0) ? styles.fillPairAction : props.wrapping ? styles.wrappingAction
         : index === actions.length - 1 ? styles.primaryAction : styles.fixedAction}>{action}</View>
     ))}
   </View>;

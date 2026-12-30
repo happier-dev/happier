@@ -146,6 +146,8 @@ function Card(props: Readonly<{
     declineLabel={draftApproval?.declineLabel}
     approveDisabled={taskReturn !== null && taskReturn.prepareApprove === null}
     leading={leading}
+    notArrived={leading ? { title: t('session.collaboration.discussion.draftReview.notArrived'),
+      reason: t('session.collaboration.discussion.draftReview.stillHere'), again: t('session.collaboration.discussion.draftReview.again') } : undefined}
   />;
   if (taskReturn && draftApproval) return <DiscussionTaskReturnDraft cardTestID="session-discussion-waiting-approval"
     testID="session-discussion-waiting-approval-draft" draft={draftApproval} review={taskReturn} serverId={props.serverId} outset={props.textInset ?? 0}

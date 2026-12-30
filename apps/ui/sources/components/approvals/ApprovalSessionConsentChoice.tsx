@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { allowsBrowserStepsV1, isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
-import type { ApprovalExecutionV1, ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { isDiscussionTaskReturnApproval, type ApprovalExecutionV1, type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { isRequesterAppSessionAccessV1, isTargetApproval } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
 import { projectEffectiveEnvironmentApprovalScopeV1, type ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
@@ -99,6 +99,8 @@ export function useApprovalRequestSessionConsentChoice(input: Readonly<{
   const builtInV2 = request && 'v' in request && !('kind' in request) && request.v === 2 ? request : null;
   const actionId = React.useMemo(() => request
     && !(builtInV2 && isRequesterAppSessionAccessV1(builtInV2))
+    // A Task's result is read before each Post, so "Always" would promise what the Home refuses.
+    && !(builtInV2 && isDiscussionTaskReturnApproval(builtInV2))
     && (request.createdBy.surface === 'agent' || request.createdBy.surface === 'session_agent')
     ? readSessionApprovalConsentActionIdV1(request) : null, [builtInV2, request]);
   const checks = readApprovalAutomaticChecksForRequest(request && 'kind' in request ? request : builtInV2);

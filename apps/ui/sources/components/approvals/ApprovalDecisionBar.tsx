@@ -36,6 +36,8 @@ export type ApprovalDecisionBarProps = Omit<HappierDecisionBarProps, 'Button' | 
    * `reject`: only the refusal is plain text, as beside a permission's filled answer in the composer.
    */
   quiet?: boolean | 'reject';
+  /** On a phone the plain refusal keeps its word's width and the answer takes the rest of the line. */
+  primaryFills?: boolean;
   approve?: ApprovalDecisionAction;
   reject?: ApprovalDecisionAction;
   dismiss?: ApprovalDecisionAction;

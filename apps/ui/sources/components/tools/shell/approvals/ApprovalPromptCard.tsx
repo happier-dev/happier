@@ -32,7 +32,7 @@ import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSes
 import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
-import { alertApprovalFailure, isApprovalReplayRouteUnavailable, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
+import { alertApprovalFailure, isApprovalReplayRouteUnavailable, readApprovalDecisionFailure, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
@@ -44,6 +44,7 @@ import { ActionApprovalFieldsCard, ApprovalTechnicalDetails } from '@/components
 import { DeploymentRequestFacts, readDeploymentRequest } from '@/components/approvals/DeploymentRequestFacts';
 import { ItemGroupRowPositionBoundary } from '@/components/ui/lists/ItemGroupRowPosition';
 import { DiscussionDraftAnswer, useDiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
+import { DiscussionTaskReturnReview, useDiscussionTaskReturnReview } from '@/components/discussions/DiscussionTaskReturnReview';
 import { PromptDocApprovalDiff } from '@/components/approvals/PromptDocApprovalDiff';
 import { ArtifactEditProposalReview } from '@/components/artifacts/ArtifactEditProposal';
 import { ComputerActionApprovalCard, readComputerActLine } from '@/components/approvals/ComputerActionApprovalCard';
@@ -474,7 +475,10 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const { petImport } = review;
     // An agent's private Discussion draft reads as the answer it would post, as in the Discussion thread.
     const discussionDraft = useDiscussionDraftApproval(props.approval, approvalHome.serverId ?? null);
-    const draftAnswer = props.approval.status === 'open' ? discussionDraft?.answer ?? null : null;
+    // A Task's result goes only to the readers shown beside it, here as in the thread and on its page.
+    const taskReturn = useDiscussionTaskReturnReview(props.approval.status === 'open' ? discussionDraft : null, approvalHome.serverId ?? null);
+    const taskReturnWithheld = taskReturn !== null && taskReturn.prepareApprove === null;
+    const draftAnswer = props.approval.status === 'open' && !taskReturn ? discussionDraft?.answer ?? null : null;
     const approveAdmission = review.admission;
     const executionFailure = React.useMemo(
         () => readApprovalExecutionFailure(props.approval),
@@ -627,7 +631,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const onDecision = React.useCallback(async (decision: 'approve' | 'reject' | 'cancel', choice?: Readonly<{ keepUndo?: boolean;
         computer?: ComputerApprovalDecisionOptions }>) => {
         if (accessDisabled || requesterDecision.withheld || isDeciding || (decision !== 'cancel' && approvalRouteUnavailable)
-            || (decision === 'approve' && (computerDeleted || approvalWithheld || publicLinkWithheld))) return;
+            || (decision === 'approve' && (computerDeleted || approvalWithheld || publicLinkWithheld || taskReturnWithheld))) return;
         if (decision === 'approve' && secretPrompt) {
             // The asking Home as this device addresses it, else the Home this card was read from; never a raw identity.
             const home = resolveApprovalHomeServerId({
@@ -657,7 +661,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             let consentSave: Promise<void> | null = null;
             const existingOptions = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
                 : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions,
-                    publicLinkReview: publicLink?.review } : undefined;
+                    publicLinkReview: publicLink?.review, ...await taskReturn?.prepareApprove?.() } : undefined;
             const ok = await decide(decision, {
                 ...existingOptions,
                 onExecution: (execution) => {
@@ -670,13 +674,14 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
             } else await consentSave;
         } catch (error) {
+            if (readApprovalDecisionFailure(error)?.errorCode === 'discussion_audience_changed') taskReturn?.retry();
             // A saved decision whose effect failed or went stale settles on this card from its record
             // (owner ruling C3): one message, in place. Only a decision that was never saved alerts.
             if (!settledOnCard) alertApprovalFailure(error);
         } finally {
             setIsDeciding(false);
         }
-    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, transcriptSource]);
+    }, [accessDisabled, approvalHome.serverId, approvalRouteUnavailable, approvalWithheld, computerDeleted, bindingChoice, confidentialApproval, confidentialInputs, computerChoice, experimentChoice, requesterDecision.withheld, decide, isDeciding, proposal, publicLink, publicLinkWithheld, props.artifact.id, props.artifact.sourceServerId, question, secretPrompt, sessionConsentChoice, taskReturn, taskReturnWithheld, transcriptSource]);
     answerWithComputerChoice.current = options => { void onDecision('approve', { computer: options }); };
 
     // The sentence the card reads (or its title already says): its folded facts do not say a value it names again.
@@ -829,7 +834,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                     disabled={accessDisabled}
                     decisionDisabled={approvalRouteUnavailable && ownDecision?.decision !== 'cancel'}
                     approveHidden={computerDeleted}
-                    approveDisabled={approvalRouteUnavailable || approvalWithheld || publicLinkWithheld}
+                    approveDisabled={approvalRouteUnavailable || approvalWithheld || publicLinkWithheld || taskReturnWithheld}
                     approveAccessibilityHint={approvalWithheld ? readApprovalWithheldHint(approveAdmission)
                         : publicLink && publicLinkWithheld ? readPublicLinkApprovalWithheldHint(publicLink) : undefined}
                     disabledReason={approvalDisabledReason}
@@ -858,6 +863,9 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
             {deliveryReceipt ? <PromptDeliveryReceipt receipt={deliveryReceipt} resend={resultResend} settledStatus={settledStatus} /> : null}
             {draftAnswer !== null ? (
                 <DiscussionDraftAnswer testID="approval-prompt-discussion-draft" answer={draftAnswer} />
+            ) : null}
+            {taskReturn && discussionDraft ? (
+                <DiscussionTaskReturnReview testID="approval-prompt-discussion-draft" draft={discussionDraft} review={taskReturn} />
             ) : null}
             {experimentChoice.proposal && !settledFailure ? <ExperimentProposal subject={experimentChoice.proposal.subject} draft={experimentChoice.proposal.draft} /> : null}
             {confidentialOutcome ? (
@@ -907,7 +915,7 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 <PromptDocApprovalDiff request={promptDocUpdate} serverId={transcriptSource.serverId ?? null}
                     testID="approval-prompt-prompt-doc-diff" />
             // A Computer ask's card already says what and where; only a failure or output adds to it (as on the approval page).
-            ) : (computerAction || experimentChoice.proposal) && !failureOutcome && !toolOutput ? null
+            ) : (computerAction || experimentChoice.proposal || taskReturn) && !failureOutcome && !toolOutput ? null
             : shownFields && (deploymentRequest || shownFields.rows.length > 0 || failureOutcome || toolOutput) ? (
                 // A card is not a page section, wherever it sits: its disclosures stay the inline toggle.
                 <ItemGroupRowPositionBoundary>
