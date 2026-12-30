@@ -97,6 +97,7 @@ export function createBundledPluginFixtureHostApi(
       );
     }) as PluginUiHostApi['readResource'],
     statOpenableContent: async () => ({ status: 'unsupported' as const }),
+    watchOpenableContent: async () => ({ dispose: () => undefined }),
     readOpenableContent: async () => ({ status: 'unsupported' as const }),
     readStoredImage: unsupported,
     watchLiveStream: unsupported,

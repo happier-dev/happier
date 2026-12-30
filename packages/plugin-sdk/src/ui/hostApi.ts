@@ -836,6 +836,8 @@ export interface PluginUiHostApi {
         /** Result of the selected Action executed to establish this watch. */
         initialActionResult?: JsonValue;
     }>>;
+    /** Observe invalidation of the exact openable-content ref bound to this mount. */
+    watchOpenableContent(ref: OpenableContentRef, listener: () => void, options?: PluginCancellationOptions): Promise<Disposable>;
     /**
      * A Composer surface resolves its host-bound opener while that mounted
      * document remains current, even when focus moves into the surface. Other

@@ -22,7 +22,7 @@ import { PluginUiDeviceStateRequestV1Schema, PluginUiDeviceStateResultV1Schema, 
 import { PluginUiSetPageNavigationRequestV1Schema, type PluginUiPageNavigationV1 } from '@happier-dev/protocol/plugins/ui/pageNavigation';
 import type { PluginUiHostApiWireEnvelopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { DaemonPluginUiTargetedSurfaceMountsV1Schema, DaemonPluginUiTargetedSurfaceRendererAvailabilityV1Schema, readDaemonPluginUiTargetedSurfaceMountV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
-import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema } from '@happier-dev/protocol/plugins/openableContent';
+import { OpenableContentReadRequestV1Schema, OpenableContentRefV1Schema, OpenableContentStatRequestV1Schema } from '@happier-dev/protocol/plugins/openableContent';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import type { PluginSourceCustodyV1 } from '@happier-dev/protocol';
@@ -576,6 +576,11 @@ export type PluginUiTestkitHostHandlers = Readonly<{
         signal: AbortSignal;
         publish(event: PluginUiActionControlEventV1): void;
     }>) => void | Disposable | PluginUiActionControlExecutionV1 | Promise<void | Disposable | PluginUiActionControlExecutionV1>;
+    watchOpenableContent?: (input: Readonly<{
+        ref: import('../ui/hostApi.js').OpenableContentRef;
+        publish(): void;
+        signal: AbortSignal;
+    }>) => void | Disposable | Promise<void | Disposable>;
     watchEntityDragDrop?: (input: Readonly<{ request: import('../entityDragDrop.js').PluginUiWatchEntityDragDropRequestV1; publish: (state: import('../entityDragDrop.js').PluginUiEntityDragDropStateV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     watchPresence?: (input: Readonly<{ request: PluginUiWatchPresenceRequestV1; publish: (state: PluginUiPresenceSnapshotV1) => void; signal: AbortSignal }>) => void | Disposable | Promise<void | Disposable>;
     readEntityDragItem?: (input: Readonly<{ request: import('../ui/hostApi.js').PluginUiReadEntityDragItemRequestV1; signal: AbortSignal }>) => import('../entityDragDrop.js').EntityDragItemV1 | null | Promise<import('../entityDragDrop.js').EntityDragItemV1 | null>;
@@ -752,6 +757,7 @@ const hostMethodPolicies = {
     readResource: 'readResource',
     statOpenableContent: 'statOpenableContent',
     readOpenableContent: 'readOpenableContent',
+    watchOpenableContent: 'watchOpenableContent',
     watchResource: 'watchResource',
     openSurface: 'openSurface',
     openResource: 'openResource',
@@ -898,7 +904,7 @@ export interface PluginUiTestkit {
 type ActiveRequest = Readonly<{ controller: AbortController }>;
 type ResourceSubscription = Readonly<{ resource: PluginUiResourceWatchReference; controller: AbortController }>;
 type ComposerHostResource = Readonly<{
-    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl';
+    method: 'watchComposer' | 'acquireComposerInputLock' | 'watchEntityDragDrop' | 'watchPresence' | 'watchCurrentUiAction' | 'actionControl' | 'watchOpenableContent';
     ref?: ComposerRefV1;
     controller: AbortController;
     release?: Disposable;
@@ -1951,6 +1957,7 @@ async function createPluginUiTestkitInternal<TSurface>(
             case 'watchCurrentUiAction':
             case 'watchPresence':
             case 'watchEntityDragDrop':
+            case 'watchOpenableContent':
             case 'watchResource':
             case 'watchComposer':
             case 'acquireComposerInputLock':
@@ -1998,6 +2005,29 @@ async function createPluginUiTestkitInternal<TSurface>(
                     const resource: ComposerHostResource = { ...provisional, ...(release ? { release } : {}) };
                     if (controller.signal.aborted || !active) {
                         if (composerHostResources.get(message.subscriptionId)?.controller === controller) composerHostResources.delete(message.subscriptionId);
+                        await retireComposerHostResource(resource, 'aborted');
+                        return;
+                    }
+                    composerHostResources.set(message.subscriptionId, resource);
+                    break;
+                }
+                case 'watchOpenableContent': {
+                    if (!handlers.watchOpenableContent) {
+                        throw fixtureError('unsupported_method', 'watchOpenableContent is not installed.');
+                    }
+                    const payload = OpenableContentStatRequestV1Schema.safeParse(message.payload);
+                    if (!payload.success) throw fixtureError('invalid_payload', 'watchOpenableContent payload is invalid.');
+                    const release = readComposerHostResourceRelease(await handlers.watchOpenableContent({
+                        ref: payload.data.ref,
+                        signal: controller.signal,
+                        publish() {
+                            if (!controller.signal.aborted && active) {
+                                emit({ wireVersion: 1, kind: 'subscription', identity, subscriptionId: message.subscriptionId, event: 'invalidated' });
+                            }
+                        },
+                    }));
+                    const resource: ComposerHostResource = { method: 'watchOpenableContent', controller, ...(release ? { release } : {}) };
+                    if (controller.signal.aborted || !active) {
                         await retireComposerHostResource(resource, 'aborted');
                         return;
                     }

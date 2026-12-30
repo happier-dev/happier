@@ -578,6 +578,7 @@ async function createElevenLabsToolHarness({ spokenDecisions = false } = {}) {
       pickWorkspaceFile: async () => unavailableUi(),
       openConnectedAccounts: async () => unavailableUi(), settleEphemeralInput: async () => unavailableUi(),
       readResource: async () => unavailableUi(), statOpenableContent: async () => unavailableUi(),
+      watchOpenableContent: async () => unavailableUi(),
       readOpenableContent: async () => unavailableUi(), watchResource: async () => unavailableUi(),
       readStoredImage: async () => unavailableUi(), watchLiveStream: async () => unavailableUi(),
       watchPresence: async () => unavailableUi(),

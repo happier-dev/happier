@@ -14762,6 +14762,12 @@ delivery intent because older strict request and response readers reject it.
 
 ## SDK protocol evolution
 
+In unreleased 0.3, the Plugin UI Host API 1.12 adds `watchOpenableContent`
+for the file bound to a viewer. The App negotiates the method on eligible
+mounts. Older hosts still serve `statOpenableContent` and `readOpenableContent`.
+The bundled Office renderer and the App use matching builds for the mount's
+composer chooser command, `mentionInComposer`.
+
 In unreleased 0.3, the closed eligible Event declaration can include an optional
 assignment setup binding for a source. The guided Workflow trigger authoring
 surface uses the bound Connected Account's viewer to prepare the existing

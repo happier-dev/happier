@@ -4488,7 +4488,92 @@ describe('BoundPluginSurfaceController (§3.1)', () => {
         )).resolves.toEqual({ applied: true });
     });
 
-    it('builds mounted semantic handlers from the controller lifetime and never invokes that factory for a file viewer', () => {
+    it('uses the declared composer and Action owners for a mounted workspace-file viewer', async () => {
+        const kind = 'workspaceFile' as const;
+        const composerRef = { kind: 'session' as const, sessionId: 'session-1' };
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, openableContentRequiredHostMethods: ['activeComposer', 'executeAction', 'readClipboard'] },
+            binding: {
+                openableContent: {
+                    ref: { kind, handle: `${kind}_opaque` },
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+                createMountedHostApiHandlers: () => ({ handlers: { activeComposer: () => composerRef, readComposer: () => null } }),
+                executeContributedAction: async () => ({
+                    supported: true,
+                    result: { ok: true as const, result: { applied: true } },
+                }),
+            },
+        });
+
+        onTestFinished(() => viewer.dispose());
+        await expect(Promise.resolve(viewer.hostApi.handleRequest(request('activeComposer', {})))).resolves.toEqual(composerRef);
+        await expect(viewer.dispatchAction({ pluginId: FACTS.pluginId, localId: 'save' }, null)).resolves.toEqual({ applied: true });
+        for (const method of ['readComposer', 'readClipboard', 'downloadFile', 'pickWorkspaceFile'] as const) {
+            await expect(Promise.resolve(viewer.hostApi.handleRequest(request(method, {})))).resolves.toEqual({
+                code: 'unsupported_method',
+                diagnostics: [`host_api_method_not_installed:${method}`],
+            });
+        }
+    });
+
+    it('keeps a file viewer supplied by another person within its existing read scope', async () => {
+        const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
+            access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
+        storage.setState({ machineListByServerId: { [FACTS.serverId]: [shared] } });
+        const ref = { kind: 'workspaceFile' as const, handle: 'opened_file' };
+        const viewer = createBoundPluginSurfaceController({
+            facts: { ...FACTS, rendererKind: 'hostedWeb', openableContentRequiredHostMethods: ['activeComposer'] },
+            binding: {
+                openableContent: {
+                    ref,
+                    stat: async () => ({ status: 'unsupported' as const }),
+                    read: async () => ({ status: 'unsupported' as const }),
+                },
+                createMountedHostApiHandlers: () => ({ handlers: {
+                    activeComposer: () => ({ kind: 'session' as const, sessionId: 'my-composer' }),
+                } }),
+            },
+        });
+        onTestFinished(() => viewer.dispose());
+        expect(viewer.hostApi.admissionMethods).toContain('statOpenableContent');
+        expect(await viewer.hostApi.handleRequest(request('activeComposer', {}))).toEqual({
+            code: 'unsupported_method', diagnostics: ['host_api_method_not_installed:activeComposer'],
+        });
+        expect(viewer.hostApi.admissionMethods).not.toContain('activeComposer');
+    });
+
+    it('uses the checkout picker for a mounted workspace-file viewer that declares it', async () => {
+        const kind = 'workspaceFile' as const;
+        const show = vi.spyOn(Modal, 'show').mockReturnValue('viewer-picker');
+        onTestFinished(() => show.mockRestore());
+        const viewer = createBoundPluginSurfaceController({
+            facts: {
+                ...FACTS,
+                surfaceTarget: { kind: 'project', projectKey: 'project-a', checkout: {
+                    id: 'checkout-b', serverId: FACTS.serverId, machineId: 'checkout-machine',
+                    rootPath: '/work/repo', createdAtMs: 1,
+                } },
+                openableContentRequiredHostMethods: ['pickWorkspaceFile'],
+            },
+            binding: { openableContent: {
+                ref: { kind, handle: `${kind}_opaque` },
+                stat: async () => ({ status: 'unsupported' as const }),
+                read: async () => ({ status: 'unsupported' as const }),
+            } },
+        });
+        onTestFinished(() => viewer.dispose());
+        const pending = viewer.hostApi.handleRequest(request('pickWorkspaceFile', {}));
+        expect(show.mock.lastCall?.[0]?.props).toMatchObject({
+            machineId: 'checkout-machine', rootDirectoryPath: '/work/repo', allowMachineChange: false,
+        });
+        const resolve = show.mock.lastCall?.[0]?.props?.onResolve;
+        if (typeof resolve === 'function') resolve('/work/repo/another.png');
+        await expect(pending).resolves.toEqual({ kind: 'picked', relativePath: 'another.png' });
+    });
+
+    it('builds mounted semantic handlers from the controller lifetime and never invokes that factory for an opaque viewer without semantic methods', () => {
         const dispose = vi.fn();
         const buildMountedHandlers = vi.fn((input: Readonly<{ isCurrent: () => boolean }>) => {
             expect(input.isCurrent()).toBe(true);

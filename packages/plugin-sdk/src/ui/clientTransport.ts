@@ -1142,6 +1142,12 @@ export async function createPluginUiHostApiClientFromTransport(
                 requestOptions?.signal,
             ))
         ),
+        watchOpenableContent: async (ref, listener, options) => {
+            const subscription = await subscribe('watchOpenableContent', { ref: openableContentRefToJson(ref) }, event => {
+                if (event === 'invalidated') listener();
+            }, options?.signal);
+            return { dispose: subscription.dispose };
+        },
         watchResource: async (resource, listener, requestOptions) => {
             const selected = requestOptions?.selectedActionInput === undefined ? undefined
                 : PluginUiSelectedActionInputCarrierV1Schema.safeParse(requestOptions.selectedActionInput);

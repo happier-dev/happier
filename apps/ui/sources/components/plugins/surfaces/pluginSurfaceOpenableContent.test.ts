@@ -17,6 +17,7 @@ import {
 import { PluginUiRendererV2Schema } from '@happier-dev/protocol/plugins/contributions/ui/v2';
 import type { PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPluginProjectContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 import { resolvePluginUiRendererTechnicalAdmission } from '@/sync/domains/plugins/ui/artifactAdoption';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -38,6 +39,7 @@ vi.mock('@/platform/randomUUID', () => ({
 import {
     createPluginSurfaceOpenableContentHandlers,
     createWorkspaceFileOpenableContentBinding,
+    readMountedOpaqueWorkspaceFileViewerLaunch,
 } from './pluginSurfaceOpenableContent';
 
 const TARGET = {
@@ -69,6 +71,45 @@ function request(method: string, payload: unknown) {
 }
 
 describe('plugin surface openable content', () => {
+    it('opens an installed viewer from its root ref and keeps foreign checkout details private', async () => {
+        const { target } = createPluginProjectContextFixture({ ...TARGET, id: 'my-checkout' });
+        const account = { serverId: TARGET.serverId, accountId: 'reader-account' };
+        const rootPath = TARGET.rootPath + '/prices';
+        const binding = createWorkspaceFileOpenableContentBinding({
+            target: { ...TARGET, rootPath },
+            filePath: 'selected.xlsx',
+        });
+        const launch = readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, pageCodeForeign: false });
+        const { kind, handle } = launch;
+        const mounted = createPluginSurfaceOpenableContentHandlers({ binding: {
+            ...binding,
+            stat: async () => ({ status: 'ready', revision: 'opened-edition', sizeBytes: 4, contentClass: 'binary', mimeType: 'application/octet-stream' }),
+        } });
+        await expect(mounted.statOpenableContent?.(request('statOpenableContent', { ref: { kind, handle } }), {}))
+            .resolves.toMatchObject({ status: 'ready', revision: 'opened-edition' });
+        expect(launch).toEqual({
+            ...binding.ref,
+            ref: binding.ref,
+            workspaceFile: { workspaceId: 'my-checkout', machineId: TARGET.machineId, path: rootPath + '/selected.xlsx' },
+        });
+        expect(readMountedOpaqueWorkspaceFileViewerLaunch({ target, account, binding, pageCodeForeign: true })).toEqual(binding.ref);
+    });
+
+    it('observes the mounted file only and releases that observation', async () => {
+        const binding = createWorkspaceFileOpenableContentBinding({ target: TARGET, filePath: 'selected.xlsx' });
+        const publish = vi.fn();
+        const release = vi.fn();
+        const watch = vi.fn((listener: () => void) => { listener(); return release; });
+        const retain = vi.fn();
+        const handlers = createPluginSurfaceOpenableContentHandlers({ binding: { ...binding, watch } });
+        const subscription = { openableContentSubscription: { publish, retain } };
+        await handlers.watchOpenableContent!(request('watchOpenableContent', { ref: { ...binding.ref, handle: 'other' } }), subscription);
+        expect(watch).not.toHaveBeenCalled();
+        await handlers.watchOpenableContent!(request('watchOpenableContent', { ref: binding.ref }), subscription);
+        expect(publish).toHaveBeenCalledOnce();
+        expect(retain).toHaveBeenCalledWith(release);
+    });
+
     beforeEach(async () => {
         TARGET.serverId = await prepareWorkspaceFileDetailsActionBoundary(TARGET.machineId);
         workspaceStatFileMock.mockReset();

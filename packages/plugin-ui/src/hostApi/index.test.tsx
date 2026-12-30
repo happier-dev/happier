@@ -84,6 +84,7 @@ function createHostApiStub(overrides: Partial<PluginUiHostApi> = {}) {
     watchContext: vi.fn(async (): Promise<Disposable> => ({ dispose: vi.fn() })),
     readResource: vi.fn(async () => resource),
     statOpenableContent: vi.fn(async () => { throw new Error('unsupported_host_method'); }),
+    watchOpenableContent: vi.fn(async () => { throw new Error('unsupported_host_method'); }),
     readOpenableContent: vi.fn(async () => { throw new Error('unsupported_host_method'); }),
     watchResource: vi.fn(async () => { throw new Error('unsupported_host_method'); }),
     openSurface: vi.fn(async () => undefined),

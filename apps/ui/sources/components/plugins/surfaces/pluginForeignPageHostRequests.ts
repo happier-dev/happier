@@ -45,7 +45,7 @@ const REACH: Readonly<Partial<Record<PluginUiHostApiRequestMethodV1, Reach>>> = 
     statOpenableContent: always, readOpenableContent: always, openSurface: always, openManagedMachineConfiguration: always,
     openConnectedAccounts: always, pickWorkspaceFile: always, selectActionInput: always, openExpressionPicker: always,
     openPageMachinePicker: always, openAutomationEvent: always,
-    readEntityDragItem: always, updateEntityDragDrop: always, watchEntityDragDrop: always,
+    readEntityDragItem: always, updateEntityDragDrop: ({ kind }) => kind !== 'mentionInComposer', watchEntityDragDrop: always,
     // Opening the page is navigation; a proposed edit would also answer with the Environment's own revision.
     openDeployment: ({ proposedServiceEdit }) => proposedServiceEdit === undefined,
     openNewSession: seed,

@@ -20,6 +20,7 @@ import { usePluginHostReadiness, useWidgetPresentation, type PassiveDocumentProp
 import type { PluginUiPresentationHost, PluginUiResourceStore, PluginUiWidgetAreaPresentation } from '@happier-dev/plugin-ui/advanced';
 import { PluginUiHostPresentationScope } from '@happier-dev/plugin-ui/advanced';
 import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDragDropHooks';
+import { useMountedEntityComposerMention } from '@/components/ui/treeDragDrop/useEntityComposerMention';
 import { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientDragSourceRegistration, resolvePluginUiClientDropTargetRegistration } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { readPluginUiAccountExecutableOrigin, type PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
@@ -225,7 +226,7 @@ import type { PluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n
 import { bindMountedPluginUiActivity, type PluginSurfaceHostApiV1 } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceManagedMachineConfigurationHandler } from './pluginSurfaceManagedMachineConfiguration';
 import { createPluginSurfaceOpenDeploymentHandler } from './pluginSurfaceOpenDeployment';
-import { readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
+import { readMountedOpaqueWorkspaceFileViewerLaunch, readMountedWorkspaceFileViewerLaunch, readPluginSurfaceFileViewerHostPurpose } from './pluginSurfaceOpenableContent';
 import {
     isMountedPluginPageForeign,
     readRequiredPluginSurfaceHostMethods,
@@ -2753,12 +2754,23 @@ function PluginSurfaceHostMount(props: Readonly<(
             : ephemeralMount
                 ? Object.freeze({ resolved: true as const, target: ephemeralMount.physicalTarget })
         : surfaceTargetResolution;
+    const supplyMachineIds = React.useMemo(() => machineId || !descriptor ? undefined
+        : readPluginUiContributionSupplies(descriptor).map(supply => supply.machineId), [descriptor, machineId]);
+    // Account data belongs to the person's own installation. A page that another person's computer
+    // wrote gets no client; the Machine row says whose computer it is.
+    const pageCodeForeign = useServerScopedMachine(accountLifetime?.scope.serverId, machineId, () => isMountedPluginPageForeign({
+        ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}), machineId, supplyMachineIds, pluginId: mountedPluginId, accountLifetime,
+        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
+    }));
     // Both rendering and Resources consume one frozen launch snapshot. A File
     // selection names its mounted checkout through the host's resolved target.
     const rawLaunchInput = props.launch === undefined ? props.launchInput : props.launch.input;
     const stagedWorkspaceFile = props.binding?.openableWorkspaceFile;
-    const stagedWorkspaceFileTarget = stagedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
-    const stagedWorkspaceFileAccount = stagedWorkspaceFile ? accountLifetime?.scope : undefined;
+    const mountedContent = props.binding?.openableContent;
+    const mountedWorkspaceFile = stagedWorkspaceFile ?? mountedContent?.workspaceFile;
+    // The bound file and the checkout are both selected by the host.
+    const stagedWorkspaceFileTarget = mountedWorkspaceFile && resolvedSurfaceTarget.resolved ? resolvedSurfaceTarget.target : undefined;
+    const stagedWorkspaceFileAccount = mountedWorkspaceFile ? accountLifetime?.scope : undefined;
     const ordinaryLaunchInput = React.useMemo(() => {
         if (stagedWorkspaceFile) {
             return readMountedWorkspaceFileViewerLaunch({
@@ -2767,9 +2779,17 @@ function PluginSurfaceHostMount(props: Readonly<(
                 file: stagedWorkspaceFile,
             });
         }
+        if (mountedContent?.workspaceFile) {
+            return readMountedOpaqueWorkspaceFileViewerLaunch({
+                target: stagedWorkspaceFileTarget,
+                account: stagedWorkspaceFileAccount,
+                binding: mountedContent,
+                pageCodeForeign,
+            });
+        }
         return rawLaunchInput === undefined ? undefined
             : cloneStrictPluginJsonValue(rawLaunchInput, 'surface.launchInput') as PluginUiLaunchInputV1;
-    }, [rawLaunchInput, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
+    }, [rawLaunchInput, mountedContent, pageCodeForeign, stagedWorkspaceFile, stagedWorkspaceFileAccount, stagedWorkspaceFileTarget]);
     const ordinaryLaunch = React.useMemo<RenderContext['launch']>(() => props.launch === undefined ? undefined
         : Object.freeze({ kind: 'explicit', ...(ordinaryLaunchInput === undefined ? {} : { input: ordinaryLaunchInput }) }),
     [ordinaryLaunchInput, props.launch]);
@@ -2887,14 +2907,6 @@ function PluginSurfaceHostMount(props: Readonly<(
         pluginId: mountedPluginId,
     });
     const accountDataRendererEligible = currentAccountDataCapability?.kind === 'available';
-    const supplyMachineIds = React.useMemo(() => machineId || !descriptor ? undefined
-        : readPluginUiContributionSupplies(descriptor).map(supply => supply.machineId), [descriptor, machineId]);
-    // Account data belongs to the person's own installation. A page that another person's computer
-    // wrote gets no client; the Machine row says whose computer it is.
-    const pageCodeForeign = useServerScopedMachine(accountLifetime?.scope.serverId, machineId, () => isMountedPluginPageForeign({
-        ...(accountExecutionOrigin ? { accountExecutionOrigin } : {}), machineId, supplyMachineIds, pluginId: mountedPluginId, accountLifetime,
-        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
-    }));
     // One client belongs to this mounted plugin, its captured Account
     // lifetime and its current Account Data admission. It is only a thin
     // adapter over the Data owner: no UI cache, query planner, cursor, watcher,
@@ -3152,8 +3164,80 @@ function PluginSurfaceHostMount(props: Readonly<(
         : undefined, [baseControllerFacts.pluginId, pointsFreeResourceOccurrence, pointsFreeResourceProjection]);
     const pendingMountedActionTarget = needsMachineExecution && machinePrerequisitesPending
         && pluginExecution.selection.state.kind === 'selected' ? pluginExecution.selection.projectionTarget : null;
+    const resolveRendererArtifact = (
+        projectedContribution: Readonly<Record<string, unknown>> | null,
+        rendererKind: 'hostedWeb' | 'reactNative',
+    ) => {
+        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution,
+            accountLifetime ? readCurrentPluginUiRendererProjection(accountLifetime.scope) : null);
+        const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
+            || (contribution?.artifactSelectionOwner === 'daemonProjection'
+                && props.contextualExecutionTarget?.installationId !== undefined);
+        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || (selectedSurfaceBinding?.kind !== 'destination' || selectedSurfaceBinding.container !== 'appPage')) {
+            return { contribution, exactSelectionMissing: false };
+        }
+        const exactContribution = resolveQualifiedPluginPageArtifact({
+            projection: pluginExecution.machineProjection,
+            pagePlacementId: descriptor.id,
+            pluginId: descriptor.pluginId,
+            occurrenceId: pluginExecution.selectedSupply?.occurrenceId ?? null,
+            executionOrigin,
+            rendererKind,
+        });
+        // Another person's computer does not replace the version the App or this Account already has.
+        if (contribution && accountLifetime && machineId
+            && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
+            && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
+            return { contribution, exactSelectionMissing: false };
+        }
+        return { contribution: exactContribution, exactSelectionMissing: exactContribution === null };
+    };
+    const readHostedWebRenderer = (localId: string) => {
+        if (selectedEmbeddedRenderer) {
+            return { contributionId: selectedEmbeddedRenderer.identity.localId, contribution: mountedRendererArtifact };
+        }
+        return resolveHostedWebProjectionMount({
+            pluginId: descriptor!.pluginId,
+            contributionId: localId,
+            entriesById: props.pluginUiProjection?.hostedWebById ?? {},
+        });
+    };
+    const readHostedWebRequiredMethods = (contribution: Readonly<Record<string, unknown>> | null) =>
+        readRequiredPluginSurfaceHostMethods(contribution?.requiredHostMethods);
+    const readReactNativeRequiredMethods = (declaredMethods: unknown, contribution: Readonly<Record<string, unknown>> | null) =>
+        readRequiredPluginSurfaceHostMethods(declaredMethods ?? contribution?.requiredHostMethods);
+    const readReactNativeRenderer = (localId: string) => {
+        const contributionId = selectedEmbeddedRenderer
+            ? selectedEmbeddedRenderer.identity.localId
+            : resolvePluginUiProjectionContributionId({
+                family: 'reactNativeBundle',
+                pluginId: descriptor!.pluginId,
+                contributionId: localId,
+                entriesById: props.pluginUiProjection?.reactNativeBundlesById ?? {},
+            });
+        const projectedContribution = selectedEmbeddedRenderer
+            ? mountedRendererArtifact
+            : contributionId
+                ? props.pluginUiProjection?.reactNativeBundlesById[contributionId] ?? null
+                : null;
+        const { contribution, exactSelectionMissing } = resolveRendererArtifact(projectedContribution, 'reactNative');
+        return { contributionId, contribution, exactSelectionMissing };
+    };
+    const readOpenableContentRequiredMethods = () => {
+        if (renderer.kind === 'reactNative') {
+            return readReactNativeRequiredMethods(renderer.requiredHostMethods, readReactNativeRenderer(renderer.contributionId).contribution);
+        }
+        if (renderer.kind === 'hostedWeb') {
+            const projected = readHostedWebRenderer(renderer.contributionId)?.contribution ?? null;
+            return readHostedWebRequiredMethods(resolveRendererArtifact(projected, 'hostedWeb').contribution);
+        }
+        return readRequiredPluginSurfaceHostMethods(renderer.requiredHostMethods);
+    };
     const controllerFacts: Parameters<typeof useBoundPluginSurfaceController>[0]['facts'] = Object.freeze({
         ...baseControllerFacts,
+        ...(props.binding?.openableContent ? {
+            openableContentRequiredHostMethods: readOpenableContentRequiredMethods(),
+        } : {}),
         ...(pendingMountedActionTarget ? { pendingMountedActionTarget: {
             machineId: pendingMountedActionTarget.machineId, serverId: pendingMountedActionTarget.serverIdentityId,
         } } : {}),
@@ -3270,6 +3354,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const localizeMountedPluginTextRef = React.useRef(localizeMountedPluginText);
     localizeMountedPluginTextRef.current = localizeMountedPluginText;
     const entityDragRuntime = useEntityDragDropRuntime();
+    const mentionInComposer = useMountedEntityComposerMention();
     const entityDragMountKey = React.useId();
     const entityDragBindingRef = React.useRef<PluginEntityDragDropBinding | null>(null);
     const entityDragHostControllerRef = React.useRef<BoundPluginSurfaceController | null>(null);
@@ -3305,6 +3390,7 @@ function PluginSurfaceHostMount(props: Readonly<(
     const mountedComposerPublisherCapable = props.binding?.openableContent === undefined
         && mountedComposerOwner !== null
         && (renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' || renderer.kind === 'hostedHtml');
+    const mountedFileViewer = readPluginSurfaceFileViewerHostPurpose(props.binding) !== undefined;
     const createMountedComposerHostApiHandlers = React.useCallback((input: Readonly<{
         isCurrent: () => boolean;
     }>) => {
@@ -3313,6 +3399,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         }
         const handlers = createComposerPresentationHostHandlers({
             scope: accountLifetime?.scope,
+            ...(mountedFileViewer && controllerFacts.sessionId
+                ? { mountedComposer: { kind: 'session', sessionId: controllerFacts.sessionId } }
+                : {}),
             owner: mountedComposerOwner,
             transactionApplier: mountedComposerTransactionApplier,
             ...(mountedComposerMediaExecutionTarget
@@ -3327,6 +3416,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         });
     }, [
         accountLifetime,
+        controllerFacts.sessionId,
+        mountedFileViewer,
         mountedComposerMediaExecutionTarget,
         mountedComposerOwner,
         mountedComposerPublisherCapable,
@@ -3439,7 +3530,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         }) : null;
         entityDragBindingRef.current = entityBinding;
         const hostedEntity = entityBinding ? createHostedEntityDragDropHandlers({ binding: entityBinding,
-            isCurrent: input.isCurrent, readSessionItem: () => controllerFacts.sessionId && accountLifetime?.isCurrent()
+            isCurrent: input.isCurrent, mentionInComposer, readSessionItem: () => controllerFacts.sessionId && accountLifetime?.isCurrent()
                 ? { kind: 'session', scope: accountLifetime.scope, address: { serverId: accountLifetime.scope.serverId, sessionId: controllerFacts.sessionId } } : null }) : null;
         // Factory construction happens during render. Creating this small
         // closure is inert; the bound controller activates it only after the
@@ -3543,7 +3634,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 if (entityDragBindingRef.current === entityBinding) entityDragBindingRef.current = null;
             },
         });
-    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mountedPluginId, onCurrentEntityLabel,
+    }, [accountLifetime, baseCreateMountedHostApiHandlers, controllerBindingWithConnectedAccounts.mountedHostApiHandlers?.setUnsavedChanges, controllerFacts.sessionId, currentUiContextMountPublisher, entityDragMountKey, entityDragRuntime, hostsDesignExpressions, mentionInComposer, mountedPluginId, onCurrentEntityLabel,
         configurationTarget?.serverId, configurationTarget?.machineId, configurationTarget?.homeId, configurationTarget?.installationId, router, serverId, unsavedChanges]);
     const { approval: pluginActionApproval, pendingApproval, execute: defaultPluginActionExecute } = usePluginSurfaceActionApproval({
         accountLifetime,
@@ -4326,34 +4417,6 @@ function PluginSurfaceHostMount(props: Readonly<(
         </>);
     };
 
-    const resolveRendererArtifact = (
-        projectedContribution: Readonly<Record<string, unknown>> | null,
-        rendererKind: 'hostedWeb' | 'reactNative',
-    ) => {
-        const contribution = resolveBundledPluginUiRendererArtifact(projectedContribution,
-            accountLifetime ? readCurrentPluginUiRendererProjection(accountLifetime.scope) : null);
-        const selectsMachineRenderer = (selectedSurfaceBinding?.targetKind === 'deploymentEnvironment' && accountExecutionOrigin === null)
-            || (contribution?.artifactSelectionOwner === 'daemonProjection'
-                && props.contextualExecutionTarget?.installationId !== undefined);
-        if (!selectsMachineRenderer || !descriptor || !needsMachineExecution || (selectedSurfaceBinding?.kind !== 'destination' || selectedSurfaceBinding.container !== 'appPage')) {
-            return { contribution, exactSelectionMissing: false };
-        }
-        const exactContribution = resolveQualifiedPluginPageArtifact({
-            projection: pluginExecution.machineProjection,
-            pagePlacementId: descriptor.id,
-            pluginId: descriptor.pluginId,
-            occurrenceId: pluginExecution.selectedSupply?.occurrenceId ?? null,
-            executionOrigin,
-            rendererKind,
-        });
-        // Another person's computer does not replace the version the App or this Account already has.
-        if (contribution && accountLifetime && machineId
-            && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
-            && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
-            return { contribution, exactSelectionMissing: false };
-        }
-        return { contribution: exactContribution, exactSelectionMissing: exactContribution === null };
-    };
     const renderMissingPageArtifact = () => machineConnectionPending || pluginExecution.loading
         ? renderUnavailable('plugin_ui_declaration_pending', 'loading')
         : renderUnavailable('artifact_not_current');
@@ -4394,9 +4457,9 @@ function PluginSurfaceHostMount(props: Readonly<(
         // while renderer eligibility comes from the shared structural admission
         // owner below. A transient daemon outage therefore stays a typed runtime
         // unavailability instead of de-admitting only hosted web.
-        const requiredHostMethods = readRequiredPluginSurfaceHostMethods(
-            inlineDocument ? renderer.requiredHostMethods : contribution?.requiredHostMethods,
-        );
+        const requiredHostMethods = inlineDocument
+            ? readRequiredPluginSurfaceHostMethods(renderer.requiredHostMethods)
+            : readHostedWebRequiredMethods(contribution);
         const hostedWebInteractionEnabled = controller.interactive && rendererInteractionEnabled;
         const canonicalHostedSource = inlineDocument !== undefined || contribution?.generatedV2 === true;
         const hostedWebTechnicalAdmission = canonicalHostedSource
@@ -4575,11 +4638,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                 ? renderWithTargetedSurfaceBoundary(embeddedPane)
                 : embeddedPane;
         }
-        const hostedWebMount = resolveHostedWebProjectionMount({
-            pluginId: descriptor!.pluginId,
-            contributionId: renderer.contributionId,
-            entriesById: props.pluginUiProjection?.hostedWebById ?? {},
-        });
+        const hostedWebMount = readHostedWebRenderer(renderer.contributionId);
         return renderHostedWebPane(
             hostedWebMount?.contributionId ?? '',
             hostedWebMount?.contribution ?? null,
@@ -4606,20 +4665,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     ? 'ephemeral_renderer_artifact_unavailable'
                     : 'targeted_renderer_artifact_unavailable');
         }
-        const contributionId = selectedEmbeddedRenderer
-            ? selectedEmbeddedRenderer.identity.localId
-            : resolvePluginUiProjectionContributionId({
-                family: 'reactNativeBundle',
-                pluginId: descriptor!.pluginId,
-                contributionId: renderer.contributionId,
-                entriesById: props.pluginUiProjection?.reactNativeBundlesById ?? {},
-            });
-        const projectedContribution = selectedEmbeddedRenderer
-            ? mountedRendererArtifact
-            : contributionId
-                ? props.pluginUiProjection?.reactNativeBundlesById[contributionId] ?? null
-                : null;
-        const { contribution, exactSelectionMissing } = resolveRendererArtifact(projectedContribution, 'reactNative');
+        const { contributionId, contribution, exactSelectionMissing } = readReactNativeRenderer(renderer.contributionId);
         if (exactSelectionMissing) return renderMissingPageArtifact();
         const runtime = readReactNativeRuntimeState(
             contribution ?? null,
@@ -4642,9 +4688,7 @@ function PluginSurfaceHostMount(props: Readonly<(
         const moduleReference = generatedV2
             ? readPluginUiGeneratedReactNativeModuleReference(artifactGraph)
             : undefined;
-        const reactNativeRequiredHostMethods = readRequiredPluginSurfaceHostMethods(
-            renderer.requiredHostMethods ?? contribution?.requiredHostMethods,
-        );
+        const reactNativeRequiredHostMethods = readReactNativeRequiredMethods(renderer.requiredHostMethods, contribution);
         const reactNativeTechnicalAdmission = generatedV2
             ? resolvePluginUiRendererTechnicalAdmission({
                 requiredHostMethods: reactNativeRequiredHostMethods,

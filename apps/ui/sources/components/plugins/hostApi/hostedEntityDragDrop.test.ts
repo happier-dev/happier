@@ -8,6 +8,45 @@ import { createHostedEntityDragDropHandlers } from './hostedEntityDragDrop';
 import { createPluginSurfaceHostApi } from '../surfaces/createPluginSurfaceHostApi';
 
 describe('hosted entity coordinates and mount retirement', () => {
+    it('sends a mounted selection to the composer chooser and leaves it available after cancel', async () => {
+        const runtime = createEntityDragDropRuntime();
+        const scope = { serverId: 'home', accountId: 'account' };
+        const source = {
+            descriptor: { id: 'selection', title: 'Selection', platforms: ['web' as const],
+                client: { artifactId: 'ui', exportName: 'activate' }, referenceSchema: { type: 'string' as const } },
+            describe: (reference: PluginUiJsonValueV1) => ({ title: String(reference) }),
+            isCurrent: () => true,
+        };
+        const binding = createPluginEntityDragDropBinding({
+            runtime, pluginId: 'acme.office', mountKey: 'iframe', scope, isCurrent: () => true,
+            readSource: () => source, readTarget: () => null, executeAction: async () => ({ status: 'applied' }),
+        });
+        const titles: string[] = [];
+        const hosted = createHostedEntityDragDropHandlers({
+            binding, isCurrent: () => true, readSessionItem: () => null,
+            mentionInComposer: async (sourceId: string) => {
+                titles.push(runtime.describeSource(sourceId)!.title);
+                return titles.length === 1 ? null : { status: 'applied' as const };
+            },
+        });
+        const surface = { pluginId: 'acme.office', contributionId: 'viewer', surfaceId: 'iframe', placement: 'sessionPane' as const,
+            platform: 'web' as const, channel: 'internal' as const, resourceScope: [], diagnostics: [] };
+        const api = createPluginSurfaceHostApi({ surfaceContext: surface, handlers: hosted.handlers });
+        const send = (payload: PluginUiJsonValueV1) => api.handleRequest({
+            version: 1, requestId: 'mention', surface, method: 'updateEntityDragDrop', payload,
+        });
+        expect(await send({ kind: 'mountSource', mountId: 'selected', sourceId: 'selection', reference: 'Prices, B6' }))
+            .toEqual({ accepted: true });
+        const mention = { kind: 'mentionInComposer', mountId: 'selected' };
+        expect(await send(mention)).toEqual({ accepted: true, outcome: null });
+        expect(await send(mention)).toEqual({ accepted: true, outcome: { status: 'applied' } });
+        expect(titles).toEqual(['Prices, B6', 'Prices, B6']);
+        await send({ kind: 'unmount', mountId: 'selected' });
+        expect(await send(mention)).toEqual({ accepted: false });
+        hosted.dispose();
+        binding.dispose();
+    });
+
     it('projects mounted source admission, pending settlement and retirement through the existing watch', async () => {
         const runtime = createEntityDragDropRuntime();
         const scope = { serverId: 'home', accountId: 'account' };

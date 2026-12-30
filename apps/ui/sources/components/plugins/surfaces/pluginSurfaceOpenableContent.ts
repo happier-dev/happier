@@ -36,6 +36,7 @@ import {
     workspaceStatFile,
     type WorkspaceFileSystemTarget,
 } from '@/sync/ops/workspaceFileSystem';
+import { watchMachineScmWorkspaceChanges } from '@/sync/ops/scm/machineScmWorkspaceWatch';
 
 import type {
     PluginSurfaceHostApiHandlers,
@@ -50,6 +51,7 @@ import { createPluginSurfaceHostApiError } from './createPluginSurfaceHostApi';
 export type PluginSurfaceOpenableContentBinding = Readonly<{
     ref: OpenableContentRefV1;
     workspaceFile?: PluginSurfaceOpenableWorkspaceFile;
+    watch?: (listener: () => void) => () => void;
     stat: (options?: PluginSurfaceHostApiRequestOptions) => Promise<OpenableContentStatResultV1>;
     read: (
         request: OpenableContentReadRequestV1,
@@ -113,6 +115,19 @@ export function readMountedWorkspaceFileViewerLaunch(input: Parameters<typeof re
     if (!selected) return undefined;
     const { workspaceId, machineId } = selected.workspace;
     return Object.freeze({ workspaceFile: Object.freeze({ workspaceId, machineId, path: selected.path }) });
+}
+
+/** An opaque file viewer gets a checkout operand only when the person's code runs. */
+export function readMountedOpaqueWorkspaceFileViewerLaunch(input: Readonly<{
+    target?: PluginUiHostApiSurfaceTargetV1;
+    account?: ServerAccountScope;
+    binding: PluginSurfaceOpenableContentBinding;
+    pageCodeForeign: boolean;
+}>) {
+    const { target, account, binding, pageCodeForeign } = input;
+    if (pageCodeForeign) return binding.ref;
+    const checkout = readMountedWorkspaceFileViewerLaunch({ target, account, file: binding.workspaceFile, allowNestedRoot: true });
+    return checkout ? Object.freeze({ ...binding.ref, ref: binding.ref, ...checkout }) : binding.ref;
 }
 
 /** Give the Workbench the file selected by the mounted Files view. */
@@ -526,8 +541,21 @@ export function createWorkspaceFileOpenableContentBinding(input: Readonly<{
         }
     };
 
-    return Object.freeze({ ref, workspaceFile: Object.freeze({ target: input.target, path: filePath }), stat, read,
-        ...(input.retainOpenedEdition ? { readOpenedEdition: () => openedEdition } : {}) });
+    const target = input.target;
+    const serverId = target.kind === 'managed' ? undefined : target.serverId;
+    const watch = target.kind !== 'managed' && serverId
+        ? (listener: () => void) => watchMachineScmWorkspaceChanges(target.machineId, {
+            serverId, directory: target.rootPath, onChange: listener,
+            onUnavailable: () => {},
+        }).dispose : undefined;
+    return Object.freeze({
+        ref,
+        workspaceFile: Object.freeze({ target: input.target, path: filePath }),
+        stat,
+        read,
+        ...(watch ? { watch } : {}),
+        ...(input.retainOpenedEdition ? { readOpenedEdition: () => openedEdition } : {}),
+    });
 }
 
 function artifactOpenableContentRevision(bodyVersion: number, hash: string): string {
@@ -598,15 +626,29 @@ export function createArtifactOpenableContentBinding(input: Readonly<{
 }
 
 /**
- * Host-adapter parser for the two exact public Openable methods. The selected
+ * Host-adapter parser for the exact public Openable methods. The selected
  * binding is the authority for the one opaque reference; a foreign ref cannot
  * reach a reader even if it has a syntactically valid handle.
  */
 export function createPluginSurfaceOpenableContentHandlers(input: Readonly<{
     binding: PluginSurfaceOpenableContentBinding;
     isCurrent?: () => boolean;
-}>): Pick<PluginSurfaceHostApiHandlers, 'statOpenableContent' | 'readOpenableContent'> {
+}>): Pick<PluginSurfaceHostApiHandlers, 'statOpenableContent' | 'readOpenableContent' | 'watchOpenableContent'> {
+    const { watch } = input.binding;
     return {
+        ...(watch ? { watchOpenableContent: async (request, options) => {
+            const stale = currentOrStale(input.isCurrent);
+            if (stale) return stale;
+            const parsed = OpenableContentStatRequestV1Schema.safeParse(request.payload);
+            const subscription = options?.openableContentSubscription;
+            if (!parsed.success || !subscription || !sameRef(parsed.data.ref, input.binding.ref)) {
+                return invalidPayload('plugin_surface_openable_content_ref_invalid');
+            }
+            subscription.retain(watch(() => {
+                if (input.isCurrent?.() !== false) subscription.publish();
+            }));
+            return null;
+        } } satisfies Pick<PluginSurfaceHostApiHandlers, 'watchOpenableContent'> : {}),
         statOpenableContent: async (request, options): Promise<PluginUiJsonValueV1> => {
             const stale = currentOrStale(input.isCurrent);
             if (stale) return stale;

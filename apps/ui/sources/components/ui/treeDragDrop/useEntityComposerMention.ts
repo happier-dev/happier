@@ -5,6 +5,17 @@ import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAc
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { useEntityDragDropRuntime } from './entityDragDropHooks';
 
+export function useMountedEntityComposerMention() {
+    const runtime = useEntityDragDropRuntime();
+    const { openMoveSheet } = useSessionListMoveSheet();
+    return useCallback((sourceId: string, signal: AbortSignal) => {
+        const source = runtime.describeSource(sourceId);
+        if (!source) return Promise.resolve(null);
+        return openMoveSheet({ runtime, sourceLabel: source.title, composerOnly: true, signal,
+            prepareSource: () => ({ sourceId, dispose: () => {} }) });
+    }, [openMoveSheet, runtime]);
+}
+
 /** Row-menu adapter to the same staged chooser and composer target used by pointer/keyboard carries. */
 export function useEntityComposerMention() {
     const runtime = useEntityDragDropRuntime();

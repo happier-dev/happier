@@ -277,6 +277,7 @@ function createDemoSurfaceHost(initial: SurfaceContext): DemoSurfaceHost {
             throw new Error('dev surface has no resources');
         },
         statOpenableContent: async () => ({ status: 'unsupported' as const }),
+        watchOpenableContent: async () => ({ dispose: () => undefined }),
         readOpenableContent: async () => ({ status: 'unsupported' as const }),
         watchResource: async () => {
             throw new Error('dev surface has no resources');

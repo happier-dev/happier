@@ -209,6 +209,7 @@ export function usePluginSurfaceDaemonInteraction(input: Readonly<{
 
 /** The identity and environment facts a placement owns about its mount. */
 export type BoundPluginSurfaceFacts = Readonly<{
+    openableContentRequiredHostMethods?: readonly PluginUiHostMethodV1[] | null;
     pluginId: string;
     /** The contribution declaring the surface (its `descriptorId`), not its renderer. */
     contributionId: string;
@@ -1001,6 +1002,18 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     });
     const opaqueOpenableContent = openableSqliteTarget ? undefined : binding?.openableContent;
     const isOpenableContentViewer = opaqueOpenableContent !== undefined;
+    const viewerMethods = new Set(isOpenableContentViewer
+        ? input.facts.openableContentRequiredHostMethods?.filter(method =>
+            method === 'executeAction' || method === 'downloadFile' || method === 'activeComposer'
+            || method === 'readComposer' || method === 'applyComposer' || method === 'focusComposer'
+            || method === 'pickWorkspaceFile' || method === 'updateEntityDragDrop')
+        : []);
+    const allowsMountedHandlers = !isOpenableContentViewer
+        || viewerMethods.has('activeComposer') || viewerMethods.has('readComposer')
+        || viewerMethods.has('applyComposer') || viewerMethods.has('focusComposer')
+        || viewerMethods.has('updateEntityDragDrop');
+    const allowsMachineHandlers = !isOpenableContentViewer
+        || viewerMethods.has('executeAction') || viewerMethods.has('downloadFile');
     if (!accountActiveAtConstruction || !parentActiveAtConstruction) {
         const hostApi = createPluginSurfaceHostApi({
             surfaceContext,
@@ -1065,13 +1078,11 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     }
 
     // Semantic mount handlers are derived only after this controller owns the
-    // exact Account/parent/retirement predicate. The selected workspace-file
-    // viewer bypasses this path entirely; its opaque binding remains its full
-    // method ceiling rather than acquiring a generic semantic capability.
+    // exact Account/parent/retirement predicate.
     let mountedHandlerFactory = binding?.createMountedHostApiHandlers;
-    let mountedHandlerBundle = isOpenableContentViewer
-        ? undefined
-        : mountedHandlerFactory?.({ isCurrent: isInteractionCurrent });
+    let mountedHandlerBundle = allowsMountedHandlers
+        ? mountedHandlerFactory?.({ isCurrent: isInteractionCurrent })
+        : undefined;
     let currentUiContextEnrichment: CurrentUiContextMountedEnrichment | null = null;
     let currentUiContextPresentation: boolean | 'covered' = false;
     const mountLifetime = new AbortController();
@@ -1507,7 +1518,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     const createDownloads = () => {
         const target = daemon;
         const authorityKey = readMachineAuthorityKey(readActionInputFacts());
-        return target && accountLifetime && !isOpenableContentViewer ? createPluginSurfaceDownloadOwner({
+        return target && accountLifetime && (!isOpenableContentViewer || viewerMethods.has('downloadFile')) ? createPluginSurfaceDownloadOwner({
             machineId: target.machineId, serverId: target.serverId ?? accountLifetime.scope.serverId,
             lifetimeSignal: mountLifetime.signal,
             resolveContributedAction: resolveCurrentContributedAction,
@@ -1545,7 +1556,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         }) : null;
     };
     let storedImages = createStoredImages();
-    const pickWorkspaceFile = accountLifetime && !isOpenableContentViewer
+    const pickWorkspaceFile = accountLifetime && (!isOpenableContentViewer || viewerMethods.has('pickWorkspaceFile'))
         ? createPluginWorkspaceFilePicker({
             readTarget: () => readActionInputFacts().surfaceTarget,
             lifetimeSignal: mountLifetime.signal,
@@ -1570,12 +1581,12 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             },
         }
         : readMountedHostApiHandlers();
-    const disposeHostApiMountedHandlers = sessionHandlers
+    const disposeHostApiMountedHandlers = sessionHandlers || downloads
         ? () => {
             storedImages?.dispose();
             liveStreams?.dispose();
             downloads?.dispose();
-            sessionHandlers.dispose();
+            sessionHandlers?.dispose();
             disposeMountedHostApiHandlers?.();
         }
         : disposeMountedHostApiHandlers;
@@ -1926,7 +1937,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         } : target;
         return Object.freeze({
             ...(executionTarget ? { executionTarget } : {}),
-            admissionMethods: isOpenableContentViewer ? [] : PLUGIN_UI_HOST_METHODS_V1.filter(method => {
+            admissionMethods: PLUGIN_UI_HOST_METHODS_V1.filter(method => {
+                if (isOpenableContentViewer && !viewerMethods.has(method)) return false;
                 if (!isDaemonOwnedPluginSurfaceMethod(method)) return false;
                 if (method === 'readResource') return canReadResource || Boolean(environmentDatabaseResource);
                 if (method === 'watchResource') return canWatchResource || target !== null || Boolean(environmentDatabaseResource);
@@ -1973,8 +1985,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         pluginUiProjection: input.facts.pluginUiProjection,
         surfaceContext,
         // The generic host owns these methods even before an execution target
-        // exists. Resource declarations retain their own capability ceiling;
-        // opaque viewers retain only their concrete file binding's methods.
+        // exists. Resource declarations and opaque viewers retain their own capability ceilings.
         readMachineBindings: () => machineApiBindings,
         get targetSourceCustody() { return readActionInputFacts().targetedContributions?.target.sourceCustody; },
         ...(callerBinding?.sourceCustody ? { callerSourceCustody: callerBinding.sourceCustody } : targetedContributions
@@ -2032,7 +2043,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),
         ...(clientAction ? { clientAction } : {}),
-        ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent } : {}),
+        ...(opaqueOpenableContent ? { openableContent: opaqueOpenableContent, viewerMethods } : {}),
         ...(binding?.openSurface ? { openSurface: binding.openSurface } : {}),
         ...(binding?.resourceNavigation ? { resourceNavigation: binding.resourceNavigation } : {}),
         readMountedHostApiHandlers: () => ({ ...readHostApiMountedHandlers(),
@@ -2197,7 +2208,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             const nextMachineResourceIdentity = readMachineResourceBindingIdentity(currentFacts);
             const nextMachineBindingsKey = readMachineBindingsKey(currentFacts, nextMachineResourceIdentity);
             let machineBindingsChanged = false;
-            if (!isOpenableContentViewer && machineBindingsKey !== nextMachineBindingsKey) {
+            if (allowsMachineHandlers && machineBindingsKey !== nextMachineBindingsKey) {
                 const nextAuthorityKey = readMachineAuthorityKey(currentFacts);
                 const nextResourceIdentityKey = stableJsonStringify(nextMachineResourceIdentity);
                 const authorityChanged = machineAuthorityKey !== nextAuthorityKey;
@@ -2252,7 +2263,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                 changed = true;
             }
             declaredResourceStore?.reconcile({ machineBindingsChanged });
-            if (isOpenableContentViewer || mountedHandlerFactory === next.createMountedHostApiHandlers) return changed;
+            if (!allowsMountedHandlers || mountedHandlerFactory === next.createMountedHostApiHandlers) return changed;
             disposeMountedBundle();
             mountedHandlerFactory = next.createMountedHostApiHandlers;
             mountedHandlerBundle = mountedHandlerFactory?.({ isCurrent: isInteractionCurrent });
@@ -2425,6 +2436,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             binding?.readResource,
             binding?.watchResource,
             binding?.openableContent,
+            facts.openableContentRequiredHostMethods?.join(','),
             binding?.mountedHostApiHandlers,
             binding?.disposeMountedHostApiHandlers,
         ],

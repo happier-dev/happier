@@ -144,6 +144,7 @@ const HOSTED_WEB_PRODUCED_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethodV1>(
         'watchComposer',
         'acquireComposerInputLock',
         'watchSession',
+        'watchOpenableContent',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -157,6 +158,7 @@ const HOSTED_WEB_HOST_RESOURCE_SUBSCRIPTION_METHODS = new Set<PluginUiHostMethod
         'watchComposer',
         'acquireComposerInputLock',
         'watchSession',
+        'watchOpenableContent',
         'watchLiveStream',
         'watchPresence',
         'watchEntityDragDrop',
@@ -830,6 +832,18 @@ export function createHostedFrameHostApiBridgeHandler<TAuthority>(
                                 subscriptionId: message.subscriptionId,
                                 event,
                             });
+                        },
+                    } } } : {}),
+                    ...(message.method === 'watchOpenableContent' ? { options: { openableContentSubscription: {
+                        retain: (release: () => void) => {
+                            const state = hostResourceState(message.subscriptionId);
+                            if (disposed || !isCurrent() || !isPublishableHostResourceState(state)) { release(); return; }
+                            hostResourceSubscriptions.set(message.subscriptionId, { state, release });
+                        },
+                        publish: () => {
+                            if (disposed || !isCurrent() || !isPublishableHostResourceState(hostResourceState(message.subscriptionId))) return;
+                            pushToFrame({ wireVersion: PLUGIN_UI_HOST_API_WIRE_VERSION_V1, kind: 'subscription', identity: binding.identity,
+                                subscriptionId: message.subscriptionId, event: 'invalidated' });
                         },
                     } } } : {}),
                     ...(message.method === 'watchEntityDragDrop' ? { options: { entityDragDropSubscription: {

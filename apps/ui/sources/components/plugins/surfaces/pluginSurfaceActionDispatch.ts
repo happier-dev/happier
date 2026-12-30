@@ -3972,6 +3972,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     }>;
     /** Exact selected workspace-file viewer binding; absent means no file custody. */
     openableContent?: PluginSurfaceOpenableContentBinding;
+    viewerMethods?: ReadonlySet<PluginUiHostMethodV1>;
     /** Exact mounted provenance for app-scope transient presentation. */
     interactionRequester?: InteractionTransientRequesterV1;
     /**
@@ -4001,12 +4002,19 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     disposeMountedHostApiHandlers?: () => void;
     isCurrent?: () => boolean;
 }>): PluginSurfaceHostApiV1 {
-    // Workspace-file viewers are a distinct semantic role. The concrete
-    // openable binding is its authority, so install exactly its context/stat/read
-    // handlers instead of carrying a second static method list through the UI.
-    // This branch intentionally constructs none of the generic local, Action,
-    // feedback, Resource, navigation, or selection handlers.
-    if (input.openableContent) {
+    // The openable binding owns the file methods. Other methods must come from
+    // the selected viewer's declaration and an existing mount owner.
+    const openableHandlers = input.openableContent ? createPluginSurfaceOpenableContentHandlers({
+        binding: input.openableContent,
+        ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
+    }) : undefined;
+    const readForeignPage = () => readForeignPluginPage(input.callerPageOrigin,
+        input.actionAccountLifetime?.scope ?? (openableHandlers ? input.accountLifetime?.scope : undefined));
+    const { watchOpenableContent, ...openableReadHandlers } = openableHandlers ?? {};
+    const readOpenableHandlers = (): PluginSurfaceHostApiHandlers => readForeignPage()
+        ? openableReadHandlers
+        : { ...openableReadHandlers, ...(watchOpenableContent ? { watchOpenableContent } : {}) };
+    if (openableHandlers && !input.viewerMethods?.size) {
         return createPluginSurfaceHostApi({
             surfaceContext: input.surfaceContext,
             ...(input.accountLifetime ? { accountLifetime: input.accountLifetime } : {}),
@@ -4015,12 +4023,7 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
             ...(input.resolveUnavailableError ? { resolveUnavailableError: input.resolveUnavailableError } : {}),
             ...(input.isConnectionPending ? { isConnectionPending: input.isConnectionPending } : {}),
             ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
-            handlers: {
-                ...createPluginSurfaceOpenableContentHandlers({
-                    binding: input.openableContent,
-                    ...(input.isCurrent ? { isCurrent: input.isCurrent } : {}),
-                }),
-            },
+            readHandlers: readOpenableHandlers,
             ...(input.disposeMountedHostApiHandlers
                 ? { onDispose: input.disposeMountedHostApiHandlers }
                 : {}),
@@ -4249,14 +4252,28 @@ export function createPluginSurfaceActionHostApi(input: Readonly<{
     };
     const hostApi = createPluginSurfaceHostApi({ ...hostApiInput,
         refuseRequest: request => {
-            const page = readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope);
+            if (openableHandlers) return undefined;
+            const page = readForeignPage();
             return page && refuseForeignPageHostRequest(request, page, input.mountedComposer,
                 () => createPluginSurfaceActionFailurePayload(projectHostActionFailure(createForeignPageRefusalV1())));
         },
-        get admissionMethods() { refreshMachineBindings(); return machineBindings.admissionMethods; },
+        get admissionMethods() {
+            if (openableHandlers && readForeignPage()) return [];
+            refreshMachineBindings();
+            return machineBindings.admissionMethods;
+        },
         readHandlers: () => {
             refreshMachineBindings();
             const mounted = readMountedHandlers();
+            if (openableHandlers) {
+                if (readForeignPage()) return openableReadHandlers;
+                const handlers = { ...openableHandlers };
+                for (const method of input.viewerMethods ?? []) {
+                    const handler = method === 'executeAction' ? executeAction : mounted[method];
+                    if (handler) handlers[method] = handler;
+                }
+                return handlers;
+            }
             return { ...mounted, ...hostApiInput.handlers, ...machineHandlers,
                 ...(resourceDisposeHostResource || mounted.disposeHostResource ? { disposeHostResource } : {}),
             };

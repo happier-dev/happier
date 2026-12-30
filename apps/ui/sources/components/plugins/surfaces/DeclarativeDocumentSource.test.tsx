@@ -302,6 +302,7 @@ function createDocumentHost(input: Readonly<{
         readResource: input.readResource,
         statOpenableContent: async () => unexpectedHostApiCall('statOpenableContent'),
         readOpenableContent: async () => unexpectedHostApiCall('readOpenableContent'),
+        watchOpenableContent: async () => unexpectedHostApiCall('watchOpenableContent'),
         openSurface: async () => unexpectedHostApiCall('openSurface'),
         replacePageLocation: async () => unexpectedHostApiCall('replacePageLocation'),
         setUnsavedChanges: async () => unexpectedHostApiCall('setUnsavedChanges'),

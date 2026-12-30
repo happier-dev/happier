@@ -4,6 +4,7 @@ import {
     PluginUiUpdateEntityDragDropRequestV1Schema,
     PluginUiWatchEntityDragDropRequestV1Schema,
     type EntityDragItemV1,
+    type EntityDropOutcomeV1,
     type PluginUiEntityDropDestinationV1,
     type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
@@ -26,6 +27,7 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
     binding: PluginEntityDragDropBinding;
     isCurrent: () => boolean;
     readSessionItem: () => EntityDragItemV1 | null;
+    mentionInComposer?: (sourceId: string, signal: AbortSignal) => Promise<EntityDropOutcomeV1 | null>;
 }>): Readonly<{ handlers: PluginSurfaceHostApiHandlers; dispose: () => void }> {
     const mounts = new Map<string, Readonly<{ id: string; dispose: () => void; source?: PluginEntityDragSourceMount; sourceKind?: import('@happier-dev/protocol/plugins/ui').EntityDragKindV1; target?: PluginEntityDropTargetMount; layout?: { bounds: WindowBounds; viewport: { width: number; height: number } } }>>();
     let frameBounds: WindowBounds | null = null;
@@ -162,6 +164,12 @@ export function createHostedEntityDragDropHandlers(input: Readonly<{
                         title: description.title,
                         ...(description.subtitle !== undefined ? { subtitle: description.subtitle } : {}),
                     } : null };
+                }
+                if (command.kind === 'mentionInComposer') {
+                    const source = mounts.get(command.mountId)?.source;
+                    if (!source?.isCurrent() || !input.mentionInComposer) return { accepted: false };
+                    const outcome = await input.mentionInComposer(source.id, cancellation.signal);
+                    return { accepted: true, outcome };
                 }
                 if (command.kind === 'choose') {
                     const source = mounts.get(command.mountId)?.source;

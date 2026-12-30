@@ -365,3 +365,9 @@ describe('saved Project checkout selection', () => {
     expect(PluginUiSelectActionInputResultV1Schema.safeParse({ kind: 'projectCheckout', checkout: { ...checkout, workspaceId: undefined } }).success).toBe(false);
   });
 });
+
+it('negotiates openable file observation starting with host API 1.12', () => {
+  expect(parseRequestEnvelopeMethod('watchOpenableContent')).toBe(true);
+  expect(isPluginUiHostMethodSupportedInVersionV1('watchOpenableContent', '1.11.0')).toBe(false);
+  expect(isPluginUiHostMethodSupportedInVersionV1('watchOpenableContent', '1.12.0')).toBe(true);
+});

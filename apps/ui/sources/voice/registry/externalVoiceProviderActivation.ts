@@ -431,6 +431,7 @@ function createUnavailableInvocationUi(): PluginUiHostApi {
     settleEphemeralInput: async () => unavailable(),
     readResource: async () => unavailable(),
     statOpenableContent: async () => unavailable(),
+    watchOpenableContent: async () => unavailable(),
     readOpenableContent: async () => unavailable(),
     watchResource: async () => unavailable(),
     openSurface: async () => unavailable(),

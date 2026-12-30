@@ -53,6 +53,10 @@ export type PluginSurfaceHostApiRequestOptions = Readonly<{
         publish: (state: import('@happier-dev/protocol/plugins/ui').PluginUiEntityDragDropStateV1) => void;
         retain: (release: () => void) => void;
     }>;
+    openableContentSubscription?: Readonly<{
+        publish: () => void;
+        retain: (release: () => void) => void;
+    }>;
     presenceSubscription?: Readonly<{
         publish: (snapshot: import('@happier-dev/protocol/plugins/ui').PluginUiPresenceSnapshotV1) => void;
         retain: (release: () => void) => void;

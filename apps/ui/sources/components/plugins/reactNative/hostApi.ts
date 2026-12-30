@@ -146,6 +146,8 @@ type PluginReactNativeHostRequestSubscription = Readonly<{
  * context or a second source of author-visible surface facts.
  */
 type PluginReactNativeHostRequestTransport = Readonly<{
+    watchOpenableContent: (ref: import('@happier-dev/protocol/plugins/openableContent').OpenableContentRefV1, listener: () => void,
+        options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchPresence: (payload: PluginUiWatchPresenceRequestV1, listener: (snapshot: PluginUiPresenceSnapshotV1) => void,
         options?: PluginSurfaceHostApiRequestOptions) => Promise<PluginReactNativeHostRequestSubscription>;
     watchCurrentUiAction: (subscriptionId: string, listener: (result: PluginUiCurrentUiActionResultV1) => void,
@@ -639,6 +641,17 @@ function createPluginReactNativeHostRequestTransport(params: Readonly<{
             } catch (error) { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); throw error; }
             return { subscriptionId: payload.subscriptionId,
                 dispose: async () => { subscriptions.dispose({ surface: params.requestSurface, subscriptionId: payload.subscriptionId }); } };
+        },
+        watchOpenableContent: async (ref, listener, options) => {
+            const subscriptionId = randomUUID();
+            const subscription = subscriptions.registerValue(params.requestSurface, subscriptionId, listener);
+            try {
+                await request('watchOpenableContent', { ref }, { ...options, openableContentSubscription: {
+                    retain: subscription.retain,
+                    publish: () => subscription.publish('invalidated'),
+                } });
+            } catch (error) { subscription.dispose(); throw error; }
+            return { subscriptionId, dispose: async () => { subscription.dispose(); } };
         },
         watchEntityDragDrop: async (payload, listener, options) => {
             const subscription = subscriptions.registerValue(params.requestSurface, payload.subscriptionId,
@@ -1312,6 +1325,13 @@ export function createCanonicalPluginReactNativeHostApiAdapter(params: Readonly<
             const resourceContent = await readCanonicalResource(result);
             assertDeliveryActive(options?.signal);
             return resourceContent;
+        },
+        watchOpenableContent: async (ref, listener, options) => {
+            assertActive(options?.signal);
+            assertInstalled('watchOpenableContent');
+            const subscription = await transport.watchOpenableContent(ref, listener, options);
+            try { assertDeliveryActive(options?.signal); } catch (error) { await subscription.dispose(); throw error; }
+            return { dispose: subscription.dispose };
         },
         statOpenableContent: async (ref, options) => {
             assertActive(options?.signal);
