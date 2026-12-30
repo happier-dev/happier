@@ -1,4 +1,4 @@
-import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionSavedValuesChangeV1 } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions';
 import type { SessionGoalConditionFieldsWriteV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { RENEWED_ACCESS_TOKEN_AUTH_GENERATION } from '@/session/runtime/control/credentialRenewal';
@@ -544,13 +544,13 @@ export function registerSessionControlHandlers(
       const goalEdit = admitSessionGoalEditV1(workState, parsed.data);
       const owner = !context || context.verifiedLocalPeer === true
         || context.authorization?.kind === 'session.write' && context.authorization.authority === 'sessionOwner';
-      const savedValues = owner ? 'none' : readGoalConditionSavedValuesChangeV1(
+      const ownerSource = owner ? 'none' : readGoalConditionOwnerSourceChangeV1(
         readSessionWorkStatePrimaryGoalV1(workState)?.conditions, conditions,
       );
-      if (savedValues === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
+      if (ownerSource === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
       if (writesConditions && !sessionGoalMutationHasNativeField(parsed.data)) {
         return await writeGoalConditions({ conditions, conditionChangeReason,
-          expectedRevision: savedValues === 'retained' ? goalEdit?.expectedRevision : expectedRevision }, context?.signal);
+          expectedRevision: ownerSource === 'retained' ? goalEdit?.expectedRevision : expectedRevision }, context?.signal);
       }
       // A compound native edit settles in the owner metadata write for its provider acknowledgement.
       if (writesConditions && !opts.goalConditionWriter?.canWriteOwnerMetadata()) return unsupported(method);

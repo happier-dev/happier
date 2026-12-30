@@ -400,12 +400,18 @@ describe('Machine Session controls requested by someone other than the installed
     expect(homeReads.filter(read => read.startsWith(owner.token))).toEqual([]);
   });
 
-  it('refuses a new Goal source with saved values from the Session editor on the Machine route', async () => {
+  it.each([
+    ['a command with saved values', { kind: 'command', input: { command: 'report fixture',
+      env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } }, report: { kind: 'reading' } }],
+    ['a command', { kind: 'command', input: { command: 'report fixture' }, report: { kind: 'reading' } }],
+    ['a Project script', { kind: 'project_script', input: { workspace: { serverId: 'home', workspaceId: 'other', machineId: 'other-machine', rootPath: '/work' },
+      selection: { kind: 'named', name: 'measure' } }, report: { kind: 'reading' } }],
+    ['an app reading', { kind: 'reading', binding: { action: { pluginId: 'fixture.metrics', localId: 'latency' }, inputs: {}, rangeInput: 'period',
+      granularity: 'hour', measure: 'p95', unit: 's', subject: 'checkout' }, range: { from: 0, to: 1 } }],
+  ])('refuses %s as a new Goal source from the Session editor on the Machine route', async (_name, source) => {
     const condition = {
       id: 'report', name: 'Report', kind: 'measure', unit: 's', target: '2', comparator: 'lt',
-      precision: 1, mustStay: false, proof: 'self',
-      source: { kind: 'command', input: { command: 'report fixture',
-        env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } }, report: { kind: 'reading' } },
+      precision: 1, mustStay: false, proof: 'self', measure: 'p95', subject: 'checkout', source,
     };
     const handler = handlers.get(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS)!;
     await expect(handler({ sessionId: editedSessionId, conditions: [condition] }, granteeContext(true)))

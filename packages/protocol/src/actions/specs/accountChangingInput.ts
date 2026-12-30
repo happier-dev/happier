@@ -33,19 +33,23 @@ export function workflowChangesAccount(definition: unknown): boolean {
   return containsStartThatChangesAccount(definition) || containsSavedSecret(definition);
 }
 
-/** A Goal whose conditions a later check measures with the Account's saved values, such as a Project script that gets one of its Saved Secrets. */
+/**
+ * A Goal with a source that a later check measures. The check counts it as the owner's own step, so only the owner or
+ * their Agent puts one into a Goal.
+ */
 export function goalChangesAccount(goal: unknown): boolean {
-  return containsSavedSecret(readRecord(goal).conditions);
+  const { conditions } = readRecord(goal);
+  return Array.isArray(conditions) && conditions.some(condition => readRecord(condition).source != null);
 }
 
-/** Compare saved-value sources at their existing condition IDs before accepting an edit. */
-export function readGoalConditionSavedValuesChangeV1(
+/** Compare the Goal's sources at their existing condition IDs before accepting somebody else's edit. */
+export function readGoalConditionOwnerSourceChangeV1(
   previous: readonly WorkflowGoalConditionV1[] | undefined,
   next: readonly WorkflowGoalConditionV1[] | undefined,
 ): 'none' | 'retained' | 'introduced' {
   let retained = false;
   for (const condition of next ?? []) {
-    if (condition.kind !== 'measure' || !containsSavedSecret(condition.source)) continue;
+    if (condition.kind !== 'measure' || condition.source === undefined) continue;
     if (!previous?.some(current => current.id === condition.id && current.kind === 'measure'
       && sameStrictJsonValue(current.source, condition.source))) return 'introduced';
     retained = true;

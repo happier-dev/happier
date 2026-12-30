@@ -93,9 +93,9 @@ describe('Actions that change what belongs to the executing Account', () => {
     { version: 1, blocks: [{ kind: 'action', id: 'run', actionId: 'projects.compute.exec', input: { environmentBindings: { kind: 'literal', value: overlay } } }] },
   ];
   const plainStep = step({ destination: { kind: 'literal', value: 'https://example.test/status' } });
-  /** A Goal whose check later runs a Project script, with or without the Account's saved values. */
-  const goal = (environmentBindings?: object) => ({ objective: 'Ship', conditions: [{ kind: 'measure', id: 'errors', name: 'Errors', mustStay: false, proof: 'independent',
-    unit: 'errors', comparator: 'eq', target: '0', precision: 0, source: { kind: 'project_script', input: { selection: { kind: 'named', name: 'test' }, ...(environmentBindings ? { environmentBindings } : {}) } } }] });
+  /** A Goal whose check later runs a Project script, or another source. */
+  const goal = (environmentBindings?: object, source?: object) => ({ objective: 'Ship', conditions: [{ kind: 'measure', id: 'errors', name: 'Errors', mustStay: false, proof: 'independent',
+    unit: 'errors', comparator: 'eq', target: '0', precision: 0, source: source ?? { kind: 'project_script', input: { selection: { kind: 'named', name: 'test' }, ...(environmentBindings ? { environmentBindings } : {}) } } }] });
   const resume = (initialGoal: object) => ({ sessionId: 'session', intent: 'resume', resumeRequest: { type: 'resume-session', sessionId: 'session', directory: '/work', initialGoal } });
   const surface = (owner: object) => ({ serverId: 'home', accountId: 'owner', owner });
   /** Each Action with inputs that change something of the Account, then ordinary inputs a guest may still send. */
@@ -105,8 +105,9 @@ describe('Actions that change what belongs to the executing Account', () => {
     ['session.spawn_new', [{ initialTriggers: [trigger] }, { initialAccess: grants }, { primaryTeamId: 'team' }, { secretReferenceOverlay: overlay },
       { directory: { kind: 'managed' }, sessionPlacement: { kind: 'preset', homeId: 'home', presetId: 'preset' } }],
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
-    ['session.goal.set', [{ sessionId: 'session', ...goal(overlay) }], [{ sessionId: 'session', ...goal() }, { sessionId: 'session', objective: 'Ship' }]],
-    ['session.open', [resume(goal(overlay))], [resume(goal())]],
+    ['session.goal.set', [{ sessionId: 'session', ...goal(overlay) }, { sessionId: 'session', ...goal() },
+      { sessionId: 'session', ...goal(undefined, { kind: 'reading', binding: {}, range: {} }) }], [{ sessionId: 'session', objective: 'Ship' }]],
+    ['session.open', [resume(goal(overlay)), resume(goal())], [resume({ objective: 'Ship' })]],
     ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],
     ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
     // Asking opens a Discussion of the owner's; the preview only shows what would be quoted.

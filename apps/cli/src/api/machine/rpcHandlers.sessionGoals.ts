@@ -9,7 +9,7 @@ import { readWorkspacePathSpellingV1 } from '@happier-dev/protocol/workspaces/wo
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSessionAddressV1 } from '@happier-dev/protocol/actions/sessionAddressV1';
 import { DaemonSessionGoalSetConditionsRequestV1Schema, DaemonSessionGoalSetRequestV2Schema } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
-import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionSavedValuesChangeV1 } from '@happier-dev/protocol/actions';
+import { ACCOUNT_CHANGE_REFUSAL_V1, readGoalConditionOwnerSourceChangeV1 } from '@happier-dev/protocol/actions';
 import { admitSessionGoalEditV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge';
 import { readSessionWorkStatePrimaryGoalV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
 import { readSessionWorkStateV1FromMetadata } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
@@ -449,11 +449,11 @@ async function executeGoalControl(params: Readonly<{
     }
     const workState = !resolved.isOwner && conditionRequest?.conditions !== undefined
       ? readSessionWorkStateV1FromMetadata(resolved.getCurrentSessionMetadata()) : null;
-    const savedValues = resolved.isOwner ? 'none' : readGoalConditionSavedValuesChangeV1(
+    const ownerSource = resolved.isOwner ? 'none' : readGoalConditionOwnerSourceChangeV1(
       readSessionWorkStatePrimaryGoalV1(workState)?.conditions, conditionRequest?.conditions,
     );
-    if (savedValues === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
-    const revision = savedValues === 'retained' && conditionRequest
+    if (ownerSource === 'introduced') return ACCOUNT_CHANGE_REFUSAL_V1;
+    const revision = ownerSource === 'retained' && conditionRequest
       ? admitSessionGoalEditV1(workState, conditionRequest)?.expectedRevision : expectedRevision;
     const request = {
       sessionId: resolved.sessionId,
@@ -471,7 +471,7 @@ async function executeGoalControl(params: Readonly<{
         defaultSessionId: resolved.sessionId,
         ...(params.context.authorization?.kind === 'session.write' ? { rpcSessionAuthorization: params.context.authorization } : {}) });
       // This condition edit has already been compared with the admitted Goal revision.
-      if (savedValues === 'retained' && params.context.callerAuthority === 'present_user') {
+      if (ownerSource === 'retained' && params.context.callerAuthority === 'present_user') {
         return await resolved.actionDeps.sessionGoalSet({ ...request, context, signal: params.context.signal });
       }
       const result = await createActionExecutor(resolved.actionDeps).execute('session.goal.set', request, context);

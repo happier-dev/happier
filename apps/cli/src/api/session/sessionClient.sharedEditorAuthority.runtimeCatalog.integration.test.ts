@@ -456,10 +456,11 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             kind: 'command', input: { command: 'report fixture' }, report: { kind: 'reading' },
         } as const;
         const measure = { id: 'report', name: 'Report', kind: 'measure', unit: 's',
-            comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self', source: plainSource } as const;
+            comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self',
+            measure: 'p95', subject: 'checkout', source: plainSource } as const;
         const savedSource = { ...plainSource,
             input: { ...plainSource.input, env: { FIXTURE_VALUE: 'happier:shared-secret:v1:fixture' } } };
-        async function sendSourceEdit(condition: Omit<typeof measure, 'target'> & { target: string }, index: string, owner = false) {
+        async function sendSourceEdit(condition: Omit<typeof measure, 'target' | 'source'> & { target: string; source: unknown }, index: string, owner = false) {
             const callId = index.repeat(32);
             const params = await socketRpcCodec.encodeParams(content, { conditions: [condition], expectedRevision: reopen()?.revision },
                 { method, callId });
@@ -470,14 +471,23 @@ describe('ApiSessionClient shared-editor metadata authority', () => {
             return socketRpcCodec.decodeResult(content, { ok: true, result: receipt }, callId);
         }
 
-        expect(await sendSourceEdit(measure, '1')).toMatchObject({ workState: { items: expect.any(Array) } });
-        const beforeSavedSource = reopen();
-        const protectedMeasure = { ...measure, source: savedSource };
-        expect(await sendSourceEdit(protectedMeasure, '2')).toMatchObject({ errorCode: 'permission_denied' });
-        expect(reopen()).toEqual(beforeSavedSource);
-        expect(await sendSourceEdit(protectedMeasure, '3', true)).toMatchObject({ workState: { items: expect.any(Array) } });
-        expect(await sendSourceEdit({ ...protectedMeasure, target: '3' }, '4')).toMatchObject({ workState: { items: expect.any(Array) } });
-        expect(reopen()?.conditions).toEqual([{ ...protectedMeasure, target: '3' }]);
+        const scriptSource = { kind: 'project_script', input: { workspace: { serverId: 'home', workspaceId: 'other', machineId: 'other-machine', rootPath: '/work' },
+            selection: { kind: 'named', name: 'measure' } }, report: { kind: 'reading' } } as const;
+        const readingSource = { kind: 'reading', binding: { action: { pluginId: 'fixture.metrics', localId: 'latency' }, inputs: {},
+            rangeInput: 'period', granularity: 'hour', measure: 'p95', unit: 's', subject: 'checkout' }, range: { from: 0, to: 1 } } as const;
+        const sources = [plainSource, savedSource, scriptSource, readingSource];
+        const beforeSources = reopen();
+        for (const [index, source] of sources.entries()) {
+            expect(await sendSourceEdit({ ...measure, source }, String(index + 1))).toMatchObject({ errorCode: 'permission_denied' });
+            expect(reopen()).toEqual(beforeSources);
+        }
+        // The owner saves each of them, and somebody else's change around a kept one still works.
+        for (const [index, source] of sources.entries()) {
+            const saved = { ...measure, source };
+            expect(await sendSourceEdit(saved, (index * 2 + 5).toString(16), true)).toMatchObject({ workState: { items: expect.any(Array) } });
+            expect(await sendSourceEdit({ ...saved, target: '3' }, (index * 2 + 6).toString(16))).toMatchObject({ workState: { items: expect.any(Array) } });
+            expect(reopen()?.conditions).toEqual([{ ...saved, target: '3' }]);
+        }
     });
 
     it('publishes cold layout-1 pending requests and their settlement through the owner tuple', async () => {
