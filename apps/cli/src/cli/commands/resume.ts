@@ -369,7 +369,7 @@ export async function handleResumeCommand(
     // The Session's own Machine reopens it, also when it belongs to someone else: the Action carries this person's authority there.
     if (!await runSessionAction(credentials, 'session.open', { sessionId: rawSession.id, intent: 'resume' })) return;
     const url = new URL(`/session/${encodeURIComponent(rawSession.id)}`, configuration.webappUrl);
-    console.log(`Started again on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
+    console.log(`Resume requested on ${await readSessionComputerName(credentials, plan.rowModel)}. This terminal does not show it.`);
     console.log(`  Look at it: ${url}`);
     console.log(`  Write to it: ${readCliToolName()} session send ${rawSession.id} "<message>"`);
     return;
@@ -466,8 +466,7 @@ export async function handleResumeCommand(
   }
 }
 
-/** False when the Action waits for this person's approval, which it has then said. */
-/** The name its owner gave it, else its host name. The Session has started by now, so an unreadable name never fails the command. */
+/** The name its owner gave it, with the recorded host name as a fallback. */
 async function readSessionComputerName(credentials: StoredCredentials, row: Readonly<{ machineId: string | null; host: string | null }>): Promise<string> {
   const { machineId } = row;
   const [machine] = machineId === null ? []
@@ -475,6 +474,7 @@ async function readSessionComputerName(credentials: StoredCredentials, row: Read
   return (machine && machine.label !== machineId ? machine.label : row.host) ?? 'its computer';
 }
 
+/** False when the Action waits for this person's approval, which it has then said. */
 async function runSessionAction(
   credentials: StoredCredentials,
   actionId: 'session.open' | 'session.unarchive',
