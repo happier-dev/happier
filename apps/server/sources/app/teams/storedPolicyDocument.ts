@@ -44,7 +44,7 @@ export function readStoredTeamPolicyDocument(raw: unknown, options?: Parameters<
     };
 }
 
-export function writeStoredTeamPolicyDocument(raw: Prisma.JsonValue, defaults: ManagedDefaultsV1 | null | undefined, others: Readonly<{
+export function writeStoredTeamPolicyDocument(raw: Prisma.JsonValue | undefined, defaults: ManagedDefaultsV1 | null | undefined, others: Readonly<{
     userBrowserExtension: BrowserUserBrowserExtensionPolicyV1 | undefined;
     usageBudgets: readonly TeamUsageBudgetV1[];
     computeMemberLimit?: JsonValue;
