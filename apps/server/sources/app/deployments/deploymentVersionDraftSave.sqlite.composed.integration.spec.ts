@@ -344,7 +344,9 @@ describe('Prepare personal deployment wording', () => {
                         const listed = await executor.execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { serverId, projectSourceId: source.source.id }, context);
                         if (!listed.ok) throw new Error(`List failed: ${listed.errorCode}`);
                         const item = DeploymentVersionListResultV1Schema.parse(listed.result).items.find(row => row.environmentId === environment.id && row.key === key);
-                        expect(item).toMatchObject({ revision, serving: { ...serving, test: null }, content: { artifactId: expect.any(String) } });
+                        // The first save adds the rule that everybody still sees the original.
+                        const everyone = { id: serving.originalVersionId, versionId: serving.originalVersionId, kind: 'everyone', off: false };
+                        expect(item).toMatchObject({ revision, serving: { ...serving, rules: [everyone], test: null }, content: { artifactId: expect.any(String) } });
                         if (!item || !('content' in item) || !item.content) throw new Error('Expected the current draft reference');
                         const opened = await store.read(item.content.artifactId, { expectedOwner: owner, prepareRecipients: false });
                         const { artifactId, headerVersion, bodyVersion } = item.content;
