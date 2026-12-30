@@ -6905,7 +6905,7 @@ it.each([false, true])('sends the accepted Provider sign-in for a plain pressed 
     const installedEd = nacl.sign.keyPair.fromSeed(getRandomBytes(32));
     const installation = installationRecipientAnswerFixture(installedEd, installationId);
     const homeId = binding.serverIdentityId;
-    let installationRecipient;
+    let installationRecipient: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>['installationRecipient'];
     if (verified) {
         const { deriveAccountMlDsa65PublicKey } = await import('@happier-dev/protocol/crypto/accountMlDsa65');
         const { deriveAccountSigningSeedV2 } = await import('@happier-dev/protocol/crypto/keyDerivation');

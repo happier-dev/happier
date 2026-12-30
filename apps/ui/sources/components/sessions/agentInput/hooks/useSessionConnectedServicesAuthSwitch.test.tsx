@@ -1692,7 +1692,9 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         try {
             const chip = hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover;
             expect(chip?.label).toBe(t('connectedServices.authChip.runsThrough', { source: `Codex · ${label}` }));
-            const content = chip?.renderContent?.({ requestClose: vi.fn(), maxHeight: 320 });
+            const renderContent = chip?.renderContent;
+            if (typeof renderContent !== 'function') throw new Error('Expected an account picker renderer');
+            const content = renderContent({ requestClose: vi.fn(), maxHeight: 320 });
             if (!React.isValidElement(content)) throw new Error('Expected the account picker');
             const picker = await renderScreen(<InjectedAuthProvider credentials={null}>{content}</InjectedAuthProvider>);
             try {

@@ -4408,7 +4408,7 @@ describe('workflow Session step executor', () => {
       else {
         const memoryEnabled = scenario !== 'inherited';
         expect(launches[0]?.sessionCreationCorrespondence?.recipe.memoryEnabled).toBe(memoryEnabled);
-        expect(spawnedSessionBirthMetadata.get('new-session')?.work?.memoryEnabled).toBe(memoryEnabled);
+        expect(spawnedSessionBirthMetadata.get('new-session')).toMatchObject({ work: { memoryEnabled } });
       }
       if (scenario === 'inherited') expect(readSessionRolesV1(spawnedSessionBirthMetadata.get('new-session'))?.sessionRoles.builder.engine).toEqual(engine);
     });

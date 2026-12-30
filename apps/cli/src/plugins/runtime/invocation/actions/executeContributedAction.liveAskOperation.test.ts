@@ -4,6 +4,7 @@ import nacl from 'tweetnacl';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { ExternalActionExecutionAuthorizationV1Schema, normalizePluginAccountCollectionContractV1, type TargetActionApprovalRequestV1 } from '@happier-dev/protocol';
+import type { PluginAccountCollectionContributionV1 } from '@happier-dev/protocol/plugins/data/collectionContributionV1';
 import { PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/protocol/plugins/data/collectionQueryWireV1';
 import type { RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
@@ -391,8 +392,8 @@ it("reads the encrypted guest's Collection when their App answers their Agent's 
     const definition = {
       id: 'issues', schemaVersion: 1, rowIdField: 'id', identityFields: [],
       schema: { type: 'object', properties: { id: { type: 'string', maxLength: 64 } }, required: ['id'], additionalProperties: false },
-      serverReadable: ['id'], indexes: [], uiQueries: [], relations: [],
-    } as const;
+      serverReadable: ['id'], indexes: [], uiQueries: [], relations: [], migrations: [],
+    } satisfies PluginAccountCollectionContributionV1;
     const guestIssue = { id: 'guest-issue' };
     const installedIssue = { id: 'owner-issue' };
     const guestHome = 'https://guest.example.test';
@@ -408,7 +409,7 @@ it("reads the encrypted guest's Collection when their App answers their Agent's 
     };
     const readInstalledCollection = vi.fn(async () => ({ status: 200, data: installedPage }));
     const accountStorage = createAccountPluginDataStorageHost({
-      contracts: [normalizePluginAccountCollectionContractV1({ pluginId, contribution: { ...definition, migrations: [] } })],
+      contracts: [normalizePluginAccountCollectionContractV1({ pluginId, contribution: definition })],
       readCredentials: readInstalledCredentials,
       resolveAccountScopeKey: () => 'installed-scope',
       http: { get: readInstalledCollection, post: readInstalledCollection },

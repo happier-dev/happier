@@ -106,7 +106,8 @@ describe('signed exact Execution Run preflight', () => {
     } });
     const machineAdmission = { actorAccountId: 'guest', custodianAccountId: 'requester', machineId: 'machine',
       installationId: authorization.binding.installationId, role: 'manage', encryptionMode: accountEncryptionMode } as const;
-    const attachedRequirement = { startAndWait: false, runScopedAgentBindings: true, secretReferenceOverlay: false };
+    const attachedRequirement = { detachedScope: false, startAndWait: false, exactInputResults: false,
+      runScopedAgentBindings: true, secretReferenceOverlay: false };
     const attached = { authority: 'present_user', serverId, externalActionExecutionAuthorization: authorization,
       externalActionTarget: { kind: 'session', sessionId }, runtimeAccountContext: {
         surface: 'rpc', authority: 'present_user', serverId, machineAdmission, verifyMachineAdmissionCurrent: isCurrent,

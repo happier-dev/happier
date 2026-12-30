@@ -299,7 +299,7 @@ async function fixture(status: 'completed' | 'failed' | 'cancelled' | 'running' 
       resolvedSessionTarget: { ok: true, sessionId: workerId, rawSession: row, accountEncryptionCurrentness: null,
         ...(encryptionMode === 'e2ee' ? { mode: 'e2ee', ctx } as const : { mode: 'plain', ctx: null } as const) },
     })),
-    followRun: (state: ExecutionRunState, terminalEventId: string) => {
+    followRun: (state: Pick<Parameters<typeof composeExecutionRunWorkerUpdateV1>[0], 'runId' | 'status'>, terminalEventId: string) => {
       const occurrence = resolveExecutionRunFollowOccurrenceV1({ sessionId: 'lead', runId: state.runId,
         status: state.status, terminalEventId });
       followedRun = { delivery: SessionFollowInputV1Schema.parse({ v: 1, ...occurrence, delivery: 'wake' }),
@@ -482,11 +482,12 @@ describe('session WorkerUpdate producer through Follow', () => {
         sessionSendMessage: async () => {
           const waited = await f.waitForWorker(signal);
           if (!waited.ok) return { status: 'accepted', localId: waitedInputLocalId };
-          if (waited.result.kind !== 'final_text') throw new Error('Expected the worker answer');
+          if (waited.result.kind !== 'final_text' || !waited.result.messageRef) throw new Error('Expected a worker answer with its message reference');
+          const { messageRef, text } = waited.result;
           return { status: 'replied', localId: waited.localId, inputMessageRef: waited.inputMessageRef,
-            outcome: { kind: 'answer', text: waited.result.text, messageRef: serverId
-              ? { ...waited.result.messageRef, session: { ...waited.result.messageRef.session, serverId } }
-              : waited.result.messageRef } };
+            outcome: { kind: 'answer', text, messageRef: serverId
+              ? { ...messageRef, session: { ...messageRef.session, serverId } }
+              : messageRef } };
         },
       });
       const { executeActionByToolName } = createActionToolExecutorBridge({

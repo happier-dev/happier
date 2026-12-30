@@ -8,7 +8,6 @@ import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/acti
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { DeploymentEnvironmentUpdateInputV1Schema, DeploymentEnvironmentUpdateResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { computeWorkspaceSyncPolicyDigest } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
-import { projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
 import { createActionExecuteFailureError, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -209,11 +208,10 @@ describe('executeExternalAction', () => {
       materialization: { kind: 'sync' as const, targetPath: to.rootPath, workspaceAction: { kind: 'copy_once' as const,
         contentPolicy: { ...policy, policyDigest: computeWorkspaceSyncPolicyDigest(policy) } } } };
     const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(29) };
-    const workspaceSyncAdmission = projectWorkspaceSyncAdmissionInputV1(binding.actionId, request);
     const envelope = mode === 'e2ee'
       ? sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode, accountScopedWriteV2At: null }),
         projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding, material,
-        workspaceSyncAdmission, input: request, randomBytes: tweetnacl.randomBytes })
+        input: request, randomBytes: tweetnacl.randomBytes })
       : ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: binding.requestId, target, input: request });
     const authorization = sealExternalActionRequesterAccountContextV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed', binding: {
