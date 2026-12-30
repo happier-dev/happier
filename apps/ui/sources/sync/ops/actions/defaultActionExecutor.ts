@@ -1912,7 +1912,7 @@ function deferActionPort<T>(create: () => T): () => T {
   };
 
   /** The answer is kept already: a Session whose process was lost starts for it as for the same person's message. */
-  const startSessionForAnswer = async (account: LazyActionAccountContext, sessionId: string, context: ActionExecutorContext, signal?: AbortSignal): Promise<void> => {
+  const startSessionForAnswer = async (account: LazyActionAccountContext, sessionId: string, context?: ActionExecutorContext, signal?: AbortSignal): Promise<void> => {
     try {
       const { session, target } = await readAccountSessionControlTarget(account, sessionId, signal);
       const machine = target && resolveServerScopedMachine(storage.getState(), account.serverId, target.machineId);
