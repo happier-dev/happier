@@ -105,6 +105,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
       emitStdout(line: string): void;
       readRestoredPlanMode(): string | undefined;
       loseConversation(): void;
+      exitProgram(): void;
       holdNextLoad(): Promise<HeldLoad>;
       fsCapabilities: Readonly<{ readTextFile?: boolean; writeTextFile?: boolean }>;
       supportsFormElicitation: boolean;
@@ -573,6 +574,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
         readLiveRelayClients: () => sockets.size,
         model: wire.recordedModelCatalog?.currentModelId ?? 'chosen-model', effort: wire.recordedModelCatalog ? null : 'low', effortOption, vendor: {
           emitStdout(line) { readLive().socket.write(line + '\n'); },
+          exitProgram() { readLive().socket.end(); },
           prompts, steers, get stops() { return stops; }, get running() { return sockets.size; },
           acp: {
             notify(method, update, childSessionId) {
