@@ -7,6 +7,7 @@ async function buildScript() {
   const { outputFiles } = await build({
     entryPoints: [fileURLToPath(new URL('./auto.ts', import.meta.url))],
     bundle: true,
+    conditions: ['happier-source'],
     platform: 'browser',
     format: 'iife',
     write: false,

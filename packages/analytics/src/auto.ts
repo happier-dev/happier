@@ -1,8 +1,23 @@
 import { createAnalyticsClient, type AnalyticsClient } from './index.js';
+import { initBrowserPageVersions } from './pageVersions.js';
+
+export { createPageEditLoader, type PageEditResult, type PageEditSelection } from './pageEdits.js';
 
 declare global {
   interface Window {
     happierAnalytics?: AnalyticsClient;
+  }
+}
+
+let disposeInstalledTag: (() => void) | undefined;
+
+function resolveAnswerEndpoint(address: string | undefined, script: HTMLScriptElement | null): URL | undefined {
+  if (!address || !script?.src || typeof document === 'undefined') return undefined;
+  try {
+    const endpoint = new URL(address, document.baseURI);
+    return ['https:', 'http:'].includes(endpoint.protocol) && !endpoint.username && !endpoint.password ? endpoint : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -29,22 +44,40 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     const script = scriptEl ?? (typeof document !== 'undefined' ? (document.currentScript as HTMLScriptElement | null) : null);
     const key = script?.getAttribute('data-key')?.trim();
     const url = script?.getAttribute('data-url')?.trim() || (script?.src ? deriveEventsUrl(script.src) : undefined);
-    if (!key || !url) return undefined;
+    const endpoint = resolveAnswerEndpoint(script?.getAttribute('data-versions-url')?.trim(), script);
+    if ((!key || !url) && !endpoint) return undefined;
 
     const serviceName = script?.getAttribute('data-service')?.trim() || undefined;
     const serviceVersion = script?.getAttribute('data-version')?.trim() || undefined;
-    const client = createAnalyticsClient({ url, key, serviceName, serviceVersion });
+    const declaredConsent = script?.getAttribute('data-versions-consent') ?? null;
+    let pageVersions: ReturnType<typeof initBrowserPageVersions> | undefined;
+    const client = key && url ? createAnalyticsClient({
+      url, key, serviceName, serviceVersion,
+      ...(endpoint ? {
+        readVersionContext: () => pageVersions?.readVersionContext(),
+        onOptOut: () => { void pageVersions?.begin(document.location.pathname); },
+      } : {}),
+    }) : undefined;
+    if (declaredConsent === 'refused') client?.optOut();
+    if (endpoint && script) {
+      pageVersions = initBrowserPageVersions({
+        document, endpoint: endpoint.href, assetOrigin: new URL(script.src).origin, declaredConsent, client,
+      });
+    }
 
-    let lastPath = typeof location !== 'undefined' ? `${location.pathname}${location.search}` : undefined;
-    client.pageview();
-
+    let lastPath: string | undefined;
     let onRouteChange: ((restored?: boolean) => void) | undefined = (restored = false) => {
       try {
-        if (typeof location === 'undefined') return;
+        if (typeof location === 'undefined') {
+          client?.pageview();
+          return;
+        }
         const nextPath = `${location.pathname}${location.search}`;
         if (!restored && nextPath === lastPath) return;
         lastPath = nextPath;
-        client.pageview();
+        // begin clears the previous view before enqueueing the new view's single pageview.
+        void pageVersions?.begin(location.pathname);
+        client?.pageview();
       } catch {
         // Never interrupt host application navigation.
       }
@@ -66,6 +99,7 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     };
 
     // The global represents the browser script installed on this document.
+    disposeInstalledTag?.();
     if (typeof window !== 'undefined') window.happierAnalytics?.dispose?.();
     const restorePushState = wrapHistory('pushState');
     const restoreReplaceState = wrapHistory('replaceState');
@@ -73,21 +107,28 @@ export function initBrowserAnalytics(scriptEl?: HTMLScriptElement | null): Analy
     const onPageShow = (event: PageTransitionEvent) => {
       if (event.persisted) onRouteChange?.(true);
     };
+    const onPageHide = () => pageVersions?.end();
     globalThis.addEventListener?.('popstate', onPopState);
     globalThis.addEventListener?.('pageshow', onPageShow);
+    if (pageVersions) globalThis.addEventListener?.('pagehide', onPageHide);
 
-    const browserClient: AnalyticsClient = {
-      ...client,
-      dispose() {
-        onRouteChange = undefined;
-        restorePushState?.();
-        restoreReplaceState?.();
-        globalThis.removeEventListener?.('popstate', onPopState);
-        globalThis.removeEventListener?.('pageshow', onPageShow);
-        client.dispose();
-      },
-    };
+    function dispose() {
+      if (!onRouteChange) return;
+      onRouteChange = undefined;
+      restorePushState?.();
+      restoreReplaceState?.();
+      globalThis.removeEventListener?.('popstate', onPopState);
+      globalThis.removeEventListener?.('pageshow', onPageShow);
+      globalThis.removeEventListener?.('pagehide', onPageHide);
+      pageVersions?.dispose();
+      client?.dispose();
+      if (disposeInstalledTag === dispose) disposeInstalledTag = undefined;
+    }
+
+    disposeInstalledTag = dispose;
+    const browserClient: AnalyticsClient | undefined = client ? { ...client, dispose } : undefined;
     if (typeof window !== 'undefined') window.happierAnalytics = browserClient;
+    onRouteChange();
     return browserClient;
   } catch {
     return undefined;

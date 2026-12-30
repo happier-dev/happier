@@ -60,6 +60,10 @@ export type AnalyticsClientOptions = Readonly<{
   captureWebVitals?: boolean;
   /** Honor browser Do Not Track and Global Privacy Control (default true). */
   respectDoNotTrack?: boolean;
+  /** Current page-view context for the installed browser tag. */
+  readVersionContext?(): readonly AnalyticsVersionContext[] | undefined;
+  /** Runs synchronously when the client explicitly withdraws tracking consent. */
+  onOptOut?(): void;
   /** Optional custom `fetch` implementation. */
   fetch?: typeof globalThis.fetch;
 }>;
@@ -198,7 +202,12 @@ function observeWebVitals(
   };
 }
 
-export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient {
+export function browserTrackingRefused(): boolean {
+  const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
+  return browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true;
+}
+
+export function createAnalyticsClient(options: AnalyticsClientOptions): AnalyticsClient & { isTrackingAllowed(): boolean } {
   const batchSize = Math.min(100, Math.max(1, options.batchSize ?? DEFAULT_BATCH_SIZE));
   const maxBuffered = Math.max(batchSize, options.maxBufferedEvents ?? HAPPIER_ANALYTICS_MAX_BUFFERED_EVENTS);
   const flushDelayMs = Math.max(0, options.flushIntervalMs ?? DEFAULT_FLUSH_DELAY_MS);
@@ -219,9 +228,7 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     : options.url;
 
   function trackingDisabled() {
-    const browser = typeof navigator === 'undefined' ? undefined : navigator as Navigator & { globalPrivacyControl?: boolean };
-    return consent !== 'allowed' || (options.respectDoNotTrack !== false
-      && (browser?.doNotTrack === '1' || browser?.globalPrivacyControl === true));
+    return consent !== 'allowed' || (options.respectDoNotTrack !== false && browserTrackingRefused());
   }
 
   function clearTimer(): void {
@@ -334,7 +341,8 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
       if (!inFlight) void flush();
       return false;
     }
-    const { properties: campaignDetails, versionContext, ...fields } = extra ?? {};
+    const { properties: campaignDetails, versionContext: explicitContext, ...fields } = extra ?? {};
+    const versionContext = explicitContext ?? options.readVersionContext?.();
     const scalars = extractScalars({ ...properties, ...options.metadata });
     const eventProperties = campaignDetails ? { ...campaignDetails, ...scalars } : scalars;
     const at = Date.now();
@@ -388,13 +396,18 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
   if (attachUnload) globalThis.addEventListener('pagehide', onPageHide);
   if (vitals) browserDocument?.addEventListener('visibilitychange', onVisibilityChange);
 
-  function optOut(): void {
-    if (consent === 'disposed') return;
-    consent = 'optedOut';
+  function discardTracking(): void {
     stopVitals();
     sending = undefined;
     queue.length = 0;
     clearTimer();
+  }
+
+  function optOut(): void {
+    if (consent !== 'allowed') return;
+    consent = 'optedOut';
+    discardTracking();
+    options.onOptOut?.();
   }
 
   return {
@@ -419,19 +432,17 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
     group: (type, key, properties, event) =>
       void enqueue('$group', event?.actorId ?? distinctId, { ...properties, $group_type: type, $group_key: key }, { versionContext: event?.versionContext }),
     flush,
+    isTrackingAllowed: () => !trackingDisabled(),
     optIn: () => { if (consent !== 'disposed') consent = 'allowed'; },
     optOut,
     reset() {
       distinctId = undefined;
-      stopVitals();
-      sending = undefined;
-      queue.length = 0;
-      clearTimer();
+      discardTracking();
     },
     dispose() {
       if (consent === 'disposed') return;
-      optOut();
       consent = 'disposed';
+      discardTracking();
       if (attachUnload) {
         globalThis.removeEventListener('pagehide', onPageHide);
       }

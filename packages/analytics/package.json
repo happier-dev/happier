@@ -35,5 +35,7 @@
     "test": "../../apps/stack/bin/hstack-exec --script=test:local",
     "test:local": "vitest run --config ./vitest.config.ts"
   },
-  "dependencies": {}
+  "devDependencies": {
+    "@happier-dev/protocol": "workspace:*"
+  }
 }
