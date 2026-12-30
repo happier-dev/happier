@@ -94,10 +94,10 @@ describe('Usage host fragment presets', () => {
         // Usage: Daily beside the token mix, tokens over time, models beside machines (lab d2views-TOK).
         expect(bandsOf('usage')).toEqual([[['usage_daily'], ['usage_efficiency']], [['usage_flow']],
             [['usage_breakdowns'], ['usage_breakdowns']]]);
-        // Work closes with the ledger's own sums drawn from Agent to project to outcome (lab d2work A).
-        expect(bandsOf('work')).toEqual([[['usage_project_ledger']], [['usage_session_value'], ['usage_outcomes']], [['usage_project_ledger']]]);
+        // Work leads with what it bought and closes with the ledger's own sums drawn from Agent to project to outcome (lab d2work A).
+        expect(bandsOf('work')).toEqual([[['usage_outcomes']], [['usage_project_ledger']], [['usage_session_value'], ['usage_outcomes']], [['usage_project_ledger']]]);
         const work = flattenWidgetLayoutWidgetsV1(presets.find(preset => preset.id === 'work')!.items).map(row => row.instance.bindings);
-        expect([work[0]!.style, work.at(-1)!.style]).toEqual([{ kind: 'value', value: 'ledger' }, { kind: 'value', value: 'workFlow' }]);
+        expect([work[0]!.style, work[1]!.style, work.at(-1)!.style]).toEqual([{ kind: 'value', value: 'bought' }, { kind: 'value', value: 'ledger' }, { kind: 'value', value: 'workFlow' }]);
         // How you work: per-agent rows pair with per-agent rows and summaries with summaries, each pair its own band so
         // the cards beside each other share their edges (owner 12-20, N3).
         expect(bandsOf('how-you-work')).toEqual([[['usage_rhythm']], [['usage_human_loop']], [['usage_parallel'], ['usage_run_length']],

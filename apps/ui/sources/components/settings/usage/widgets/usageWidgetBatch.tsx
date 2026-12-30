@@ -463,7 +463,7 @@ export function resolveUsageWidgetQuery(
         ? { includeInsights: false, includeLeaders: false, includeCoach: false, workProjection: 'summary',
           includeQuota: true, includeQuotaHistory: true, includeQuotaExactHistory: true, includeQuotaPendingWork: false }
         // The report draws the period by Agent second (the stock Usage flow body, acceptance 78 N4): it reads the series.
-        : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true,
+        : { breakdown: ['agent'], includeSeries: true, includeEngineTimeline: true, includeComparison: true,
           // Aggregate reports and local Story playback use retained facts.
           ...(!autopsy ? { deferUnconvertedTranscripts: true as const } : {}) } : {}),
       ...(widgetId === 'usage_run_length' && style === 'galaxy' ? { includeActivity: true } : {}),

@@ -420,6 +420,19 @@ describe('public data nodes through React Native Web', () => {
       expect(query(mount.container, 'ledger-row-1')!.textContent).toContain('600K');
     } finally { mount.unmount(); }
   });
+  // Lab d2work Branches: a PR cell ends in its state, which the row's spoken reading says after the number.
+  it('ends a tag column\u2019s cells in the row\u2019s state and reads it with the cell', () => {
+    const mount = mountThroughReactNativeWeb(<HappierDataTable testID="branches" theme={createSurfaceContext().theme} label="Branches"
+      columns={[{ label: 'Branch' }, { label: 'PR', tag: true }]} rows={[['relay-retry', '#2471'], ['local', '—']]} rowIds={['a', 'b']}
+      rowTags={[{ label: 'Merged', badge: <span data-testid="pill">Merged</span> }, undefined]}
+      renderIdentity={(_row, visual, index, rowLabel) => <button data-testid={`toggle-${index}`} aria-label={rowLabel}>{visual}</button>} />);
+    try {
+      const cell = query(mount.container, 'pill')!.closest('[role="cell"]')!;
+      expect(cell.textContent).toBe('#2471Merged');
+      expect(query(mount.container, 'toggle-0')?.getAttribute('aria-label')).toBe('Branch: relay-retry, PR: #2471 Merged');
+      expect(query(mount.container, 'toggle-1')?.getAttribute('aria-label')).toBe('Branch: local, PR: —');
+    } finally { mount.unmount(); }
+  });
   // 77B V8 (lab d2work Projects): who worked on each row gets its own "Agents used" column so the marks line up, and the
   // whole sits inside the table as its last row, its figures in the rows' columns.
   it('draws the marks in their own column and the total as the last row in the same columns', () => {

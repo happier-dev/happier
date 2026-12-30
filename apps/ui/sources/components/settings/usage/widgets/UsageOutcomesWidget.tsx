@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
-import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { HappierDataMetric, HappierPressable, UsageOutcomesBody, type UsageOutcomesModel } from '@happier-dev/plugin-ui/presentation';
+import { useWidgetPresentation } from '@happier-dev/plugin-ui';
+import { useWidgetFrameBodyCaption, useWidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { formatTokenCountLong } from '@/utils/format/usageNumbers';
 import { t } from '@/text';
 import { usageSeriesColor } from '../usageAccent';
@@ -18,7 +20,7 @@ import {
 import { useUsageWork, useUsageWorkSessionCommands, useUsageWorkSessionNavigation } from './useUsageWork';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
-import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
+import { partitionUsageWorkMoneyRows, readUsageWorkOutcomesPresentation, summarizeUsageWorkBought, usageWorkMergeDurationMs, type UsageWorkOutcomeRow } from './usageWorkPresentation';
 import {
   UsageWorkDisclosure,
   UsageWorkMarks,
@@ -34,6 +36,8 @@ import {
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
 import { UsageShippedStyleBody } from './UsageChartStyleBodies';
+import { USAGE_WORK_BOUGHT_STYLE_NAME } from './usageRhythmStyle';
+import { usageEfficiencyStyles } from './usageBodyReadingRoom';
 
 /** Open to merged, from the host's own two timestamps; absent when either was not reported. */
 function mergedIn(row: UsageWorkOutcomeRow): string | null {
@@ -44,6 +48,9 @@ function mergedIn(row: UsageWorkOutcomeRow): string | null {
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageOutcomesWidget(props: UsageBodyProps) {
   const style = props.presentation?.style;
+  // Decided here, so the card keeps its name while the body reads or has nothing to count.
+  const bought = style === 'bought';
+  useWidgetFrameBodyIdentity(React.useMemo(() => bought ? { title: t(USAGE_WORK_BOUGHT_STYLE_NAME) } : null, [bought]));
   if (style === 'shipped') return <UsageShippedStyleBody {...props} />;
   return <UsageOutcomesWidgetOriginal {...props} />;
 }
@@ -52,7 +59,7 @@ export function UsageOutcomesWidget(props: UsageBodyProps) {
 function UsageOutcomesWidgetOriginal(props: UsageBodyProps) {
   const presentation = readUsageWorkOutcomesPresentation(props.slice);
   return presentation.kind === 'ready'
-    ? <UsageOutcomesFacts {...props} />
+    ? props.presentation?.style === 'bought' ? <UsageOutcomesBought {...props} /> : <UsageOutcomesFacts {...props} />
     : <UsageOutcomesEmpty {...props} presentation={presentation} />;
 }
 
@@ -117,6 +124,48 @@ function UsageOutcomesEmpty(props: UsageBodyProps & Readonly<{
     </View>
   );
 }
+
+/** What the period bought (lab `d2work` A): merged PRs, branches shipped and commits, each beside what one of them cost. */
+function UsageOutcomesBought(props: UsageBodyProps) {
+  const theme = useUsagePluginTheme();
+  const phone = useDeviceType() === 'phone';
+  const width = useWidgetPresentation()?.geometry?.width ?? 0;
+  const pageHasDetail = useUsageWidgetPageHasCoverageDetail();
+  const { summary, captioned } = useUsageWork(props.slice, props.query, props.serverId);
+  const { period } = useUsageCardCaptionFacts(props.query);
+  useWidgetFrameBodyCaption(joinUsageCaption(period));
+  // The presentation owner mounted facts only after admitting this Work population.
+  const bought = summarizeUsageWorkBought(summary!, props.slice);
+  const each = (count: number | null, value: number | null) => count === null || value === null ? undefined
+    // Work without a price leaves the whole, and so each piece's part, a lower bound.
+    : t('usage.board.work.boughtEach', { count, amount: `${summary!.missingMoneyCount > 0 ? `${t('usage.board.page.atLeast')} ` : ''}${
+      captioned(value, summary!.moneyBasis ?? null)}` });
+  const figures = [
+    { id: 'mergedPrs', label: t('usage.board.page.mergedPrs'), value: bought.mergedPrs, caption: each(bought.mergedPrs, bought.perMergedPr) },
+    { id: 'branches', label: t('usage.board.work.boughtBranches'), value: bought.branches,
+      caption: bought.medianBranch === null ? undefined
+        : t('usage.board.work.boughtBranchMedian', { count: bought.branches, amount: captioned(bought.medianBranch, summary!.moneyBasis ?? null) }) },
+    { id: 'commits', label: t('usage.board.work.commits'), value: bought.commits, caption: each(bought.commits, bought.perCommit) },
+  ];
+  return (
+    <View style={styles.body} testID={`${props.testID}.bought`}>
+      <View style={usageEfficiencyStyles.grid}>
+        {/* A figure the read did not produce gets no slot (82B B2). */}
+        {figures.map(figure => figure.value === null ? null : (
+          <View key={figure.id} style={!phone && width >= BOUGHT_ONE_ROW_FROM_PX ? usageEfficiencyStyles.cellInRow : usageEfficiencyStyles.cell}>
+            <HappierDataMetric theme={theme} size="stat" showLabel testID={`${props.testID}.bought.${figure.id}`}
+              label={figure.label} value={figure.value} valueFormatter={formatTokenCountLong} caption={figure.caption} />
+          </View>
+        ))}
+      </View>
+      <UsageWorkPendingNotice notice={usageWorkLinksNotice(props.slice, pageHasDetail)} testID={`${props.testID}.workProgress`}
+        fallback={<UsageCoverageLine slice={props.slice} sources={['work']} onRetry={props.model.refresh} testID={`${props.testID}.coverage`} />} />
+    </View>
+  );
+}
+
+/** From this width the figures share one row; narrower, they pair up as Efficiency's do. */
+const BOUGHT_ONE_ROW_FROM_PX = 480;
 
 function UsageOutcomesFacts(props: UsageBodyProps) {
   const pageHasDetail = useUsageWidgetPageHasCoverageDetail();

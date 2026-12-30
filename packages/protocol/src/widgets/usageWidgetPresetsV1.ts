@@ -93,9 +93,9 @@ const arrangements: Readonly<Record<UsageWidgetPresetId, readonly Arrangement[]>
     costs: [{ width: 'full', widgets: [w('usage_cost_facts', 'full', { metric: 'cost' }), w('usage_daily', 'tall', { metric: 'cost' }),
         w('usage_breakdowns', 'tall', { metric: 'cost', breakdown: ['agent'] }), w('usage_plan_fit', 'medium', { metric: 'cost' }),
         w('usage_efficiency', 'medium', { metric: 'cost' }), w('usage_outcomes', 'full', { metric: 'cost' })] }],
-    // The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
+    // What the period bought leads (lab `d2work` A). The flow closes the view with the ledger's own sums drawn from Agent to Project to outcome (lab `d2work` A); a phone
     // keeps the ledger's rows and leaves it out.
-    work: [{ width: 'full', widgets: [w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),
+    work: [{ width: 'full', widgets: [w('usage_outcomes', 'full', { style: 'bought' }), w('usage_project_ledger', 'large'), w('usage_session_value', 'tall'), w('usage_outcomes', 'tall'),
         w('usage_project_ledger', 'full', { style: 'workFlow' })] }],
     // Lab d2views-TOK: Daily beside the token mix (Efficiency holds it), tokens over time, then models beside machines.
     usage: [{ width: 'full', widgets: [w('usage_daily', 'tall'), w('usage_efficiency', 'tall'), w('usage_flow', 'full'),

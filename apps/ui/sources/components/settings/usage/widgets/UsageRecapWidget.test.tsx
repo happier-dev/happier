@@ -25,6 +25,8 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { UsageRecapWidget } from './UsageRecapWidget';
 import { formatUsageDuration } from './usageHowYouWorkPresentation';
+import { FactStrip } from '@/components/ui/lists/FactStrip';
+import { formatUsageCost } from '@/utils/format/usageNumbers';
 import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -262,15 +264,25 @@ it('leads with the period sentence and adds the fastest merge from the PR timest
     contributions: [{ id: 'observation', observedAtMs: 500, sessionId: 's1', turnId: 'turn', agentId: 'claude', modelId: null,
       machineId: 'pinned-machine', projectKey: 'opaque-project', workspaceId: 'workspace', source: 'native',
       tokens: accounting.totals.tokens, cost: accounting.totals.cost }] };
-  const slice = resolveUsagePageAggregation({ queries: [shownQuery],
-    accounting: [{ query: shownQuery, value, status: 'available' }],
-    work: [{ query: shownQuery, status: 'partial', evidence: [witness] }],
+  const query = normalizeUsageQuery({ ...shownQuery, session: null });
+  const read = resolveUsagePageAggregation({ queries: [query],
+    accounting: [{ query, value, status: 'available' }],
+    work: [{ query, status: 'partial', evidence: [witness] }],
   }, bundledUsageModelPriceCatalog).results[0]!;
+  // Every Session answered its PR read; one of its two PRs merged in the period, and the period's figures count only that one.
+  const slice = { ...read, workSummary: { ...read.workSummary, pullRequestsRead: true as const, mergedPrCount: 2, mergedInPeriodCount: 1 } };
   expect(slice.work?.outcomes[0]?.pullRequest.mergedAtMs).toBe(200 + 38 * 60_000);
-  const screen = await mount(false, undefined, true, shownQuery, 'available', accounting, slice);
+  const screen = await mount(false, undefined, true, query, 'available', accounting, slice);
   const headline = screen.findByTestId('recap.headline');
   expect(headline).toBeTruthy();
   expect(screen.getTextContent()).toContain(t('usage.board.recap.tokensValue', { value: '12' }));
+  // The fact row leads with the lab's figures: what the period used, what it was worth and what merged.
+  const facts = screen.findAllByType(FactStrip).find(node => node.props.testID === 'recap.facts')!.props.facts as readonly { key: string; label: string; value: string }[];
+  expect(facts.slice(0, 3)).toMatchObject([{ key: 'usage', label: t('usage.tokens'), value: '12' }, { key: 'worth', label: t('usage.cost') },
+    { key: 'merged', value: '1', detail: formatUsageCost(3, 'USD') }]);
+  expect(facts.length).toBeLessThanOrEqual(4);
+  // A model nobody named fills no cell.
+  expect(facts.map(fact => fact.value)).not.toContain(t('usage.board.page.unattributed'));
   const fastest = screen.findByTestId('recap.fastestMerge');
   expect(fastest?.props.accessibilityLabel).toContain(t('usage.board.recap.fastestMerge'));
   expect(fastest?.props.accessibilityLabel).toContain('Key settings modals by route');
@@ -316,9 +328,9 @@ describe('Recap table/text controls through the admitted export Action', () => {
     const precise = { ...accounting, totals: { ...accounting.totals,
       tokens: { ...accounting.totals.tokens, total: 4186010 }, cost: { ...accounting.totals.cost, reportedUsd: 3.125 } } };
     const screen = await mount(false, undefined, true, shownQuery, 'available', precise);
-    const datum = screen.findAllByType(ChartDatum).find(node => node.props.testID === 'usage-recap-usage-card.detail');
-    expect(datum?.props.datum.value).toContain('3.125');
-    expect(datum?.props.datum.subtitle).toContain('4,186,010');
+    const exact = (testID: string) => screen.findAllByType(ChartDatum).find(node => node.props.testID === `${testID}.detail`)?.props.datum.value;
+    expect(exact('recap.worth')).toContain('3.125');
+    expect(exact('usage-recap-usage-card')).toContain('4,186,010');
   });
   it('prepares the private composer from the facts actually shown while a different scope is pending', async () => {
     const opened = vi.spyOn(Modal, 'show').mockReturnValue('recap-composer');

@@ -720,12 +720,12 @@ describe('Usage chart models', () => {
       })) } }],
     }, bundledUsageModelPriceCatalog).results[0]!;
     const score = projectUsageScoreModel(slice.howYouWork!.agentCalendar!, undefined)!;
-    expect(score.byWeekday).toBe(false);
+    expect(score.busiestWeek).toBe(false);
     expect(score.weekStart).toBe('2026-09-10');
     expect(score.rows[0]?.hours.map(day => day[0])).toEqual([60, null, null, null, null, null, 60]);
   });
 
-  it('leaves the unread hours between two partial Mondays unknown and clips each drill to its parent', () => {
+  it('draws two partial Mondays under seven days apart as their own dates and clips each drill to its parent', () => {
     const secondMonday = START + 7 * DAY;
     const query = normalizeUsageQuery({
       period: { startMs: START + 12 * HOUR, endMs: secondMonday + 10 * HOUR },
@@ -737,8 +737,9 @@ describe('Usage chart models', () => {
       [secondMonday + 8 * HOUR + 15 * MINUTE, secondMonday + 9 * HOUR + 15 * MINUTE],
     ]);
     const score = projectUsageScoreModel(owner, undefined)!;
-    expect(score.byWeekday).toBe(true);
-    expect(score.rows[0]!.hours[0]!.slice(7, 14)).toEqual([0, 45, 15, null, null, 30, 0]);
+    expect(score).toMatchObject({ busiestWeek: false, weekStart: '2026-09-07', endDate: '2026-09-14', dayCount: 8 });
+    expect(score.rows[0]!.hours[0]!.slice(11, 14)).toEqual([null, 30, 0]);
+    expect(score.rows[0]!.hours[7]!.slice(7, 12)).toEqual([0, 45, 15, null, null]);
     expect(scoreMinutes(score) * MINUTE).toBe(owner.periodSummary.totals.busyMs);
 
     const firstDrill = projectUsageScoreModel(owner, '2026-09-07')!;
@@ -748,15 +749,14 @@ describe('Usage chart models', () => {
     expect(scoreMinutes(firstDrill) + scoreMinutes(lastDrill)).toBe(scoreMinutes(score));
   });
 
-  it('makes every weekday hour eligible across whole weeks on the query calendar', () => {
+  it('reads every hour of the busiest whole week on the query calendar', () => {
     const localMonday = START - 330 * MINUTE;
     const query = normalizeUsageQuery({ period: { startMs: localMonday, endMs: localMonday + 14 * DAY },
       timeZoneOffsetMinutes: 330, includeActivity: true });
-    const owner = scoreCalendar(query, [[localMonday + HOUR, localMonday + 2 * HOUR]]);
+    const owner = scoreCalendar(query, [[localMonday + HOUR, localMonday + 2 * HOUR], [localMonday + 8 * DAY, localMonday + 8 * DAY + 30 * MINUTE]]);
     const score = projectUsageScoreModel(owner, undefined)!;
-    expect(score.byWeekday).toBe(true);
+    expect(score.busiestWeek).toBe(true);
     expect(score.rows[0]!.hours.flat()).toEqual(Array.from({ length: 168 }, (_, index) => index === 1 ? 60 : 0));
-    expect(scoreMinutes(score) * MINUTE).toBe(owner.periodSummary.totals.busyMs);
   });
 
   it('leaves out-of-period weekday hours unknown for a Session-scoped read', () => {
@@ -765,8 +765,9 @@ describe('Usage chart models', () => {
       timeZoneOffsetMinutes: 120, includeActivity: true });
     const owner = scoreCalendar(query, [[START + 16 * HOUR, START + 17 * HOUR]]);
     const score = projectUsageScoreModel(owner, undefined)!;
-    expect(score.byWeekday).toBe(true);
-    expect(score.rows[0]!.hours[0]!.slice(14, 20)).toEqual([0, null, null, null, 60, 0]);
+    expect(score.busiestWeek).toBe(false);
+    expect(score.dayCount).toBe(8);
+    expect(score.rows[0]!.hours[0]!.slice(14, 20)).toEqual([null, null, null, null, 60, 0]);
     expect(scoreMinutes(score) * MINUTE).toBe(owner.periodSummary.totals.busyMs);
   });
 
@@ -777,8 +778,9 @@ describe('Usage chart models', () => {
       timeZoneOffsetMinutes: 330, includeActivity: true });
     const owner = scoreCalendar(query, [[start + 30 * MINUTE, start + HOUR], [end - HOUR, end - 30 * MINUTE]]);
     const score = projectUsageScoreModel(owner, undefined)!;
-    expect(score.byWeekday).toBe(true);
-    expect(score.rows[0]!.hours[3]!.slice(10, 15)).toEqual([0, 30, null, 30, 0]);
+    expect(score).toMatchObject({ busiestWeek: false, dayCount: 8 });
+    expect(score.rows[0]!.hours[0]!.slice(10, 15)).toEqual([null, null, null, 30, 0]);
+    expect(score.rows[0]!.hours[7]!.slice(10, 15)).toEqual([0, 30, null, null, null]);
     expect(scoreMinutes(score) * MINUTE).toBe(owner.periodSummary.totals.busyMs);
   });
 

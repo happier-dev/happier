@@ -213,22 +213,24 @@ export function UsageScoreBody(props: UsageChartStyleBodyProps) {
   const agents = React.useMemo(() => (model?.rows ?? []).flatMap((row) => row.agentId === null ? [] : [host.agent(row.agentId)]), [model, host.agent]);
   const dates = usageChartDateLabels(props.query);
   const shown = useUsageCardCaptionFacts(props.query);
-  const period = model && props.presentation?.day
+  const period = model && (props.presentation?.day || model.busiestWeek)
     ? (model.weekStart === model.endDate ? dates.short(model.weekStart) : `${dates.short(model.weekStart)} – ${dates.short(model.endDate)}`)
     : shown.period;
-  // A longer period is folded onto one Mon–Sun week: the caption says so, never the period alone over a weekday axis.
-  const caption = joinUsageCaption(period, model?.byWeekday ? t('usage.board.charts.scoreByWeekday') : null);
+  // A longer period shows its busiest week: the caption names that week and its agent time, never the period over it.
+  const busiestHours = model?.busiestWeek
+    ? Math.round(model.rows.flatMap(row => row.hours.flat()).reduce<number>((sum, minutes) => sum + (minutes ?? 0), 0) / 60) : 0;
+  const caption = joinUsageCaption(model?.busiestWeek ? t('usage.board.charts.scoreBusiestWeek') : null, period,
+    busiestHours > 0 ? t('usage.board.charts.scoreAgentHours', { count: busiestHours, shown: formatHappierDataValue(busiestHours, getAppFormattingLocale()) }) : null);
   useWidgetFrameBodyCaption(caption);
   if (!model || (calendar && isMeasureUnrecorded(calendar.coverage, 'busy'))) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID}
     title={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }) : t('usage.board.charts.needsDataTitle')}
     reason={calendar && isMeasureUnrecorded(calendar.coverage, 'busy') ? metricNotRecordedReason('busy') : t('usage.board.charts.needsCalendarReason')} />;
   const start = Date.parse(`${model.weekStart}T12:00:00Z`);
   const dayDate = (index: number) => new Date(start + index * 86_400_000).toISOString().slice(0, 10);
-  const weekdays = model.byWeekday ? usageChartWeekdays() : null;
   return <View style={{ gap: 12 }} testID={`${props.testID}.score`}>
     <UsageScore theme={host.theme} paint={host.paint} agents={agents} model={model} testID={`${props.testID}.scoreChart`}
       label={`${t('usage.widgets.usage_score')} · ${caption}`}
-      labels={{ day: (index) => weekdays?.[index] ?? dates.weekday(dayDate(index)), clock: usageChartClock,
+      labels={{ day: (index) => dates.weekday(dayDate(index)), clock: usageChartClock,
         key: { light: t('usage.board.charts.scoreLight'), medium: t('usage.board.charts.scoreMedium'), strong: t('usage.board.charts.scoreStrong'),
           presence: t('usage.board.charts.scorePresence'), presenceNote: t('usage.board.charts.scorePresenceNote') },
         unknownAgent: usageAgentTitle(''), other: t('usage.modelMix.other'),

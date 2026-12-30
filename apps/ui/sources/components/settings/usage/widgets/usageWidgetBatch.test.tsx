@@ -1625,8 +1625,8 @@ describe('Usage page batch', () => {
       usage_parallel: ['includeActivity'],
       usage_human_loop: [],
       usage_night_shift: ['includeActivity'],
-      // The report draws the period by Agent inside it (acceptance 78 N4).
-      usage_recap: ['includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeEngineTimeline'],
+      // The report draws the period by Agent inside it (acceptance 78 N4) and says its change from the period before.
+      usage_recap: ['includeSeries', 'includeInsights', 'includeActivity', 'includeLeaders', 'includeEngineTimeline', 'includeComparison'],
       usage_footprint: [],
       usage_source_coverage: [],
       usage_unpriced: [],
@@ -1753,6 +1753,8 @@ describe('Usage page batch', () => {
           expect(requested?.includeCoach !== false).toBe(!records);
           expect(requested).toMatchObject({ includeWorkEvidence: true,
             includeSessionEvidence: true, includeTranscriptEvidence: autopsy,
+            // Only the report says its change from the previous period.
+            includeComparison: !records,
             ...(records ? { workProjection: 'summary' } : { breakdown: expect.arrayContaining(['agent']) }) });
         }
       }

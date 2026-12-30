@@ -682,8 +682,8 @@ it('shows offline Work in the Usage header without Retry', async () => {
   await waitForHomeGovernance(() => expect(header()?.props.actions?.some((action: { label: string }) => action.label === t('common.details'))).toBe(true));
   const actions = [header()?.props.action, ...(header()?.props.actions ?? [])];
   expect(actions.map(action => action?.label)).not.toContain(t('common.retry'));
-  const ledger = 'usage-area.widget.work:group:0:widget:0';
-  const outcomes = 'usage-area.widget.work:group:0:widget:2';
+  const ledger = 'usage-area.widget.work:group:0:widget:1';
+  const outcomes = 'usage-area.widget.work:group:0:widget:3';
   await waitForHomeGovernance(() => {
     expect(phone.findByTestId(ledger)).not.toBeNull();
     expect(phone.findByTestId(outcomes)).toBeNull();
@@ -719,7 +719,7 @@ it.each(['work', 'plans', 'sources'] as const)('uses the same incomplete account
   }, undefined, undefined, undefined, undefined, undefined, { session, machine });
 
   if (layoutId === 'work') await waitForHomeGovernance(() =>
-    expect(screen.findByTestId('usage-area.widget.work:group:0:widget:2')).toBeNull());
+    expect(screen.findByTestId('usage-area.widget.work:group:0:widget:3')).toBeNull());
   const notice = () => screen.findAllByType(SurfaceFreshnessLine)
     .find(candidate => candidate.props.testID?.startsWith('usage-page.header.') && candidate.props.asOf != null);
   await waitForHomeGovernance(() => {
@@ -822,9 +822,9 @@ it('keeps the typed cause with the mounted Score hour through settlement', async
   });
   const chart = screen.findAllByType(UsageScore)[0]!;
   const displayed = chart.props.model.rows.find((row: { agentId: string }) => row.agentId === 'muse');
-  expect(chart.props.model.byWeekday).toBe(true);
-  // A period folded onto a Mon–Sun axis says so (USAGE-LAB-FIDELITY 1202 D7).
-  expect(chart.props.label).toContain(t('usage.board.charts.scoreByWeekday'));
+  // A longer period shows its busiest week, and the label says so (lab u3ens-A).
+  expect(chart.props.model.busiestWeek).toBe(true);
+  expect(chart.props.label).toContain(t('usage.board.charts.scoreBusiestWeek'));
   const pageMs = displayed.hours[6][15] * 60_000;
   expect(displayed.hours[6][16]).toBeNull();
   expect(pageMs).toBeCloseTo(495_019, 5);

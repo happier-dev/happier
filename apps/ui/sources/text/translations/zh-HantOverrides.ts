@@ -16580,6 +16580,8 @@ settingsSession: {
     usage: {
         board: { charts: {
             recordBestUsedWeek: "額度利用最好的一週",
+            scoreBusiestWeek: "最忙的一週",
+            scoreAgentHours: ({ shown }: { count: number; shown: string }) => `${shown} 代理程式小時`,
             ...usageChartInputTranslations['zh-Hant'],
             ...usageChartPlanetFamilyTranslations['zh-Hant'],
             riverCaption: "每週的比例按該週用量計算。",
@@ -16601,6 +16603,12 @@ settingsSession: {
             activeBasis_peakParallel: "有代理程式工作的日子",
         }, work: {
             flowTitle: "代理程式 → 專案 → 成果",
+            boughtTitle: "換來了什麼",
+            boughtBranches: "已發布的分支",
+            boughtEach: ({ count, amount }: { count: number; amount: string | number }) => count === 1 ? String(amount) : `每個 ${amount}`,
+            boughtBranchMedian: ({ count, amount }: { count: number; amount: string | number }) => count === 1 ? String(amount) : `每個分支中位數 ${amount}`,
+            perSessionColumn: "每個工作階段",
+            prColumn: "PR",
             funnelMerged: "連結到已合併的 PR",
             noPrsReason: "Work 會將目前簽出的 HEAD 所對應的拉取請求與工作階段的檢查點進行比對。",
             workUnreadOtherSome: "部分工作階段無法讀取",
@@ -16618,6 +16626,8 @@ settingsSession: {
             headlineLeadAgent: ({ share, agent }: { share: string; agent: string }) => `其中 ${share} 來自 ${agent}`,
             bestDay: "用量最多的一天",
             fastestMerge: "最快的合併",
+            worth: "價值",
+            savingDetail: "按標價計算的快取讀取",
             // The story writes one sentence under each figure or name, so each line continues what stands above it.
             story: {
                 tokens: 'tokens 由你的智慧體使用',

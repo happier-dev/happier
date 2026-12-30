@@ -53,6 +53,8 @@ export type HappierDataRowsProps = Readonly<{
   rowLeads?: readonly (ReactNode | undefined)[];
   /** Further identity marks per row (who worked on it), drawn straight after its title. */
   rowTrails?: readonly (ReactNode | undefined)[];
+  /** Tables only: the state each row's `tag` column ends in, drawn by the caller's badge; the word is what is read aloud. */
+  rowTags?: readonly (Readonly<{ label: string; badge: ReactNode }> | undefined)[];
   /** Each row's share of a whole the caller supplied, shown beside the amount ("44%"). */
   rowShares?: readonly (number | null)[];
   density?: 'compact' | 'comfortable';
@@ -339,6 +341,7 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
   const proportionIndex = props.columns.findIndex((column) => column.proportion === true);
   // A marks column draws the row's trail in its own cell; otherwise the trail follows the name.
   const marksIndex = props.columns.findIndex((column) => column.marks === true);
+  const tagIndex = props.columns.findIndex((column) => column.tag === true);
   const amounts = proportionIndex < 0 ? [] : props.rows.map((row) => {
     const value = row[proportionIndex];
     return typeof value === 'number' ? value : 0;
@@ -354,14 +357,16 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
     columns: props.columns,
     // Columns are sized for the ink they draw, not the exact reading behind a compact figure.
     rows: pending.length ? [props.columns.map(() => PENDING_CELL)]
-      : [...props.rows, ...(props.totalRow ? [props.totalRow] : [])].map((row) => row.map(visibleValue)),
+      : [...props.rows, ...(props.totalRow ? [props.totalRow] : [])].map((row, rowIndex) => row.map((value, index) =>
+        index === tagIndex && props.rowTags?.[rowIndex] ? `${visibleValue(value, index)} ${props.rowTags[rowIndex]!.label}` : visibleValue(value, index))),
     characterWidth: text.drawn.body.fontSize * HAPPIER_DATA_METRICS.averageCharacterEm,
     locale: text.locale,
     // The bar, its gap to its own figure, and a second gap before it so a figure in the column before never reads as
     // its label ("8 ▬ 94.8K", USAGE 346 D6).
     extraWidths: props.columns.map((_, index) => index === proportionIndex && index > 0
-      ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + 2 * HAPPIER_DATA_METRICS.columnGapPx : undefined),
-  }), [pending.length, proportionIndex, props.columns, props.rows, props.totalRow, props.valueFormatter, text.drawn.body.fontSize, text.locale]);
+      ? HAPPIER_DATA_METRICS.tableProportionBarWidthPx + 2 * HAPPIER_DATA_METRICS.columnGapPx
+      : index === tagIndex ? HAPPIER_DATA_METRICS.columnGapPx : undefined),
+  }), [pending.length, proportionIndex, tagIndex, props.columns, props.rows, props.rowTags, props.totalRow, props.valueFormatter, text.drawn.body.fontSize, text.locale]);
   // Header labels are measured once, undrawn; the wider of the measure and the estimate is the column's width.
   // A host reports layout in whole pixels, rounded down, so a label measured at 50 can still need 50.4.
   const [labelWidths, setLabelWidths] = useState<readonly (number | undefined)[]>([]);
@@ -451,11 +456,13 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
     const mark = props.marks?.[rowIndex];
     const lead = props.rowLeads?.[rowIndex];
     const trail = props.rowTrails?.[rowIndex];
+    const tag = tagIndex < 0 ? undefined : props.rowTags?.[rowIndex];
     const title = row[0] === undefined ? '' : formatHappierDataValue(row[0], text.locale);
     const rowLabel = [mark?.label, ...(datum && !props.renderIdentity
       ? [`${datum.label}: ${datum.value}`]
       : props.columns.map((column, index) =>
-        index === proportionIndex && datum ? datum.value : readable(column, row[index], text.locale)))]
+        index === proportionIndex && datum ? datum.value
+          : readable(column, index === tagIndex && tag ? [row[index], tag.label].filter(Boolean).join(' ') : row[index], text.locale)))]
       .filter(Boolean).join(', ');
     const titleInk = <HappierText style={{ ...text.body, flexShrink: 1 }} numberOfLines={1}>{title}</HappierText>;
     const nameCell = (
@@ -499,6 +506,14 @@ export function HappierDataTable(props: HappierDataRowsProps & Readonly<{ column
             ...align(index, position), flexShrink: 1 }} numberOfLines={1} tabularNumbers={typeof value === 'number' || index === lastVisible || figureColumns.has(index)}>
             {value === undefined ? '' : visibleValue(value, index)}
           </HappierText>
+        );
+        if (index === tagIndex && tag) return (
+          <View key={index} role="cell" style={{ ...cellStyle(index, position), flexDirection: 'row', alignItems: 'center',
+            columnGap: props.theme.spacing.xsmall, ...(index === lastVisible || figureColumns.has(index) ? { justifyContent: 'flex-end' as const } : {}) }}>
+            {value === undefined || value === '' ? null : ink}
+            <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants"
+              testID={props.testID ? `${props.testID}-tag-${rowIndex}` : undefined}>{tag.badge}</View>
+          </View>
         );
         if (index !== proportionIndex) return <View key={index} role="cell" style={cellStyle(index, position)}>{ink}</View>;
         const share = typeof value === 'number' && Number.isFinite(value) ? shares[rowIndex] ?? 0 : null;

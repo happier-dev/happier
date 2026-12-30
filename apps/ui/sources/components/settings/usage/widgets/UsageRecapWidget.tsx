@@ -44,7 +44,11 @@ import {
 } from './usageBodyKit';
 import { RecapStorySurface } from './recap/RecapStorySurface';
 import { openUsageRecapComposer } from './recap/UsageRecapComposer';
-import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
+import { formatIdentifierLabel, formatTokenCount, formatUsageCost } from '@/utils/format/usageNumbers';
+import { readUsageAppCallsEnvironmentIds } from '@/sync/domains/usage/usageAppCallsSource';
+import { readUsageCoverageTotalBound } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { usageComparison } from '../usageComparisonPresentation';
+import { usageCostBasisChipLabel } from '@/sync/domains/usage/resolveUsageCostModeLabel';
 import { UsageWorkAutopsy } from './UsageWorkAutopsy';
 import { UsageRecordsStyleBody } from './UsageChartStyleBodies';
 import { Text } from '@/components/ui/text/Text';
@@ -54,10 +58,13 @@ import { useDeviceType } from '@/utils/platform/responsive';
 import { resolveUsageMeasuredTokens } from '@/sync/api/account/usageMeasuredTokens';
 import { buildUsageRecapHeadline } from '@/sync/domains/usage/recap/buildUsageRecapHeadline';
 import { projectUsageRecordFacts, resolveUsageChartMetric } from './usageChartModels';
-import { formatUsageChartMetric, usageChartDateLabels, usageChartMetricName } from './usageChartHost';
-import { formatUsageDuration } from './usageHowYouWorkPresentation';
-import { usageWorkMergeDurationMs } from './usageWorkPresentation';
+import { formatUsageChartMetric, usageChartDateLabels } from './usageChartHost';
+import { formatUsageDuration, formatUsageNightWindow } from './usageHowYouWorkPresentation';
+import { projectUsageCostPerMergedPr, usageWorkMergeDurationMs } from './usageWorkPresentation';
 import { usageWorkPullRequestTitle } from './UsageWorkParts';
+
+/** The report's fact row holds the lab's four. */
+const FACT_CELLS = 4;
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRecapWidget(props: UsageBodyProps) {
@@ -195,17 +202,6 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           value: highlight.id === 'streak' && typeof highlight.numericValue === 'number'
             ? t('usage.board.charts.daysCount', { count: highlight.numericValue })
             : formatIdentifierLabel(highlight.value), detail: highlight.subtitle };
-        if (highlight.id === 'usage') {
-          const totals = readUsageRecapTotals(viewModel);
-          const tokens = formatHappierDataExactValue(totals.tokens, getAppFormattingLocale());
-          const money = totals.cost === null ? null : formatHappierDataExactValue(totals.cost, getAppFormattingLocale());
-          const subtitle = `${qualifyUsageRecapTotal(tokens, totals.tokensQualifier)} ${t('usage.tokens')}`;
-          const value = filters.metric === 'cost' && money !== null
-            ? qualifyUsageRecapTotal(`${totals.currency} ${money}`, totals.costQualifier)
-            : subtitle;
-          return (!`${highlight.value} ${highlight.subtitle}`.includes(tokens) || money !== null && !`${highlight.value} ${highlight.subtitle}`.includes(money))
-            ? { ...base, datum: { label: highlight.label, value, subtitle } } : base;
-        }
         const count = highlight.id === 'model' ? highlight.modelSwitchCount
           : highlight.id === 'rhythm' && highlight.visual?.kind === 'rankBars' ? highlight.visual.rows[0]?.value : undefined;
         if (count == null) return base;
@@ -214,7 +210,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
           ? { ...base, datum: { label: highlight.value, value: t(highlight.id === 'model' ? 'usage.modelSwitchesCount' : 'usage.eventsCount', { count, shown: exact }), subtitle: highlight.label } }
           : base;
       }),
-    [viewModel, cards, filters.metric],
+    [viewModel, cards],
   );
   // The report's lead and its observed bests (lab urecap-M): one sentence of the period's measured facts, then the best
   // day (the Personal records owner's busiest day) and the fastest merge (the Outcomes owner's open-to-merged time).
@@ -226,7 +222,7 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       ...readUsageRecapTotals(viewModel),
       agents: (props.slice.accounting?.breakdowns?.agent ?? []).map(row => ({ agentId: row.key, label: row.label,
         tokens: resolveUsageMeasuredTokens(row.tokens).total })),
-      mergedPrCount: props.slice.workSummary?.mergedPrCount ?? null,
+      mergedPrCount: props.slice.workSummary?.mergedInPeriodCount ?? null,
       streakDays: streak?.days ?? null,
       streakLowerBound: streak?.bound === 'at_least',
     });
@@ -260,32 +256,68 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
     }
     if (fastest) rows.push({ id: 'fastestMerge', mark, testID: `${props.testID}.fastestMerge`, label: t('usage.board.recap.fastestMerge'),
       value: formatUsageDuration(fastest.ms), detail: usageWorkPullRequestTitle(fastest.pullRequest) });
+    const saved = viewModel?.cacheSavings?.cacheSavingsUsd ?? null;
+    if (saved !== null && saved > 0) rows.push({ id: 'cacheSavings', mark, testID: `${props.testID}.cacheSavings`,
+      label: t('usage.cacheSavings'), value: formatUsageCost(saved, 'USD'), detail: t('usage.board.recap.savingDetail') });
     return rows;
-  }, [props.slice, props.query.metric, shownQuery, props.testID, appTheme.colors.text.secondary]);
-  // One fact row (lab urecap-M): the period's measure first, then the streak, the busiest window and the go-to model. The
-  // measure's cell is named by what it counts, since the sentence and the caption already say the period (V12).
+  }, [props.slice, props.query.metric, shownQuery, props.testID, viewModel, appTheme.colors.text.secondary]);
+  // One fact row (lab urecap-M): the tokens, what they are worth, what merged and the night's share. A fact the period did
+  // not produce gets no cell (82B B2); its place goes to the streak, the busiest window or the go-to model.
   // A lower bound reads as the Period summary sets it: a small "at least" before the figure, so the cell's value is the
   // figure alone and fits its column on a phone (R2, finding 13).
-  const usageQualifier = cards.find(card => card.id === 'usage')?.qualifier;
   const streakQualifier = cards.find(card => card.id === 'streak')?.qualifier;
   const facts = React.useMemo((): FactStripFact[] => {
-    // A fact the period did not produce (the card model's "—") gets no cell (82B B2); a model id is a long identifier,
-    // so its cell takes two shares (a phone row) and stays one line at the strip's value size (82B N-E). It goes last,
-    // so the short figures pair up on a phone.
-    const order = ['usage', 'streak', 'rhythm', 'model'];
-    return [...highlights].filter(highlight => highlight.value !== '—')
-      .sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)).map(highlight => ({
-      // The streak's card line repeats the period the sentence above already names ("30 active days · Last 30 days"
-      // under "Last 30 days: …", 82F carried polish); in this strip the streak stands alone.
-      key: highlight.id, testID: highlight.testID, value: highlight.value, ...(highlight.id === 'streak' ? {} : { detail: highlight.detail }),
-      ...(highlight.id === 'model' ? { wide: true, name: true } : {}),
-      ...((highlight.id === 'usage' ? usageQualifier : highlight.id === 'streak' ? streakQualifier : undefined)
-        ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>
-          {highlight.id === 'usage' ? usageQualifier : streakQualifier}</Text> } : {}),
-      label: highlight.id === 'usage' ? usageChartMetricName(resolveUsageChartMetric(props.query.metric, 'tokens')) : highlight.label,
-      ...(highlight.datum ? { datum: highlight.datum } : {}),
-    }));
-  }, [highlights, usageQualifier, streakQualifier, appTheme.colors.text.secondary, props.query.metric]);
+    if (viewModel === null) return [];
+    const lead = (qualifier: string | undefined) => qualifier
+      ? { lead: <Text variant="label" style={{ color: appTheme.colors.text.secondary }}>{qualifier}</Text> } : {};
+    const exact = (value: number) => formatHappierDataExactValue(value, getAppFormattingLocale());
+    const totals = readUsageRecapTotals(viewModel);
+    const rows: FactStripFact[] = [];
+    if (totals.tokens !== null) {
+      const value = formatTokenCount(totals.tokens);
+      const accounting = props.slice.accounting;
+      const before = props.slice.comparison?.accounting;
+      const beforeTokens = before ? resolveUsageMeasuredTokens(before.totals.tokens) : null;
+      const change = usageComparison(totals.tokens,
+        viewModel.hero.totalTokensFromParts || !beforeTokens || beforeTokens.fromParts ? null : beforeTokens.total,
+        { current: readUsageCoverageTotalBound(accounting?.coverage, 'tokens'), previous: readUsageCoverageTotalBound(before?.coverage, 'tokens') });
+      rows.push({ key: 'usage', testID: 'usage-recap-usage-card', label: t('usage.tokens'), value, ...lead(totals.tokensQualifier),
+        ...(change ? { detail: `${change.value} ${t('usage.board.page.vsPrevious')}` } : {}),
+        ...(value.includes(exact(totals.tokens)) ? {} : { datum: { label: t('usage.tokens'),
+          value: `${qualifyUsageRecapTotal(exact(totals.tokens), totals.tokensQualifier)} ${t('usage.tokens')}` } }) });
+    }
+    if (totals.cost !== null) {
+      const value = formatUsageCost(totals.cost, totals.currency);
+      const kind = viewModel.pageCost?.selection?.kind ?? null;
+      // "Worth" is the tokens at API prices; money that was really charged or reported keeps its own name.
+      const label = kind === 'api_equivalent' ? t('usage.board.recap.worth') : t('usage.cost');
+      rows.push({ key: 'worth', testID: `${props.testID}.worth`, label, value, ...lead(totals.costQualifier),
+        ...(kind === null ? {} : { detail: usageCostBasisChipLabel(kind, readUsageAppCallsEnvironmentIds(shownQuery.sources) !== null) }),
+        ...(value.includes(exact(totals.cost)) ? {} : { datum: { label,
+          value: qualifyUsageRecapTotal(`${totals.currency} ${exact(totals.cost)}`, totals.costQualifier) } }) });
+    }
+    const merged = props.slice.workSummary?.mergedInPeriodCount ?? 0;
+    if (merged > 0) {
+      const each = projectUsageCostPerMergedPr(props.slice, shownQuery.session, viewModel.pageCost);
+      rows.push({ key: 'merged', testID: `${props.testID}.merged`, label: t('usage.board.page.mergedPrs'), value: String(merged),
+        ...(each === null ? {} : { detail: t('usage.board.work.boughtEach', { count: merged,
+          amount: qualifyUsageRecapTotal(formatUsageCost(each.amountUsd, totals.currency), each.atLeast ? t('usage.board.page.atLeast') : undefined) }) }) });
+    }
+    const night = props.slice.howYouWork?.nightShift;
+    if (night && (night.observedBusyMs ?? 0) > 0) rows.push({ key: 'night', testID: `${props.testID}.night`, label: t('usage.board.recap.field_night'),
+      value: formatUsageDuration(night.observedBusyMs!), detail: formatUsageNightWindow(night, shownQuery.timeZoneOffsetMinutes) });
+    // A model id is a long identifier: its cell takes two shares (a phone row) and goes last (82B N-E).
+    const unnamed = ['—', t('usage.board.page.unattributed')];
+    for (const id of ['streak', 'rhythm', 'model']) {
+      const highlight = rows.length < FACT_CELLS ? highlights.find(candidate => candidate.id === id && !unnamed.includes(candidate.value)) : undefined;
+      // The streak's card line repeats the period the sentence above already names; in this strip the streak stands alone.
+      if (highlight) rows.push({ key: id, testID: highlight.testID, label: highlight.label, value: highlight.value,
+        ...(id === 'streak' ? lead(streakQualifier) : { detail: highlight.detail }),
+        ...(id === 'model' ? { wide: true, name: true } : {}),
+        ...(highlight.datum ? { datum: highlight.datum } : {}) });
+    }
+    return rows;
+  }, [viewModel, highlights, streakQualifier, appTheme.colors.text.secondary, props.slice, props.testID, shownQuery]);
   const phone = useDeviceType() === 'phone';
   // The caption says the card is private; what a streak counts opens from the streak, not a caption beside it (82B Recap #3).
   const { period: cardPeriod } = useUsageCardCaptionFacts(props.query);

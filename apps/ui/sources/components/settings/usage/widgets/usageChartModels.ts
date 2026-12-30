@@ -366,29 +366,30 @@ export function projectUsageDayModel(slice: UsageQueryResultSlice, bucket: Calen
   };
 }
 
-/** A short period keeps its dates. Longer periods group all supplied time by weekday and hour. */
+/** A short period keeps its dates; a longer one shows its busiest calendar week (lab `u3ens-A` Score), the later of equals. */
 export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string | undefined): (UsageScoreModel & {
-  dayCount: number; byWeekday: boolean; endDate: string;
+  dayCount: number; busiestWeek: boolean; endDate: string;
 }) | null {
   const offset = calendar.timeZoneOffsetMinutes;
   const selected = day === undefined ? null : calendar.days.find(bucket => bucket.date === day);
   if (selected === undefined) return null;
-  const selectedWeek = selected ? resolveUsageBucketBounds('week', selected.startMs, offset) : null;
+  // Seven rolling days may touch eight dates: they are drawn as they are.
+  const busiestWeek = selected === null && calendar.period.endMs - calendar.period.startMs > 7 * DAY_MS;
+  const shownWeek = !busiestWeek ? selected : calendar.weeks.reduce<UsageAgentCalendar['weeks'][number] | null>((best, week) =>
+    (week.totals.busyMs ?? 0) > 0 && (week.totals.busyMs ?? 0) >= (best?.totals.busyMs ?? 0) ? week : best, null) ?? calendar.weeks.at(-1) ?? null;
+  if (busiestWeek && !shownWeek) return null;
+  const selectedWeek = shownWeek ? resolveUsageBucketBounds('week', shownWeek.startMs, offset) : null;
   const startMs = Math.max(calendar.period.startMs, selectedWeek?.bucketStartMs ?? calendar.period.startMs);
   const endMs = Math.min(calendar.period.endMs, selectedWeek?.bucketEndMs ?? calendar.period.endMs);
   if (endMs <= startMs) return null;
   const firstDayMs = resolveUsageBucketBounds('day', startMs, offset).bucketStartMs;
-  const dateCount = Math.ceil((endMs - firstDayMs) / DAY_MS);
-  const byWeekday = dateCount > 7;
-  const dayCount = byWeekday ? 7 : dateCount;
-  const firstColumnMs = byWeekday ? resolveUsageBucketBounds('week', firstDayMs, offset).bucketStartMs : firstDayMs;
+  const dayCount = Math.ceil((endMs - firstDayMs) / DAY_MS);
   const emptyHours = Array.from({ length: dayCount }, () => Array<number | null>(24).fill(null));
   if (calendar.coverage.busy === 'complete_for_supplied_facts') {
-    // Only a full admitted hour proves a zero. In weekday mode the cells repeat after one week.
+    // Only a full admitted hour proves a zero.
     const firstFullHourMs = firstDayMs + Math.ceil((startMs - firstDayMs) / HOUR_MS) * HOUR_MS;
-    const eligibleEndMs = Math.min(endMs, firstFullHourMs + dayCount * DAY_MS);
-    for (let instant = firstFullHourMs; instant + HOUR_MS <= eligibleEndMs; instant += HOUR_MS) {
-      const slot = ((instant - firstColumnMs) / HOUR_MS) % (dayCount * 24);
+    for (let instant = firstFullHourMs; instant + HOUR_MS <= endMs; instant += HOUR_MS) {
+      const slot = (instant - firstDayMs) / HOUR_MS;
       emptyHours[Math.floor(slot / 24)]![slot % 24] = 0;
     }
   }
@@ -401,17 +402,13 @@ export function projectUsageScoreModel(calendar: UsageAgentCalendar, day: string
       rows.set(entry.agentId, hours);
     }
   };
-  if (byWeekday) {
-    for (const bucket of calendar.weekdayHourBuckets) put((bucket.weekday + 6) % 7, bucket.hour, bucket.agents);
-  } else {
-    for (const bucket of calendar.hours) {
-      if (bucket.hour === null || bucket.startMs < startMs || bucket.startMs >= endMs) continue;
-      put(Math.floor((bucket.startMs - firstDayMs) / DAY_MS), bucket.hour, bucket.agents);
-    }
+  for (const bucket of calendar.hours) {
+    if (bucket.hour === null || bucket.startMs < startMs || bucket.startMs >= endMs) continue;
+    put(Math.floor((bucket.startMs - firstDayMs) / DAY_MS), bucket.hour, bucket.agents);
   }
   if (rows.size === 0) return null;
   const total = (hours: (number | null)[][]) => hours.flat().reduce<number>((sum, value) => sum + (value ?? 0), 0);
-  return { weekStart: resolveUsageCalendarInstant(firstColumnMs, offset).date, dayCount, byWeekday,
+  return { weekStart: resolveUsageCalendarInstant(firstDayMs, offset).date, dayCount, busiestWeek,
     endDate: resolveUsageCalendarInstant(endMs - 1, offset).date, encoding: 'minutes',
     rows: [...rows.entries()].sort((a, b) => total(b[1]) - total(a[1])).map(([agentId, hours]) => ({ agentId, hours })) };
 }

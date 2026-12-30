@@ -11,7 +11,7 @@ import {
   type UsageWorkEvidence,
 } from '@happier-dev/protocol/usage/usageOutcomeAllocation';
 import { t } from '@/text';
-import { projectUsageSessionValuePlots, readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
+import { projectUsageCostPerMergedPr, projectUsageSessionValuePlots, readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, summarizeUsageWork, summarizeUsageWorkSession, usageWorkContributionAmount,
   usageWorkCauseLabel, usageWorkLinksNotice } from './usageWorkPresentation';
 
 function allocate(input: Parameters<typeof allocateUsageOutcomes>[0]) {
@@ -671,5 +671,25 @@ describe('Work display grouping of the canonical allocation', () => {
       [1, 3, ['s1']],
       [2, 3, ['s1']],
     ]);
+  });
+});
+
+describe('the cost of one merged PR', () => {
+  const totals = { eventCount: 1, tokens: { ...tokens }, cost: { reportedUsd: 20, estimatedUsd: 0, currency: 'USD' as const } };
+  const pageCost = (complete: boolean) => ({ amountUsd: 20, selection: { kind: 'reported' as const, currency: 'USD' }, accounting: { v: 1 as const, totals,
+    coverage: { status: complete ? 'complete' as const : 'partial' as const, reasons: complete ? [] : ['incomplete_history' as const],
+      missingDimensions: [], ranked: [], range: { complete }, sources: [] } } });
+  const summary = { pullRequestsRead: true as const, mergedPrCount: 3, mergedInPeriodCount: 2 };
+
+  it('divides over the PRs merged in the period and keeps a cost that can only be too low a lower bound', () => {
+    expect(projectUsageCostPerMergedPr({ workSummary: summary }, null, pageCost(true))).toEqual({ amountUsd: 10, atLeast: false });
+    expect(projectUsageCostPerMergedPr({ workSummary: summary }, null, pageCost(false))).toEqual({ amountUsd: 10, atLeast: true });
+  });
+
+  it('says nothing without an exact number of merges in the period', () => {
+    expect(projectUsageCostPerMergedPr({ workSummary: { mergedPrCount: 3 } }, null, pageCost(true))).toBeNull();
+    const undated = allocate({ contributions: [contribution('a', 's1', 't1')], evidence: [evidence('s1', 't1', 1)] });
+    const work = { ...undated, outcomes: undated.outcomes.map(row => ({ ...row, pullRequest: { ...row.pullRequest, state: 'merged' as const, mergedAtMs: null } })) };
+    expect(projectUsageCostPerMergedPr({ work, workSummary: summary }, null, pageCost(true))).toBeNull();
   });
 });

@@ -387,19 +387,21 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     for (const { instance } of rows) {
       const admitted = read(instance.id);
       if (!admitted) continue;
-      if (admitted.slice) {
-        for (const reason of readUsageWorkPlacementAllocationReasons(admitted.slice)) {
-          if (!allocations.has(reason)) allocations.set(reason, { card: instance, reason: usageWorkAllocationReasonLabel(reason) });
-        }
-      }
-      if (instance.definition.kind !== 'builtin') continue;
-      const reason = instance.definition.id === 'usage_outcomes'
+      const reason = instance.definition.kind !== 'builtin' ? null : instance.definition.id === 'usage_outcomes'
         ? readUsageOutcomesPlacementAbsence(admitted.slice, admitted.style === 'shipped')
         : instance.definition.id === 'usage_project_ledger' && admitted.style === 'workFlow'
           ? readUsageWorkFlowPlacementAbsence(admitted.slice, phone)
         : instance.definition.id === 'usage_plan_fit' && costsView && admitted.slice
           ? readUsagePlanFitPlacementAbsence(admitted.slice, plansNowMs) : null;
       if (reason) absent.push({ card: instance, reason });
+      if (!admitted.slice) continue;
+      for (const allocation of readUsageWorkPlacementAllocationReasons(admitted.slice)) {
+        // A card that stays on the page names the reason before one that leaves it.
+        const said = allocations.get(allocation);
+        if (!said || (!reason && absent.some(entry => entry.card === said.card))) {
+          allocations.set(allocation, { card: instance, reason: usageWorkAllocationReasonLabel(allocation) });
+        }
+      }
     }
     return { absent, allocationDetails: [...allocations.values()] };
   }, [rows, costsView, plansNowMs, phone]);
@@ -1006,7 +1008,8 @@ function UsagePageHeader(
       resolved?.reason || counts.map(count => count.text).join(' · '),
       !hideReading && olderReadAtMs !== null && !resolved?.reason ? t('usage.board.coach.staleEvidence') : null,
     ].filter(Boolean).join(' · ');
-    const details = expanded ? [
+    // Two cards of one kind that miss the same fact say it once.
+    const details = expanded ? [...new Set([
       ...(resolved?.more ?? []),
       olderReadAtMs !== null ? `${usageSourceTitle('accounting')} (${t('usage.board.page.asOf', { time: formatUsageObservedAt(olderReadAtMs) })})` : null,
       olderSource ? `${t('usage.board.page.oldestSourceUpdate', { time: formatUsageObservedAt(olderSource.asOfMs) })} (${usageSourceTitle(olderSource.source, undefined, 'coverage')})` : null,
@@ -1015,7 +1018,7 @@ function UsagePageHeader(
         const title = resolveWidgetInstanceTitle(card, readWidgetDescriptor(null, card.definition));
         return `${title}: ${reason}`;
       }),
-    ].filter((line): line is string => !!line) : [];
+    ].filter((line): line is string => !!line))] : [];
     // A plain line under the purpose, on the title's edge: the page header is not a surface to band. It is drawn as
     // tall as the facts line it replaces, its Retry right after the sentence, so no view's header is taller (R139).
     return (

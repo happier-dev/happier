@@ -47,6 +47,8 @@ export type HappierDataColumn = Readonly<{
    * names); it is sized by its header. Rows keep the marks after the title and leave its cells out of the quiet line.
    */
   marks?: boolean;
+  /** In a table, the column whose cells end in the row's `rowTags` state word ("#2471 Merged", lab d2work). */
+  tag?: boolean;
 }>;
 
 /**

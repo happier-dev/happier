@@ -1,7 +1,7 @@
 import { addUsageMeasuredTokens, aggregateUsageContributionCosts, compareUsageMeasurementsDescending, createEmptyUsageCost, createEmptyUsageTokens, createUsageCostPartitionAccumulator, createUsageSelectedCostFold, readUsageSelectedCostOperand, resolveUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import type { UsageAnalyticsTokens } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
-import { resolveUsageCostBasis } from '@happier-dev/protocol/usage/usageCostFacts';
+import { readUsageCostTotalBound, resolveUsageCostBasis, type UsagePageCostProjection } from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageContributionCount } from '@happier-dev/protocol/usage/usageJoinedContributions';
 import type { RepositoryCheckpointCommitEvidence } from '@happier-dev/protocol/sessions/changes/types';
 import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -362,6 +362,48 @@ export type UsageWorkSummary = MoneyDisplay & Readonly<{
     allocated: number;
   }>;
 }>;
+
+/** What an amount bought, per piece; null when the amount or the pieces are not known, or there are none. */
+export function usageWorkAmountPer(amount: number | null, count: number | null): number | null {
+  return amount !== null && count !== null && count > 0 ? amount / count : null;
+}
+
+/** How many PRs the period's cost is divided over: those merged in it. Null when the owner has no exact count, or a linked merge has no date. */
+export function readUsagePeriodMergeDivisor(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): number | null {
+  const undated = slice.work?.outcomes.some(({ pullRequest }) => pullRequest.state === 'merged' && pullRequest.mergedAtMs == null);
+  return undated ? null : slice.workSummary?.mergedInPeriodCount ?? null;
+}
+
+/** The period's cost per PR merged in it, as Efficiency and Recap say it: a cost that can only be too low leaves a lower bound. */
+export function projectUsageCostPerMergedPr(slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>, session: UsageQuery['session'],
+  pageCost: Pick<UsagePageCostProjection, 'amountUsd' | 'selection' | 'accounting'> | undefined): Readonly<{ amountUsd: number; atLeast: boolean }> | null {
+  if (typeof session === 'string' || session?.length === 1) return null;
+  const amountUsd = usageWorkAmountPer(pageCost?.amountUsd ?? null, readUsagePeriodMergeDivisor(slice));
+  return amountUsd === null ? null
+    : { amountUsd, atLeast: readUsageCostTotalBound(pageCost?.accounting, pageCost?.selection ?? null) === 'at_least' };
+}
+
+/**
+ * What the period's work bought (lab `d2work` "What it bought"): the pieces and the whole period's amount per piece, over
+ * the PRs merged in the period as Efficiency divides it. A branch shipped when one of its linked PRs merged. The median
+ * needs every shipped branch's amount in the total's own basis.
+ */
+export function summarizeUsageWorkBought(summary: UsageWorkSummary, slice: Pick<UsageQueryResultSlice, 'work' | 'workSummary'>): Readonly<{
+  mergedPrs: number | null; perMergedPr: number | null;
+  branches: number; medianBranch: number | null;
+  commits: number; perCommit: number | null;
+}> {
+  const shipped = summary.branches.filter(row => row.linkedPullRequests.some(pullRequest => pullRequest.state === 'merged'));
+  const amounts = shipped.flatMap(row => row.amount !== null
+    && (row.moneyBasis?.kind ?? null) === (summary.moneyBasis?.kind ?? null)
+    && (row.moneyBasis?.currency ?? null) === (summary.moneyBasis?.currency ?? null) ? [row.amount] : []).sort((a, b) => a - b);
+  const middle = Math.floor(amounts.length / 2);
+  const medianBranch = amounts.length === 0 || amounts.length !== shipped.length ? null
+    : amounts.length % 2 ? amounts[middle]! : (amounts[middle - 1]! + amounts[middle]!) / 2;
+  const commits = new Set(summary.branches.flatMap(row => row.commits)).size;
+  return { mergedPrs: slice.workSummary?.mergedInPeriodCount ?? null, perMergedPr: usageWorkAmountPer(summary.total, readUsagePeriodMergeDivisor(slice)),
+    branches: shipped.length, medianBranch, commits, perCommit: usageWorkAmountPer(summary.total, commits) };
+}
 
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
 const byAmount = <T extends { amount: number | null }>(left: T, right: T) =>

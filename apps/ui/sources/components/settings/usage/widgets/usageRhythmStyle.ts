@@ -31,10 +31,14 @@ export const USAGE_RECORDS_STYLE_NAME = 'usage.board.charts.inputPersonalRecords
 /** The Project ledger's drawn Style is not a ledger: it names its three columns. */
 export const USAGE_WORK_FLOW_STYLE_NAME = 'usage.board.work.flowTitle';
 
+/** The Outcomes Style that counts what the period bought names that question, not "Outcomes". */
+export const USAGE_WORK_BOUGHT_STYLE_NAME = 'usage.board.work.boughtTitle';
+
 /** The card name a widget's Style gives it, decided before the body reads, so the frame title never changes on arrival. */
 export function usageStyleCardName(widgetId: string, style: string | undefined) {
   if (widgetId === 'usage_rhythm') return usageRhythmStyleName(style);
   if (widgetId === 'usage_project_ledger') return style === 'workFlow' ? USAGE_WORK_FLOW_STYLE_NAME : null;
+  if (widgetId === 'usage_outcomes') return style === 'bought' ? USAGE_WORK_BOUGHT_STYLE_NAME : null;
   return widgetId === 'usage_recap' && style === 'personalRecords' ? USAGE_RECORDS_STYLE_NAME : null;
 }
 

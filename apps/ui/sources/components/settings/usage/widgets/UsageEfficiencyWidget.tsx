@@ -45,6 +45,7 @@ import {
 } from './usageBodyKit';
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { usageEfficiencyStyles } from './usageBodyReadingRoom';
+import { projectUsageCostPerMergedPr } from './usageWorkPresentation';
 
 /** A narrow mix's legend: the strip's own key layout (one entry a row), never a page-local legend. */
 const MIX_KEY_LEGEND = { legend: 'compact', layout: 'key' } as const;
@@ -57,13 +58,6 @@ const MIX_SEGMENT_TRIGGER_STYLE = { flex: 1 } as const;
 const KEY_LEGEND_BELOW_PX = 360;
 /** From this width the figures share one row (a full-width band); narrower, they pair up two a row. */
 const ALL_ACROSS_FROM_PX = 720;
-
-function selectEfficiencyPerMergedPr({ query, slice }: Pick<UsageBodyProps, 'query' | 'slice'>, costUsd: number | null) {
-  const session = query.session;
-  if (typeof session === 'string' || session?.length === 1) return null;
-  const merged = slice.workSummary?.mergedPrCount ?? null;
-  return { merged, costUsd: merged !== null && merged > 0 && costUsd !== null ? costUsd / merged : null };
-}
 
 /**
  * "Efficiency": cache hit rate and cost per million tokens beside the token mix they come from.
@@ -106,7 +100,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
     previous: readUsageCoverageTotalBound(props.slice.comparison?.accounting?.coverage, 'tokens'),
   }, true);
   const costCaption = usagePageCostCaption(view.pageCost, props.query.sources, basisSaid);
-  const perMergedPr = selectEfficiencyPerMergedPr(props, view.pageCost.amountUsd);
+  const perMergedPr = projectUsageCostPerMergedPr(props.slice, props.query.session, view.pageCost);
   const segments = usageCompositionSegments(composition, (index) =>
     usageSeriesColor(theme, index),
   );
@@ -131,7 +125,7 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
   const exactCacheRate = efficiency.cacheHitRatePct === null ? null : formatHappierDataExactShare(efficiency.cacheHitRatePct / 100, getAppFormattingLocale());
   const exactCacheBasis = view.cacheSavings?.cacheSavingsUsd != null
     ? `USD ${formatHappierDataExactValue(view.cacheSavings.cacheSavingsUsd, getAppFormattingLocale())}` : `${formatTokenCountLong(efficiency.cachedReadTokens)} ${t('usage.board.page.tokensUnit')}`;
-  const figures = [efficiency.cacheHitRatePct, efficiency.costPerMtokUsd, perMergedPr?.costUsd ?? null].filter(value => value !== null).length;
+  const figures = [efficiency.cacheHitRatePct, efficiency.costPerMtokUsd, perMergedPr].filter(value => value !== null).length;
   const cacheFigure = <HappierDataMetric testID={`${props.testID}.cacheHit`} theme={chartTheme} size="stat" showLabel
     label={t('usage.board.page.cacheHit')} value={efficiency.cacheHitRatePct ?? 0}
     valueFormatter={value => `${Math.round(value)}%`} caption={cacheCaption} />;
@@ -169,15 +163,15 @@ export function UsageEfficiencyWidget(props: UsageBodyProps) {
                 : {})}
           />
         </View> : null}
-        {perMergedPr?.costUsd != null ? <View style={cellStyle}>
+        {perMergedPr ? <View style={cellStyle}>
           <HappierDataMetric
             testID={`${props.testID}.perMergedPr`}
             theme={chartTheme}
             size="stat"
             showLabel
             label={t('usage.board.page.perMergedPr')}
-            value={perMergedPr.costUsd}
-            valueFormatter={(value) => formatUsageCost(value, efficiency.currency)}
+            value={perMergedPr.amountUsd}
+            valueFormatter={(value) => `${perMergedPr.atLeast ? `${t('usage.board.page.atLeast')} ` : ''}${formatUsageCost(value, efficiency.currency)}`}
             caption={t('usage.board.page.linkedByEvidence')}
           />
         </View> : null}

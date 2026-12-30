@@ -925,13 +925,17 @@ describe('Work and Coach widget bodies', () => {
           query={normalizeUsageQuery({ ...query, session: 's2' })} />
       </WidgetPresentationProvider>);
       const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'coverage-ledger.projects')!;
-      const prColumn = table.props.columns.findIndex((column: { label: string }) => column.label === t('usage.board.work.linkedPrs'));
+      const prColumn = table.props.columns.findIndex((column: { label: string }) => column.label === t('usage.board.page.mergedPrs'));
       expect(prColumn).toBeGreaterThanOrEqual(0);
       expect.soft(table.props.rows[0][prColumn]).toBe(1);
       expect.soft(table.props.rows[1][prColumn]).toBe(complete ? 0 : '—');
       expect.soft(table.props.totalRow[0]).toContain(complete ? t('usage.board.work.allProjects') : t('usage.board.work.workPartialTitle'));
       expect.soft(screen.getTextContent()).toContain('branch-only');
-      expect.soft(screen.getTextContent().includes(t('usage.board.work.noOutcome'))).toBe(complete);
+      // No PR is a fact only once every link was read; before that the branch's cell stays empty.
+      const branches = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'coverage-ledger.branches')!.props;
+      const branchPr = branches.columns.findIndex((column: { tag?: boolean }) => column.tag);
+      const branchOnly = branches.rows.find((row: readonly unknown[]) => row.includes('branch-only')) ?? branches.rows[0];
+      expect.soft(branchOnly[branchPr]).toBe(complete ? '—' : '');
       const unlinked = screen.findAllByType(RankedRows).find(node => node.props.rows.some((row: { id: string }) => row.id === 's2'));
       expect.soft(unlinked?.props.label === t('usage.board.work.unlinkedTitle')).toBe(complete);
       expect.soft(unlinked?.props.rows.some((row: { id: string }) => row.id === 's2')).toBe(true);
@@ -2903,7 +2907,7 @@ describe('Work and Coach widget bodies', () => {
   it.each(['open', 'merged'] as const)('keeps a known %s PR without counting unread merges or claiming no links in the ledger', async state => {
     const witness = evidence('s1', 't1', 2493);
     const witnessedWork = allocateFixtureWork({ contributions, evidence: [
-      { ...witness, pullRequest: { ...witness.pullRequest, state } },
+      { ...witness, pullRequest: { ...witness.pullRequest, state, ...(state === 'merged' ? { mergedAtMs: 500 } : {}) } },
     ] });
     const unread = withFixtureWorkAccounting({ ...slice, workSummary: projectUsageWorkSummary(witnessedWork.outcomes, false, { work: witnessedWork, contributions: fixtureContributions(witnessedWork) }), work: witnessedWork, sources: [
       { source: 'work', status: 'partial', errorCode: 'work_evidence_failed', unreadSessions: { failed: 1 } },
@@ -2911,7 +2915,8 @@ describe('Work and Coach widget bodies', () => {
     const outcomes = await renderScreen(<UsageOutcomesWidget {...props} slice={unread} id="usage_outcomes" testID="outcomes" />);
     expect(outcomes.getTextContent()).toContain('2493');
     expect(outcomes.findByType(OutcomeFunnel).props.steps.find((step: React.ComponentProps<typeof OutcomeFunnel>['steps'][number]) => step.id === 'merged')?.value).toBeNull();
-    const measured = { ...unread, workSummary: projectUsageWorkSummary(witnessedWork.outcomes, true, { work: witnessedWork, contributions: fixtureContributions(witnessedWork) }) };
+    const measured = { ...unread, workSummary: projectUsageWorkSummary(witnessedWork.outcomes, true,
+      { work: witnessedWork, contributions: fixtureContributions(witnessedWork) }, { startMs: 0, endMs: 1000 }) };
     await outcomes.update(<UsageOutcomesWidget {...props} slice={measured} id="usage_outcomes" testID="outcomes" />);
     expect(outcomes.findByType(OutcomeFunnel).props.steps.find((step: React.ComponentProps<typeof OutcomeFunnel>['steps'][number]) => step.id === 'merged')?.value).toBe(state === 'merged' ? 1 : 0);
     const efficiency = await renderScreen(<UsageEfficiencyWidget {...props} slice={unread} id="usage_efficiency" testID="efficiency" />);
@@ -3572,13 +3577,13 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const columns = table!.props.columns as readonly { label: string; proportion?: boolean; marks?: boolean }[];
     // 77B V8: who worked on each project is its own "Agents used" column, so the marks line up.
     expect(columns.map(column => column.label)).toEqual([t('usage.board.work.projectColumn'), t('usage.board.work.agentsUsedColumn'),
-      t('usage.board.work.funnelSessions'), t('usage.board.work.linkedPrs'), t('usage.board.work.notLinked'), t('usage.tokens')]);
+      t('usage.board.work.funnelSessions'), t('usage.board.page.mergedPrs'), t('usage.board.page.perMergedPr'), t('usage.tokens')]);
     expect(columns[1]?.marks).toBe(true);
     expect(columns.at(-1)?.proportion).toBe(true);
-    // Each fact is its own cell; the amount ends the row and the unlinked part is a figure under its header.
-    expect(table!.props.rows[0]).toEqual([expect.any(String), expect.any(String), 2, 1, '28', 42]);
+    // Each fact is its own cell; one merged PR took the Project's whole amount, which ends the row.
+    expect(table!.props.rows[0]).toEqual([expect.any(String), expect.any(String), 2, 1, '42', 42]);
     // The whole is the table's last row, in the same columns, with its Sessions total (77B V8).
-    expect(table!.props.totalRow).toEqual([t('usage.board.work.allProjects'), '', 2, 1, '28', 42]);
+    expect(table!.props.totalRow).toEqual([t('usage.board.work.allProjects'), '', 2, 1, '42', 42]);
     // The rows' identity, disclosure and detail props reach the table unchanged.
     expect(table!.props.rowLeads).toHaveLength(table!.props.rows.length);
     expect(table!.props.rowTrails).toHaveLength(table!.props.rows.length);
@@ -3586,6 +3591,33 @@ describe('Work view when Work links are only partly read (USAGE-UI-WORK-R5)', ()
     const narrow = await renderScreen(placed(360));
     expect(narrow.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.projects')).toBeUndefined();
     expect(narrow.getTextContent()).toContain(t('usage.board.work.ledgerRowLine', { sessions: 2, prs: 1 }));
+  });
+
+  // Lab d2work A: the Work view opens with what the period bought, and a branch says its PR's state beside the number.
+  it('says what the period bought and a branch\u2019s PR with its state', async () => {
+    const branch = { ref: 'refs/heads/relay-retry', headSha: 'c'.repeat(40) };
+    const shippedWork = allocateFixtureWork({ contributions, evidence: [{ ...evidence('s1', 't1', 2493), branchRepositoryKey: 'repo', branches: [branch],
+      pullRequest: { ...evidence('s1', 't1', 2493).pullRequest, mergedAtMs: 500 } }],
+      branchEvidence: [{ sessionId: 's1', turnId: 't1', repositoryKey: 'repo', checkpointRef: 'checkpoint/s1/t1',
+        checkpointCommitSha: 'a'.repeat(40), commitSha: 'b'.repeat(40), attributionScope: 'no_happier_checkpoint_overlap_observed', branch }] });
+    const shipped = withFixtureWorkAccounting({ ...slice, work: shippedWork,
+      workSummary: projectUsageWorkSummary(shippedWork.outcomes, true, { work: shippedWork, contributions: fixtureContributions(shippedWork) },
+        { startMs: 0, endMs: 1000 }) });
+    const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'large',
+      footprint: { columns: 2, columnSpan: 2, rowSpan: 4, width: 'full', height: 'tall' }, geometry: { width: 1000, height: 800 } }}>
+      <UsageOutcomesWidget {...props} query={tokensQuery} slice={shipped} id="usage_outcomes" testID="bought" presentation={{ style: 'bought' }} />
+      <UsageProjectLedgerWidget {...props} query={tokensQuery} slice={shipped} id="usage_project_ledger" testID="ledger" />
+    </WidgetPresentationProvider>);
+    const figure = (id: string) => screen.findAllByType(HappierDataMetric).find(node => node.props.testID === `bought.bought.${id}`)?.props;
+    // One piece carries the whole amount, so it says no "each".
+    expect(figure('mergedPrs')).toMatchObject({ value: 1, caption: '42' });
+    expect(figure('branches')).toMatchObject({ value: 1 });
+    expect(figure('commits')).toMatchObject({ value: 1, caption: '42' });
+    const table = screen.findAllByType(HappierDataTable).find(node => node.props.testID === 'ledger.branches')!;
+    const at = table.props.columns.findIndex((column: { tag?: boolean }) => column.tag);
+    expect(table.props.columns[at].label).toBe(t('usage.board.work.prColumn'));
+    expect(table.props.rows[0][at]).toBe('#2493');
+    expect(table.props.rowTags[0].label.toLowerCase()).toBe(t('usage.board.work.state_merged').toLowerCase());
   });
 
   it('names each typed cause the owner gives and the plain partial without a count', async () => {

@@ -4,6 +4,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useWidgetPresentation } from '@happier-dev/plugin-ui';
 import { ChartDatum, HappierDataRows, HappierDataTable, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { StatusPill, type StatusPillVariant } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
@@ -30,6 +31,7 @@ import { UsageWorkFlowBody } from './UsageWorkFlowBody';
 import { USAGE_WORK_FLOW_STYLE_NAME } from './usageRhythmStyle';
 import { useUsageWidgetPageHasCoverageDetail } from './usageWidgetBatch';
 import { usageWorkProviderIdentities, usageWorkProviderNames } from './UsageWorkProviderMark';
+import { readUsageWorkPullRequestState, usageWorkAmountPer, type UsageWorkPullRequestState } from './usageWorkPresentation';
 import type {
   UsageWorkBranchRow,
   UsageWorkIdentities,
@@ -55,6 +57,11 @@ import {
   usageWorkRetainedChangeLine,
   useUsageWorkDisclosures,
 } from './UsageWorkParts';
+
+/** A branch's PR state as the lab's pill colours it; merged takes the accent the PR rows already use for it. */
+const PULL_REQUEST_PILL: Readonly<Record<UsageWorkPullRequestState, StatusPillVariant>> = {
+  merged: 'info', open: 'success', draft: 'neutral', closed: 'neutral', unknown: 'neutral',
+};
 
 /** A card too narrow for columns: a compact footprint, or a measured width under a phone's. */
 const isCompactFootprint = (presentation: ReturnType<typeof useWidgetPresentation>) => presentation?.footprint.width === 'half'
@@ -178,10 +185,16 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   // it); an unplaced body and every narrower card keep the rows.
   const table = !compact && !phone && presentation?.footprint.width === 'full';
   const ProjectCollection = table ? HappierDataTable : HappierDataRows;
-  // The rows say the part in words on their quiet line; the table's column header already names it.
+  // The rows say the part in words on their quiet line; under the table the total's own parts say it once.
   const notLinkedCell = (row: UsageWorkProjectRow) => row.unallocated === null || row.unallocated > 0
-    ? !table ? t('usage.board.work.notLinkedPart', { amount: format(row.unallocated, row.unallocatedBasis) })
-      : format(row.unallocated, row.unallocatedBasis) : '';
+    ? t('usage.board.work.notLinkedPart', { amount: format(row.unallocated, row.unallocatedBasis) }) : '';
+  // What one merged PR took of a project, or of the whole (lab d2work "$ / merged PR"): nothing merged has no figure.
+  const mergedIn = (rows: readonly UsageWorkProjectRow[]) => new Set(rows.flatMap(row => row.outcomes
+    .filter(outcome => outcome.outcome.pullRequest.state === 'merged').map(outcome => outcome.key))).size;
+  const perMergedCell = (amount: number | null, moneyBasis: UsageWorkProjectRow['moneyBasis'], merged: number) => {
+    const each = usageWorkAmountPer(amount, merged);
+    return each === null ? '—' : format(each, moneyBasis);
+  };
   const combineDatums = (label: string, values: readonly ReturnType<typeof datum>[]) => {
     const details = values.filter(value => value !== null);
     return details.length === 0 ? null : { label, value: details.map(value => `${value.label}: ${value.value}`).join(' · '),
@@ -249,22 +262,34 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
   // The table keeps the branch HEAD with the branch name. The witnessed commits open in the row detail.
   const branchTableColumns = [
     { label: t('usage.board.work.branches') },
-    { label: t('usage.board.work.agentsUsedColumn'), marks: true },
     { label: t('usage.board.work.projectColumn'), priority: 'secondary' as const },
+    { label: t('usage.board.work.agentsUsedColumn'), marks: true },
     { label: t('usage.board.work.funnelSessions') },
-    { label: t('usage.board.work.linesKept') },
-    { label: t('usage.board.work.linkedPrs'), priority: 'secondary' as const },
+    { label: t('usage.board.work.perSessionColumn'), trailing: true, priority: 'secondary' as const },
+    { label: t('usage.board.work.prColumn'), tag: true, trailing: true },
+    { label: t('usage.board.work.linesKept'), trailing: true },
     { label: metricLabel, proportion: true },
   ];
   const branchTableCells = (row: UsageWorkBranchRow) => [
     usageWorkBranchName(row.branch.branch.ref),
-    identityNames(row),
     branchProjects(row),
+    identityNames(row),
     row.sessions.length,
+    row.perSession === null ? '' : format(row.perSession, row.moneyBasis),
+    // The numbers alone; the titles open with the row. No link says so only once the links are read.
+    row.linkedPullRequests.map(pullRequest => pullRequest.number ? `#${pullRequest.number}` : pullRequest.title).join(' · ')
+      || (allocationRead ? '—' : ''),
     usageWorkRetainedChangeLine(row.retainedChanges, row.branch.branch.headSha),
-    branchPullRequests(row),
     cell(row.amount, row.moneyBasis),
   ];
+  // Several PRs in different states have no one state: their row's detail says each.
+  const branchTag = (row: UsageWorkBranchRow) => {
+    const first = row.linkedPullRequests[0];
+    if (!first || row.linkedPullRequests.some(pullRequest => readUsageWorkPullRequestState(pullRequest) !== readUsageWorkPullRequestState(first))) return undefined;
+    const words = usageWorkPullRequestState(first);
+    const label = `${words.charAt(0).toLocaleUpperCase()}${words.slice(1)}`;
+    return { label, badge: <StatusPill variant={PULL_REQUEST_PILL[readUsageWorkPullRequestState(first)]} label={label} size="compact" hideDot /> };
+  };
   // Details name the full set witnessed for their own row, independently of the fitted strip: one name per identity
   // (identity decides, never the label), the same in the visible line and the spoken label (review J-B31).
   const identityNames = (row: UsageWorkIdentities) => {
@@ -415,8 +440,8 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           { label: t('usage.board.work.projectColumn') },
           { label: t('usage.board.work.agentsUsedColumn'), marks: true },
           { label: t('usage.board.work.funnelSessions') },
-          ...(anyLinked ? [{ label: t('usage.board.work.linkedPrs') }] : []),
-          ...(linkedColumns ? [{ label: t('usage.board.work.notLinked'), priority: 'secondary' as const }] : []),
+          ...(anyLinked ? [{ label: t('usage.board.page.mergedPrs') }] : []),
+          ...(linkedColumns ? [{ label: t('usage.board.page.perMergedPr'), trailing: true }] : []),
           { label: metricLabel, proportion: true },
         ]}
         rows={projects.map((row) => !table ? [
@@ -434,8 +459,8 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           projectWhere(row.projectKey),
           identityNames(row),
           row.sessionIds.length,
-          ...(anyLinked ? [allocationRead || row.outcomes.length > 0 ? row.outcomes.length : '—'] : []),
-          ...(linkedColumns ? [notLinkedCell(row)] : []),
+          ...(anyLinked ? [allocationRead || row.outcomes.length > 0 ? mergedIn([row]) : '—'] : []),
+          ...(linkedColumns ? [perMergedCell(row.amount, row.moneyBasis, mergedIn([row]))] : []),
           cell(row.amount, row.moneyBasis),
         ])}
         totalRow={table ? [
@@ -443,10 +468,8 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
           allocationStatus && !stateSaidAbove ? `${t('usage.board.work.allProjects')} · ${allocationStatus}` : t('usage.board.work.allProjects'),
           '',
           new Set(summary.projects.flatMap((row) => row.sessionIds)).size,
-          ...(anyLinked
-            ? [new Set(summary.projects.flatMap((row) => row.outcomes.map((outcome) => outcome.key))).size] : []),
-          // The unlinked part reads as the rows' own figure under its header.
-          ...(linkedColumns ? [format(summary.unallocated, summary.unallocatedBasis)] : []),
+          ...(anyLinked ? [mergedIn(summary.projects)] : []),
+          ...(linkedColumns ? [perMergedCell(summary.total, summary.moneyBasis ?? null, mergedIn(summary.projects))] : []),
           cell(summary.total, summary.moneyBasis ?? null),
         ] : undefined}
         rowDatums={projects.map(row => combineDatums(projectWhere(row.projectKey), [
@@ -580,6 +603,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
             ))}
             columns={table ? branchTableColumns : branchColumns}
             rows={summary.branches.map((row) => table ? branchTableCells(row) : branchCells(row, true))}
+            {...(table ? { rowTags: summary.branches.map(branchTag) } : {})}
             rowDatums={summary.branches.map(branchDatum)}
             renderIdentity={(_cells, visual, index, rowLabel) => {
               const row = summary.branches[index]!;
@@ -596,7 +620,7 @@ function UsageProjectLedgerRows(props: UsageBodyProps) {
               const row = summary.branches[index]!;
               const id = `branch:${row.branch.key}`;
               const testID = `${props.testID}.branch.${row.branch.key}`;
-              const meta = table ? branchPerSession(row) : compact
+              const meta = table ? branchPullRequests(row) : compact
                 ? [branchProjects(row), branchPerSession(row), branchHead(row), branchPullRequests(row)].filter(Boolean).join(' · ')
                 : '';
               return (
