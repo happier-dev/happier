@@ -798,6 +798,54 @@ it('preserves the Home claim refusal when it denies reclaim after disconnect', a
   ]));
 });
 
+it('answers only fresh Hold speech after replaying a completed exchange on a replacement socket', async () => {
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, { allowReconnect: true });
+  const first = f.connect('lease-token', true);
+  const { session: originalSession } = await first.event('session.created');
+  first.send(user);
+  first.send(create);
+  await first.event('response.output_audio.delta');
+  f.release();
+  const answer = await first.event('response.output_audio_transcript.done');
+  expect((await first.event('response.done')).response.status).toBe('completed');
+  first.ws.terminate();
+  expect(await first.closed).toBe(1006);
+  await vi.waitFor(() => expect(f.closedLeases).toHaveLength(1));
+
+  const resumed = f.connect('lease-token', true);
+  const { session: replacementSession } = await resumed.event('session.created');
+  expect(replacementSession.id).not.toBe(originalSession.id);
+  resumed.send({ type: 'session.update', session: { turn_detection: null } });
+  resumed.send(user);
+  resumed.send({ type: 'conversation.item.create', item: {
+    type: 'message', role: 'assistant', content: [{ type: 'output_text', text: answer.transcript }],
+  } });
+  resumed.send({ type: 'input_audio_buffer.clear' });
+  resumed.send(commit);
+  resumed.send(create);
+  // A later control acknowledges that the bridge has already processed the empty Hold.
+  resumed.send({ type: 'output_audio_buffer.clear' });
+  await resumed.event('output_audio_buffer.cleared');
+  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(0);
+
+  resumed.send({ type: 'input_audio_buffer.clear' });
+  resumed.send(append);
+  resumed.send(commit);
+  resumed.send(create);
+  await resumed.event('response.output_audio.delta');
+  f.release();
+  expect((await resumed.event('response.done')).response.status).toBe('completed');
+  expect(f.requests.map(request => request.messages)).toEqual([
+    [{ role: 'user', content: user.item.content[0]!.text }],
+    [
+      { role: 'user', content: user.item.content[0]!.text },
+      { role: 'assistant', content: answer.transcript },
+      { role: 'user', content: 'check vitest' },
+    ],
+  ]);
+  expect(resumed.events.filter(event => event.type === 'response.created')).toHaveLength(1);
+});
+
 it('reserves an interrupted reply on WebSocket loss and counts it on same-token reconnect', async () => {
   const maxLlmOutputTokens = 128;
   const maxTokens = 220;

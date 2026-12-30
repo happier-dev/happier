@@ -666,6 +666,8 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
           break;
         }
         case 'input_audio_buffer.commit':
+          // A new audio turn needs its own input. Keep replayed text as history.
+          if (!input?.committed && !responseRequested) responseReady = false;
           if (dictation && !input) {
             const item_id = randomUUID();
             send('input_audio_buffer.committed', { item_id });
