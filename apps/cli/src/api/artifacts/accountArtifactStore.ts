@@ -2189,17 +2189,24 @@ export function createAccountArtifactStore(params: Readonly<{
     signal?: AbortSignal;
   }>) => {
     const { artifactId, bodyVersion, returned, projectKey, signal } = input;
-    if (!contentAccountId || !Number.isSafeInteger(bodyVersion) || bodyVersion < 1) return;
+    if (!contentAccountId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } as const;
+    if (!Number.isSafeInteger(bodyVersion) || bodyVersion < 1) {
+      return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
+    }
     const owner = { kind: 'account' as const, accountId: contentAccountId };
     const options = { signal, allowHostedDeploymentRead: false };
     const write = async () => {
       const basis = await fetchStored(artifactId, signal);
-      if (!basis || bodyVersion > basis.bodyVersion || !canReadStoredArtifact(basis, { ownerOnly: true, expectedOwner: owner })) return;
+      if (!basis || bodyVersion > basis.bodyVersion || !canReadStoredArtifact(basis, { ownerOnly: true, expectedOwner: owner })) {
+        return { ok: false, errorCode: 'not_found', error: 'not_found' } as const;
+      }
       return withPredecessorHistory(options, async history => {
         const opened = await openStored(basis, undefined, options, undefined, history);
         const { header } = openHeader(opened, basis.header, basis.id);
         if (!getArtifactKindPolicyV1(header.kind).browserListed
-          || refuseGenericTypedArtifactWriteV1(ARTIFACT_UPDATE_ACTION_ID_V1, header.kind, { surface: 'agent' })) return;
+          || refuseGenericTypedArtifactWriteV1(ARTIFACT_UPDATE_ACTION_ID_V1, header.kind, { surface: 'agent' })) {
+          return { ok: false, errorCode: 'unsupported_artifact_update', error: 'unsupported_artifact_update' } as const;
+        }
         const previous = readArtifactReturnedV1(header);
         const returnedNow = !previous || bodyVersion > readReturnedBodyVersionV1(previous);
         const checks = input.savedBy && bodyVersion === basis.bodyVersion ? input.checks : undefined;

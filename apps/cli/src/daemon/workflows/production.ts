@@ -138,7 +138,8 @@ import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automation
 import {
   canPublishPendingWorkflowPullRequestStatus, type WorkflowPullRequestPublication, type WorkflowPullRequestPublicationHandle,
 } from './workflowPullRequestPublisher';
-import { resolveWorkspaceRefById } from '@/workspaces/workspaceRefsV1';
+import { resolveWorkspaceRefById, resolveWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
+import { projectWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
   isAvailableE2eeAutomationAccountEncryptionV1,
 } from '@/plugins/runtime/automations/automationAccountCurrentness';
@@ -176,7 +177,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { AgentState } from '@/api/types';
 import { createProductionWorkflowSessionContextReader } from './workflowSessionContext';
 import { createWorkflowGoalCheckSettlement, readWorkflowGoalCheckBatchForTrigger } from './workflowGoalChecks';
-import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
+import { createWorkflowFinalActionReportSettlement, createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from './workflowStepReports';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 import { getAutomationDefinition } from '@/api/automations';
 import { publishWorkflowGoalCheck } from '@/session/goalControls/publishWorkflowGoalCheck';
@@ -4672,13 +4673,15 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ...input, batch, credentials: params.execution.credentials, machineId: params.machineId,
       });
     }, durableStore);
-    const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+    const reportAccount = {
       accountId: params.accountId,
       credentials: params.execution.credentials,
-      machineId: params.machineId,
       serverId: params.execution.serverId,
       serverIdentityId: params.execution.serverIdentityId,
       serverHttpBaseUrl: resolveServerHttpBaseUrl(),
+    };
+    const settleReport = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      ...reportAccount, machineId: params.machineId,
     }));
     const coordinator = createWorkflowCoordinator({
       retainAnswerRecording(recording) { answerRecording = recording; },
@@ -4750,6 +4753,21 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
             ...(params.execution.serverIdentityId ? { serverIdentityId: params.execution.serverIdentityId } : {}) } });
       } } : {}),
       ...(publishDiscussionResult ? { onInvocationSettled: publishDiscussionResult } : {}),
+      settleFinalActionReport: createWorkflowFinalActionReportSettlement({
+        ...reportAccount,
+        origin: accepted.origin,
+        buildContext: ({ runId, recordId, signal }) => buildWorkflowActionContext({
+          ...accepted, runId, invocationRecordId: recordId, automationId, automationCause: automationOrigin?.cause, signal,
+        }, params.requesterWorkAttributionV1),
+        resolveProjectKey: async signal => {
+          const project = accepted.workspaceTarget.project;
+          const refs = await params.resolveCurrentWorkspaceRefs?.(signal) ?? [];
+          const serverId = reportAccount.serverIdentityId ?? reportAccount.serverId;
+          const ref = project.workspaceRefId ? resolveWorkspaceRefById(refs, project.workspaceRefId, serverId)
+            : resolveWorkspaceRefForMachineRoot(refs, { serverId, machineId: project.machineId, rootPath: project.checkoutRootPath });
+          return ref ? projectWorkspaceRefV1(ref).projectKey : undefined;
+        },
+      }),
       settleStepResult: async input => await settleReport({
         step: input.step, result: await settleGoalCheck(input), runId: input.invocation.runId, recordId: input.invocation.recordId,
         sessionId: input.sessionId, directory: input.execution.workspace.directory,

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { SESSION_UPDATE_POST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { readArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import type { SessionUpdatePostInputV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -23,6 +25,7 @@ import { createExecutionRunReportArtifacts } from '@/api/session/client/executio
 import { reloadConfiguration } from '@/configuration';
 import { readPendingExecutionRunWorkerUpdates } from '@/daemon/executionRunRegistry';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { createWorkflowStepReportPublication, createWorkflowStepReportSettlement } from '@/daemon/workflows/workflowStepReports';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -213,6 +216,35 @@ describe('Stop while keeping a worker report', () => {
     }
     expect(titles.sort()).toEqual(filePaths.slice(0, accepted).sort());
   }
+
+  it('uses the edition returned by a Session post in a Workflow report with one stored Artifact', async () => {
+    const executor = createActionExecutor(createCliActionDeps(sessionActionParams()));
+    const receipt = await executor.execute(SESSION_UPDATE_POST_ACTION_ID_V1, {
+      summary: report.summary, deliverables: report.deliverables.slice(0, 1),
+    }, {
+      surface: 'agent', authority: 'account_automation', actionRequestId: 'same-report', defaultSessionId: sessionId,
+      actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
+      causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+    });
+    const [artifactId] = home.rows.keys();
+    const edition = { kind: 'artifact', artifactId, bodyVersion: 1 };
+    expect(receipt).toMatchObject({ ok: true, result: { persisted: true } });
+    expect(committed).toMatchObject([{ report: { deliverables: [edition] } }]);
+    if (!receipt.ok) throw new Error('The worker update was refused');
+    const deliverables = committed[0]!.report.deliverables;
+    await rm(join(directory, filePaths[0]!));
+
+    const settle = createWorkflowStepReportSettlement(createWorkflowStepReportPublication({
+      credentials: home.credentials, accountId, machineId, serverId: 'return-home',
+      serverIdentityId: homeId, serverHttpBaseUrl: homeUrl,
+    }));
+    expect(await runWithServerHttpBaseUrl(homeUrl, () => settle({
+      step: { kind: 'step', id: 'report', document: { text: 'Report', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } },
+      result: JSON.stringify({ summary: report.summary, deliverables }), directory, runId, recordId: 'report-step', sessionId,
+    }))).toContain(`version 1 (Artifact ${artifactId})`);
+    await expectStored(1, 'session');
+  });
 
   it.each([0, 1, 3])('stops the Session with %i files accepted and no report admission', async accepted => {
     const network = setupHome(accepted);

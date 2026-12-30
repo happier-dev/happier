@@ -227,14 +227,16 @@ describe('workflow review pipeline', () => {
     });
     const run = () => coordinator.run({ runId: 'report-review', originSessionId: 'lead',
       origin: { kind: 'direct', originSessionId: 'lead' },
-      definition: definition([leaf('report', true)]), inputs: {}, executionTarget, authorization });
+      definition: { ...definition([leaf('report', true)]), finalOutput: { kind: 'result',
+        producer: { blockId: 'report', scope: { kind: 'current' } }, path: [] } }, inputs: {}, executionTarget, authorization });
     await expect(run()).resolves.toMatchObject({ state: 'waiting_for_review' });
     const held = store.list().find(row => row.blockId === 'report');
     expect(held).toMatchObject({ lifecycle: 'waiting_for_review', result: 'report\nReport, version 1 (Artifact entry)' });
     if (!held) throw new Error('Expected the persisted review hold');
     await store.commitFact({ key: held.key, lifecycle: 'completed',
       review: { decision: { kind: 'use_result', requestedFromContentRevision: '0' } } });
-    await expect(run()).resolves.toMatchObject({ state: 'succeeded' });
+    await expect(run()).resolves.toMatchObject({ state: 'succeeded',
+      finalResult: { result: { kind: 'text', value: 'report\nReport, version 1 (Artifact entry)' } } });
     expect(publish).toHaveBeenCalledExactlyOnceWith({ path: 'report.md', title: 'Report' }, expect.objectContaining({
       projectKey: 'project', eventId: JSON.stringify(['report-review', held.recordId]), outputIndex: 0,
       returned: expect.objectContaining({ by: { kind: 'workflow_run', id: 'report-review', sessionId: 'session' }, forSessionId: 'lead' }),
@@ -248,8 +250,15 @@ describe('workflow review pipeline', () => {
       { step: leaf('unlisted'), result: '{ "summary": "Ready" }', expected: '{ "summary": "Ready" }' },
       { step: leaf('foreign'), result: JSON.stringify({ ...report, deliverables: [{ ...file, sessionId: 'another' }] }),
         expected: 'Ready\nreport.md: Not kept. It is still on that computer.' },
-      { step: leaf('invalid'), result: JSON.stringify({ ...report, deliverables: [{ path: 'report.md' }] }),
-        expected: 'Ready\nreport.md: Not kept. The report wasn’t complete.' },
+      { step: leaf('incomplete'), result: JSON.stringify({ summary: 'Ready', deliverables: [
+        { path: 'broken.md' },
+        file,
+        { kind: 'pull_request', url: 'https://test.example/pr' },
+        { kind: 'check_outcome', name: 'build', outcome: 'failed' },
+      ], nextStep: 'Fix the build' }), expected: [
+        'Ready', 'report.md: Not kept. The report wasn’t complete.', 'Pull request: https://test.example/pr',
+        'Check failed: build', 'Next step: Fix the build',
+      ].join('\n') },
       { step: { ...leaf('unrelated'), result: { kind: 'json' as const, schema: { type: 'object' } } },
         result: report, expected: report },
       { step: { ...leaf('report-json'), result: { kind: 'json' as const,

@@ -14,7 +14,7 @@ const readErrorCode = (error: unknown): string | undefined => {
 
 type ListedArtifact = Extract<WorkerDeliverableReferenceV1, { kind: 'artifact' }> & Readonly<{ bodyVersion: number }>;
 
-function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is ListedArtifact {
+export function isVersionedArtifact(item: WorkerDeliverableReferenceV1): item is ListedArtifact {
   return item.kind === 'artifact' && item.bodyVersion !== undefined;
 }
 
@@ -43,7 +43,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
   publish: (file: Readonly<{ path: string; title?: string; checks?: ReturnedCheckV1[] }>, returnPublication: ArtifactReturnPublicationV1,
     signal?: AbortSignal) => Promise<unknown>;
   recordReturn: (input: Readonly<{ artifactId: string; bodyVersion: number; returned: ArtifactReturnedV1; checks?: readonly ReturnedCheckV1[]; projectKey?: string; signal: AbortSignal }>) => Promise<unknown>;
-}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[] }>> {
+}>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; artifactReturnFailures?: ReadonlyMap<number, string> }>> {
   const { report } = params;
   const { deliverables } = report;
   if (!deliverables?.some(item => item.kind === 'workspace_file' || isVersionedArtifact(item))) return { report, eventId: params.eventId };
@@ -98,10 +98,15 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
         ?? readActionFailureEnvelope(cause)?.errorCode ?? readErrorCode(cause) ?? 'artifact_action_failed';
     }
     if (code) logger.infoFile('[Artifacts] Could not record return', { code });
+    return code;
   };
+  const artifactReturnFailures = new Map<number, string>();
   const kept = await Promise.all(deliverables.map(async (item, outputIndex): Promise<KeptReference> => {
     if (item.kind === 'workspace_file' && eventId !== undefined) return keep(item, { returned, eventId, outputIndex, ...project });
-    if (isVersionedArtifact(item)) await record(item);
+    if (isVersionedArtifact(item)) {
+      const code = await record(item);
+      if (code) artifactReturnFailures.set(outputIndex, code);
+    }
     return { reference: item };
   }));
   const filesNotKept = kept.flatMap(item => item.failure ? [item.failure] : []);
@@ -109,5 +114,6 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
     report: hasFiles ? { ...report, deliverables: kept.map(item => item.reference) } : report,
     eventId,
     ...(filesNotKept.length > 0 ? { filesNotKept } : {}),
+    ...(artifactReturnFailures.size ? { artifactReturnFailures } : {}),
   };
 }

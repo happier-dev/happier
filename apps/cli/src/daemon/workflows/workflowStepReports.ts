@@ -1,9 +1,11 @@
 import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ARTIFACT_PUBLISH_FROM_FILE_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { decodeExecutionRunJsonText } from '@happier-dev/protocol/execution/runs/resultContract';
 import {
   SessionUpdatePostInputV1Schema,
+  WorkerDeliverableReferenceV1Schema,
   workerDeliverablesBelongToSessionV1,
   type SessionUpdatePostInputV1,
 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -13,7 +15,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
-import { keepReportFiles } from '@/session/services/keepReportFiles';
+import { isVersionedArtifact, keepReportFiles } from '@/session/services/keepReportFiles';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -21,29 +23,36 @@ import type { WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
 import type { WorkflowJsonValue } from './workflowValues';
 import { readWorkflowOriginRequester } from './workflowOriginRequester';
 
-type StepReportInput = Readonly<{
-  step: WorkflowStep;
+type ReportInput = Readonly<{
   result: WorkflowJsonValue;
   runId: string;
   recordId: string;
-  sessionId?: string;
-  directory?: string;
-  origin?: WorkflowAcceptedOriginV1;
   signal?: AbortSignal;
 }>;
 
+type StepReportInput = ReportInput & Readonly<{
+  step: WorkflowStep;
+  sessionId?: string;
+  directory?: string;
+  origin?: WorkflowAcceptedOriginV1;
+}>;
+
+type Publication = Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn' | 'projectKey'>;
+type ReturnPublication = Omit<Publication, 'publish'>;
 type OpenPublication = (input: Pick<StepReportInput, 'runId' | 'recordId' | 'directory' | 'origin'> & Readonly<{ sessionId: string }>,
-  signal?: AbortSignal) => Promise<Pick<Parameters<typeof keepReportFiles>[0], 'publish' | 'recordReturn' | 'projectKey'>>;
+  signal?: AbortSignal) => Promise<Publication>;
 
 export type PrepareWorkflowStepReport = (input: StepReportInput) => Readonly<
   { result: WorkflowJsonValue } | { wait: () => Promise<string>; storeText: (text: string) => WorkflowJsonValue }
 >;
 
+const notKept = 'Not kept.';
 const sourceOnAnotherComputer = 'artifact_return_source_remote';
 const requesterAccountMismatch = 'workflow_report_requester_account_mismatch';
 
 function notKeptReason(code?: string): string {
   switch (code) {
+    case 'session_required': return notKept;
     case 'ENOENT': return 'Not kept. The file wasn’t there.';
     case 'artifact_source_forbidden': return 'Not kept. It isn’t in this step’s folder.';
     case requesterAccountMismatch: return 'Not kept. Somebody else asked for this.';
@@ -52,22 +61,32 @@ function notKeptReason(code?: string): string {
   }
 }
 
-function renderReport(report: SessionUpdatePostInputV1, failureCode?: string): string {
+function renderReport(report: SessionUpdatePostInputV1, options?: Readonly<{
+  failureCode?: string;
+  artifactReturnFailures?: ReadonlyMap<number, string>;
+  incomplete?: boolean;
+}>): string {
   const artifacts: string[] = [];
   const files: string[] = [];
   const pullRequests: string[] = [];
   const previews: string[] = [];
   const checks: string[] = [];
-  for (const item of report.deliverables ?? []) {
+  for (const [index, item] of (report.deliverables ?? []).entries()) {
     switch (item.kind) {
       case 'artifact':
       case 'screenshot': {
         const label = item.title ?? item.sourcePath ?? (item.kind === 'artifact' ? 'Artifact' : 'Picture');
         const version = item.bodyVersion === undefined ? '' : `, version ${item.bodyVersion}`;
-        artifacts.push(`${label}${version} (Artifact ${item.artifactId})`);
+        artifacts.push(options?.artifactReturnFailures?.has(index)
+          ? `${label}: It couldn’t be added to the results.` : `${label}${version} (Artifact ${item.artifactId})`);
         break;
       }
-      case 'workspace_file': files.push(`${item.path}: ${notKeptReason(failureCode ?? item.notKept?.code)}`); break;
+      case 'workspace_file': {
+        const reason = options?.incomplete ? 'Not kept. The report wasn’t complete.'
+          : notKeptReason(options?.failureCode ?? item.notKept?.code);
+        files.push(`${item.path}: ${reason}`);
+        break;
+      }
       case 'pull_request': pullRequests.push(`Pull request: ${item.url}`); break;
       case 'preview_url': previews.push(`Preview: ${item.url}`); break;
       case 'check_outcome': checks.push(`Check ${item.outcome}: ${item.name}`); break;
@@ -81,17 +100,91 @@ function renderReport(report: SessionUpdatePostInputV1, failureCode?: string): s
 }
 
 function renderIncompleteReport(candidate: unknown): string | undefined {
-  if (!candidate || typeof candidate !== 'object' || !('summary' in candidate) || typeof candidate.summary !== 'string'
+  if (!candidate || typeof candidate !== 'object' || !('summary' in candidate)
     || !('deliverables' in candidate) || !Array.isArray(candidate.deliverables)) return undefined;
-  const deliverables: readonly unknown[] = candidate.deliverables;
-  return [candidate.summary, ...deliverables.flatMap(item =>
-    item && typeof item === 'object' && 'path' in item && typeof item.path === 'string'
-      ? [`${item.path}: Not kept. The report wasn’t complete.`] : [])].join('\n');
+  const fields = SessionUpdatePostInputV1Schema.shape;
+  const summary = fields.summary.safeParse(candidate.summary);
+  if (!summary.success) return undefined;
+  const items: readonly unknown[] = candidate.deliverables;
+  const deliverables = items.flatMap(item => {
+    const parsed = WorkerDeliverableReferenceV1Schema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+  const deviations = fields.deviations.safeParse('deviations' in candidate ? candidate.deviations : undefined);
+  const nextStep = fields.nextStep.safeParse('nextStep' in candidate ? candidate.nextStep : undefined);
+  return renderReport({ summary: summary.data, deliverables, deviations: deviations.data, nextStep: nextStep.data }, { incomplete: true });
 }
 
-function unavailable(errorCode: string): Awaited<ReturnType<OpenPublication>> {
+function unavailable(errorCode: string): Publication {
   const failure = { ok: false as const, errorCode, error: errorCode };
   return { publish: async () => failure, recordReturn: async () => failure };
+}
+
+async function settleReport(report: SessionUpdatePostInputV1,
+  { runId, recordId, signal, sessionId, origin }: Pick<StepReportInput, 'runId' | 'recordId' | 'signal' | 'sessionId' | 'origin'>,
+  open: () => Promise<ReturnPublication & Partial<Pick<Publication, 'publish'>>>): Promise<string> {
+  let publication: Awaited<ReturnType<typeof open>>;
+  try {
+    signal?.throwIfAborted();
+    publication = await raceWithAbort(open(), signal);
+  } catch (error) {
+    const code = readActionErrorCodeV1(error) ?? 'artifact_action_failed';
+    if (!signal?.aborted) logger.infoFile('[Artifacts] Could not open report publication', { code });
+    publication = unavailable(code);
+  }
+  const kept = await keepReportFiles({
+    ...publication,
+    publish: (sessionId ? publication.publish : undefined) ?? unavailable('session_required').publish,
+    report,
+    by: { kind: 'workflow_run', id: runId, ...(sessionId ? { sessionId } : {}) },
+    ...(sessionId ? { forSessionId: origin?.originSessionId } : {}),
+    eventId: JSON.stringify([runId, recordId]),
+    publicationSignal: signal,
+  });
+  return renderReport(kept.report, { artifactReturnFailures: kept.artifactReturnFailures });
+}
+
+type PublicationAccount = Readonly<{
+  accountId: string;
+  credentials: StoredCredentials;
+  serverId: string;
+  serverIdentityId?: string;
+  serverHttpBaseUrl: string;
+}>;
+
+function reportAccountFailure({ credentials, accountId }: PublicationAccount, ...requesters: (string | null | undefined)[]) {
+  if (requesters.some(requester => requester !== undefined && requester !== accountId)) return requesterAccountMismatch;
+  if (readAccountIdFromToken(credentials.token) !== accountId) return 'requester_account_context_unavailable';
+  return undefined;
+}
+
+export function createWorkflowFinalActionReportSettlement(params: PublicationAccount & Readonly<{
+  origin?: WorkflowAcceptedOriginV1;
+  buildContext: (input: ReportInput) => ActionExecutorContext;
+  resolveProjectKey: (signal?: AbortSignal) => Promise<string | undefined>;
+}>) {
+  return async (input: ReportInput): Promise<string | undefined> => {
+    const { result, signal } = input;
+    if (result === null || typeof result !== 'object' || Array.isArray(result)) return undefined;
+    const parsed = SessionUpdatePostInputV1Schema.safeParse(result);
+    if (!parsed.success || !parsed.data.deliverables?.some(isVersionedArtifact)) return undefined;
+    return settleReport(parsed.data, input, async () => {
+      const context = params.buildContext(input);
+      const attribution = readWorkflowOriginRequester(params.origin);
+      const requester = attribution ? attribution.requester?.accountId ?? null : params.origin?.authenticatedStarterV1?.requester.accountId;
+      const refusal = reportAccountFailure(params, requester, context.requesterWorkAttributionV1?.accountId);
+      if (refusal) return unavailable(refusal);
+      const projectKey = await params.resolveProjectKey(signal);
+      const actions = createCliActionDeps({
+        credentials: params.credentials, token: params.credentials.token, sessionId: '', mode: 'plain', ctx: null,
+        serverId: params.serverId, serverIdentityId: params.serverIdentityId, serverHttpBaseUrl: params.serverHttpBaseUrl,
+      });
+      return {
+        projectKey,
+        recordReturn: publication => actions.recordArtifactReturn(publication, { ...context, signal: publication.signal }),
+      };
+    });
+  };
 }
 
 export function createWorkflowStepReportPreparation(openPublication: OpenPublication): PrepareWorkflowStepReport {
@@ -112,33 +205,15 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
     // In a text step, a JSON object without the report's list is ordinary JSON.
     if (!report.deliverables) return { result };
     const hasEffects = report.deliverables.some(item =>
-      item.kind === 'workspace_file' || item.kind === 'artifact' && item.bodyVersion !== undefined);
+      item.kind === 'workspace_file' || isVersionedArtifact(item));
     if (!hasEffects) return { result: storeText(renderReport(report)) };
     if (!workerDeliverablesBelongToSessionV1(report.deliverables, sessionId)) {
-      return { result: storeText(renderReport(report, 'permission_denied')) };
+      return { result: storeText(renderReport(report, { failureCode: 'permission_denied' })) };
     }
-    if (!directory) return { result: storeText(renderReport(report, 'requester_account_context_unavailable')) };
+    if (!directory) return { result: storeText(renderReport(report, { failureCode: 'requester_account_context_unavailable' })) };
 
-    return { storeText, wait: async () => {
-      let publication: Awaited<ReturnType<OpenPublication>>;
-      try {
-        signal?.throwIfAborted();
-        publication = await raceWithAbort(openPublication({ sessionId, runId, recordId, directory, origin }, signal), signal);
-      } catch (error) {
-        const code = readActionErrorCodeV1(error) ?? 'artifact_action_failed';
-        if (!signal?.aborted) logger.infoFile('[Artifacts] Could not open report publication', { code });
-        publication = unavailable(code);
-      }
-      const kept = await keepReportFiles({
-        ...publication,
-        report,
-        by: { kind: 'workflow_run', id: runId, sessionId },
-        forSessionId: origin?.originSessionId,
-        eventId: JSON.stringify([runId, recordId]),
-        publicationSignal: signal,
-      });
-      return renderReport(kept.report);
-    } };
+    return { storeText, wait: () => settleReport(report, { runId, recordId, sessionId, origin, signal },
+      () => openPublication({ sessionId, runId, recordId, directory, origin }, signal)) };
   };
 }
 
@@ -150,20 +225,13 @@ export function createWorkflowStepReportSettlement(openPublication: OpenPublicat
   };
 }
 
-export function createWorkflowStepReportPublication(params: Readonly<{
-  accountId: string;
-  credentials: StoredCredentials;
-  machineId: string;
-  serverId: string;
-  serverIdentityId?: string;
-  serverHttpBaseUrl: string;
-}>): OpenPublication {
+export function createWorkflowStepReportPublication(params: PublicationAccount & Readonly<{ machineId: string }>): OpenPublication {
   return async ({ origin, sessionId, runId, recordId, directory }, signal) => {
-    const { credentials } = params;
-    const accountId = readAccountIdFromToken(credentials.token);
+    const { credentials, accountId } = params;
     const attribution = readWorkflowOriginRequester(origin, sessionId);
-    if (attribution && attribution.requester?.accountId !== params.accountId) return unavailable(requesterAccountMismatch);
-    if (accountId !== params.accountId || !directory) return unavailable('requester_account_context_unavailable');
+    const refusal = reportAccountFailure(params, attribution && (attribution.requester?.accountId ?? null));
+    if (refusal) return unavailable(refusal);
+    if (!directory) return unavailable('requester_account_context_unavailable');
 
     const stoppedStepCreationKey = credentials.heldWorkflowRun ? `workflow:${runId}:${recordId}` : undefined;
     const session = await resolveWorkflowAuthorizedSession({ credentials, sessionId, signal, stoppedStepCreationKey });

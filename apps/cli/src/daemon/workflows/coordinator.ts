@@ -1265,14 +1265,16 @@ function createWorkflowFinalResult(
   value: WorkflowJsonValue,
   producer: Pick<WorkflowCoordinatorInvocation, 'runId' | 'recordId'>,
   runId: string,
+  reportText?: string,
 ): WorkflowFinalResultV1 {
-  const kind = step?.result.kind ?? 'json';
+  const kind = reportText === undefined ? step?.result.kind ?? 'json' : 'text';
   let result: WorkflowFinalResultV1['result'];
   if (kind === 'json') {
     result = { kind, value };
   } else {
-    if (typeof value !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
-    result = { kind, value };
+    const text = reportText ?? value;
+    if (typeof text !== 'string') throw new WorkflowInputResolutionError('invalid_reference_scope');
+    result = { kind, value: text };
   }
   return {
     kind: 'happier.workflow-final-result.v1',
@@ -1435,6 +1437,12 @@ export type WorkflowCoordinatorDependencies = Readonly<{
     sessionId?: string;
     result: WorkflowJsonValue;
   }>) => Promise<WorkflowJsonValue>;
+  settleFinalActionReport?: (input: Readonly<{
+    runId: string;
+    recordId: string;
+    result: WorkflowJsonValue;
+    signal?: AbortSignal;
+  }>) => Promise<string | undefined>;
   action?: WorkflowActionExecutor;
   createReviewPermissionRequestStore?: (invocationKey: string) => ActionExecutorContext['executionRunPermissionRequestStore'];
   settleActionObservation?: (execution: Extract<NonNullable<WorkflowCoordinatorInvocation['execution']>, { kind: 'action' }>,
@@ -1766,7 +1774,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         }
         const finalOutputRef = seed?.kind === 'test_step' ? undefined : definition.finalOutput;
         const finalRuntime = createResolutionRuntime(inputs, root, deps.store, deps.sessionContext);
-        const finalOutput = finalOutputRef
+        const selectedOutput = finalOutputRef
           ? await resolveWorkflowValueReference(finalOutputRef, finalRuntime)
           : undefined;
         const selectedStep = finalOutputRef
@@ -1775,9 +1783,13 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const finalProducer = finalOutputRef
           ? await finalRuntime.producerBinding.resolve(finalOutputRef.producer)
           : undefined;
-        const finalResult = finalOutput === undefined || !finalProducer
+        const reportText = selectedOutput !== undefined && finalProducer?.blockKind === 'action' && finalProducer.runId === runId
+          ? await deps.settleFinalActionReport?.({ runId, recordId: finalProducer.recordId, result: selectedOutput, signal })
+          : undefined;
+        const finalOutput = reportText ?? selectedOutput;
+        const finalResult = selectedOutput === undefined || !finalProducer
           ? undefined
-          : createWorkflowFinalResult(selectedStep, finalOutput, finalProducer, runId);
+          : createWorkflowFinalResult(selectedStep, selectedOutput, finalProducer, runId, reportText);
         const completedWithFailures = root.collectedFailures || await hasCurrentWorkflowFailure(context.runId, context.deps.store);
         fullyPassed = !completedWithFailures;
         if (recording && retainAnswerRecording && !completedWithFailures && !signal?.aborted) {
