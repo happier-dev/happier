@@ -36,7 +36,7 @@ import {
 import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '@happier-dev/plugins-seo/identity';
 import { BROKER_JOBS_PATH_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
 import { BrokerScheduledJobV1Schema, type BrokerScheduledJobV1 } from '@happier-dev/protocol/broker/brokerPermissionV1';
-import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '@/app/deployments/privateBroker/privateBrokerGsc.testFixture';
+import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '@/app/deployments/privateBroker/privateBrokerGsc.composed.testFixture';
 import { createBrokerTestDatabase } from '@/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '@/app/deployments/privateBroker/privateDeploymentBroker';
 

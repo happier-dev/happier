@@ -14,7 +14,7 @@ import { GSC_OAUTH_SCOPE, SEO_PLUGIN_ID } from '../../../plugins/seo/src/seoActi
 
 import { resolveRedisAdapterValidationRedisUrl } from '../../../../apps/server/scripts/resolveRedisAdapterValidationRedisUrl';
 import { runAutomationScheduleWorkerPass } from '../../../../apps/server/sources/app/automations/automationScheduleWorker';
-import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '../../../../apps/server/sources/app/deployments/privateBroker/privateBrokerGsc.testFixture';
+import { enrollGscBrokerScheduleFixture, gscAppCallbackUrl, gscBrokerCallbackUrl, gscDailySchedule } from '../../../../apps/server/sources/app/deployments/privateBroker/privateBrokerGsc.composed.testFixture';
 import { createBrokerTestDatabase } from '../../../../apps/server/sources/app/deployments/privateBroker/privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from '../../../../apps/server/sources/app/deployments/privateBroker/privateDeploymentBroker';
 import { createHostedGrowthStore } from '../../../../apps/server/sources/app/growth/growthStore';
