@@ -1384,12 +1384,14 @@ permission to dispatch and observe the deploy run.
 The deploy job (`scripts/pipeline/deploy/deploy-hosted-images.mjs`) updates
 Dokploy's `dockerImage` plus documented runtime env and requests deployment, API
 before worker. It refuses applications still configured with a Git source. API and worker deployments
-are sequential: each waits for Swarm convergence on the requested image and every
-replica's container health check before the next deployment starts. A paused or
-rolled-back update fails the deploy run. The existing deploy job timeout bounds
-a rollout that remains pending; there is no separate retry budget.
+are sequential. For an existing service, the job waits for a newer, completed Swarm
+update even when the image and settings are identical. Running replicas must belong
+to that update and have the requested image and runtime settings. A completed
+update with no replicas or mismatched service settings fails, as does a paused or
+rolled-back update. The existing deploy job timeout bounds a rollout that remains
+pending.
 
-Rollout observation uses Dokploy v0.30.10's `docker.getConfig` (service, task and
+Rollout observation uses Dokploy v0.32.1's `docker.getConfig` (service, task and
 container inspect) and `docker.getServiceContainersByAppName`, including the
 application's remote `serverId`. The existing API key must have `docker.read`.
 Every selected server application needs a replicated service with at least one
@@ -1411,9 +1413,10 @@ and `docker.read` permissions), `DOKPLOY_<PRODUCTION|PREVIEW>_<API|WORKER|UI>_AP
 as `HAPPIER_WEBAPP_SERVER_URL`; an absent production URL fails instead of
 selecting the preview API). Keep `CF_WEBHOOK_DEPLOY_CLIENT_ID` /
 `CF_WEBHOOK_DEPLOY_CLIENT_SECRET` when the API is behind Cloudflare Access.
-The job confirms a rollout only when the service and every running replica have the
-requested image and Happier's own settings. The worker must have one replica and
-`stop-first` for updates and rollbacks, because it owns the timers.
+The worker must have one replica and
+`stop-first` for updates and rollbacks, because it owns the timers. An explicit
+update or rollback config may leave the order empty to use Docker's `stop-first`
+default. A missing config uses Dokploy's `start-first` default.
 `DOKPLOY_<ENVIRONMENT>_API_APPLICATION_ID` can name several applications, separated by
 commas, for [API replicas on one host](../apps/docs/content/docs/self-hosting/scaling.mdx):
 each has one replica and its own `HAPPIER_AUTOMATION_WORKER_API_SOCKETS` path, the

@@ -41,14 +41,14 @@ try {
       throw new Error('Dokploy request failed; check deployment connectivity');
     }
     if (!response.ok) throw new Error(`Dokploy ${route.split('?')[0]} request failed (${response.status})`);
-    // Dokploy v0.30.10's deploy mutation returns void. Only the read needs data.
+    // Dokploy v0.32.1's deploy mutation returns void. Only the read needs data.
     if (body) return;
     const text = await response.text();
     // docker.getConfig answers without a body when Docker knows no such object.
     if (!text) return;
     try { return JSON.parse(text); } catch { throw new Error('Invalid Dokploy response'); }
   }
-  // Dokploy v0.30.10 docker.getConfig returns `docker inspect` for service,
+  // Dokploy v0.32.1 docker.getConfig returns `docker inspect` for service,
   // task and container IDs. docker.read is required on the existing API key.
   const inspect = (id, serverId) => request(`docker.getConfig?${new URLSearchParams({ containerId: id, ...(serverId ? { serverId } : {}) })}`);
   // Swarm lists the variables as NAME=value, in the service and in every task.
@@ -57,6 +57,8 @@ try {
     return Object.entries(options).every(([name, value]) => running.has(`${name}=${value}`));
   };
   const matchesImage = (actual, expected) => actual === expected || (!expected.includes('@') && actual?.startsWith(`${expected}@sha256:`));
+  // Dokploy supplies start-first only when the entire config is absent.
+  const usesStopFirst = (config) => config != null && ['', 'stop-first'].includes(config.Order ?? '');
   async function waitForRollout(target) {
     for (;;) {
       const service = await inspect(target.appName, target.serverId);
@@ -66,28 +68,38 @@ try {
         continue;
       }
       target.firstDeployment = false;
+      // A rollback can restore the old ForceUpdate, but still changes the service version.
       const changed = service.Version?.Index !== target.previousVersion;
       const state = service.UpdateStatus?.State;
       if (changed && (state === 'paused' || state?.startsWith('rollback'))) {
         throw new Error(`Dokploy rollout failed: ${target.name} ${state}`);
       }
-      const container = service.Spec.TaskTemplate?.ContainerSpec;
-      if (matchesImage(container?.Image, target.dockerImage) && hasOptions(container, target.options)
-        && (!state || state === 'completed')) {
+      const taskTemplate = service.Spec.TaskTemplate;
+      const generation = taskTemplate?.ForceUpdate ?? 0;
+      // Initial service creation has no earlier generation or update status.
+      const creating = target.previousGeneration === undefined;
+      const fresh = creating || generation > target.previousGeneration;
+      const completed = state === 'completed' || (creating && !state);
+      const container = taskTemplate?.ContainerSpec;
+      if (fresh && completed && matchesImage(container?.Image, target.dockerImage)) {
+        if (!hasOptions(container, target.options)) throw new Error(`Dokploy rollout service settings mismatch: ${target.name}`);
+        const replicas = service.Spec.Mode?.Replicated?.Replicas;
+        if (replicas === 0) throw new Error(`Dokploy rollout requires a replicated service with running replicas: ${target.name}`);
         const tasks = await request(`docker.getServiceContainersByAppName?${new URLSearchParams({ appName: target.appName, ...(target.serverId ? { serverId: target.serverId } : {}) })}`);
         if (!Array.isArray(tasks)) throw new Error(`Invalid Dokploy rollout task response: ${target.name}`);
         const running = tasks.filter(task => task.state === 'running');
-        const replicas = service.Spec.Mode?.Replicated?.Replicas;
         // A second worker still runs the timers, a second replica of a split API shares its socket path, however healthy they are.
         if (running.length === replicas && (!target.single || replicas === 1)) {
           let ready = true;
           for (const task of running) {
             const current = await inspect(task.containerId, target.serverId);
-            const spec = current?.Spec?.ContainerSpec;
+            const taskSpec = current?.Spec;
+            if (taskSpec && (taskSpec.ForceUpdate ?? 0) !== generation) { ready = false; break; }
+            const spec = taskSpec?.ContainerSpec;
             const mismatch = !matchesImage(spec?.Image, target.dockerImage) ? 'image' : !hasOptions(spec, target.options) && 'settings';
             if (mismatch) {
               if (state === 'completed') throw new Error(`Dokploy rollout replica ${mismatch} mismatch: ${target.name}`);
-              // Swarm has accepted the update and not replaced this replica yet.
+              // During first-time creation, Swarm may still be starting the service.
               ready = false;
               break;
             }
@@ -161,11 +173,12 @@ try {
         throw new Error('Several API applications need one replica each');
       }
       if (target.service === 'worker' && (configured !== 1
-        || app.updateConfigSwarm?.Order !== 'stop-first' || app.rollbackConfigSwarm?.Order !== 'stop-first')) {
+        || !usesStopFirst(app.updateConfigSwarm) || !usesStopFirst(app.rollbackConfigSwarm))) {
         throw new Error('Hosted deployment requires exactly one worker: set one replica and stop-first for its updates and rollbacks');
       }
       target.observationIntervalMs = interval / 1_000_000;
       target.previousVersion = service?.Version?.Index;
+      target.previousGeneration = service ? (service.Spec.TaskTemplate?.ForceUpdate ?? 0) : undefined;
     }
     // An alpha build names no hosted Home while the alpha server creates no Accounts.
     const namesHome = environment !== 'alpha';
