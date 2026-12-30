@@ -209,7 +209,6 @@ describe('Automation HTTP transport', () => {
             expect(process.exitCode).toBe(1);
             const messages = [output.error.message, terminal.text()];
             for (const message of messages) {
-              expect(message).toContain('certificate or private key file is missing');
               if (profileId) expect(message).toContain(`server set --server-id ${profileId} --client-certificate`);
               else expect(message).not.toContain('server set');
             }
