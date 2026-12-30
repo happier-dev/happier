@@ -5422,6 +5422,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.documentPreviews.officePage.change": "Änderung",
   "plugins.documentPreviews.officePage.checkAgain": "Erneut prüfen",
   "plugins.documentPreviews.officePage.clearSelection": "Auswahl aufheben",
+  "plugins.documentPreviews.officePage.copied": "Kopiert",
+  "plugins.documentPreviews.officePage.copy": "Kopieren",
   "plugins.documentPreviews.officePage.couldNotCheck": "Es ließ sich nicht prüfen, ob die Änderung in der Datei ist.",
   "plugins.documentPreviews.officePage.empty": "leer",
   "plugins.documentPreviews.officePage.follows": "{name} ist jetzt {after}. Vorher: {before}.",

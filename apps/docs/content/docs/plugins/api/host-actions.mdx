@@ -2457,6 +2457,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `catalogRefresh` (json): Catalog refresh
 - `checkpointRetirementCandidates` (json): Checkpoint retirement candidates
 
+## `automation.run.move`
+
+**Move Automation occurrence** — Move the reviewed queued occurrence to another computer.
+
+- Safety: `danger`; side effect: `write`.
+- Approval: `optional` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`, `api`.
+
+### Input guidance
+
+- `runId` (text, required): Occurrence Run ID
+- `expectedRevision` (number, required): Reviewed Run revision
+- `machineId` (text, required): Destination computer ID
+
 ## `automation.run.reply_handoff.retry`
 
 **Retry Automation reply handoff** — Requeue the blocked reply handoff using its existing frozen delivery identity.
@@ -25229,7 +25245,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.needs_you.raise`
 
-**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”.
+**Ask the user** — Ask one structured question request in the current session, or withdraw a request you raised. For continue mode, give a few words that finish “Continuing with …”, for example “server totals”. Publish visual evidence first and include its saved body version. Keep text for every option. A page may propose an answer for the person to send.
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -25243,7 +25259,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `mode` (select): Wait or continue
 - `type` (select): Question type
 - `title` (text): Title
-- `questions` (json): Questions
+- `questions` (json): Questions — Set picture on a choice or question, or page on a question. Use &#123; artifactId, bodyVersion, description &#125; with the revision.bodyVersion returned by artifact.publish_from_file. Keep the one-line description, prompt and choice labels.
 - `assumption` (text): Continue-mode assumption
 - `recommendation` (text): Recommendation
 - `reason` (text): Reason

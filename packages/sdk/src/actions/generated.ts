@@ -93,6 +93,7 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "artifact.revisions.restore",
   "artifact.revisions.trim",
   "artifact.update",
+  "automation.run.move",
   "automation.run.reply_handoff.retry",
   "automation.run.result.redeliver",
   "billing.alwaysOn.addOns.set",
@@ -1544,6 +1545,7 @@ export type GeneratedActions = Readonly<{
   }> ;
   readonly automation: Readonly<{
     readonly run: Readonly<{
+      readonly move: (input: PublicActionInputById["automation.run.move"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.move">>;
       readonly replyHandoff: Readonly<{
         readonly retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"automation.run.reply_handoff.retry">>;
       }> ;
@@ -5252,6 +5254,7 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
     get automation() {
       return (namespaces["automation"] ??= {
         run: {
+          move: (input: PublicActionInputById["automation.run.move"], options?: ActionExecutionOptions) => execute("automation.run.move", input, options),
           replyHandoff: {
             retry: (input: PublicActionInputById["automation.run.reply_handoff.retry"], options?: ActionExecutionOptions) => execute("automation.run.reply_handoff.retry", input, options),
           },
