@@ -80,6 +80,7 @@ export function buildNewSessionProfileSelectionPopover(params: Params): Result {
                 profilesListProps={sharedProfilesListProps}
                 crewSelection={crewSelection}
                 roleSelection={roleSelection}
+                onUseRequest={params.profilesProps.onUseRequest}
                 useOwnAccount={params.profilesProps.useOwnAccountForThisStart}
                 serverId={params.serverId}
                 machineName={params.machineName}

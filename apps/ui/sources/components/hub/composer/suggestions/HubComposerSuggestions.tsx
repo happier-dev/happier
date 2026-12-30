@@ -21,6 +21,7 @@ const SUGGESTION_WEEKDAY_FORMAT_OPTIONS: Intl.DateTimeFormatOptions = Object.fre
     weekday: 'long',
 });
 
+import { HOME_STARTERS } from '@/components/sessions/new/starters/composerStarters';
 import type { HomeComposerSuggestion, HomeComposerSuggestionSince } from './homeComposerSuggestions';
 import { useHomeComposerSuggestions } from './useHomeComposerSuggestions';
 import { MACHINE_RESOURCE_SUGGESTION_ICON } from '@/components/machines/resources/ask/machineResourceSuggestions';
@@ -109,8 +110,7 @@ export const HubComposerSuggestionList = React.memo(function HubComposerSuggesti
         testID: `hub-composer.suggestion.${entry.suggestion.id}`,
         icon: entry.suggestion.source === 'sessionHistory' ? 'clock-counter-clockwise'
             : entry.suggestion.source === 'machineResources' ? MACHINE_RESOURCE_SUGGESTION_ICON[entry.suggestion.kind]
-            : entry.suggestion.intent === 'explain' ? 'folder'
-                : entry.suggestion.intent === 'fixTest' ? 'bug' : 'timer',
+            : HOME_STARTERS[entry.suggestion.intent].icon,
         title: entry.title,
         chip: entry.suggestion.source === 'machineResources' ? entry.title
             : t(`homeComposer.chip.${entry.suggestion.source === 'sessionHistory' ? 'changes' : entry.suggestion.intent}`),

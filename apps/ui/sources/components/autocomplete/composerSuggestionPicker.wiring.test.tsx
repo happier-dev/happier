@@ -461,6 +461,20 @@ describe('composer suggestion picker — host wiring', () => {
         });
     });
 
+    it('offers the ways of working under / by a word of their title, and puts the request beside what is typed', async () => {
+        const hook = await renderNewSessionComposerPicker('Login breaks /homeComposer.ways.items.fixB');
+        await flushHookEffects();
+        expect(labelsByGroup(hook.getCurrent().items)['homeComposer.ways.title']).toEqual(['homeComposer.ways.items.fixBug.title']);
+
+        const { resolveComposerSuggestionKind } = await import('./composerSuggestionKinds');
+        const { getSuggestions } = await import('./suggestions');
+        const [suggestion] = await getSuggestions(null, '/homeComposer.ways.items.fixB', { kinds: ['wayOfWorking'], serverId: 'server-a', signal: new AbortController().signal });
+        const result = await resolveComposerSuggestionKind('wayOfWorking').applySelection!({
+            suggestion: suggestion!, inputText: 'Login breaks /homeComposer.ways.items.fixB', selection: { start: 42, end: 42 }, activeWord: { offset: 13, endOffset: 42 },
+        });
+        expect(result).toMatchObject({ handled: true, text: 'Login breaks\n\nhomeComposer.ways.items.fixBug.request' });
+    });
+
     it('renders a current plugin reference before the new session exists', async () => {
         machineRpcWithServerScopeMock.mockResolvedValue({
             ok: true,

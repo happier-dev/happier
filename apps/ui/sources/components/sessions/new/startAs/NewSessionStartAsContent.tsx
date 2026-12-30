@@ -19,10 +19,11 @@ import { t } from '@/text';
 import { StartAsPicker } from './StartAsPicker';
 import { readLastUsedCrewId } from './readLastUsedCrewId';
 import { buildSessionStartFacts } from './sessionStartFacts';
-import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
+import { startAsChoiceKey, type NewSessionCrewSelection, type NewSessionRoleSelection, type NewSessionStartSetup, type StartAsChoice, type StartAsFact, type StartAsListRow, type StartAsRow, type StartAsSection } from './startAsPickerTypes';
 import { useStartAsCrewSource } from './useStartAsCrewSource';
 import { useStartAsPresetSource } from './useStartAsPresetSource';
 import { useStartAsRoleSource } from './useStartAsRoleSource';
+import { useWaysOfWorkingSection } from './useWaysOfWorkingSection';
 
 type Props = Readonly<{
   maxHeight: number;
@@ -42,11 +43,13 @@ type Props = Readonly<{
   /** Absent where this composer can't start as a Role or a Crew; its section is then not listed. */
   roleSelection?: NewSessionRoleSelection;
   crewSelection?: NewSessionCrewSelection;
+  /** Puts a way of working's request into the message; absent where there is no message, and no ways are listed. */
+  onUseRequest?: (request: string) => void;
   useOwnAccount?: () => void;
 }>;
 
 /**
- * The New session composer's Start as body: Presets, Crews and Roles from their owners, mounted only while the
+ * The New session composer's Start as body: Presets, ways of working, Crews and Roles from their owners, mounted only while the
  * picker is open. The choice goes to the composer's existing owners (`onPressProfile`, `crewSelection`, `roleSelection`).
  */
 export function NewSessionStartAsContent(props: Props) {
@@ -84,6 +87,9 @@ export function NewSessionStartAsContent(props: Props) {
   );
   const crews = useStartAsCrewSource(crewSelection, onNewCrew, serverId);
 
+  const { onUseRequest } = props;
+  const ways = useWaysOfWorkingSection({ scope: account.kind === 'bound' ? account.scope : null, withCrews: crewSelection !== undefined, onUseRequest, onRequestClose: requestClose });
+
   const project = crewSelection?.project ?? null;
   const hasCrewSelection = crewSelection !== undefined;
   const hasRoleSelection = roleSelection !== undefined;
@@ -97,10 +103,11 @@ export function NewSessionStartAsContent(props: Props) {
         source: { status: 'ready' as const, rows: projectRows },
       }] : []),
       { id: 'presets', title: t('newSession.startAs.presetsTitle'), description: t('newSession.startAs.presetsDescription'), source: presets.source },
+      ...(ways ? [ways] : []),
       ...(hasCrewSelection ? [{ id: 'crews', title: t('newSession.startAs.crewsTitle'), description: t('newSession.startAs.crewsDescription'), source: crews.source }] : []),
       ...(hasRoleSelection ? [{ id: 'roles', title: t('newSession.startAs.rolesTitle'), description: t('newSession.startAs.rolesDescription'), source: roles }] : []),
     ];
-  }, [project, presets.source, crews.projectRows, crews.source, roles, hasCrewSelection, hasRoleSelection]);
+  }, [project, presets.source, ways, crews.projectRows, crews.source, roles, hasCrewSelection, hasRoleSelection]);
 
   const selected: StartAsChoice = crewSelection?.value ? { kind: 'crew', id: crewSelection.value }
     : roleSelection?.value ? { kind: 'role', id: roleSelection.value }
@@ -131,8 +138,9 @@ export function NewSessionStartAsContent(props: Props) {
       start.provenance, preset ? getProfileDisplayName(preset) : null);
   }, [folderLabel, machineName, presets.profileById, readStartSetup]);
 
-  const onChoose = useEventCallback((row: StartAsRow) => {
-    if (row.kind === 'role') roleSelection?.onChange(row.id);
+  const onChoose = useEventCallback((row: StartAsListRow) => {
+    if (row.kind === 'way') ways?.use(row.id);
+    else if (row.kind === 'role') roleSelection?.onChange(row.id);
     else if (row.kind === 'crew') crewSelection?.onChange(row.id);
     else if (row.id === DEFAULT_SESSION_PRESET_ID) profilesListProps.onPressDefaultEnvironment?.();
     else {

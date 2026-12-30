@@ -137,6 +137,8 @@ export interface NewSessionWizardProfilesProps {
     readStartSetup?: () => import('../startAs/startAsPickerTypes').NewSessionStartSetup;
     roleSelection?: import('../startAs/startAsPickerTypes').NewSessionRoleSelection;
     crewSelection?: import('../startAs/startAsPickerTypes').NewSessionCrewSelection;
+    /** Puts a way of working's request into the message being written. */
+    onUseRequest?: (request: string) => void;
     useOwnAccountForThisStart?: () => void;
     openStartAs?: () => void;
     closeStartAs?: () => void;

@@ -4,6 +4,7 @@ import 'fake-indexeddb/auto';
 
 import { buildCrewArtifactHeaderV1, type CrewArtifactV1 } from '@happier-dev/protocol/sessions';
 
+import { listWaysOfWorking } from '@/components/sessions/new/starters/composerStarters';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { renderHook, renderScreen } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
@@ -77,6 +78,35 @@ describe('Start as in a new Session', () => {
         expect(text.indexOf('Web crew')).toBeLessThan(text.indexOf(t('newSession.startAs.presetsTitle')));
         expect(text.indexOf('Docs crew')).toBeGreaterThan(text.indexOf(t('newSession.startAs.crewsTitle')));
         await screen.unmount();
+    });
+
+    it('shows a way of working\u2019s request, result and needs, and puts only the request into the message', async () => {
+        const serverId = await home({});
+        const [build, , healthy] = listWaysOfWorking();
+        const onUseRequest = vi.fn();
+        const onChange = vi.fn();
+        const requestClose = vi.fn();
+        const props = { maxHeight: 640, presentation: 'sheet' as const, requestClose, serverId, profilesListProps, crewSelection: { ...crewSelection, onChange } };
+        const screen = await renderScreen(<NewSessionStartAsContent {...props} onUseRequest={onUseRequest} />);
+        await screen.pressByTestIdAsync('start-as-row:way:keepHealthy:details');
+        expect(screen.getTextContent()).toContain(healthy!.request);
+        expect(screen.getTextContent()).toContain(healthy!.result);
+        expect(screen.getTextContent()).toContain('GitHub');
+        await screen.pressByTestIdAsync('start-as-details.use');
+        expect(onUseRequest).toHaveBeenCalledExactlyOnceWith(healthy!.request);
+        expect(requestClose).toHaveBeenCalled();
+        expect(onChange).not.toHaveBeenCalled();
+        await screen.unmount();
+
+        const again = await renderScreen(<NewSessionStartAsContent {...props} onUseRequest={onUseRequest} />);
+        await again.pressByTestIdAsync('start-as-row:way:buildFeature');
+        expect(onUseRequest).toHaveBeenLastCalledWith(build!.request);
+        await again.unmount();
+
+        // Where there is no message to fill, no way is offered.
+        const elsewhere = await renderScreen(<NewSessionStartAsContent {...props} />);
+        expect(elsewhere.findByTestId('start-as-row:way:buildFeature')).toBeNull();
+        await elsewhere.unmount();
     });
 
     it('says which permission a choice that sets none starts with', async () => {

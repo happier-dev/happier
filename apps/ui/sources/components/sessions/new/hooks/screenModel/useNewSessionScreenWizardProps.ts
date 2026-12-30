@@ -48,6 +48,7 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'readStartSetup'
         | 'roleSelection'
         | 'crewSelection'
+        | 'onUseRequest'
         | 'useOwnAccountForThisStart'
         | 'openStartAs'
         | 'closeStartAs'

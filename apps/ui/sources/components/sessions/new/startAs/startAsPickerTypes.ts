@@ -40,7 +40,8 @@ export type NewSessionStartSetup = Readonly<{
 /** What the details pane (phone: the details step) shows for one row, under the shared header. */
 export type StartAsDetails = Readonly<{
     description?: string;
-    sections: ReadonlyArray<Readonly<{ id: string; title: string; content: React.ReactNode }>>;
+    /** Without a title the content brings its own. */
+    sections: ReadonlyArray<Readonly<{ id: string; title?: string; content: React.ReactNode }>>;
     /** The facts this row sets itself; the composer's own facts with the same ids are not repeated under it. */
     setsFactIds?: ReadonlyArray<string>;
 }>;
@@ -75,6 +76,13 @@ export type StartAsRow = Readonly<{
     searchText?: string;
 }>;
 
+/**
+ * A way of working beside what a Session can start as: it only fills in the message, so it is no `StartAsKind`, is never
+ * the chosen row, and the pickers for delegation, reviews and discussions never list it.
+ */
+export type WayOfWorkingRow = Omit<StartAsRow, 'kind'> & Readonly<{ kind: 'way'; useLabel: string }>;
+export type StartAsListRow = StartAsRow | WayOfWorkingRow;
+
 /** One owner's rows as it can give them now. A failing source keeps its own section with one line and Retry. */
 export type StartAsSource =
     | Readonly<{ status: 'loading'; rows?: ReadonlyArray<StartAsRow> }>
@@ -92,7 +100,7 @@ export type StartAsSection = Readonly<{
     description?: string;
     /** Leads the list, above Recent, and keeps its rows: they are not listed again below (a Project's own picks). */
     leads?: boolean;
-    source: StartAsSource;
+    source: StartAsSource | Readonly<{ status: 'ready'; rows: ReadonlyArray<WayOfWorkingRow>; empty?: undefined }>;
 }>;
 
 export type NewSessionRoleSelection = Readonly<{
@@ -117,6 +125,6 @@ export type NewSessionCrewSelection = Readonly<{
         settingsHref?: ReturnType<typeof resolveProjectRoutePathForSurface> }> | null;
 }>;
 
-export function startAsChoiceKey(choice: StartAsChoice): string {
+export function startAsChoiceKey(choice: Readonly<{ kind: StartAsListRow['kind']; id: string }>): string {
     return `${choice.kind}:${choice.id}`;
 }

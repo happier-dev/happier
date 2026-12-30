@@ -53,6 +53,7 @@ export function useNewSessionWizardProps(params: Readonly<{
     readStartSetup?: NewSessionWizardProfilesProps['readStartSetup'];
     roleSelection?: NewSessionWizardProfilesProps['roleSelection'];
     crewSelection?: NewSessionWizardProfilesProps['crewSelection'];
+    onUseRequest?: NewSessionWizardProfilesProps['onUseRequest'];
     useOwnAccountForThisStart?: NewSessionWizardProfilesProps['useOwnAccountForThisStart'];
     openStartAs?: NewSessionWizardProfilesProps['openStartAs'];
     closeStartAs?: NewSessionWizardProfilesProps['closeStartAs'];
@@ -316,6 +317,7 @@ export function useNewSessionWizardProps(params: Readonly<{
             readStartSetup: params.readStartSetup,
             roleSelection: params.roleSelection,
             crewSelection: params.crewSelection,
+            onUseRequest: params.onUseRequest,
             useOwnAccountForThisStart: params.useOwnAccountForThisStart,
             openStartAs: params.openStartAs,
             closeStartAs: params.closeStartAs,
@@ -362,6 +364,7 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.readStartSetup,
         params.roleSelection,
         params.crewSelection,
+        params.onUseRequest,
         params.useOwnAccountForThisStart,
         params.openStartAs,
         params.closeStartAs,

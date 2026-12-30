@@ -10,7 +10,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
-import type { StartAsFact, StartAsRow } from './startAsPickerTypes';
+import type { StartAsFact, StartAsListRow } from './startAsPickerTypes';
 
 /** A titled group of facts in a details body ("Sets", "From your composer"): one owner draws facts, `HappierMetadata`. */
 export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>; testID?: string }>) {
@@ -37,7 +37,7 @@ export function StartAsFacts(props: Readonly<{ facts: ReadonlyArray<StartAsFact>
  * One body for the details pane beside the list and the phone's details step.
  */
 export function StartAsDetailsBody(props: Readonly<{
-    row: StartAsRow;
+    row: StartAsListRow;
     composerFacts: ReadonlyArray<StartAsFact>;
     /** The chosen row only: everything this start applies, each value with its source. */
     startFacts?: ReadonlyArray<StartAsFact>;
@@ -64,7 +64,7 @@ export function StartAsDetailsBody(props: Readonly<{
             </View>
             {sections.map((section) => (
                 <View key={section.id} style={styles.section}>
-                    <Text style={styles.sectionTitle}>{section.title}</Text>
+                    {section.title ? <Text style={styles.sectionTitle}>{section.title}</Text> : null}
                     {section.content}
                 </View>
             ))}

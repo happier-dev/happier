@@ -39,6 +39,8 @@ import type {
 import type { AutocompleteSuggestion } from './autocompleteTypes';
 import { reopenLastSessionSideQuestion } from '@/sync/domains/session/subagents/sideQuestions/sessionSideQuestionActions';
 import { getCommandSuggestions } from './commandSuggestions';
+import { COMMAND_SUGGESTION_ROW_HEIGHT } from './commandSuggestionConstants';
+import { listWaysOfWorking, putWayRequest } from '@/components/sessions/new/starters/composerStarters';
 import type { ComposerReferenceTriggerV1 } from '@happier-dev/protocol/plugins/contributions/composer-reference-providers';
 import {
     matchesComposerSuggestionQuery,
@@ -127,6 +129,7 @@ export const NEW_SESSION_COMPOSER_SUGGESTION_KINDS = [
     'composerReference',
     'skill',
     'slashCommand',
+    'wayOfWorking',
     'expression',
 ] as const satisfies readonly ComposerSuggestionKindId[];
 
@@ -845,6 +848,34 @@ async function resolveSlashCommandSuggestions(
     });
 }
 
+/** A new Session's ways of working under its commands: a word of the title finds one, so `/r…` still starts with its commands. */
+async function resolveWayOfWorkingSuggestions(
+    context: ComposerSuggestionResolveContext,
+): Promise<readonly AutocompleteSuggestion[]> {
+    const needle = context.scopedQuery.trim().toLocaleLowerCase();
+    return listWaysOfWorking()
+        .filter((way) => ` ${way.title.toLocaleLowerCase()}`.includes(needle ? ` ${needle}` : ''))
+        .map((way) => ({
+            kind: 'wayOfWorking' as const,
+            key: way.id,
+            text: way.request,
+            label: way.title,
+            description: way.summary,
+            icon: React.createElement(Icon, { name: way.icon, size: 16 }),
+            rowHeight: COMMAND_SUGGESTION_ROW_HEIGHT,
+        }));
+}
+
+/** The typed `/…` makes room for the way's request; everything else in the message stays. */
+async function applyWayOfWorkingSelection(
+    args: ComposerSuggestionApplySelectionArgs,
+): Promise<ComposerSuggestionSelectionResult> {
+    const start = args.activeWord?.offset ?? args.selection.start;
+    const end = args.activeWord?.endOffset ?? args.selection.end;
+    const text = putWayRequest(args.inputText.slice(0, start) + args.inputText.slice(end), args.suggestion.text);
+    return { handled: true, text, cursorPosition: text.length };
+}
+
 /**
  * A prompt-template slash command replaces the ENTIRE composer input with the
  * expanded template, so it cannot be expressed as a token string (D-20). This
@@ -1043,6 +1074,13 @@ const COMPOSER_SUGGESTION_KIND_DEFINITIONS = {
         sectionTitleKey: 'agentInput.suggestionGroups.commands',
         resolve: resolveSlashCommandSuggestions,
         applySelection: applySlashCommandSelection,
+    },
+    wayOfWorking: {
+        id: 'wayOfWorking',
+        limit: 5,
+        sectionTitleKey: 'homeComposer.ways.title',
+        resolve: resolveWayOfWorkingSuggestions,
+        applySelection: applyWayOfWorkingSelection,
     },
     accountMention: {
         id: 'accountMention',

@@ -27,7 +27,7 @@ import {
   startAsChoiceKey,
   type StartAsChoice,
   type StartAsFact,
-  type StartAsRow,
+  type StartAsListRow,
   type StartAsSection,
 } from './startAsPickerTypes';
 
@@ -42,14 +42,14 @@ type StartFacts = Pick<StartAsPickerProps, 'selected' | 'composerFacts' | 'start
 const StartFactsContext = React.createContext<StartFacts>({ selected: null, composerFacts: [] });
 
 /** The details of a row, with the sources of its values once it is the one this start uses. */
-function StartAsRowDetails({ row }: Readonly<{ row: StartAsRow }>) {
+function StartAsRowDetails({ row }: Readonly<{ row: StartAsListRow }>) {
   const { selected, composerFacts, startFacts } = React.useContext(StartFactsContext);
   const chosen = selected !== null && startAsChoiceKey(selected) === startAsChoiceKey(row);
   return <StartAsDetailsBody row={row} composerFacts={composerFacts} startFacts={chosen ? startFacts : undefined} />;
 }
 
 export type StartAsPickerProps = Readonly<{
-  /** In order: a Project's own section first when there is one (`leads`), then Presets, Crews and Roles. */
+  /** In order: a Project's own section first when there is one (`leads`), then Presets, ways of working, Crews and Roles. */
   sections: ReadonlyArray<StartAsSection>;
   /** Lifted out of their own sections into "Recent" while nothing is typed. */
   recent: ReadonlyArray<StartAsChoice>;
@@ -58,7 +58,7 @@ export type StartAsPickerProps = Readonly<{
   composerFacts: ReadonlyArray<StartAsFact>;
   /** Everything the selected choice starts with, each value with its source; shown in that row's details. */
   startFacts?: ReadonlyArray<StartAsFact>;
-  onChoose: (row: StartAsRow) => void;
+  onChoose: (row: StartAsListRow) => void;
   onEditAll: () => void;
   /** Names the footer's edit link when it opens one kind ("Edit crews"). */
   editAllLabel?: string;
@@ -75,7 +75,7 @@ export type StartAsPickerProps = Readonly<{
   onRequestClose: () => void;
 }>;
 
-function matchesQuery(row: StartAsRow, query: string): boolean {
+function matchesQuery(row: StartAsListRow, query: string): boolean {
   const needle = query.trim().toLocaleLowerCase();
   if (needle.length === 0) return true;
   return [row.title, row.summary, row.tag, row.searchText].some(
@@ -93,12 +93,12 @@ export function StartAsPicker(props: StartAsPickerProps) {
   const styles = stylesheet;
   const pushStack = React.useContext(PhoneSheetPushContext);
   const sheet = props.presentation === 'sheet';
-  const [detailRow, setDetailRow] = React.useState<StartAsRow | null>(null);
+  const [detailRow, setDetailRow] = React.useState<StartAsListRow | null>(null);
   const closeDetails = React.useCallback(() => setDetailRow(null), []);
   const { onChoose, onRequestClose } = props;
   const selectedKey = props.selected ? startAsChoiceKey(props.selected) : null;
   const choose = React.useCallback(
-    (row: StartAsRow) => {
+    (row: StartAsListRow) => {
       if (row.unavailable) return;
       // Choosing the chosen row again is done with it.
       if (row.keepsOpen && startAsChoiceKey(row) !== selectedKey) {
@@ -122,7 +122,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
         props.sections.flatMap((section) =>
           section.source.status === 'ready'
             ? section.source.rows.map(
-                (row) => [startAsChoiceKey(row), row] as const,
+                (row: StartAsListRow) => [startAsChoiceKey(row), row] as const,
               )
             : [],
         ),
@@ -145,7 +145,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
       recentKeys
         .filter((key) => !leadingSet.has(key))
         .map((key) => readyRows.get(key))
-        .filter((row): row is StartAsRow => row !== undefined),
+        .filter((row): row is StartAsListRow => row !== undefined),
     [leadingSet, readyRows, recentKeys],
   );
   const recentSet = React.useMemo(
@@ -155,7 +155,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
 
   const presentOption = useStartAsRowOption();
   const toOption = React.useCallback(
-    (row: StartAsRow): SelectionListOption => ({
+    (row: StartAsListRow): SelectionListOption => ({
       ...presentOption(row),
       detailContent: () => <StartAsRowDetails row={row} />,
       ...(sheet
@@ -237,9 +237,10 @@ export function StartAsPicker(props: StartAsPickerProps) {
           });
           continue;
         }
+        const listed: ReadonlyArray<StartAsListRow> = source.rows;
         const rows = section.leads
-          ? source.rows
-          : source.rows.filter((row) => !leadingSet.has(startAsChoiceKey(row)));
+          ? listed
+          : listed.filter((row) => !leadingSet.has(startAsChoiceKey(row)));
         sections.push({
           kind: 'static',
           id: section.id,
@@ -339,7 +340,7 @@ export function StartAsPicker(props: StartAsPickerProps) {
         <RoundButton
           testID="start-as-details.use"
           size="normal"
-          title={t('newSession.startAs.use', { title: detailRow.title })}
+          title={detailRow.kind === 'way' ? detailRow.useLabel : t('newSession.startAs.use', { title: detailRow.title })}
           disabled={detailRow.unavailable !== undefined}
           onPress={applyDetails}
         />

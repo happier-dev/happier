@@ -1,4 +1,5 @@
 import { crewHomeFolderNotice } from '@/components/sessions/new/startAs/crewHomeFolderNotice';
+import { putWayRequest } from '@/components/sessions/new/starters/composerStarters';
 import { SelectedCrewMark } from '@/components/sessions/new/startAs/SelectedCrewMark';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { resolveAutomationAuthoringAvailability } from '@/components/sessions/new/modules/automationFeatureGate';
@@ -6023,6 +6024,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             machinePresetCollectionHref({ serverId: targetServerId, presetId: managedPresetId }) as never)) } : {}),
     };
     const savedProviderProjection = providerModelProjection.data?.combinedProjection?.savedConnections;
+    const useWayRequest = React.useCallback((request: string) => setSessionPrompt((typed) => putWayRequest(typed, request)), [setSessionPrompt]);
     // Only the open Start as picker calls this. The start's own owner names each source; only what was chosen here is the composer's.
     const readStartSetup = React.useCallback(() => {
         const target = toStartRouting(backendTarget);
@@ -6100,6 +6102,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
             readStartSetup,
             roleSelection,
             crewSelection,
+            onUseRequest: useWayRequest,
             useOwnAccountForThisStart,
             openStartAs,
             closeStartAs,

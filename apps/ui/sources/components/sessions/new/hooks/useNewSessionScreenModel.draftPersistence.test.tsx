@@ -1468,6 +1468,17 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         }));
     });
 
+    it('puts a way of working\u2019s request under what is typed, and keeps both in the draft', async () => {
+        settingsState.useEnhancedSessionWizard = true;
+        let model: any = null;
+        await renderNewSessionScreenModel((nextModel) => { model = nextModel; });
+        saveNewSessionDraftMock.mockClear();
+        await act(async () => { model.wizardProps.profiles.onUseRequest('Fix a bug.'); });
+        expect(model.wizardProps.footer.promptStore.getPrompt()).toBe('hello\n\nFix a bug.');
+        await act(async () => { persistDraftNowRef.current?.(); });
+        expect(saveNewSessionDraftMock).toHaveBeenLastCalledWith(expect.objectContaining({ input: 'hello\n\nFix a bug.' }));
+    });
+
     it('reopens the explicitly cleared computer without clearing the default from a fresh draft', async () => {
         useRealDraftRepository.value = true;
         useRealDraftAutoPersist.value = true;

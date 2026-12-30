@@ -148,6 +148,7 @@ export const COMPOSER_SUGGESTION_KIND_IDS = [
     'composerReference',
     'skill',
     'slashCommand',
+    'wayOfWorking',
     'accountMention',
     'expression',
 ] as const;
@@ -168,6 +169,7 @@ const COMPOSER_SUGGESTION_KIND_TRIGGERS = {
     composerReference: COMPOSER_REFERENCE_TRIGGER_CHARACTERS_V1,
     skill: ['$'],
     slashCommand: ['/'],
+    wayOfWorking: ['/'],
     accountMention: ['@'],
     expression: [':'],
 } as const satisfies Record<ComposerSuggestionKindId, readonly ComposerSuggestionTrigger[]>;
