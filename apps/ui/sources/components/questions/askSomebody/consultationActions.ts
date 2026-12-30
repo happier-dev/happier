@@ -36,7 +36,7 @@ function authorDraft(scope: ServerAccountScope, input: AskConsultationInput): Dr
             key: consultationOccurrenceKey(scope, item.occurrence),
             lines: item.questions.map(question => [
                 question.question, question.description,
-                ...question.options.map((option, index) => '   - ' + (index + 1) + '. ' + option.label
+                ...question.options.map((option, index) => '   ' + (index + 1) + '. ' + option.label
                     + (option.description ? ' — ' + option.description : '')),
             ].filter(Boolean).join('\n')),
         })),
@@ -44,8 +44,9 @@ function authorDraft(scope: ServerAccountScope, input: AskConsultationInput): Dr
 }
 
 function questionText(draft: Draft): string {
+    const questions = draft.questions.flatMap(item => item.lines);
     return [
-        draft.questions.flatMap(item => item.lines).map((question, index) => (index + 1) + '. ' + question).join('\n\n'),
+        questions.length === 1 ? questions[0]! : questions.map((question, index) => (index + 1) + '. ' + question).join('\n\n'),
         draft.line,
         ...draft.picked,
     ].filter(part => part.trim()).join('\n\n').normalize('NFC');

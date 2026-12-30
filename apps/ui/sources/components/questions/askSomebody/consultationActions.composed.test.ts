@@ -190,6 +190,39 @@ it('lets the recipient read the question while keeping the encrypted source tran
     expect(homes.requestsFor('/v2/sessions/access-grants/set')).toHaveLength(0);
 });
 
+it.each([
+    [1, 'Which city?\n   1. First — First option\n   2. Second'],
+    [2, '1. Which city?\n   1. First — First option\n   2. Second\n\n2. Which train?\n   1. First — First option\n   2. Second'],
+])('writes %i question(s) with numbered choices, and numbers the questions only when there are several', async (count, asked) => {
+    const { serverId, scope, input } = await fixture();
+    const thread = answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    expect(await createConsultationActions(scope).ask({ ...input, items: input.items.slice(0, count), line: '', picked: [] })).toMatchObject({ ok: true });
+    expect(thread.messages[0]?.content).toMatchObject({ t: 'plain', v: { parts: [{ t: 'mention' }, { t: 'text', text: ` ${asked}` }] } });
+});
+
+it('leaves no unhandled error when the question closes while its advice is being read', async () => {
+    const { serverId, scope, input } = await fixture();
+    answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });
+    const asked = await createConsultationActions(scope).ask(input);
+    if (!asked.ok) throw new Error(asked.failure.errorCode);
+    let release!: () => void;
+    // Admission of the read waits, so the read itself refuses rather than returning a failed outcome.
+    homes.answer(serverId, '/v1/account/encryption/currentness', {
+        respondAfter: new Promise<void>(resolve => { release = resolve; }), status: 503, body: {},
+    });
+    const unhandled = vi.fn();
+    process.on('unhandledRejection', unhandled);
+    try {
+        const reads = homes.requestsFor('/v1/account/encryption/currentness').length;
+        const hook = await renderHook(() => useConsultationAdvice(asked.consultation));
+        expect(homes.requestsFor('/v1/account/encryption/currentness').length).toBeGreaterThan(reads);
+        await hook.unmount();
+        release();
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(unhandled).not.toHaveBeenCalled();
+    } finally { process.off('unhandledRejection', unhandled); }
+});
+
 it('asks one of the person’s own Sessions, which answers because it is mentioned', async () => {
     const { serverId, scope, input } = await fixture();
     answerDiscussionThreadForTests(homes, serverId, { loseCreate: false, loseFirstRejoin: false });

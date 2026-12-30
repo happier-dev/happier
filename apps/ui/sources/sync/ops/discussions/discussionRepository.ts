@@ -1212,7 +1212,8 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const trackSummaryRead = (discussionId: string, pending: Promise<boolean>) => {
-        const tracked = pending.finally(() => {
+        // Its caller receives a refused read; the next read only waits for this one to end.
+        const tracked = pending.catch(() => false).finally(() => {
             if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId);
         });
         summaryInFlight.set(discussionId, tracked);

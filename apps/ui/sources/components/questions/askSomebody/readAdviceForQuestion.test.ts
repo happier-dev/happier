@@ -36,6 +36,13 @@ describe('readAdviceForQuestion', () => {
         expect(readAdviceForQuestion('Option 2.', 1, question)).toEqual({ kind: 'choice', optionIndex: 1 });
     });
 
+    it('takes a choice named by its number when a single question was asked', () => {
+        expect(readAdviceForQuestion('2. Rome', 1, question)).toEqual({ kind: 'choice', optionIndex: 1 });
+        expect(readAdviceForQuestion('2. Rome — it is closer', 1, question)).toEqual({ kind: 'choice', optionIndex: 1 });
+        expect(readAdviceForQuestion('2. Paris', 1, question)).toBeNull();
+        expect(readAdviceForQuestion('2. Rome', 1, question, 2)).toBeNull();
+    });
+
     it('shows each question of a batch its own part and a single question the whole advice', () => {
         const advice = '1. Paris\nIt is closer.\n\n2. Ask Lena first.';
         expect(readAdvicePart(advice, 1, 2)).toBe('Paris\nIt is closer.');

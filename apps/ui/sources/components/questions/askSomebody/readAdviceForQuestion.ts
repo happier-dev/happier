@@ -4,12 +4,13 @@ import type { AdviceSuggestion } from './askSomebodyTypes';
 
 const numberedSection = /^(?:[ \t]{0,3})(?:#{1,6}[ \t]+)?(\d+)[.)][ \t]+/gm;
 
-/** What advice says about one question: its numbered section, or everything where nothing is numbered and one question was asked. */
+/** What advice says about one question: its numbered section, or everything where one question was asked and no list answers it. */
 function readSection(text: string, position: number, questionCount: number): string | null {
     if (!Number.isInteger(position) || position < 1) return null;
     const sections = [...text.matchAll(numberedSection)];
     const sectionIndex = sections.findIndex(section => Number(section[1]) === position);
-    if (sections.length ? sectionIndex < 0 : position !== 1 || questionCount > 1) return null;
+    // A single question goes out without a number, so the one number in its advice may name a choice.
+    if (sectionIndex < 0 && (sections.length > 1 || position !== 1 || questionCount > 1)) return null;
     if (sections.filter(section => Number(section[1]) === position).length > 1) return null;
     const section = sections[sectionIndex];
     const part = (section

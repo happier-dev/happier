@@ -217,7 +217,7 @@ it.each([false, true])('loads a cold passage picker and posts exactly what it sh
     const target = { kind: 'account', accountId: ada.id };
     expect(sent.participants).toEqual([target]);
     expect(sent.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [
-        { t: 'mention', participant: target }, { t: 'text', text: ` 1. ${question}\n\n${line}\n\n${picked}` },
+        { t: 'mention', participant: target }, { t: 'text', text: ` ${question}\n\n${line}\n\n${picked}` },
     ] } });
     if (refused) {
         await vi.waitFor(() => expect(screen.findByTestId('ask-somebody.failure')).not.toBeNull());

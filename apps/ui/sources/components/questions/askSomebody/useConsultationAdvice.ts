@@ -64,7 +64,7 @@ export function useConsultationAdvice(consultation: Consultation | null, target?
         if (!repository || !threadId) return;
         const abort = new AbortController();
         const unmount = repository.mount({ discussionId: threadId });
-        void repository.refreshDiscussion(threadId, abort.signal);
+        void repository.refreshDiscussion(threadId, abort.signal).catch(() => {});
         return () => { abort.abort(); unmount(); };
     }, [repository, threadId]);
     const readThread = useCallback(() => threadId ? repository?.getSnapshot().threads[threadId] : undefined, [repository, threadId]);
