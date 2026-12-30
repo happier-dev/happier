@@ -1064,7 +1064,7 @@ it('skips a remote browser loopback without probing or waiting for an unusable d
     const port = await listen(direct);
     const grantReply = createDeferred<void>();
     const home = await createDirectRelayHome(port, undefined, grantReply.promise);
-    publishLocalDaemonStatus(localRunner, null);
+    publishLocalDaemonStatus(localRunner, { serviceInstalled: true, daemonRunning: true, needsAuth: true, machineId: null });
     const realFetch = globalThis.fetch;
     const attempts: string[] = [];
     // Chromium exposes net::ERR_SOCKS_CONNECTION_FAILED to fetch as this

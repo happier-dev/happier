@@ -233,9 +233,11 @@ describe('Machine census membership through public Sync and real stores', () => 
         const encryption = await createEmbedEncryption();
         const sessionDataKey = new Uint8Array(32).fill(61);
         const [{ sealEncryptedDataKeyEnvelopeV1}, { sealSessionOwnerMetadataEnvelopeV1}, { SessionOwnerMetadataV1Schema}] = await Promise.all([import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1'), import('@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1')]);
+        const { loadXWingDraft11 } = await import('@happier-dev/protocol/crypto/xWingDraft11');
         const sessionKey = encryptionMode === 'e2ee' ? encodeBase64(sealEncryptedDataKeyEnvelopeV1({
             purpose: 'session',
-            suite: 'legacy',
+            suite: 'other',
+            kem: await loadXWingDraft11(),
             dataKey: sessionDataKey, recipientPublicKey: decodeBase64(encryption.embedPublicKey, 'base64url'),
             randomBytes: length => new Uint8Array(length).fill(62),
         }), 'base64') : undefined;
