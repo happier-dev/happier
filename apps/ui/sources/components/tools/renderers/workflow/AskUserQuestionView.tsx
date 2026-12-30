@@ -963,6 +963,8 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     const pageAlone = (!grouped || sendFooter.single) && questions.length === 1 && questions[0]?.page !== undefined;
     const noteInFoot = pageAlone && showActions && questions[0]?.canonical === true && questions[0].allowNote === true && !questions[0].isSecret
         && !(dismissInBar && isPhone);
+    // A small page suggests the answer; the button says that Happier is what sends it.
+    const submitLabel = t(questions.some(question => question.page) ? 'tools.askUserQuestion.sendAnswer' : 'tools.askUserQuestion.submit');
     const noteField = React.useMemo(() => noteInFoot
         ? <QuestionNoteField form={form} questionIndex={0} canInteract={canInteract} onChange={editForm} onPersonEdit={markPersonEdit} />
         : null, [noteInFoot, form, canInteract, editForm, markPersonEdit]);
@@ -1251,7 +1253,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             testID="ask-user-question.submit"
             hitReach={theme.space.s12 / 2}
             accessibilityRole="button"
-            accessibilityLabel={t('tools.askUserQuestion.submit')}
+            accessibilityLabel={submitLabel}
             accessibilityState={{
                 disabled: !allQuestionsAnswered || isSubmitting || answerUnconfirmed,
                 busy: isSubmitting,
@@ -1269,7 +1271,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
             {isSubmitting ? (
                 <ActivitySpinner size="small" color={questionV1?.mode === 'continue' ? theme.colors.text.primary : theme.colors.button.primary.tint} />
             ) : (
-                <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{t('tools.askUserQuestion.submit')}</Text>
+                <Text style={[styles.submitButtonText, questionV1?.mode === 'continue' && styles.submitButtonTextQuiet]}>{submitLabel}</Text>
             )}
         </PermissionDecisionButton>
     );
@@ -1330,6 +1332,7 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                 {grouped && groupedQuestionId ? <ReadyQuestionEntry ready={canInteract && allQuestionsAnswered}
                     question={{ id: groupedQuestionId,
                         dismissAction: dismissInBar ? dismissAction : null,
+                        sendLabel: submitLabel,
                         label: questions[0]?.question ?? '', send: handleSubmit,
                         ...(watchWithdrawal ? { watchWithdrawal, sendDetached: () => handleSubmit(undefined, true) } : {}),
                         ...(composerQuestion ? { replyFromComposer: handleSubmit } : {}),

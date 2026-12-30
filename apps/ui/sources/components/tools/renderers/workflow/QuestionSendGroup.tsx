@@ -18,6 +18,8 @@ export type GroupedQuestionResult = 'sent' | 'waiting' | 'replaced' | 'unconfirm
 type ReadyQuestion = Readonly<{
     id: string;
     dismissAction?: React.ReactNode;
+    /** The foot's words for this question alone; "Submit answer" without them. */
+    sendLabel?: string;
     label: string;
     send: () => Promise<GroupedQuestionResult>;
     sendDetached?: () => Promise<GroupedQuestionResult>;
@@ -41,6 +43,7 @@ type QuestionOutcome = Readonly<{
 type QuestionGroupState = Readonly<{
     ready: readonly GroupedQuestion[];
     dismissAction?: React.ReactNode;
+    sendLabel?: string;
     /** What the person adds to the only question's answer, in the foot beside its Send. */
     footNote?: React.ReactNode;
     total: number;
@@ -79,6 +82,7 @@ function createReadyQuestionGroup() {
                 .map(entry => entry.question),
             total: entries.length,
             dismissAction: entries[0]?.question.dismissAction,
+            sendLabel: entries[0]?.question.sendLabel,
         });
     }
     function readComposerQuestion() {
@@ -212,11 +216,11 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
     const asker = React.useContext(QuestionGroupAsker);
     const ref = React.useRef(question);
     ref.current = question;
-    const { id, label, dismissAction } = question;
+    const { id, label, dismissAction, sendLabel } = question;
     const hasComposerReply = question.replyFromComposer !== undefined;
     React.useLayoutEffect(() => {
         if (!group) return;
-        return group.register({ id, label, asker, dismissAction,
+        return group.register({ id, label, asker, dismissAction, sendLabel,
             watchWithdrawal: question.watchWithdrawal,
             sendDetached: () => ref.current.id === id
                 ? ref.current.sendDetached?.() ?? Promise.resolve('replaced')
@@ -228,7 +232,7 @@ export function ReadyQuestionEntry({ question, ready }: Readonly<{ question: Rea
                     : Promise.resolve('replaced'),
             } : {}),
             moveOn: () => ref.current.moveOn?.() }, ready);
-    }, [asker, group, id, label, ready, dismissAction, hasComposerReply, question.watchWithdrawal]);
+    }, [asker, group, id, label, ready, dismissAction, sendLabel, hasComposerReply, question.watchWithdrawal]);
     return null;
 }
 
@@ -331,7 +335,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
 }>) {
     const { theme } = useUnistyles();
     const presentationTheme = usePluginUiTheme(theme);
-    const { ready, total: grouped, waiting, sendingCount, dismissAction, footNote } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
+    const { ready, total: grouped, waiting, sendingCount, dismissAction, sendLabel, footNote } = React.useSyncExternalStore(group.subscribe, group.readState, group.readState);
     const answered = sendingCount || ready.length;
     const total = Math.max(grouped, answered, questionCount - waiting);
     const label = t('sessionWork.needsYou.answered', { answered, total });
@@ -356,7 +360,7 @@ export function QuestionSendBar({ group, chrome, questionCount = 0, single = fal
                     </>
                 )}
                 <RoundButton testID={single ? 'ask-user-question.submit' : 'question-group-send'} size="small" display="default" loading={sending}
-                    title={single ? t('tools.askUserQuestion.submit') : t('sessionWork.questions.send', { count: answered })}
+                    title={single ? sendLabel ?? t('tools.askUserQuestion.submit') : t('sessionWork.questions.send', { count: answered })}
                     disabled={sending || (answered === 0 && !sendsComposer)} onPress={() => { if (sendsComposer) composer.send(); else void group.send(); }} />
             </View>
         </QuestionSendFrame>
