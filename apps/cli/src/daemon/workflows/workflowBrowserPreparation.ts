@@ -5,7 +5,7 @@ import { bindBrowserSurfaceSessionIdToAccountV1 } from '@happier-dev/protocol/br
 import type { WorkflowAcceptedSnapshotV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { createWorkflowAuthoredOccurrenceLocatorV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowBlock, WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { readWrappedWorkflowSuiteTestV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 
 import type { WorkflowCoordinatorInvocation } from './coordinator';
 import { workflowCallOwnsBrowser } from './executionSeed';
@@ -21,19 +21,6 @@ export function readBrowserPreparationTarget(actionId: string, input: unknown): 
 
 export function workflowBrowserSessionId(invocationId: string, accountId?: string) {
   return bindBrowserSurfaceSessionIdToAccountV1(`browser_surface:workflow:${invocationId}`, accountId);
-}
-
-/** The suite editor puts one test and its per-test hooks in their own Group. */
-export function readWrappedSuiteTest(block: Extract<WorkflowBlock, { kind: 'group' }>, purpose: WorkflowDefinitionV1['purpose']) {
-  if (purpose !== 'suite' || block.purpose === 'setup') return undefined;
-  const [first, second] = block.body;
-  if (block.body.length === 2 && first?.kind === 'group' && first.purpose === 'setup' && second?.kind === 'workflow') {
-    return { test: second, index: 1 };
-  }
-  if (block.body.length === 1 && first?.kind === 'workflow' && block.always?.length) {
-    return { test: first, index: 0 };
-  }
-  return undefined;
 }
 
 export type BrowserPreparationRow = Pick<WorkflowCoordinatorInvocation,
@@ -101,7 +88,7 @@ export function createWorkflowBrowserPreparations(
     return block.kind === 'workflow'
       ? (frozenChildren[block.workflowRef]?.purpose === 'suite'
         || workflowCallOwnsBrowser(owner.purpose, frozenChildren[block.workflowRef]?.purpose))
-      : block.kind === 'group' && readWrappedSuiteTest(block, owner.purpose) !== undefined;
+      : block.kind === 'group' && readWrappedWorkflowSuiteTestV1(block, owner.purpose) !== undefined;
   }
   async function restore(rows: BrowserPreparationRows) {
     const preparedRows = (await rows.completed()).filter(row =>

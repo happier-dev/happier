@@ -1,5 +1,6 @@
-import { BinaryBlobAccountEncryptionStageV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
+import { BinaryBlobAccountEncryptionStageV1Schema, type BinaryBlobReferenceV1 } from '@happier-dev/protocol/storage/binaryBlobV1';
 import type { StageWorkflowRunFilmConversionV1 } from '@happier-dev/protocol/workflows/workflowRunAccountEncryptionV1';
+import type { WorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import {
     bindWorkflowRunFileHttpPathV1, WORKFLOW_RUN_FILE_CANCEL_CONVERSION_HTTP_PATH,
     WORKFLOW_RUN_FILE_CONVERSION_HTTP_PATH, WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH,
@@ -19,6 +20,28 @@ async function requireRunFileResponse(response: Response): Promise<void> {
     throw new HappyError(code, false, { code, status: response.status, requestId: response.headers.get('x-request-id') ?? undefined });
 }
 
+/** The stored bytes of one Run file, and what they hold once opened with the Run's mode and key. */
+export async function downloadWorkflowRunFile(input: Readonly<{
+    request: ServerFetch;
+    assertCurrent: () => void;
+    signal?: AbortSignal;
+    runId: string;
+    reference: BinaryBlobReferenceV1;
+    source: WorkflowRunDataKeyV1;
+}>): Promise<Readonly<{ stored: Uint8Array; bytes: Uint8Array }>> {
+    const { assertCurrent, reference, request, runId, signal, source } = input;
+    const path = bindWorkflowRunFileHttpPathV1(WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, runId, reference.blobId);
+    const response = await request(path, { method: 'GET', signal }, { retry: 'none' });
+    await requireRunFileResponse(response);
+    const stored = new Uint8Array(await response.arrayBuffer());
+    assertCurrent();
+    const bytes = await openBinaryBytes({
+        reference, bytes: stored, mode: source.mode,
+        encryption: source.mode === 'e2ee' ? createBinaryContentEncryption(source.runDataKey) : null,
+    });
+    return { stored, bytes };
+}
+
 export function createWorkflowRunFilmConversionTransport(options: Readonly<{
     request: ServerFetch;
     signal?: AbortSignal;
@@ -29,16 +52,8 @@ export function createWorkflowRunFilmConversionTransport(options: Readonly<{
     return async ({ runId, reference, source, target }) => {
         assertCurrent();
         signal?.throwIfAborted();
-        const downloadPath = bindWorkflowRunFileHttpPathV1(WORKFLOW_RUN_FILE_DOWNLOAD_HTTP_PATH, runId, reference.blobId);
-        const response = await request(downloadPath, { method: 'GET', signal }, { retry: 'none' });
-        await requireRunFileResponse(response);
-        const previous = new Uint8Array(await response.arrayBuffer());
-        assertCurrent();
-        const expectedContentSha256 = hashBinaryContent(previous);
-        const bytes = await openBinaryBytes({
-            reference, bytes: previous, mode: source.mode,
-            encryption: source.mode === 'e2ee' ? createBinaryContentEncryption(source.runDataKey) : null,
-        });
+        const { bytes, stored } = await downloadWorkflowRunFile({ request, assertCurrent, signal, runId, reference, source });
+        const expectedContentSha256 = hashBinaryContent(stored);
         const replacement = await sealBinaryBytes(bytes, target.mode,
             target.mode === 'e2ee' ? createBinaryContentEncryption(target.runDataKey) : null);
         const t = target.mode === 'plain' ? 'plain' : 'encrypted';

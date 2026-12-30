@@ -37,6 +37,10 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     resultsUnavailable: 'Impossibile leggere i risultati dei test.',
     unanswered: ({ request }) => `Nessuna risposta era preparata per ${request}. Aggiungila alla preparazione, poi esegui di nuovo.`,
     answersGone: 'Le risposte preparate non c’erano più dopo una pausa o un riavvio, quindi questo passaggio non è stato eseguito. Esegui di nuovo dall’inizio.',
+    recording: {
+        title: 'Registrazione', notYet: 'Ancora nessuna registrazione', notRecorded: 'Questo test non è stato registrato',
+        noStorage: 'Non registrato: lo spazio di archiviazione non bastava', couldNotRecord: 'Non registrato: questo computer non è riuscito a registrare', notSaved: 'Non è stato possibile salvare la registrazione', cutShort: 'La registrazione è stata interrotta',
+    },
     problem: { notSetUp: 'Non è stato possibile preparare i test, quindi dell’app non si sa ancora nulla.', testsFailed: 'Almeno un test non è stato superato.' },
     check: {
         matched: 'La pagina corrispondeva',

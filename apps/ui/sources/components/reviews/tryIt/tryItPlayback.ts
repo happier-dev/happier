@@ -4,7 +4,7 @@ import type { MediaPlayerVideoControls } from '@/components/workspaces/files/fil
 import type { TryItIdle } from './tryItReport';
 
 /** A pressed step plays from just before it to just after, then stands. */
-const SNIPPET_LEAD_MS = 2_000;
+export const SNIPPET_LEAD_MS = 2_000;
 const SNIPPET_TAIL_MS = 3_000;
 const SPEEDS = [1, 1.5, 2] as const;
 

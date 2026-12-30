@@ -46,6 +46,8 @@ export type WorkflowSuiteCopy = Readonly<{
     unanswered: (params: Readonly<{ request: string }>) => string;
     /** The test paused, asked or lost its computer, so what it had prepared for the app was no longer in place. */
     answersGone: string;
+    /** What there is to watch of a test. Where there is nothing, one line says why. */
+    recording: Readonly<{ title: string; notYet: string; notRecorded: string; noStorage: string; couldNotRecord: string; notSaved: string; cutShort: string; }>;
     problem: Readonly<{ notSetUp: string; testsFailed: string }>;
     /** What a check expected of the page and what the page showed, in the same words for both. */
     check: Readonly<{

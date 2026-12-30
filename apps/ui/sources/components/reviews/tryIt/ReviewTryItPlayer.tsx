@@ -13,7 +13,7 @@ import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback
 import { useFilePreviewSource, type FilePreviewSource, type UseFilePreviewSourceInput } from '@/components/ui/media/useFilePreviewSource';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { formatPlaybackTime } from '@/components/workspaces/files/file/filePageMediaFacts';
+import { formatPlaybackTime, type FilePageMediaInfo } from '@/components/workspaces/files/file/filePageMediaFacts';
 import { HeldVideoPlayer } from '@/components/workspaces/files/file/HeldVideoPlayer';
 import type { MediaPlayerVideoControls } from '@/components/workspaces/files/file/videoFrameAccess.types';
 import { useMediaPlaybackLifecycle } from '@/components/workspaces/files/file/useMediaPlaybackLifecycle';
@@ -24,7 +24,7 @@ import { t } from '@/text';
 import { usePresentationWindowDimensions } from '@/utils/platform/responsive';
 
 import type { TryItPlayback } from './tryItPlayback';
-import { readTryItDuration, type TryItIdle } from './tryItReport';
+import { readTryItDuration, type TryItIdle, type TryItTimeline } from './tryItReport';
 
 /** Lab `q-card`: the stage's own geometry; nothing else on the surface shares these lengths. */
 const STAGE_RATIO = 0.625;
@@ -38,13 +38,16 @@ const COMPACT_FRAME_BAR_HEIGHT = 24;
 /** The address gives way to the window's size: first cut short, then gone. */
 const FRAME_ADDRESS_MIN_WIDTH = 240;
 const DEFAULT_VIEWPORT = { width: 1440, height: 900 } as const;
-const CONTROLS_HEIGHT = 46;
+export const CONTROLS_HEIGHT = 46;
 const PLAY_SIZE = 30;
 const TRACK_HEIGHT = 8;
 const KNOB_SIZE = 16;
 const NUDGE_MS = 5_000;
 /** Lab `idle`: thin diagonal strokes inside the track. */
 const HATCH = { inset: 2, stroke: 2, step: 7 } as const;
+
+/** What the decoder said of the clip at `uri`. */
+export type TryItMeasured = Readonly<{ uri: string; durationMs: number; size?: Readonly<{ width: number; height: number }> }>;
 
 /** One expectation's part of the recording, and where it broke. */
 export type TryItTrackPart = Readonly<{ key: string; startMs: number; endMs: number; verdict: ReviewTryItVerdictV1; breakMs: number | null }>;
@@ -54,7 +57,6 @@ export function useTryItRecordingMedia(recording: ReviewTryItRecordingV1 | null,
   const media = recording?.mediaRef ?? null;
   const sessionId = recording?.sessionId ?? null;
   const mediaId = media?.mediaId ?? null;
-  const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
   const recordingId = recording?.recordingId ?? null;
   const source = React.useMemo((): FilePreviewSource => sessionId && mediaId && recordingId && lifetime
     ? { kind: 'resource',
@@ -62,22 +64,27 @@ export function useTryItRecordingMedia(recording: ReviewTryItRecordingV1 | null,
       name: mediaId, lifetime,
       resolveWorkspaceFile: signal => readReviewRecordingFile({ lifetime, sessionId, recordingId, mediaId, signal }) }
     : { kind: 'uri', uri: '' }, [lifetime, mediaId, recordingId, sessionId]);
-  const mimeType = media?.mimeType ?? null;
-  const sizeBytes = media?.sizeBytes ?? null;
-  const preview = useFilePreviewSource({ enabled: enabled && source.kind === 'resource', source, cacheKey: mediaId, mimeType, sizeBytes, retryCount });
+  return useRecordingMedia(source, { cacheKey: mediaId, mimeType: media?.mimeType ?? null, sizeBytes: media?.sizeBytes ?? null }, enabled);
+}
+
+/** The bytes of one kept recording, held while a player shows it. A source without a resource stands for no recording. */
+export function useRecordingMedia(source: FilePreviewSource, facts: Readonly<{ cacheKey: string | null; mimeType: string | null; sizeBytes: number | null }>, enabled: boolean) {
+  const { cacheKey, mimeType, sizeBytes } = facts;
+  const [retryCount, retry] = React.useReducer((count: number) => count + 1, 0);
+  const preview = useFilePreviewSource({ enabled: enabled && source.kind === 'resource', source, cacheKey, mimeType, sizeBytes, retryCount });
   return React.useMemo(() => ({ uri: preview.status === 'loaded' ? preview.uri : null, failed: preview.status === 'error', retry,
     /** The same media for the App's full-screen viewer. */
-    source: { enabled: true, source, cacheKey: mediaId, mimeType, sizeBytes, retryCount } satisfies UseFilePreviewSourceInput }),
-    [mediaId, mimeType, preview.status, preview.uri, retryCount, sizeBytes, source]);
+    source: { enabled: true, source, cacheKey, mimeType, sizeBytes, retryCount } satisfies UseFilePreviewSourceInput }),
+    [cacheKey, mimeType, preview.status, preview.uri, retryCount, sizeBytes, source]);
 }
 
 /** The recording inside the thing it was tried on, and the controls that move through it. */
 export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Readonly<{
-  recording: ReviewTryItRecordingV1;
+  recording: TryItTimeline;
   target: ReviewTryItTargetV1 | undefined;
   address: string | null;
   title: string;
-  media: ReturnType<typeof useTryItRecordingMedia>;
+  media: ReturnType<typeof useRecordingMedia>;
   playback: TryItPlayback;
   parts: readonly TryItTrackPart[];
   idle: readonly TryItIdle[];
@@ -90,12 +97,15 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   maxStageHeight?: number;
   screenRef?: React.Ref<View>;
   onExpand?: () => void;
+  /** What the decoder says of a recording whose own facts leave it out. */
+  onMeasured?: (measured: TryItMeasured) => void;
 }>) {
-  const { endedAtMs, media, playback, recording, target } = props;
+  const { endedAtMs, media, onMeasured, playback, recording, target } = props;
   const [stageWidth, setStageWidth] = React.useState(0);
   // What the player says holds for the clip it said it of, not for the next tester's.
   const [undecodable, setUndecodable] = React.useState<string | null>(null);
-  const [measured, setMeasured] = React.useState<Readonly<{ uri: string; durationMs: number }> | null>(null);
+  const [measured, setMeasured] = React.useState<TryItMeasured | null>(null);
+  const onDuration = React.useCallback((next: TryItMeasured) => { setMeasured(next); onMeasured?.(next); }, [onMeasured]);
   const measure = React.useCallback((event: LayoutChangeEvent) => setStageWidth(Math.round(event.nativeEvent.layout.width)), []);
   const lifecycle = useMediaPlaybackLifecycle({ isActive: props.isActive, isFullscreen: false, pause: playback.pause });
   const failed = media.failed || media.uri !== null && undecodable === media.uri;
@@ -120,7 +130,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
             action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
             : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled} leads={props.leads}
-              onError={setUndecodable} onDuration={setMeasured} />
+              onError={setUndecodable} onDuration={onDuration} />
               : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}
         </View>
       </View> : null}
@@ -135,7 +145,7 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   </>;
 });
 
-function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; leads: boolean; onError: (uri: string) => void; onDuration: (measured: Readonly<{ uri: string; durationMs: number }>) => void }>) {
+function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; leads: boolean; onError: (uri: string) => void; onDuration: (measured: TryItMeasured) => void }>) {
   const { leads, onDuration, onError, playback, uri } = props;
   const [controls, setControls] = React.useState<MediaPlayerVideoControls | null>(null);
   React.useLayoutEffect(() => {
@@ -147,7 +157,8 @@ function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryI
   const [initialTimeSeconds] = React.useState(() => playback.clock.read() / 1000);
   return <HeldVideoPlayer uri={props.uri} title={props.title} chrome="none" isActive={props.isActive} initialTimeSeconds={initialTimeSeconds}
     onVideoControls={setControls} onError={React.useCallback(() => onError(uri), [onError, uri])}
-    onMediaInfo={React.useCallback((info: Readonly<{ durationSeconds: number }>) => onDuration({ uri, durationMs: info.durationSeconds * 1000 }), [onDuration, uri])} />;
+    onMediaInfo={React.useCallback((info: FilePageMediaInfo) => onDuration({ uri, durationMs: info.durationSeconds * 1000,
+      ...(info.width && info.height ? { size: { width: info.width, height: info.height } } : {}) }), [onDuration, uri])} />;
 }
 
 /** The window the tester saw: a browser with the app's address, or a computer's window. */
@@ -175,7 +186,7 @@ const TURNED = { controlsInset: 92, controlsBottom: 14, controlsHeight: 44, capt
 
 /** Lab `player/expanded` on a phone: only the recording, turned sideways to fill the screen. Steps and decisions stay on the report. */
 export function ReviewTryItTurnedPlayer(props: Readonly<{
-  recording: ReviewTryItRecordingV1; viewport: ReviewTryItTargetV1['viewport'] | undefined; media: ReturnType<typeof useTryItRecordingMedia>; playback: TryItPlayback;
+  recording: TryItTimeline; viewport: ReviewTryItTargetV1['viewport'] | undefined; media: ReturnType<typeof useRecordingMedia>; playback: TryItPlayback;
   parts: readonly TryItTrackPart[]; isActive: boolean; leads: boolean; title: string; caption: string; screenRef: React.Ref<View>; onClose: () => void;
 }>) {
   const { media } = props;

@@ -85,6 +85,8 @@ export type WorkflowInvocationDetailProps = Readonly<{
     recovery: WorkflowInvocationRecoveryPresentation;
     /** A test stopped here because its control wasn't found: its repair takes the recovery card's place. */
     locatorRepair?: React.ReactNode;
+    /** The film of the test this step belongs to. It follows what stopped the test and what to do about it. */
+    testFilm?: React.ReactNode;
     /**
      * The workspace's source block label, already resolved against the frozen
      * definition. `null` means the workspace is not step-derived, or that block
@@ -972,6 +974,7 @@ export function WorkflowInvocationDetail(props: WorkflowInvocationDetailProps): 
                     {t('workflows.recovery.waitingForStop')}
                 </Text>
             )}
+            {props.testFilm ?? null}
             {/* A finished Machine setup leads with what it installed; several packages open to their list. */}
             {props.setupOutcome == null ? null : (
                 <View testID={`${testIDPrefix}-setup-outcome`}><ListPresentationProvider value="page">

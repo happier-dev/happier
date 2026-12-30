@@ -5,10 +5,13 @@ import { StyleSheet } from 'react-native-unistyles';
 import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import type { WorkflowLocatorRepairController, WorkflowLocatorRepairState } from '@/components/workflows/run/useWorkflowLocatorRepair';
 import { WorkflowLocatorRepairView, type WorkflowLocatorRepairSearchAgent } from '@/components/workflows/run/WorkflowLocatorRepairCard';
+import { createTryItPlayback } from '@/components/reviews/tryIt/tryItPlayback';
 import { readWorkflowMissingControl } from '@/components/workflows/run/workflowLocatorRepair';
+import { readWorkflowTestFilmParts, type WorkflowTestFilm } from '@/components/workflows/run/workflowTestFilm';
 import { WorkflowRunContent, type WorkflowRunDetailView } from '@/components/workflows/run/WorkflowRunContent';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createWorkflowSuiteRunFixture } from '@/dev/testkit/fixtures/workflowSuiteRunFixtures';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage, useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -27,9 +30,17 @@ const refused = (errorCode: 'currentness_conflict' | 'artifact_write_unavailable
     during: 'accept' as const, saved, error: new WorkflowActionError({ message: errorCode, rawCode: errorCode,
         actionFailure: { ok: false, errorCode, error: errorCode } }) });
 
+/** The film of the open test. Its bytes come from an address no Home answers: a capture answers it with a recording. */
+const CHAPTERS = [1_200, 5_400, 9_800, 14_600, 19_000].map((startOffsetMs, index, all) => ({ v: 1 as const, chapterId: `chapter-${index}`,
+    actionId: 'browser.automation.click' as const, actionKind: 'click' as const, startOffsetMs, endOffsetMs: startOffsetMs + 700, status: index === all.length - 1 ? 'failed' as const : 'succeeded' as const,
+    requesterClass: 'agent' as const, diagnosticsRefs: [] }));
+const FILM = { status: 'kept' as const, chapters: CHAPTERS, download: { blobId: 'specimen-film', mime: 'video/mp4', sizeBytes: 1, sha256: '0'.repeat(64) } };
+const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+const readSpecimenFilm = async (_reference: unknown, signal: AbortSignal) => new Uint8Array(await (await fetch('/dev/specimen-film.mp4', { signal })).arrayBuffer());
+
 const FOUND: WorkflowLocatorRepairState = { kind: 'found', searchRunId: 'run-search', findings: verified };
 type Scene = Readonly<{ state: WorkflowLocatorRepairState }> & Partial<Pick<WorkflowLocatorRepairController, 'pending' | 'waiting' | 'problem'>>
-    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent }>;
+    & Readonly<{ mayRepair?: false; offline?: true; searchAgent?: WorkflowLocatorRepairSearchAgent; film?: WorkflowTestFilm }>;
 const SCENES = {
     unsearched: { state: { kind: 'unsearched' } },
     looking: { state: { kind: 'looking', searchRunId: 'run-search' } },
@@ -46,6 +57,9 @@ const SCENES = {
     approval: { state: FOUND, pending: 'accept', waiting: { artifactId: 'approval', serverId: 'home' } },
     reader: { state: FOUND, mayRepair: false },
     offline: { state: { kind: 'unsearched' }, offline: true },
+    film: { state: { kind: 'unsearched' }, film: FILM },
+    'film-saving': { state: { kind: 'unsearched' }, film: { status: 'saving' } },
+    'film-missing': { state: { kind: 'unsearched' }, film: { status: 'not_kept', reason: 'quota_exceeded' } },
 } satisfies Readonly<Record<string, Scene>>;
 
 export type WorkflowLocatorRepairScene = keyof typeof SCENES;
@@ -75,6 +89,15 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
     const control = selected === null ? null : readWorkflowMissingControl({ definition: data.definition, children: data.frozenChildren,
         invocations: data.invocations, progressById: data.progressById, selectedInvocationId: selected, allFailedPagesLoaded: true });
     const repair: WorkflowLocatorRepairController = { pending: null, waiting: null, problem: null, search: () => {}, accept: () => {}, retryRead: () => {}, ...scene };
+    const { film } = scene;
+    const testFilm = React.useMemo(() => {
+        if (film === undefined) return null;
+        const playback = createTryItPlayback();
+        const steps = new Map(selected === null ? [] : [[selected, CHAPTERS.at(-1)!] as const]);
+        playback.open(CHAPTERS.at(-1)!.startOffsetMs - 2_000, { play: false });
+        return { reading: { film, playback, parts: film.status === 'kept' ? readWorkflowTestFilmParts(film, steps, data.invocations) : [] },
+            lifetime: LIFETIME, readFile: readSpecimenFilm, address: 'preview.shop.example', isActive: true };
+    }, [data, film, selected]);
     return (
         <NavigationTitleChromeProvider showsTitle={phone}>
         <View testID="workflow-locator-repair-specimen" style={styles.root}>
@@ -105,6 +128,7 @@ export function WorkflowLocatorRepairSpecimen(props: Readonly<{ scene: WorkflowL
                 onRunAgain={() => {}}
                 onRunFailedTests={() => {}}
                 onDebugInEditor={() => {}}
+                testFilm={testFilm}
                 locatorRepair={control === null ? null : <WorkflowLocatorRepairView
                     subject={{ runId: data.run.id, control, mayRepair: scene.mayRepair !== false, offlineMachine: scene.offline === true ? 'MacBook Pro' : null,
                         onOpenRun: () => {} }}

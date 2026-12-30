@@ -729,7 +729,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         return connection;
     };
     return { get account() { return account; }, get execute() { return execute; }, restoreAccount, recoveryHistoryResponse: replaced?.historyResponse,
-        executeDefault, context, transport, operations, home, createUiWorkflowAction, deletedResources, artifacts, automationRows, automationWrites, resultEnvelope };
+        executeDefault, context, transport, operations, home, createUiWorkflowAction, deletedResources, artifacts, automationRows, automationWrites, resultEnvelope, runCrypto: preparedKey.runCrypto };
 }
 
 function savedAutomationReceipt(automationId: string) {
@@ -750,6 +750,64 @@ function useSessionTriggers(sessionId: string) {
 }
 
 describe('UI Workflow Action front door', () => {
+    it.each(['plain', 'e2ee'] as const)('opens a file of a %s Run with that Run\'s own mode and key, and refuses bytes it does not name', async mode => {
+        const { createBinaryContentEncryption, hashBinaryContent, sealBinaryBytes } = await import('@/sync/encryption/binaryContent');
+        const { readWorkflowRunFile } = await import('./readWorkflowRunFile');
+        const h = await createHarness(mode);
+        const film = new TextEncoder().encode('the recording of one failed test');
+        const reference = { blobId: '77777777-7777-4777-8777-777777777777', mime: 'video/mp4', sizeBytes: film.length, sha256: hashBinaryContent(film) };
+        let stored = await sealBinaryBytes(film, mode, h.runCrypto.mode === 'e2ee' ? createBinaryContentEncryption(h.runCrypto.runDataKey) : null);
+        const request = runtimeFetch.getMockImplementation()!;
+        const files: string[] = [];
+        runtimeFetch.mockImplementation(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (!pathname.includes('/files/')) return request(url, init);
+            files.push(pathname);
+            return new Response(new Uint8Array(stored));
+        });
+        const read = () => readWorkflowRunFile({ scope: h.account.accountLifetime.scope, runId, reference, signal: new AbortController().signal });
+        try {
+            expect(await read()).toEqual(film);
+            expect(files).toEqual([`/v3/workflow-runs/${runId}/files/${reference.blobId}`]);
+            expect(stored.length === film.length).toBe(mode === 'plain');
+
+            // Another Run's file, or one changed on its way.
+            stored = mode === 'plain' ? film.map(byte => byte ^ 1)
+                : await sealBinaryBytes(film, mode, createBinaryContentEncryption(new Uint8Array(32).fill(3)));
+            await expect(read()).rejects.toMatchObject({ code: 'binary_content_unavailable' });
+        } finally { h.account.dispose(); }
+    });
+
+    it.each([['plain', 'e2ee'], ['e2ee', 'plain']] as const)('opens a file of a %s Run after its Account became %s', async (runMode, accountMode) => {
+        const { createBinaryContentEncryption, hashBinaryContent, sealBinaryBytes } = await import('@/sync/encryption/binaryContent');
+        const { readWorkflowRunFile } = await import('./readWorkflowRunFile');
+        const secret = new Uint8Array(32).fill(24);
+        const h = await createHarness(accountMode, { credentialKind: 'account', identity: true, ...(accountMode === 'plain' ? { historicalSecret: secret } : {}) });
+        const runDataKey = new Uint8Array(32).fill(9);
+        const envelope = runMode === 'plain' ? null : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'workflow-run',
+            contentRoot: deriveAccountContentRootV2(secret), dataKey: runDataKey, randomBytes: length => new Uint8Array(length).fill(3) }));
+        const film = new TextEncoder().encode('the recording of one failed test');
+        const reference = { blobId: '77777777-7777-4777-8777-777777777777', mime: 'video/mp4', sizeBytes: film.length, sha256: hashBinaryContent(film) };
+        const stored = await sealBinaryBytes(film, runMode, runMode === 'e2ee' ? createBinaryContentEncryption(runDataKey) : null);
+        const request = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url, init) => {
+            const { pathname } = new URL(String(url));
+            if (pathname.includes('/files/')) return new Response(new Uint8Array(stored));
+            if (pathname !== '/v3/automations/runs/workflow-storage') return request(url, init);
+            const operation = JSON.parse(String(init?.body));
+            if (operation.operation !== 'get' && operation.operation !== 'run-key.census') return request(url, init);
+            // As the Home answers: every census names the Account's mode of today, only a read of kept history the Run's own.
+            const answered = await (await request(url, init)).json();
+            const kept = operation.operation === 'get' && operation.retainedHistory === true;
+            const census = { ...(operation.operation === 'get' ? answered.keyCensus : answered), encryptionMode: kept ? runMode : accountMode,
+                dataEncryptionKey: kept ? envelope : null, callerDataEncryptionKey: kept ? envelope : null };
+            return json(operation.operation === 'get' ? { ...answered, keyCensus: census } : census);
+        });
+        try {
+            expect(await readWorkflowRunFile({ scope: h.account.accountLifetime.scope, runId, reference, signal: new AbortController().signal })).toEqual(film);
+        } finally { h.account.dispose(); }
+    });
+
     it('parks a terminal wait through classified progress wakes and reads the outcome on Account push', async () => {
         const h = await createHarness();
         const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');

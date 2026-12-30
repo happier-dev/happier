@@ -2173,6 +2173,12 @@ and everybody who can read the pull request can read it. A later Run updates the
 same comment. A result is only posted while its commit is still the newest one.
 To post nothing, turn off **Post result on pull requests** under **More settings**.
 
+When a test fails in a browser, open the failed step to watch the test's recording.
+It stands a moment before the step broke. If you open another step of the test, the
+recording goes there when Happier can tell which part belongs to it. If there is no
+recording, the page says why. Recordings of passed tests aren't kept unless the Run
+asks for it.
+
 When a test in a suite can't find a control on the page, Happier looks for the one
 that replaced it after the Run. You decide whether to use what it found. Runs for a
 fork's pull request, or started with an API token, don't look by themselves. To

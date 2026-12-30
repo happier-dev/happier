@@ -139,6 +139,7 @@ import {
 } from './workflowInvocationStructure';
 import { WorkflowSuiteResults, type WorkflowSuiteTestRow } from './WorkflowSuiteResults';
 import type { WorkflowSuiteResultsRead } from './useWorkflowSuiteResults';
+import { WorkflowTestFilmSection, type WorkflowTestFilmInput } from './WorkflowTestFilmSection';
 import {
     countWorkflowSuiteTests,
     describeWorkflowSuiteBasis,
@@ -368,6 +369,8 @@ export type WorkflowRunContentProps = Readonly<{
     failureCause?: WorkflowRunGetResultV1['failureCause'];
     /** The open step stopped because its control wasn't found, in a test that can be repaired. */
     locatorRepair?: React.ReactNode;
+    /** The film of the test the open step belongs to. */
+    testFilm?: WorkflowTestFilmInput | null;
     selectedInvocationProgress?: WorkflowProgressEnvelopeV1 | null;
     /** The exact prior execution related to a human Wait, resolved by the Run read owner. */
     selectedRelatedExecution?: Readonly<{
@@ -2285,6 +2288,8 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
                 ? { value: props.result } : null,
             recovery,
             locatorRepair: props.locatorRepair,
+            testFilm: props.testFilm == null ? null : <WorkflowTestFilmSection {...props.testFilm} runId={props.run.id}
+                title={stepTitle ?? t('workflows.run.untitled')} testIDPrefix={testIDPrefix} />,
             lifecycle: selectedInvocation?.lifecycle ?? null,
             investigationSubject: props.serverId ? { kind: 'workflowRun', serverId: props.serverId, runId: props.run.id } : null,
             waitPrompt: selectedDetail.waitPrompt,
@@ -2364,6 +2369,7 @@ export function WorkflowRunContent(props: WorkflowRunContentProps): React.ReactE
         runAgainFolded,
         onRunFailedTests,
         props.locatorRepair,
+        props.testFilm,
         props.onOpenMachineRemedy,
         props.onDebugInEditor,
         selectedDetail.setupOutcome,

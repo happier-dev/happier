@@ -37,6 +37,10 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     resultsUnavailable: '無法讀取測試結果。',
     unanswered: ({ request }) => `沒有為 ${request} 準備回應。請在準備步驟中加入，然後重新執行。`,
     answersGone: '暫停或重新啟動後，準備好的回應已無法使用，因此沒有執行此步驟。請從頭重新執行。',
+    recording: {
+        title: '錄影', notYet: '還沒有錄影', notRecorded: '此測試沒有錄影',
+        noStorage: '沒有錄影：儲存空間不足', couldNotRecord: '沒有錄影：這台電腦無法錄製', notSaved: '無法儲存錄影', cutShort: '錄影中途中斷',
+    },
     problem: { notSetUp: '測試無法準備好，因此目前對應用程式還一無所知。', testsFailed: '至少有一個測試未通過。' },
     check: {
         matched: '頁面符合預期',

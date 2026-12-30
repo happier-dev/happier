@@ -40,6 +40,19 @@ export function listWorkflowSuiteTestsV1(definition: Pick<WorkflowDefinitionV1, 
   return tests;
 }
 
+/** The suite editor puts one test and its per-test hooks in their own Group. */
+export function readWrappedWorkflowSuiteTestV1(block: Extract<WorkflowBlock, { kind: 'group' }>, purpose: WorkflowDefinitionV1['purpose']) {
+  if (purpose !== 'suite' || block.purpose === 'setup') return undefined;
+  const [first, second] = block.body;
+  if (block.body.length === 2 && first?.kind === 'group' && first.purpose === 'setup' && second?.kind === 'workflow') {
+    return { test: second, index: 1 };
+  }
+  if (block.body.length === 1 && first?.kind === 'workflow' && block.always?.length) {
+    return { test: first, index: 0 };
+  }
+  return undefined;
+}
+
 export function createWorkflowSuiteTestLocatorV1(definition: WorkflowDefinitionV1) {
   const members = new Map(listWorkflowSuiteTestsV1(definition).map(test => [test.id, test]));
   const locate = createWorkflowAuthoredOccurrenceLocatorV1(definition, {});

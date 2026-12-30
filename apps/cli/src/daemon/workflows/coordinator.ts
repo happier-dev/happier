@@ -6,8 +6,9 @@ import { readWorkflowBrowserDefaultFieldsV1 } from '@happier-dev/protocol/action
 import { readBrowserSurfaceSessionAccountIdV1 } from '@happier-dev/protocol/browser/session/surfaceId';
 import {
   createWorkflowBrowserPreparations, hasBrowserPreparation, inheritedBrowserPreparation, readBrowserPreparationTarget,
-  readWrappedSuiteTest, requiresBrowserPreparation, selectBrowserPreparation, workflowBrowserSessionId,
+  requiresBrowserPreparation, selectBrowserPreparation, workflowBrowserSessionId,
 } from './workflowBrowserPreparation';
+import { readWrappedWorkflowSuiteTestV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
 import { projectComparedResultValue } from '@happier-dev/protocol/execution/runs/resultContract';
 import { addAbortListener } from 'node:events';
@@ -3472,7 +3473,7 @@ async function executeBlockBody(
   if (block.kind === 'group') {
     await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (key, recordId) => {
       const groupFrame: Frame = { ...childFrame(frame, Number(memberOrdinal)), structuralKey: key, scope, blocks: workflowGroupInvocationBlocksV1(block) };
-      const wrapped = readWrappedSuiteTest(block, context.definition.purpose);
+      const wrapped = readWrappedWorkflowSuiteTestV1(block, context.definition.purpose);
       const excludedTest = wrapped && isWorkflowTestExcluded(wrapped.test.id, scope, context);
       if (wrapped && excludedTest) {
         await executeSequenceBlock(block.body, wrapped.index, scope, groupFrame, context, key, undefined, excludedTest);

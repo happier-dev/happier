@@ -37,6 +37,10 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     resultsUnavailable: 'テスト結果を読み取れませんでした。',
     unanswered: ({ request }) => `${request} への応答が準備されていませんでした。準備に追加してから、もう一度実行してください。`,
     answersGone: '一時停止または再起動の後、準備された応答がなくなっていたため、このステップは実行されませんでした。最初からもう一度実行してください。',
+    recording: {
+        title: '録画', notYet: '録画はまだありません', notRecorded: 'このテストは録画されませんでした',
+        noStorage: '録画なし：保存容量が足りませんでした', couldNotRecord: '録画なし：このコンピューターでは録画できませんでした', notSaved: '録画を保存できませんでした', cutShort: '録画は途中で中断されました',
+    },
     problem: { notSetUp: 'テストを準備できなかったため、アプリについてはまだ何もわかっていません。', testsFailed: '1件以上のテストが不合格でした。' },
     check: {
         matched: 'ページは一致しました',

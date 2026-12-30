@@ -36,8 +36,10 @@ type Seats = Readonly<{ from: React.RefObject<View | null>; to: React.RefObject<
  * Lab `player/expanded`: the report's card at window size, not another page. The report draws both cards from its one
  * state; the picture grows from where it stands to where it will be, and Escape runs it backwards.
  */
-export function useTryItBigView(input: Readonly<{ title: string; playback: TryItPlayback }>) {
-  const { playback, title } = input;
+export function useTryItBigView(input: Readonly<{ title: string; playback: TryItPlayback;
+  /** What the caller's card needs under its picture, when it isn't the report's. */
+  underPictureHeight?: number }>) {
+  const { playback, title, underPictureHeight = UNDER_PICTURE_HEIGHT } = input;
   const [slot] = React.useState(createElementSlot);
   /** `leaving`: the picture is on its way back, and the page's own player has it again. */
   const [state, setState] = React.useState<'closed' | 'open' | 'leaving'>('closed');
@@ -80,7 +82,7 @@ export function useTryItBigView(input: Readonly<{ title: string; playback: TryIt
   });
   React.useEffect(() => () => { opening.current = false; if (shown.current) Modal.hide(shown.current); }, []);
   return { open, close, leave, state, slot, from, to,
-    maxStageHeight: Math.max(MIN_STAGE_HEIGHT, window.height - HEAD_HEIGHT - theme.space.s24 - UNDER_PICTURE_HEIGHT) };
+    maxStageHeight: Math.max(MIN_STAGE_HEIGHT, window.height - HEAD_HEIGHT - theme.space.s24 - underPictureHeight) };
 }
 
 /** Hands the card to the big view while it is open. */

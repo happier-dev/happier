@@ -137,6 +137,9 @@ import {
 import { WorkflowPendingRunApprovalNotice, WorkflowPendingRunStopButton } from '../run/WorkflowStartingLine';
 import { useWorkflowRunNowController, withWorkflowStartVisibility } from '../run/useWorkflowRunNowController';
 import { useSaveRunAsWorkflow } from '../run/useSaveRunAsWorkflow';
+import { useWorkflowTestFilm } from '../run/useWorkflowTestFilm';
+import type { WorkflowTestFilmInput } from '../run/WorkflowTestFilmSection';
+import { readWorkflowRunFile } from '@/sync/ops/actions/readWorkflowRunFile';
 import { WorkflowLocatorRepairCard } from '../run/WorkflowLocatorRepairCard';
 import { readWorkflowMissingControl, workflowRunCanBeRepaired } from '../run/workflowLocatorRepair';
 import {
@@ -2582,6 +2585,15 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
             testIDPrefix="workflow-run"
         />
     ), [activeAccountScope, contentIdentity, mayRepair, missingControl, onDebugInEditor, openRepairRun, repairMachineAway, runId, selectedInvocationId]);
+    const filmReading = useWorkflowTestFilm({ runId, definition: visibleDefinition, invocations: allInvocations, structure: invocationStructure,
+        progressById: visibleProgressByInvocationId, selectedInvocationId, actions: workflowRunDetailActions, lifetime: accountLifetime,
+        enabled: activelyViewed && summary !== null, revision: `${summary?.revision ?? 0}:${invocationInvalidationToken}` });
+    const testedAddress = React.useMemo(() => visibleAcceptedContext === null ? null : readWorkflowSuiteBasis(visibleAcceptedContext).address, [visibleAcceptedContext]);
+    const readRunFile = React.useMemo((): WorkflowTestFilmInput['readFile'] | null => accountLifetime === null || runId === null ? null
+        : (reference, signal) => readWorkflowRunFile({ scope: accountLifetime.scope, runId, reference, signal }), [accountLifetime, runId]);
+    const testFilm = React.useMemo(() => filmReading === null || accountLifetime === null || readRunFile === null ? null
+        : { reading: filmReading, lifetime: accountLifetime, readFile: readRunFile, isActive: activelyViewed, address: testedAddress?.replace(/^https?:\/\/|\/$/g, '') ?? null },
+    [accountLifetime, activelyViewed, filmReading, readRunFile, testedAddress]);
     // History is bodyless. Resolve the same failed step already loaded by this Run before opening its editor.
     const failedStepId = editFailedStep ? visibleFirstFailedInvocation?.id ?? null : null;
     const failedStepProgress = failedStepId === null ? null : visibleProgressByInvocationId.get(failedStepId) ?? null;
@@ -3128,6 +3140,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
                 firstFailedInvocationResolution={firstFailedInvocationResolution}
                 failurePresentation={failurePresentation}
                 locatorRepair={locatorRepair}
+                testFilm={testFilm}
                 selectedInvocationProgress={selectedProgress}
                 selectedRelatedExecution={selectedRelatedExecution}
                 selectedInvocationRecoveryAvailability={selectedInvocationId === null

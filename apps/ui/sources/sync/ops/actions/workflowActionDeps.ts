@@ -4,7 +4,6 @@ import { reconcileInstalledBrokerWebhookPermissions } from './actionBrokerWebhoo
 import { WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { lendAccountEncryptionObservation } from '@/sync/http/accountEncryptionObservationBinding';
-import { isLegacyHomeAccountToken } from '@/auth/context/credentialAuthority';
 import { createUiSessionRead } from './sessionReadAction';
 import { isAvailableE2eeAutomationAccountEncryptionV1, resolveValidatedAutomationAccountEncryptionV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import { projectWorkflowRepositoryDefinitionV1, resolveWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionResolverV1';
@@ -116,6 +115,7 @@ import { resolveSessionMachineId } from '@/sync/domains/session/external/resolve
 import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/sessions/metadata/sessionWorkspaceLocationV1';
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
+import { canBorrowRetainedRunKeys, createWorkflowRunDataKeyOpener } from './workflowRunDataKeyOpener';
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
@@ -721,8 +721,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         account.assertCurrent();
         return run.data;
     };
-    const canBorrowRetainedRunKeys = account.credentialAuthorityKind === 'account'
-        && !isLegacyHomeAccountToken(account.credentials.token) && !account.prepareRequest;
+    const borrowsRetainedRunKeys = canBorrowRetainedRunKeys(account);
     const prefetchedRunGets = new WeakMap<AbortSignal, Promise<unknown>>();
     const runs = createWorkflowAccountRunActionOwner({
         definitions,
@@ -769,23 +768,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                 ? { witness: { mode: 'e2ee' }, material: current.material, readPredecessorHistory: current.readPredecessorHistory }
                 : { witness: { mode: 'plain' } };
         },
-        ...(canBorrowRetainedRunKeys ? { resolveRetainedRunDataKeyOpener: async (signal?: AbortSignal) => {
-            account.assertCurrent();
-            throwIfAborted(signal);
-            const encryption = await resolveScopedAccountEncryption({ serverId: account.serverId, serverUrl: account.endpointUrl,
-                credentials: account.credentials });
-            account.assertCurrent();
-            throwIfAborted(signal);
-            const reader = resolveSessionContentReader(encryption, account.serverId);
-            if (!reader) return null;
-            return async (envelope: string) => {
-                const key = await reader.decryptEncryptionKey(envelope, { accountId: account.accountId, serverId: account.serverId,
-                    dataKeyPurpose: 'workflow-run', workClass: 'interactive', signal, shouldContinue: account.accountLifetime.isCurrent });
-                account.assertCurrent();
-                throwIfAborted(signal);
-                return key;
-            };
-        } } : {}),
+        ...(borrowsRetainedRunKeys ? { resolveRetainedRunDataKeyOpener: (signal?: AbortSignal) => createWorkflowRunDataKeyOpener(account, signal) } : {}),
         normalizeAbsolutePath: resolveAbsolutePath,
         sessionRead: createUiSessionRead(account),
         sessionList: async (input) => {
@@ -1357,7 +1340,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
                     context: { ...args.context, signal: routedController.signal },
                 };
                 const runId = args.input.runId;
-                const requestHistory = canBorrowRetainedRunKeys && canRequestWorkflowRunRetainedHistoryV1(args.context);
+                const requestHistory = borrowsRetainedRunKeys && canRequestWorkflowRunRetainedHistoryV1(args.context);
                 const rawGetPromise = runStorage.execute({ operation: 'get', runId,
                     ...(requestHistory ? { retainedHistory: true } : {}) }, { signal: routedController.signal });
                 prefetchedRunGets.set(routedController.signal, rawGetPromise);

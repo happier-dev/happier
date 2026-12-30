@@ -164,6 +164,9 @@ export function selectTryItExpectation(expectation: TryItExpectation, preferredR
   return { reviewerId: result.tester.rowId, address: tryItAddress(tryItKeyStep(result)) };
 }
 
+/** What a player needs of a recording: how long it is and what was carried out in it. */
+export type TryItTimeline = Pick<ReviewTryItRecordingV1, 'durationMs' | 'chapters'>;
+
 /** Where a step stands in the recording: it begins at `startMs`, and `atMs` shows what it led to. */
 export type TryItMoment = Readonly<{ recording: ReviewTryItRecordingV1; startMs: number; atMs: number }>;
 
@@ -191,7 +194,7 @@ export type TryItIdle = Readonly<{ fromMs: number; toMs: number }>;
 const IDLE_MIN_MS = 10_000;
 
 /** The time between the end of one step and the start of the next. */
-export function readTryItIdle(recording: ReviewTryItRecordingV1): readonly TryItIdle[] {
+export function readTryItIdle(recording: TryItTimeline): readonly TryItIdle[] {
   const idle: TryItIdle[] = [];
   let doneMs: number | null = null;
   for (const { startOffsetMs, endOffsetMs } of [...recording.chapters].sort((a, b) => a.startOffsetMs - b.startOffsetMs)) {
@@ -201,7 +204,7 @@ export function readTryItIdle(recording: ReviewTryItRecordingV1): readonly TryIt
   return idle;
 }
 
-export function readTryItDuration(recording: ReviewTryItRecordingV1): number {
+export function readTryItDuration(recording: TryItTimeline): number {
   return recording.durationMs ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
 }
 

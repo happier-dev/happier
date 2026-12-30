@@ -37,6 +37,10 @@ export const workflowSuites = createWorkflowSuiteTranslations({
     resultsUnavailable: 'Nie udało się odczytać wyników testów.',
     unanswered: ({ request }) => `Nie przygotowano odpowiedzi dla ${request}. Dodaj ją do przygotowania i uruchom ponownie.`,
     answersGone: 'Po przerwie lub ponownym uruchomieniu komputera przygotowanych odpowiedzi już nie było, więc tego kroku nie uruchomiono. Uruchom ponownie od początku.',
+    recording: {
+        title: 'Nagranie', notYet: 'Nie ma jeszcze nagrania', notRecorded: 'Ten test nie został nagrany',
+        noStorage: 'Nie nagrano: zabrakło miejsca', couldNotRecord: 'Nie nagrano: ten komputer nie mógł nagrywać', notSaved: 'Nie udało się zapisać nagrania', cutShort: 'Nagranie zostało przerwane',
+    },
     problem: { notSetUp: 'Nie udało się przygotować testów, więc o aplikacji jeszcze nic nie wiadomo.', testsFailed: 'Co najmniej jeden test nie został zaliczony.' },
     check: {
         matched: 'Strona się zgadzała',
