@@ -134,7 +134,8 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
     const ask = async (target: ReturnType<typeof openQuestionHost>, sourceTurnId: string, requestId: string) => {
         const previous = target.readState();
         await expect(target.rpcHandlerManager.handlers.get("session.needs_you.raise")!({
-            type: "decision", mode: "wait", questions: [{ id: "revision", type: "text", prompt: "Which revision?" }],
+            type: "decision", mode: "wait", questionKind: "wording",
+            questions: [{ id: "heading", type: "text", prompt: "What heading should the summary use?" }],
         }, { signal, sessionActionOrigin: { v: 1,
             caller: { kind: "session", sessionId, starterDepth: 0, turnDepth: 0 },
             sourceTurnId, sourceInputId: `input-${requestId}`, callerPermissionMode: "default", requestId,
@@ -166,7 +167,7 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
     try {
         if (answerer === "person") {
             await host.rpcHandlerManager.handlers.get("session.user_action.answer")!({
-                id: "first-question", turnId, approved: true, answers: { revision: ["main"] },
+                id: "first-question", turnId, approved: true, answers: { heading: ["Summary"] },
             }, person);
         } else {
             const cli = createCliActionDeps({ credentials, token: credentials.token, sessionId, mode: "plain", ctx: null,
@@ -199,7 +200,7 @@ it.each(["workflow", "reconnected workflow", "person"] as const)("%s answers a y
                 definition: { version: 1, inputs: [], blocks: [{ kind: "action", id: blockId, actionId: "session.user_action.answer",
                     input: { sessionId: { kind: "literal", value: sessionId }, turnId: { kind: "literal", value: turnId },
                         requestId: { kind: "literal", value: "first-question" },
-                        answers: { kind: "literal", value: [{ question: "revision", values: ["main"] }] } } }] },
+                        answers: { kind: "literal", value: [{ question: "heading", values: ["Summary"] }] } } }] },
                 inputs: {}, automationCause: cause, executionTarget: { kind: "detached_run" },
                 authorization: { principal: { kind: "host" }, admittedPermissionCeiling: "default" },
             });
