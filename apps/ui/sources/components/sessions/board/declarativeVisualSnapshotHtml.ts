@@ -1,10 +1,13 @@
 import { resolvePluginLocalizedStringV2Text as labelOf } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import {
+    isPluginDeclarativeDataNodeV1,
     readPluginDeclarativeDataFieldV1 as fieldOf,
     readPluginDeclarativeDataRowsV1 as rowsOf,
     type PluginDeclarativeDataNodeV1,
 } from '@happier-dev/protocol/plugins/contributions/ui/declarativeDataV1';
 import type { WidgetSnapshotPreviewV1 } from '@happier-dev/protocol/widgets';
+
+import { t } from '@/text';
 
 type Node = WidgetSnapshotPreviewV1['document']['root'];
 
@@ -42,6 +45,16 @@ function data(node: PluginDeclarativeDataNodeV1): string {
                 ...(node.partial && fieldOf(row, node.partial.field) ? [labelOf(node.partial.label)] : [])]
             : [fieldOf(row, node.x), fieldOf(row, node.series), fieldOf(row, node.value)]));
     }
+    if (node.kind === 'countedGroups') {
+        const { example } = node;
+        const words = new Map<unknown, string>([
+            ['known', t('widgetDefinition.groupKnown')],
+            ['needsYou', t('widgetDefinition.groupNeedsYou')],
+            ['asks', t('widgetDefinition.groupAsks')],
+        ]);
+        return table(label, [], rows.map(row => [fieldOf(row, node.name), fieldOf(row, node.count),
+            ...(example ? [fieldOf(row, example)] : []), words.get(fieldOf(row, node.state)) ?? '']));
+    }
     const headings = node.columns.map(column => labelOf(column.label));
     if (node.mark) headings.push('');
     return table(label, headings, rows.map(row => [
@@ -72,13 +85,8 @@ function render(node: Node): string {
             return `${labelled('h2', node.title)}<dl>`
                 + node.entries.map(entry => labelled('dt', entry.label) + labelled('dd', entry.value)).join('')
                 + '</dl>';
-        case 'metric':
-        case 'chart':
-        case 'rows':
-        case 'table':
-            return data(node);
         default:
-            return '';
+            return isPluginDeclarativeDataNodeV1(node) ? data(node) : '';
     }
 }
 

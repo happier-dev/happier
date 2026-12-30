@@ -120,4 +120,21 @@ describe('Visual snapshot from preview to reopened Artifact', () => {
             words: { text: expect.stringMatching(/Readings[\s\S]+Count[\s\S]+47/u), links: [] },
         } });
     });
+
+    it('keeps the counted groups of a visual', async () => {
+        const { create } = await createVisualSnapshotArtifactBoundary('plain');
+        const text = (key: string) => ({ path: [key], type: 'string' as const });
+        const opened = await openVisualSnapshot({
+            source, title: 'Snapshot', create,
+            capture: { kind: 'declarative', read: () => ({
+                document: { version: 1, root: { kind: 'countedGroups', label: 'Questions', rows: [],
+                    data: { kind: 'value', value: [{ name: 'Deliveries', count: 12, example: 'Where is my parcel?', state: 'needsYou' }] },
+                    name: text('name'), count: { path: ['count'], type: 'number' }, example: text('example'), state: text('state') } },
+                frozenByPath: new Map(), digests: [], readIdentity: 'reading-2', readAuthorized: true, current: true,
+                refresh: async () => {},
+            }) },
+        });
+        if (!opened.ok) throw new Error(opened.code);
+        expect(opened.preview.words.text).toMatch(/Questions[\s\S]+Deliveries[\s\S]+12[\s\S]+Where is my parcel\?/u);
+    });
 });
