@@ -1,7 +1,9 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectPluginUiOpenSurfaceFailureCauseV1 } from '@happier-dev/protocol/plugins/ui';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
@@ -49,7 +51,9 @@ export function MissedIssueLine({ automationId, dispositionId, accountLifetime, 
                 sourceInstance: { source: issue.entryRef.source, sourceInstanceId: issue.sourceInstanceId },
                 hostApi: {
                     openSurface: async (destination, input, options) => {
-                        const opened = await openSurface({ destination, ...(input === undefined ? {} : { input }),
+                        const opened = await openSurface({
+                            destination: qualifyPluginContributionReferenceV1(destination, TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1),
+                            ...(input === undefined ? {} : { input }),
                             ...(options?.subPath === undefined ? {} : { subPath: options.subPath }) }, accountLifetime.scope);
                         if (opened.ok) return;
                         reason = opened.reason;
