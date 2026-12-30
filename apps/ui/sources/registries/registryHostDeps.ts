@@ -389,26 +389,41 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                     if (!target) throw new RegistryFetchErrorV1({ state: 'needs_machine' });
                     return checkOnMachine(target, filter);
                 }
+                const kinds = RegistryUpdateMachineFailureSchema.shape.kind.options
+                    .filter(kind => filter?.kind === undefined || kind === filter.kind);
+                const machineFailures: RegistryUpdateMachineFailure[] = [];
+                let firstFailure: { error: unknown; normalized: ReturnType<typeof normalizeActionExecutorThrownError> } | undefined;
+                const recordFailure = (machineId: string, failedKinds: readonly RegistryUpdateMachineFailure['kind'][], error: unknown) => {
+                    const normalized = normalizeActionExecutorThrownError(error);
+                    firstFailure ??= { error, normalized };
+                    for (const kind of failedKinds) {
+                        machineFailures.push({ machineId, kind, errorCode: normalized.errorCode });
+                    }
+                };
+                const finish = (completed: RegistryUpdateCheckResultV1) => {
+                    if (!firstFailure || machineFailures.length === 0) return completed;
+                    const { normalized: failure } = firstFailure;
+                    throw createActionExecuteFailureError({ ...failure, ok: false, details: {
+                        ...readRecord(failure.details), machineFailures, partialUpdateCheck: completed,
+                    } });
+                };
                 // Account-owned catalog kinds need one successful carrier. A refused
                 // first carrier must not leave only the native-only sibling replies.
                 let first: Awaited<ReturnType<typeof checkOnMachine>> | undefined;
-                let firstFailure: unknown;
-                let attempted = false;
                 for (let target = carriers.next(); !target.done; target = carriers.next()) {
-                    attempted = true;
                     try {
                         first = await checkOnMachine(target.value, filter);
                         break;
                     } catch (error) {
                         assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                        firstFailure ??= error;
+                        recordFailure(target.value, kinds, error);
                     }
                 }
                 if (!first) {
                     // Plugins and browser extensions live on a computer; the rest is the Account's own, so a computer
                     // that fails doesn't hold it back. What only a computer knows stays without an answer.
                     if (context.externalActionTarget || filter?.kind === 'plugin' || filter?.kind === 'browserExtension') {
-                        throw attempted ? firstFailure : new RegistryFetchErrorV1({ state: 'needs_machine' });
+                        throw firstFailure ? firstFailure.error : new RegistryFetchErrorV1({ state: 'needs_machine' });
                     }
                     const { checkAccountHeldUpdates } = await import('./accountUpdateCheck');
                     const held = await checkAccountHeldUpdates(account, { filter, readSources, admitSource, readLatest: readLatestInApp,
@@ -417,40 +432,31 @@ async function composeUiRegistryHostV1(account: LazyActionAccountContext, port: 
                             fetchRegistrySkillFiles: innerHost.filesForPointer, readLinkSkills: innerHost.readLinkSkills,
                             fetchLinkSkillFiles: innerHost.fetchLinkSkillFiles } }).catch((error: unknown) => {
                         assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                        throw attempted ? firstFailure : error;
+                        throw firstFailure ? firstFailure.error : error;
                     });
                     // With nothing of the Account's own to answer for, the computer's failure is the answer.
-                    if (attempted && held.results.length === 0) throw firstFailure;
-                    return held;
+                    if (firstFailure && held.results.length === 0) throw firstFailure.error;
+                    return finish(held);
                 }
                 // Native plugins and browser profiles are local to each Machine.
-                const includeExtensions = filter?.kind === undefined || filter.kind === 'browserExtension';
-                const includePlugins = filter?.kind === undefined || filter.kind === 'plugin';
-                const checks = await Promise.all([...carriers].flatMap(machineId => [
-                    ...(includeExtensions ? [{ machineId, kind: 'browserExtension' as const }] : []),
-                    ...(includePlugins ? [{ machineId, kind: 'plugin' as const }] : []),
-                ]).map(async target => {
+                const targets = [...carriers].flatMap(machineId => kinds.map(kind => ({ machineId, kind })));
+                const checks = await Promise.all(targets.map(async target => {
                     try {
                         return { checked: await checkOnMachine(target.machineId, { ...filter, kind: target.kind }) };
                     } catch (error) {
-                        const failure = normalizeActionExecutorThrownError(error);
-                        const diagnostic: RegistryUpdateMachineFailure = { ...target, errorCode: failure.errorCode };
-                        return { failure, diagnostic };
+                        return { target, error };
                     }
                 }));
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();
-                const successful = [first, ...checks.flatMap(check => check.checked ? [check.checked] : [])];
-                const completed = {
+                const successful = [first];
+                for (const check of checks) {
+                    if (check.target) recordFailure(check.target.machineId, [check.target.kind], check.error);
+                    else successful.push(check.checked);
+                }
+                return finish({
                     checkedAt: successful.reduce((oldest, check) => Math.min(oldest, check.checkedAt), first.checkedAt),
                     results: successful.flatMap(check => check.results),
-                };
-                const failure = checks.find(check => check.failure)?.failure;
-                if (!failure) return completed;
-                throw createActionExecuteFailureError({ ...failure, ok: false, details: {
-                    ...readRecord(failure.details),
-                    machineFailures: checks.flatMap(check => check.diagnostic ? [check.diagnostic] : []),
-                    partialUpdateCheck: completed,
-                } });
+                });
             },
             createSourceOnDaemon: async input => {
                 assertAccountStillCurrent(); readSignal?.throwIfAborted();
