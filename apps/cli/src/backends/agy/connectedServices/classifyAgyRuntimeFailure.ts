@@ -194,7 +194,9 @@ export function classifyAgyAssistantTurnFailure(params: Readonly<{
   const answeredBeforeWarning = chunk !== undefined
     && modelAnsweredBeforeFailure(params.turnText ?? params.text, chunk);
   if (answeredBeforeWarning && !refusal && !record) {
-    return evidence?.kind === 'unreadable' ? new AgyTurnFailure(message) : null;
+    // The warning is already in the transcript. Only verified evidence belongs in
+    // the failure used by the shared session recovery classifier.
+    return evidence?.kind === 'unreadable' ? new AgyTurnFailure('Antigravity reported a turn failure. The native error record could not be read.') : null;
   }
   const classification = classifyAgyFailureEvidence({ message, record, refusal, selection });
   const transient = !classification && !refusal && chunk !== undefined

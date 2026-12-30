@@ -203,11 +203,17 @@ async function withConversationStore<T>(steps: ReadonlyArray<readonly [number, s
   }
 }
 
-async function runAgyTurn(params: Readonly<{ text?: string; stopReason?: 'end_turn' | 'refusal'; processEnv?: NodeJS.ProcessEnv }>) {
+async function runAgyTurn(params: Readonly<{
+  text?: string; stopReason?: 'end_turn' | 'refusal'; processEnv?: NodeJS.ProcessEnv; committedMessages?: string[];
+}>) {
   const backend = createFakeAcpRuntimeBackend({
     waitForResponseComplete: async () => params.stopReason === 'refusal' ? { kind: 'refused', stopReason: 'refusal' } : { kind: 'completed', stopReason: 'end_turn' },
   });
-  const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', session: createBasicSessionClientWithOverrides(),
+  const runtime = createTestAcpRuntime({ provider: 'agy', directory: '/tmp', session: createBasicSessionClientWithOverrides({
+    sendAgentMessageCommitted: async (_provider, body) => {
+      if (body.type === 'message') params.committedMessages?.push(body.message);
+    },
+  }),
     processEnv: params.processEnv ?? {},
     messageBuffer: new MessageBuffer(), mcpServers: {}, permissionHandler: createApprovedPermissionHandler(), onThinkingChange: () => {}, ensureBackend: async () => backend,
     hooks: await agent.getAcpRuntimeTurnHooks?.() });
@@ -228,18 +234,23 @@ describe('Antigravity turn failures beyond the recognised messages', () => {
       .toMatchObject({ source: 'provider_status_error', code: 'provider_status_error' });
   });
 
-  it('reports a terminal failure after partial output when the conversation store cannot be read', async () => {
+  it('reports a terminal failure without scheduling quota recovery when the conversation store cannot be read', async () => {
+    const warning = 'Individual quota reached. Resets in 2h.';
+    const committedMessages: string[] = [];
     const error = await withConversationStore([], async (geminiHome) => {
       await writeFile(join(geminiHome, 'antigravity-cli', 'conversations', 'sess_main.db'), 'invalid sqlite database');
       return await runAgyTurn({
-        text: 'Partial response.\n⚠ Agent execution terminated due to error.\n',
+        text: `Partial response.\n⚠ ${warning}\n`,
         processEnv: { GEMINI_HOME: geminiHome },
+        committedMessages,
       });
     });
     expect(error).toBeInstanceOf(Error);
     expect(error?.runtimeAuthClassification).toBeUndefined();
-    expect(classifyPrimarySessionRuntimeIssue({ provider: 'agy', cause: 'status_error', error, occurredAt: 1 }))
-      .toMatchObject({ source: 'provider_status_error', code: 'provider_status_error' });
+    const issue = classifyPrimarySessionRuntimeIssue({ provider: 'agy', cause: 'session_error', error, occurredAt: 1 });
+    expect(issue).toMatchObject({ source: 'provider_session_error', code: 'provider_session_error' });
+    expect(issue).not.toHaveProperty('usageLimit');
+    expect(committedMessages.join('\n')).toContain(warning);
   });
 
   it('fails a refused turn as a usage limit of the selected account', async () => {
