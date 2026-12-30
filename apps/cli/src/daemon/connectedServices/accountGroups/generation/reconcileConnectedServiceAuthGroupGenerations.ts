@@ -111,7 +111,9 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
     serviceId: ConnectedAccountServiceKey,
     profileId: string,
   ) => ConnectedServiceProjectedCredentialPresence;
-  listRuntimeTargets: () => readonly ConnectedServiceGenerationRuntimeTarget[];
+  listRuntimeTargets: () => ReadonlyArray<ConnectedServiceGenerationRuntimeTarget & Readonly<{
+    executionAuthority?: ConnectedServiceGenerationExecutionAuthority;
+  }>>;
   applyLiveCredentialRevision: (input: Readonly<{
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
@@ -130,6 +132,7 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
     serviceId: ConnectedAccountServiceKey;
     profileId: string;
     credentialPresence: Exclude<ConnectedServiceProjectedCredentialPresence, Readonly<{ status: 'legacy_unfenced' }>>;
+    executionAuthority: ConnectedServiceGenerationExecutionAuthority;
   }>>();
   for (const target of params.listRuntimeTargets()) {
     for (const selection of parseConnectedServiceBindingSelections(target.connectedServicesBindingsRaw)) {
@@ -145,16 +148,20 @@ export async function reconcileConnectedServiceDirectCredentialRevisions(params:
             : { status: 'legacy_unfenced' as const }
         );
       if (credentialPresence.status === 'legacy_unfenced') continue;
-      liveBindings.set(`${selection.serviceId}\0${selection.profileId}`, {
+      const key = `${selection.serviceId}\0${selection.profileId}`;
+      const previous = liveBindings.get(key);
+      if (previous && previous.executionAuthority !== 'passive_projection') continue;
+      liveBindings.set(key, {
         serviceId: selection.serviceId,
         profileId: selection.profileId,
         credentialPresence,
+        executionAuthority: target.executionAuthority ?? params.executionAuthority,
       });
     }
   }
   const outcomes = await Promise.allSettled([...liveBindings.values()].map(async (binding) => {
     params.signal?.throwIfAborted();
-    await params.applyLiveCredentialRevision({ ...binding, executionAuthority: params.executionAuthority });
+    await params.applyLiveCredentialRevision(binding);
   }));
   params.signal?.throwIfAborted();
   throwConnectedServiceProjectionFailures(outcomes);

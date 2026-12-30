@@ -172,11 +172,25 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
         }).catch(error => error);
         expect(accountReads, 'an email-only Account change must not reconcile a coding-agent Session').not.toHaveBeenCalled();
         expect(unrelatedChange).toBeUndefined();
-        const matchingChange = await runtime.reconcileConnectedServicesProjection({
+        // A second Session using the same account belongs to the same projection delivery.
+        const peerPid = activePid + 5;
+        const peerSessionId = 'same-connected-account';
+        const peerKey = legacyPidSessionTrackingKey(peerPid);
+        register(peerPid, peerSessionId);
+        trackedSessions.set(peerKey, { ...active, trackingKey: peerKey, pid: peerPid, happySessionId: peerSessionId });
+        const matchingNotice = {
             ...emptyProjection,
             source: 'changes', executionAuthority: 'passive_projection', signal: new AbortController().signal,
             connectedServiceRefs: [{ pluginId: 'happier.agent.claude', localId: 'claude-subscription' }],
-        }).catch(error => error);
+        } as const;
+        await expect(runtime.reconcileConnectedServicesProjection(matchingNotice)).rejects.toThrow('fixture Home unavailable');
+        expect(accountReads.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v4/connect/qualified/accounts')).toHaveLength(1);
+        accountReads.mockClear();
+        accountReads.mockImplementation(async (url: string) => {
+            if (new URL(url).pathname === '/v4/connect/qualified/accounts') return { status: 200, data: { accounts: [] } };
+            throw new Error('fixture Home unavailable');
+        });
+        const matchingChange = await runtime.reconcileConnectedServicesProjection(matchingNotice).catch(error => error);
         expect(accountReads.mock.calls.some(([url]) =>
             new URL(String(url)).searchParams.get('projection') === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
         'direct credential deletion may inspect terminal custody but must skip group adoption metadata').toBe(false);
