@@ -5,7 +5,7 @@ import { HappierChevron } from '../presentation/collection/DisclosureChevron.js'
 import { HappierSpinner } from '../presentation/feedback/Spinner.js';
 import { Button, PluginUiBusyLabelContext, PluginUiButtonFillContext } from './Button.js';
 import { Row } from './Layout.js';
-import { Menu, type MenuGroup } from './Overlay.js';
+import { Menu, type MenuGroup, type MenuItem } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 
 /**
@@ -31,7 +31,9 @@ export type AgentActionButtonProps = Readonly<{
   onLaunch(mode: AgentActionLaunchMode): void;
   /** Opens this action's record where it is edited. Without it the chevron offers no Edit row. */
   onEdit?: () => void;
-  /** Where else the same action can go (a few recent Sessions), drawn after the launch choices. */
+  /** Where else this same action can go (a running Session), as rows right after its two launches. */
+  destinations?: readonly MenuItem[];
+  /** Other work the menu also offers, each group parted from this action's own choices. */
   groups?: readonly MenuGroup[];
   onSelectDestination?: (id: string) => void;
   /** Draw the groups' headings (default); a lone destination row can say what it does itself. */
@@ -56,7 +58,7 @@ const EDIT_ID = 'agent-action:edit';
 
 /**
  * The one agent-action control: a split button whose face launches in the action's own mode and whose chevron offers
- * "Start now", "Add instructions…" and "Edit action…", then any destinations the caller adds. Triage, Deployments,
+ * "Start now", "Add instructions…", the caller's other destinations and, parted from them, "Edit action…". Triage, Deployments,
  * Workflow Runs, Projects and plugins draw this one control rather than their own split, so the words, the order and
  * the two launch modes cannot drift between features. It decides nothing about the launch itself: the caller's
  * owner resolves prompt, Profile, placement and checkout for the mode it is handed.
@@ -82,9 +84,10 @@ export function AgentActionButton(
     { action: props.actionName ?? props.title },
   );
   const launchRefusal = props.launchDisabledReason === undefined ? {} : { disabled: true, disabledReason: props.launchDisabledReason };
-  const items = [
+  const items: readonly MenuItem[] = [
     {
       id: START_ID,
+      icon: 'run',
       label: text('happier.plugin-ui.agentAction.startNow', 'Start now'),
       ...(props.startUnavailableReason === undefined
         ? {}
@@ -93,20 +96,21 @@ export function AgentActionButton(
     },
     {
       id: REVIEW_ID,
+      icon: 'edit',
       ...launchRefusal,
       label: text(
         'happier.plugin-ui.agentAction.addInstructions',
         'Add instructions…',
       ),
     },
+    ...(props.destinations ?? []),
+  ];
+  const editLabel = text('happier.plugin-ui.agentAction.edit', 'Edit action…');
+  const groups: readonly MenuGroup[] = [
     ...(props.onEdit === undefined
       ? []
-      : [
-          {
-            id: EDIT_ID,
-            label: text('happier.plugin-ui.agentAction.edit', 'Edit action…'),
-          },
-        ]),
+      : [{ id: EDIT_ID, accessibilityLabel: editLabel, showLabel: false, items: [{ id: EDIT_ID, icon: 'settings' as const, label: editLabel }] }]),
+    ...(props.groups ?? []),
   ];
   const select = (id: string) => {
     setMenuOpen(false);
@@ -158,11 +162,9 @@ export function AgentActionButton(
           props.pending === true ? <HappierSpinner size={12} color={ink} /> : <HappierChevron direction="down" size={12} color={ink} />
         }
         disabled={props.disabled === true || (props.pending === true && props.launchDisabledReason === undefined)}
-        sheet={{ title: optionsLabel }}
+        sheet={{ title: props.actionName ?? props.title }}
         items={items}
-        {...(props.groups === undefined || props.groups.length === 0
-          ? {}
-          : { groups: props.groups, showGroupLabels: props.showGroupLabels ?? true })}
+        {...(groups.length === 0 ? {} : { groups, showGroupLabels: props.showGroupLabels ?? true })}
         onSelect={select}
       />
     </Row>

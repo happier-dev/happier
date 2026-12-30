@@ -1409,7 +1409,7 @@ export function TriageEditTaskScope(props: Readonly<{
       const task = buildTriageEntryAttachmentDraftV1({
         entryRef,
         sourceInstance: { source: entryRef.source, sourceInstanceId: selected.sourceInstanceId },
-        presentation: buildTriageEntryAttachmentPresentation({ title: values?.title ?? snapshot.title, scopeLabel: snapshot.scopeLabel }),
+        presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: values?.title ?? snapshot.title, scopeLabel: snapshot.scopeLabel }),
       });
       if (!task) return;
       const result = reportDetail.earlierResult;

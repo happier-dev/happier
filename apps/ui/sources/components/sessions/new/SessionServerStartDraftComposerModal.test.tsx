@@ -892,7 +892,7 @@ describe('mounted Session server-start recipe composer', () => {
                 target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' } },
             entryRef, sourceInstance: { source: entryRef.source, sourceInstanceId: '11111111-1111-4111-8111-111111111111' },
             display: { locator: { v: 1, webUrl: 'https://example.test/pull/17' }, scopeLabel: 'example/repository' },
-            presentation: buildTriageEntryAttachmentPresentation({ title: 'Repair the parser', scopeLabel: 'example/repository' }),
+            presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'Repair the parser', scopeLabel: 'example/repository' }),
             comparisonDestination: { kind: 'scmReview', comparison, view: 'walkthrough' },
         } satisfies TriageEntrySessionStartRequestV1;
         const starts: TriageStartEntrySessionInputV1[] = [];

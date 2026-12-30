@@ -602,7 +602,7 @@ describe('the mounted configured entry action controls', () => {
     await fixture.press(await fixture.getByRole('menuitem', { name: 'Start now' }));
     expect(requests.map((request) => request.launchMode)).toEqual(['review', 'start']);
     expect(requests.every((request) => request.destinationChoice === undefined)).toBe(true);
-    // Edit action… follows the two launches and opens the actions editor on the primary action itself.
+    // Edit action… follows the launches, parted from them, and opens the actions editor on the primary action itself.
     await fixture.press(await fixture.getByRole('button', { name: 'Start options' }));
     const items = Array.from(document.querySelectorAll('[role="menuitem"]')).map((node) => node.textContent?.trim());
     expect(items.slice(0, 3)).toEqual(['Start now', 'Add instructions…', 'Edit action…']);

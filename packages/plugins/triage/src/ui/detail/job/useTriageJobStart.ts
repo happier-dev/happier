@@ -54,7 +54,7 @@ export function useTriageJobStart(input: Readonly<{
         entryRef: ref,
         sourceInstance: { source: ref.source, sourceInstanceId },
         display: projectTriageEntrySessionLinkDisplay(display),
-        presentation: buildTriageEntryAttachmentPresentation(display.snapshot),
+        presentation: buildTriageEntryAttachmentPresentation({ ...display.snapshot, entryRef: ref }),
         lastKnownLocator: display.locator,
         workflowSubject: projectTriageSourceWorkflowSubjectV1(INTERNAL_TASK_DESCRIPTOR_V1, ref.kindId),
         take: { expectedVersion: version },

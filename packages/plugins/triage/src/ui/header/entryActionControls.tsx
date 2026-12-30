@@ -559,26 +559,23 @@ export function TriageEntryActionControls(
       },
     };
   const primaryDisabledReason = readLaunchDisabledReason(primary, startDisabledReason);
-  const startGroups = [...(sendControl === undefined && props.onLinkOnly === undefined ? [] : [{
-    id: 'triage-start:send',
-    accessibilityLabel: text('plugins.triage.surface.actions.sendToSessionGroup', 'Send to a Session'),
-    items: [
-      ...(sendControl === undefined ? [] : [{ id: EXISTING_SESSION_ITEM_ID, action: sendMenuAction,
-        ...disabledLaunchItem(primaryDisabledReason),
-        label: text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…') }]),
-      ...(props.onLinkOnly === undefined ? [] : [{ id: LINK_ONLY_ITEM_ID,
-        label: text('plugins.triage.surface.actions.linkOnly', 'Only link it…') }]),
-    ],
-  }]), ...(props.onLinkTask === undefined ? [] : [{
+  const startDestinationItems = [
+    ...(sendControl === undefined ? [] : [{ id: EXISTING_SESSION_ITEM_ID, icon: 'chat' as const, action: sendMenuAction,
+      ...disabledLaunchItem(primaryDisabledReason),
+      label: text('plugins.triage.surface.actions.sendToSession', 'Send to a Session…') }]),
+    ...(props.onLinkOnly === undefined ? [] : [{ id: LINK_ONLY_ITEM_ID, icon: 'link' as const,
+      label: text('plugins.triage.surface.actions.linkOnly', 'Only link it…') }]),
+  ];
+  const startGroups = [...(props.onLinkTask === undefined ? [] : [{
     id: 'triage-start:task',
     accessibilityLabel: text('plugins.triage.tasks.column.task', 'Task'),
-    items: [{ id: LINK_TASK_ITEM_ID, label: text('plugins.triage.surface.actions.linkTask', 'Link to a Task…') }],
+    items: [{ id: LINK_TASK_ITEM_ID, icon: 'task' as const, label: text('plugins.triage.surface.actions.linkTask', 'Link to a Task…') }],
   }]), ...(props.onWorkOnOwn === undefined ? [] : [{
     id: 'triage-start:private',
     // One choice that says it all by itself.
     showLabel: false,
     accessibilityLabel: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…'),
-    items: [{ id: WORK_ON_OWN_ITEM_ID, label: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…') }],
+    items: [{ id: WORK_ON_OWN_ITEM_ID, icon: 'locked' as const, label: text('plugins.triage.surface.actions.workOnOwn', 'Work on my own…') }],
   }])];
   const launchPrimary = (launchMode: TriageActionLaunchModeV1) => {
     if (primary !== null) press({ action: primary, entryRef, sourceInstanceId, launchMode });
@@ -675,6 +672,7 @@ export function TriageEntryActionControls(
           {...(startUnavailable === undefined ? {} : { startUnavailableReason: startUnavailable })}
           compact={compact}
           pending={startPending || startingActionId === primary.actionId}
+          destinations={startDestinationItems}
           groups={startGroups}
           onLaunch={launchPrimary}
           onSelectDestination={(id) => {

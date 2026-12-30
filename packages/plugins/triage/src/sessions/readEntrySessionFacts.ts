@@ -102,7 +102,7 @@ export async function readTriageEntrySessionFactsV1(
         key: triageEntryRowKey(selected.entryRef), entryRef: selected.entryRef,
         sourceInstance: { source: selected.entryRef.source, sourceInstanceId: selected.sourceInstanceId },
         display: projectTriageEntrySessionLinkDisplay(present),
-        presentation: buildTriageEntryAttachmentPresentation({ title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
+        presentation: buildTriageEntryAttachmentPresentation({ entryRef: selected.entryRef, title: present.snapshot.title, scopeLabel: present.snapshot.scopeLabel }),
         lastKnownLocator: present.locator,
         ...(isInternalTaskReferenceV1(selected.entryRef) && present.snapshot.version !== undefined
             ? { taskVersion: present.snapshot.version } : {}),

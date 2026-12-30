@@ -1931,7 +1931,7 @@ describe('default Action executor mode and catalog contracts', () => {
       const entryRef = testkitEntryRef();
       const draft = buildTriageEntryAttachmentDraftV1({ entryRef,
         sourceInstance: { source: entryRef.source, sourceInstanceId: TESTKIT_SOURCE_INSTANCE_ID },
-        presentation: buildTriageEntryAttachmentPresentation({ title: 'Fixture entry', scopeLabel: 'Fixture repository' }),
+        presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'Fixture entry', scopeLabel: 'Fixture repository' }),
       });
       if (!draft) throw new Error('Expected a valid Triage entry attachment');
       triageAttachments = [draft];

@@ -87,6 +87,7 @@ export function projectTriageBulkSelectedEntriesV1(input: Readonly<{
                 sourceInstanceId: selected.sourceInstanceId,
             },
             presentation: buildTriageEntryAttachmentPresentation({
+                entryRef: row.entryRef,
                 title: observation.snapshot.title,
                 scopeLabel: observation.snapshot.scopeLabel,
             }),

@@ -75,6 +75,7 @@ const START_REQUEST = Object.freeze({
         sourceInstanceId: '11111111-1111-4111-8111-111111111111',
     },
     presentation: buildTriageEntryAttachmentPresentation({
+        entryRef: ENTRY_REF,
         title: 'Repair the worktree handoff',
         scopeLabel: 'acme/repository',
     }),

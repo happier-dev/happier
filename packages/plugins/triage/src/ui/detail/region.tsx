@@ -1541,10 +1541,11 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     snapshot === undefined
       ? null
       : buildTriageEntryAttachmentPresentation({
+          entryRef: row.entryRef,
           title: snapshot.title,
           scopeLabel: snapshot.scopeLabel,
         })
-  ), [snapshot]);
+  ), [row.entryRef, snapshot]);
   const reviewWorkspace = React.useMemo(() => {
     if (
       prepareReviewWorkspaceOperation === undefined

@@ -1567,7 +1567,7 @@ describe('the Session-start Action a mounted header can actually press', () => {
                     profileId: null, workspaceMode: 'reference_only',
                     target: { kind: 'agent', delivery: 'send', promptInvocationId: null, seededFallbackInstruction: 'Fix the issue.' } },
                 entryRef, display: TESTKIT_LINK_DISPLAY, sourceInstance: testkitConfiguredInstance().instance,
-                presentation: buildTriageEntryAttachmentPresentation({ title: 'The issue', scopeLabel: 'Tracker' }),
+                presentation: buildTriageEntryAttachmentPresentation({ entryRef, title: 'The issue', scopeLabel: 'Tracker' }),
                 settlement: { ...TESTKIT_SPAWN_REQUEST, directory: { kind: 'path', path: '/workspaces/example' } }, workflowSubject: 'issue',
             });
             [competingResult] = await Promise.all([
@@ -2803,7 +2803,7 @@ describe('the Session-start wire', () => {
                 action: { actionId: 'review', label: 'Review', enabled: true, appliesTo: ['pullRequest'], profileId: null,
                     workspaceMode: 'pull_request', target: { kind: 'reviewStart', promptInvocationId: null, seededFallbackInstruction: 'Review the change.' } },
                 entryRef: base.entryRef, display: base.display, sourceInstance: request.instance.instance,
-                presentation: buildTriageEntryAttachmentPresentation({ title: 'Pull request', scopeLabel: 'example/repository' }),
+                presentation: buildTriageEntryAttachmentPresentation({ entryRef: base.entryRef, title: 'Pull request', scopeLabel: 'example/repository' }),
                 repository, settlement: recipe, reviewWorkspace: {
                     operation: { ...selected, contributor: { ...selected.contributor, occurrenceId: 'source-1' },
                         role: 'prepareReviewWorkspace', action: { pluginId: selected.contributor.pluginId, localId: 'prepareReviewWorkspace' } },
