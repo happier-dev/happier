@@ -1490,11 +1490,7 @@ const SessionItemContent = React.memo(
             .filter((value): value is string => Boolean(value?.trim()))
             .join('. ');
         const hasRequestControl = rowPresentation.requestRef !== null;
-        const rowMarkPlacement = React.useMemo(() => ({
-            inAttentionShelf,
-            unreadInTitle: rowHasUnreadAttention,
-            hasRequestControl,
-        }), [hasRequestControl, inAttentionShelf, rowHasUnreadAttention]);
+        const rowMarkPlacement = React.useMemo(() => ({ unreadInTitle: rowHasUnreadAttention }), [rowHasUnreadAttention]);
         const rowStatusMark = resolveWorkStatusRowMark(workStatus, rowMarkPlacement);
         // The opt-in needs-you highlight (owner ruling 2026-11-01): only a row that needs the person, outside the
         // Needs you shelf; its motion stops once the row is opened (its news read) and runs only while on screen.
@@ -1516,19 +1512,23 @@ const SessionItemContent = React.memo(
         const detachedStatus = !workflowOccurrence && workStatus === sessionWorkStatus && workStatus.state === 'disconnected';
         const ageAvailable = statusVisible && rowLayout?.statusForm !== 'hideAge' && activityAt !== null;
         const showTrailingStatusWord = statusHasWord && !(detachedStatus && ageAvailable);
-        // "Permission required" never fits the slot; its one word does. The accessible name keeps the sentence.
-        const permissionStatus = !workflowOccurrence?.lifecycle && workStatus === sessionWorkStatus && workFacts.statusLabelKey === 'status.permissionRequired';
+        // "Permission required" and "Action required" never fit the slot; a short word does. The accessible name keeps the sentence.
+        const requestLabelKey = !workflowOccurrence?.lifecycle && workStatus === sessionWorkStatus ? workFacts.statusLabelKey : undefined;
+        const shortRequestWord = requestLabelKey === 'status.permissionRequired' ? t('newSession.startAs.permission')
+            : requestLabelKey === 'status.actionRequired' ? t('inbox.needsYou') : null;
         const showTrailingAttentionIndicator = (showTrailingMark && rowStatusMark !== 'none')
             || ((statusVisible || actionableStatus) && showTrailingStatusWord);
-        // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm.
-        const trailingAttentionReplacesTime = showTrailingAttentionIndicator;
+        // One status slot (calm ruling 2026-11-01): the row's mark, or its age when the row is calm. A row that needs
+        // the person says both, the amber dot before how long it waits (lab first-open-1118, 12 December).
+        const trailingAttentionReplacesTime = showTrailingAttentionIndicator
+            && (rowStatusMark !== 'attention' || showTrailingStatusWord);
         const trailingStatusWord = showTrailingStatusWord ? (
             <WorkStatusRowWord status={workStatus} seed={resolvedSession.id}>{(word) => (
                 <Text {...{ dataSet: themeSurfaceDataSet('session-row', 'status', rowSurfaceState) }}
                     testID={`session-list-status-word-${occurrenceTestId}`} variant="meta" numberOfLines={1}
                     style={[styles.trailingStatusWord, workStatusWord ?? styles.statusTextQuiet,
                         themeSurfaceStyles.surface(surfaceOverridesEnabled ? { surface: 'session-row', part: 'status', state: rowSurfaceState } : undefined)]}>
-                    {showBackgroundUnreadStatus ? t('status.unread') : detachedStatus ? t('status.offline') : permissionStatus ? t('newSession.startAs.permission') : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
+                    {showBackgroundUnreadStatus ? t('status.unread') : detachedStatus ? t('status.offline') : shortRequestWord !== null ? shortRequestWord : workflowOccurrence || endReasonKey || sessionStatus.nextRetryAtMs === undefined ? word : (
                         <RetryStatusText nextRetryAtMs={sessionStatus.nextRetryAtMs} fallback={word} timeOnly />
                     )}
                 </Text>
@@ -1837,7 +1837,7 @@ const SessionItemContent = React.memo(
                 ...(lineThreeStart || lineThreeEnd ? [{ key: 'line-3', start: lineThreeStart, end: lineThreeEnd }] : []),
             ];
         }
-        // One of these at a time; the row's trailing slot lays it out.
+        // One of these at a time, or the amber dot with its age; the row's trailing slot lays it out.
         const statusSlot = showTrailingAttentionIndicator || showTrailingActivityTime || showTrailingGuardWord || showTrailingEndReason ? (
             <>
                 {showTrailingAttentionIndicator ? trailingStatusKeyedSlot : null}

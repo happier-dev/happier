@@ -310,6 +310,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
     </View>;
     const statusControl = requestRef ? <CollectionRequestPeek request={requestRef} presented={dataActive}
         description={name} testID={`workflow-run-request-peek:${props.runId}`}>{statusContent}</CollectionRequestPeek> : statusContent;
+    const age = <WorkflowRunRowAge
+        runId={props.runId} timestamp={Date.parse(summary.finishedAt ?? summary.updatedAt)}
+        dataActive={dataActive} density={density} readablePhone={readablePhone} textScale={fontScale} />;
     if (props.presentation === 'work') return (
         <Item testID={`workflow-run-row:${props.runId}`}
             rowRole="item"
@@ -354,9 +357,9 @@ function WorkflowRunRowContent(props: WorkflowRunItemProps & Readonly<{
                 // Only the inline status reports its natural width; beneath, it keeps the one of the same word.
                 trailingProps={{ testID: `workflow-run-row:${props.runId}:status`,
                     onLayout: pageRow && !oneLine && !statusBeneath ? onStatusLayout : undefined }}
-                trailing={waitingInline ? undefined : !requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? <WorkflowRunRowAge
-                    runId={props.runId} timestamp={Date.parse(summary.finishedAt ?? summary.updatedAt)}
-                    dataActive={dataActive} density={density} readablePhone={readablePhone} textScale={fontScale} /> : statusControl}
+                trailing={waitingInline ? undefined : !requestRef && rowMark === 'none' && (summary.state === 'succeeded' || !(showWord && word)) ? age
+                    // It waits on the person: the dot, then for how long, as on a Session row.
+                    : rowMark === 'attention' && !showWord ? <View style={styles.status}>{statusControl}{age}</View> : statusControl}
                 renderContainer={(content, style) => <WorkspaceDestinationRow href={runRoute} style={style}>
                     <Pressable style={style} testID={`workflow-run-row:${props.runId}`}
                     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}

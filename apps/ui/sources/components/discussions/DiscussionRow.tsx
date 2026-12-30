@@ -186,9 +186,10 @@ export const DiscussionRow = React.memo(function DiscussionRow(props: Readonly<{
                 {unread ? (
                     <TabBadge testID={`session-discussion-row-unread-${discussion.id}`} variant="count" inline value={discussion.unreadCount} tone="neutral" />
                 ) : null}
-                {/* One status slot: the state's glyph, or how long ago it last spoke. */}
-                {statusControl ? statusControl
-                    : relativeTime ? <Text style={styles.time}>{relativeTime}</Text> : null}
+                {/* One status slot: the state's glyph, or how long ago it last spoke; both when it needs the viewer. */}
+                {statusControl}
+                {relativeTime && (!statusGlyph || (statusGlyph.tone === 'attention' && !props.statusWords))
+                    ? <Text testID={`session-discussion-row-time-${discussion.id}`} style={styles.time}>{relativeTime}</Text> : null}
             </View>;
     return (
         <WorkspaceDestinationRow href={props.href ?? null} dragSource={!selection.isSelectionMode}>

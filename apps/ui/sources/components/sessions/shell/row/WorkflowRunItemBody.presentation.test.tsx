@@ -217,6 +217,16 @@ it('draws a Run as one line at the list\'s one-line density: glyph alone, its wo
     expect(worded.getTextContent()).not.toContain(progress);
 });
 
+it('shows the amber dot and the age together while a Run waits for the person, as a Session row does (lab first-open-1118)', async () => {
+    const run = createWorkflowRunSummaryFixture({ id: 'review-run', state: 'waiting_for_review', attentionRequired: true });
+    storage.setState({ profileScope: RUN_SCOPE });
+    storage.getState().upsertWorkflowRuns([workflowRunRowFromSummary(run,
+        { kind: 'available', value: { title: 'Release review' } })], RUN_SCOPE);
+    const screen = await renderScreen(<WorkflowRunItemBody kind="workflow_run" runId={run.id} serverId="home" density="minimal" />);
+    expect(screen.findHostByTestId(`session-row-attention-indicator-dot-workflow-run-${run.id}`)).not.toBeNull();
+    expect(screen.findByTestId(`workflow-run-row:${run.id}:age`)).toBeTruthy();
+});
+
 it('follows status words like a Session row: a failed Run is the rose dot, its word spoken, and drawn only with status words (ruling 2026-11-01)', async () => {
     const run = createWorkflowRunSummaryFixture({ id: 'failed-run', state: 'failed', failureUnseen: true });
     storage.setState({ profileScope: RUN_SCOPE });

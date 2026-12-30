@@ -98,8 +98,9 @@ export const SessionRowLayoutPreview = React.memo(function SessionRowLayoutPrevi
         attentionType: null, glyph: 'refresh',
     };
     const { showWord, showMark } = projectSessionRowStatus(lanes, status, words, false);
-    // A calm row gives the status slot to its age.
-    const showAge = sample?.age !== undefined && resolveWorkStatusRowMark(status) === 'none' && lanes.statusForm !== 'hideAge';
+    // A calm row gives the status slot to its age; one that needs the person shows it beside the dot.
+    const statusMark = resolveWorkStatusRowMark(status);
+    const showAge = sample?.age !== undefined && (statusMark === 'none' || (statusMark === 'attention' && !showWord)) && lanes.statusForm !== 'hideAge';
     const labelOf = (slot: keyof typeof SESSION_ROW_SLOT_LABELS) => <SessionRowLineText tone="quiet">{t(SESSION_ROW_SLOT_LABELS[slot])}</SessionRowLineText>;
     const part = (slot: SessionRowSamplePartSlot) => {
         if (!sample) return labelOf(slot);

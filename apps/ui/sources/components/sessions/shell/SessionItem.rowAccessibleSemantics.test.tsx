@@ -925,6 +925,18 @@ describe('SessionItem outer row accessible semantics', () => {
         expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain(en.status.permissionRequired);
     });
 
+    it('says Needs you on the row of a blocked message and keeps the sentence in the accessible name', async () => {
+        const id = 'action-word';
+        const { screen } = await renderRow({
+            testCase: { label: 'action required', spoken: null, hasUnreadMessages: false, session: {
+                pendingCount: 1, pendingBlockedCount: 1,
+            } as Partial<Session> },
+            id, density: 'minimal', secondaryLineMode: 'status', statusWords: true,
+        });
+        expect(screen.findByTestId(`session-list-status-word-${id}`)?.props.children).toBe(en.inbox.needsYou);
+        expect(String(readOuterRow(screen, id).props.accessibilityLabel)).toContain(en.status.actionRequired);
+    });
+
     it('says when a detached Session was last seen with the row age, and Offline where the age is hidden', async () => {
         const { getSessionStatus } = await import('@/utils/sessions/sessionUtils');
         const seenAt = NOW_MS - 10 * 3_600_000;

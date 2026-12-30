@@ -32,15 +32,6 @@ describe('resolveWorkStatusRowMark (calm list rows, owner ruling 2026-11-01)', (
         expect(resolveWorkStatusRowMark(status('failed', 'idle', 'danger'))).toBe('danger');
     });
 
-    // Inside the Needs you shelf the section already says the row needs the person (owner 2026-12-10): the amber dot
-    // goes; a failure, a distinct state, keeps its rose dot, and working keeps its spinner.
-    it('leaves needs-you to its shelf there, keeping the marks that say something else', () => {
-        const shelf = { inAttentionShelf: true };
-        expect(resolveWorkStatusRowMark(status('permission_required', 'needs_you', 'attention', 'approval'), shelf)).toBe('none');
-        expect(resolveWorkStatusRowMark(status('failed', 'idle', 'danger'), shelf)).toBe('danger');
-        expect(resolveWorkStatusRowMark(status('thinking', 'working'), shelf)).toBe('working');
-    });
-
     it('lets tone win over activity: a run waiting for review is amber, not a spinner', () => {
         expect(resolveWorkStatusRowMark(status('waiting_for_review', 'working', 'attention'))).toBe('attention');
         expect(resolveWorkStatusRowMark(status('failed', 'finished', 'danger'))).toBe('danger');

@@ -19,6 +19,7 @@ import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { SessionStatus } from '@/utils/sessions/sessionUtils';
 import { buildSessionListRowViewModel } from './sessionListRowViewModels';
+import { SessionRowActivityTime } from './row/SessionRowActivityTime';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from './resolveSessionListDensityViewState';
 import {
     createModelBackedSessionItemTestComponent,
@@ -788,8 +789,8 @@ describe('SessionItem activity time', () => {
         });
     });
 
-    // The shelf already says "Needs you" (owner 2026-12-10): its rows drop the amber mark; the same row elsewhere keeps it.
-    it.each([1024, 390] as const)('keeps the amber needs-you mark on a pinned unread Lines 2 row with a count outside the shelf at %i px', async (width) => {
+    // Lab first-open-1118 (12 December): a row that needs the person shows its dot and its age, in the shelf too.
+    it.each([1024, 390] as const)('shows the amber needs-you mark and the age on a pinned unread Lines 2 row with a count, in the shelf too, at %i px', async (width) => {
         // Acceptance SESSION-ROWS-ACCEPT-1119 r2: at 390 a pinned, unread Needs-you row with 12/12 lost its mark.
         windowDimensions = { width, height: 844, scale: 1, fontScale: 1 };
         hasUnreadMessagesValue = true;
@@ -807,12 +808,14 @@ describe('SessionItem activity time', () => {
         );
         expect(screen.findByTestId(`session-row-attention-indicator-dot-${sessionId}-trailing`)).toBeTruthy();
         expect(screen.findByTestId(`session-row-progress-chip:${sessionId}`)).toBeTruthy();
+        expect(screen.findAllByType(SessionRowActivityTime)).toHaveLength(1);
         await screen.unmount();
 
         const shelf = await renderScreen(
             <SessionItem session={session} serverId="server_a" pinned selected={false} compact compactMinimal={false} inAttentionShelf />,
         );
-        expect(shelf.findByTestId(`session-row-attention-indicator-dot-${sessionId}-trailing`)).toBeNull();
+        expect(shelf.findByTestId(`session-row-attention-indicator-dot-${sessionId}-trailing`)).toBeTruthy();
+        expect(shelf.findAllByType(SessionRowActivityTime)).toHaveLength(1);
         expect(shelf.findByTestId(`session-row-progress-chip:${sessionId}`)).toBeTruthy();
     });
 

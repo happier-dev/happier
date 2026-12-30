@@ -375,6 +375,8 @@ describe('DiscussionRow summary line (lab T2-L)', () => {
         expect(attention.subtitle).toContain('rowFreshOpinionsSynthesis(count=3)');
         expect(attention.subtitle).not.toContain('approvalPending');
         expect(attention.screen.findByTestId(`session-discussion-row-status-word-${base.id}`)).toBeFalsy();
+        // Its age stands beside the dot (lab first-open-1118).
+        expect(attention.screen.findByTestId(`session-discussion-row-time-${base.id}`)).toBeTruthy();
         expect(attention.screen.findByTestId('session-discussion-row-many-unread')?.props.accessibilityLabel).toContain('approvalPending');
         const worded = await renderColumn(base, facts, true);
         expect(worded.subtitle).toContain('rowFreshOpinionsSynthesis(count=3)');
