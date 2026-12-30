@@ -1592,7 +1592,11 @@ export function registerAutomationV3Routes(
         const target = { accountId: request.userId, automationId: request.params.id };
         const query = request.query;
         const context = await inReadSnapshot(async tx => {
-            if ('triggerId' in query) return await readAutomationTriggerRecipientContextInTx(tx, { ...target, ...query });
+            if ('triggerId' in query) {
+                return await readAutomationTriggerRecipientContextInTx(tx, {
+                    ...target, triggerId: query.triggerId, triggerRevision: query.triggerRevision,
+                });
+            }
             return await readAutomationKeptConversationRecipientInTx(tx, target);
         });
         return context ?? reply.code(404).send({ error: "automation_trigger_recipient_unavailable" });
