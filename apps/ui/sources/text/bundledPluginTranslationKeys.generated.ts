@@ -5575,10 +5575,19 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.unsupported'
     | 'plugins.documentPreviews.word'
     | 'plugins.documentPreviews.word.contents'
+    | 'plugins.documentPreviews.word.copy'
+    | 'plugins.documentPreviews.word.copyFailed'
+    | 'plugins.documentPreviews.word.copyFor'
+    | 'plugins.documentPreviews.word.copyNamed'
+    | 'plugins.documentPreviews.word.copyNotLoaded'
+    | 'plugins.documentPreviews.word.copySaved'
+    | 'plugins.documentPreviews.word.copying'
     | 'plugins.documentPreviews.word.gone'
     | 'plugins.documentPreviews.word.keepReturns'
     | 'plugins.documentPreviews.word.keepReturnsAll'
     | 'plugins.documentPreviews.word.letterChanged'
+    | 'plugins.documentPreviews.word.noUndo'
+    | 'plugins.documentPreviews.word.olderMarks'
     | 'plugins.documentPreviews.workbook'
     | 'plugins.droid.text.factoryApiKey'
     | 'plugins.elevenlabs.text.bringYourOwnElevenlabsAccount'
@@ -17968,10 +17977,19 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.unsupported",
   "plugins.documentPreviews.word",
   "plugins.documentPreviews.word.contents",
+  "plugins.documentPreviews.word.copy",
+  "plugins.documentPreviews.word.copyFailed",
+  "plugins.documentPreviews.word.copyFor",
+  "plugins.documentPreviews.word.copyNamed",
+  "plugins.documentPreviews.word.copyNotLoaded",
+  "plugins.documentPreviews.word.copySaved",
+  "plugins.documentPreviews.word.copying",
   "plugins.documentPreviews.word.gone",
   "plugins.documentPreviews.word.keepReturns",
   "plugins.documentPreviews.word.keepReturnsAll",
   "plugins.documentPreviews.word.letterChanged",
+  "plugins.documentPreviews.word.noUndo",
+  "plugins.documentPreviews.word.olderMarks",
   "plugins.documentPreviews.workbook",
   "plugins.droid.text.factoryApiKey",
   "plugins.elevenlabs.text.bringYourOwnElevenlabsAccount",
