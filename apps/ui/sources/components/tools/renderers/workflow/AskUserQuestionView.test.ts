@@ -2713,7 +2713,8 @@ describe('AskUserQuestionView', () => {
             expect(fields()).toHaveLength(1);
             expect(nextPending).not.toHaveBeenCalled();
             await act(async () => { changeTextTestInstance(fields()[0], 'second answer', 'second tray question'); });
-            await screen.pressByTestIdAsync('question-group-send');
+            // The one question left is asked like any single one.
+            await screen.pressByTestIdAsync('ask-user-question.submit');
             await act(async () => {});
             expect(nextPending).not.toHaveBeenCalled();
             await settleSecond();

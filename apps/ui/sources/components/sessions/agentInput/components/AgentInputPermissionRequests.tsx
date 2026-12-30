@@ -13,7 +13,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { useCurrentUiContextLocalCommands, type CurrentUiContextLocalCommand } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { PermissionPromptCard } from '@/components/tools/shell/permissions/PermissionPromptCard';
 import { UserActionPromptCard } from '@/components/tools/shell/userActions/UserActionPromptCard';
-import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, type ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
+import { InlineQuestionSet, QuestionSendBar, useInlineQuestionSendGroup, useQuestionGroupSending, type ComposerQuestionReply } from '@/components/tools/renderers/workflow/QuestionSendGroup';
 import { useHoldInComposerTray } from '@/components/tools/shell/permissions/composerTrayHolds';
 const LazyApprovalPromptCard = React.lazy(() =>
     import('@/components/tools/shell/approvals/ApprovalPromptCard').then((module) => ({
@@ -42,7 +42,7 @@ import { resolveExecutionRunBackendLabel } from '@/components/sessions/runs/reso
 type AttentionRequest =
     | Readonly<{ kind: 'permission'; request: PendingPermissionRequest }>
     // Waiting questions share one fixed decision whether the tray has a single Submit or a grouped Send.
-    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[]; single: boolean }>
+    | Readonly<{ kind: 'questions'; requests: readonly PendingPermissionRequest[] }>
     | Readonly<{ kind: 'approval'; request: OpenApprovalAttentionArtifactForSession }>;
 
 const NO_ATTENTION_REQUESTS: readonly AttentionRequest[] = Object.freeze([]);
@@ -194,18 +194,13 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     const { theme } = useUnistyles();
 
     const { permissionRequests, questionRequests, approvalRequests } = props;
-    // A set stays a set until its last question goes: as each accepted answer leaves the pending list, the answers
-    // still in flight, their outcomes and the one Send keep their owner instead of splitting into single questions.
-    const [questionSetShown, setQuestionSetShown] = React.useState(questionRequests.length > 1);
-    const showsQuestionSet = questionRequests.length > 1 || (questionSetShown && questionRequests.length > 0);
-    if (showsQuestionSet !== questionSetShown) setQuestionSetShown(showsQuestionSet);
     const attentionRequests = React.useMemo<AttentionRequest[]>(() => [
         ...(questionRequests.length > 0
-            ? [{ kind: 'questions' as const, requests: questionRequests, single: !showsQuestionSet }]
+            ? [{ kind: 'questions' as const, requests: questionRequests }]
             : []),
         ...permissionRequests.map((request) => ({ kind: 'permission' as const, request })),
         ...approvalRequests.map((request) => ({ kind: 'approval' as const, request })),
-    ], [approvalRequests, permissionRequests, questionRequests, showsQuestionSet]);
+    ], [approvalRequests, permissionRequests, questionRequests]);
     // A pending request is the one thing the person must act on. While one waits, the failures settled before it
     // fold into one quiet row so its decision has the tray; they stay in the transcript where they happened, and
     // the tray lists them only when the person asks. With nothing pending, the failures are the tray, as before.
@@ -285,7 +280,13 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
     // The set's one Send stands in the tray's fixed foot, where the pager is, so it never scrolls away from its questions.
     const questionSet = shownPending.find((item) => item.kind === 'questions');
     const questionSendGroup = useInlineQuestionSendGroup(questionSet !== undefined);
-    const composerQuestionReply = questionSet?.single ? questionSendGroup : null;
+    // A set stays a set while its Send runs, as each accepted answer leaves the pending list. The one question left
+    // after that is asked like any single one, so the message field answers it too.
+    const questionsSending = useQuestionGroupSending(questionSendGroup);
+    const [questionSetShown, setQuestionSetShown] = React.useState(questionRequests.length > 1);
+    const showsQuestionSet = questionRequests.length > 1 || (questionSetShown && questionsSending && questionRequests.length > 0);
+    if (showsQuestionSet !== questionSetShown) setQuestionSetShown(showsQuestionSet);
+    const composerQuestionReply = questionSet && !showsQuestionSet ? questionSendGroup : null;
     const { onComposerQuestionReplyChange } = props;
     React.useLayoutEffect(() => {
         if (!composerQuestionReply || !onComposerQuestionReplyChange) return;
@@ -426,7 +427,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
             ) : null}
             {item.kind === 'questions' ? questionSendGroup && (
                 // One Send for the set, in the tray's foot (lab bots-next-1126 Questions Q1); each answer still goes to its own request.
-                <InlineQuestionSet group={questionSendGroup} single={item.single} onResults={revealQuestionResults}>
+                <InlineQuestionSet group={questionSendGroup} single={!showsQuestionSet} onResults={revealQuestionResults}>
                     {item.requests.map((request, index) => (
                         <View key={request.id} ref={request.id === landedQuestionId ? landedQuestion : undefined} collapsable={false}>
                             {index > 0 ? <View style={styles.divider} /> : null}
@@ -549,7 +550,7 @@ const AgentInputPermissionRequestsBody = React.memo(function AgentInputPermissio
                 {/* The set's Send and the pager sit at the tray foot, which stays put while the requests scroll and page above it. */}
                 {questionSendGroup ? (
                     <View testID="agentInput.permissionRequests.questionSend" onLayout={onQuestionSendLayout}>
-                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={questionSet?.single} />
+                        <QuestionSendBar group={questionSendGroup} chrome="inline" questionCount={questionSet?.requests.length} single={!showsQuestionSet} />
                     </View>
                 ) : null}
                 {oneAtATime ? (

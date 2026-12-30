@@ -253,6 +253,18 @@ describe('one waiting question in the composer tray', () => {
         expect(answerUserAction).not.toHaveBeenCalled();
     });
 
+    it('answers the last question of a set from the message field once the others are answered', async () => {
+        const answerUserAction = vi.fn(async () => {});
+        const { input, onSend, showScene, getSend } = await renderComposer(answerUserAction, 'set');
+        // The first question's answer took it out of the waiting list.
+        await showScene('freeText');
+        await typeComposer(input, 'Test device');
+        expect(getSend().getAttribute('aria-label')).toBe('Send answer');
+        await act(async () => { getSend().click(); });
+        expect(onSend).not.toHaveBeenCalled();
+        expect(answerUserAction).toHaveBeenCalledOnce();
+    });
+
     it('keeps the card available for a question marked secret and sends composer text normally', async () => {
         const answerUserAction = vi.fn(async () => {});
         const { input, onSend, getSend } = await renderComposer(answerUserAction, 'secret');

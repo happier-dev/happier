@@ -258,6 +258,13 @@ export function useInlineQuestionSendGroup(shown: boolean): ReadyQuestionGroup |
     return next;
 }
 
+const subscribeToNoGroup = () => () => {};
+
+/** Whether the set's Send still runs, so its host keeps the set together until every outcome is in. */
+export function useQuestionGroupSending(group: ReadyQuestionGroup | null): boolean {
+    return React.useSyncExternalStore(group?.subscribe ?? subscribeToNoGroup, () => (group?.readState().sendingCount ?? 0) > 0, () => false);
+}
+
 export function InlineQuestionSet(props: React.PropsWithChildren<Readonly<{
     group: ReadyQuestionGroup;
     single: boolean;
