@@ -1,4 +1,4 @@
-import { access, glob, readFile, rm, writeFile } from 'node:fs/promises';
+import { glob, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -14,18 +14,12 @@ const cwdSetup = fileURLToPath(new URL('./vitestProjectCwd.mjs', import.meta.url
 
 async function createProject(rootDir: string, workspace: WorkspaceManifest): Promise<TestProjectConfiguration> {
   const root = resolve(rootDir, workspace.workspaceDirectory);
-  // Current package-owned configs are vitest.config.ts. Packages without one
-  // use the same root baseline as their standalone Vitest command.
-  let configPath = resolve(root, 'vitest.config.ts');
-  let projectRoot = root;
-  try {
-    await access(configPath);
-    // A root given here replaces the config's own, and its includes would then find nothing.
-    projectRoot = resolve(root, (await loadConfigFromFile({ command: 'serve', mode: 'test' }, configPath))?.config.root ?? '.');
-  } catch (error) {
-    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
-    configPath = resolve(rootDir, 'vitest.config.ts');
-  }
+  const files = await readdir(root);
+  const configName = ['vitest.config.ts', 'vitest.config.mts'].find((name) => files.includes(name));
+  const configPath = configName ? resolve(root, configName) : resolve(rootDir, 'vitest.config.ts');
+  const workspaceConfig = configName ? await loadConfigFromFile({ command: 'serve', mode: 'test' }, configPath) : null;
+  // An explicit root overrides the package config's root and needs to preserve its includes.
+  const projectRoot = resolve(root, workspaceConfig?.config.root ?? '.');
   const cwdPlugin: Plugin = {
     name: 'happier-package-test-cwd',
     config(config) {

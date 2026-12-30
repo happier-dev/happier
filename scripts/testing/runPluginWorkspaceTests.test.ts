@@ -46,7 +46,8 @@ if(process.argv[2]==='checks' && process.env.FAIL_ADJUNCT===process.argv[3]) pro
       },
     }));
     await writeFile(join(packageRoot, 'value.ts'), `export default ${JSON.stringify(name)};`);
-    await writeFile(join(packageRoot, 'vitest.config.ts'), `import { fileURLToPath } from 'node:url';
+    const configName = name === 'beta' ? 'vitest.config.mts' : 'vitest.config.ts';
+    await writeFile(join(packageRoot, configName), `import { fileURLToPath } from 'node:url';
 if(process.env.FAIL_CONFIG) throw new Error('fixture configuration startup failed');
 export default {resolve:{alias:{'fixture-value':fileURLToPath(new URL('./value.ts',import.meta.url))}},
 server:{fs:{allow:[${JSON.stringify(root)},${JSON.stringify(sharedCwdSetup)}]}},
