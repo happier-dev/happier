@@ -73,6 +73,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     items: readonly ArtifactSharedFolderV1[];
     failure?: ArtifactSharedFolderFailure;
   }> | null>(null);
+  const [destinationAttempt, retryDestinations] = React.useReducer((attempt: number) => attempt + 1, 0);
   const [busy, setBusy] = React.useState(false);
   const [namingFolder, setNamingFolder] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
@@ -122,6 +123,9 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
 
   React.useEffect(() => {
     setFolders(null);
+  }, [accountId, editable, serverId]);
+
+  React.useEffect(() => {
     if (!editable) return;
     const requestScope: ServerAccountScope = { serverId, accountId };
     const controller = new AbortController();
@@ -130,7 +134,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       setFolders(listed.ok ? { items: listed.value } : { items: [], failure: listed });
     });
     return () => controller.abort();
-  }, [accountId, editable, serverId]);
+  }, [accountId, destinationAttempt, editable, serverId]);
 
   const moveTo = React.useCallback(
     async function move(targetFolderId: string | null, undoing?: Readonly<{ restores: readonly string[] }>) {
@@ -243,10 +247,10 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
     }
     if (folders === null || (!offersFolders && !currentFolder)) return NO_SECTIONS;
     const destinations = offersFolders ? folders.items.filter((folder) => folder.id !== currentFolder?.id) : [];
-    const listFailure = folders.failure?.code;
-    const issue = errorMessage ?? (placementIssue ? null : listFailure === 'failed'
-      ? t('files.repositoryFolderLoadFailed')
-      : listFailure ? presentSharedFolderFailure(listFailure).message : null);
+    const listFailure = !errorMessage && !placementIssue && folders.failure
+      ? presentSharedFolderFailure(folders.failure.code) : null;
+    const issue = errorMessage ?? (listFailure?.code === 'failed'
+      ? t('files.repositoryFolderLoadFailed') : listFailure?.message);
     const options: SelectionListOption[] = [
       ...(currentFolder ? [{ id: 'shared-folder-current', testID: 'document-shared-folder.current',
         label: t('shareSheet.folders.via', { name: currentFolder.name }), icon: folderMark, rightAccessoryOutsidePressable: true,
@@ -265,7 +269,8 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       ...placementErrors,
       ...(issue ? [{ id: 'shared-folder-error', label: issue, disabled: true,
         content: <SurfaceStateCard kind="error" size="line"
-          testID={placementIssue ? 'document-shared-folder.operation-error' : 'document-shared-folder.error'} title={issue} /> }] : []),
+          testID={placementIssue ? 'document-shared-folder.operation-error' : 'document-shared-folder.error'} title={issue}
+          action={listFailure?.retryable ? { label: t('common.retry'), onPress: retryDestinations } : undefined} /> }] : []),
       ...(!busy && keyPreparationNotice ? [sharedFolderKeyPreparationOption(
         keyPreparationNotice, 'document-shared-folder.keys-pending',
       )] : []),
@@ -275,7 +280,7 @@ export function useDocumentSharedFolderSections(props: DocumentSharedFolderSecti
       ...(currentFolder && canManageCurrent ? { action: { label: t('shareSheet.folders.changeOnFolder'),
         testID: 'document-shared-folder.change-on-folder', onPress: openCurrentFolderSharing } } : {}) }];
   }, [accountId, audience, busy, canManageCurrent, createFolder, createFolderMark, currentFolder, currentPlacement, editable, errorMessage, folderMark, folders, groupNames, keyPreparationNotice, moveTo, namingFolder, offersFolders,
-    openCurrentFolderSharing, readPlacement, sharedFolderTitle]);
+    openCurrentFolderSharing, readPlacement, retryDestinations, sharedFolderTitle]);
   return { sections, confirmedOutsideSharedFolder: currentPlacement?.status === 'unavailable'
     || currentPlacement?.status === 'ready' && currentFolder === null };
 }

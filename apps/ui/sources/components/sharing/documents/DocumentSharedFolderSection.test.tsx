@@ -141,6 +141,52 @@ describe('DocumentSharedFolderSection', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('retries the destination list in place and moves to the chosen Project folder', async () => {
+    const base = { parentId: null, ownerAccountId: accountId, access: 'owner' } as const;
+    const origin = { ...base, id: 'notes', name: 'Notes', projectKey: null };
+    const destination = { ...base, id: 'launch', name: 'Launch', projectKey: 'project-checkout' };
+    const other = { ...base, id: 'archive', name: 'Archive', projectKey: null };
+    let folderReads = 0;
+    let selectedFolderId = origin.id;
+    served = await serveActionHomes({
+      homes: [{ key: 'home', serverUrl: 'https://share-folders.test', accountId, currentAccount: true }],
+      route: request => {
+        if (request.path === '/v1/artifact-folders' && request.method === 'GET') {
+          return ++folderReads === 1 ? Response.json({}, { status: 503 })
+            : Response.json({ folders: [origin, other, destination] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder/preview' && request.method === 'POST') {
+          return Response.json({ currentFolderId: selectedFolderId, accessLost: [] });
+        }
+        if (request.path === '/v1/artifacts/art-1/folder') {
+          if (request.method === 'GET') return Response.json({ folder: origin });
+          if (request.method === 'PUT') {
+            selectedFolderId = (request.body as { folderId: string }).folderId;
+            return Response.json({ folder: [origin, other, destination].find(folder => folder.id === selectedFolderId), prepare: [] });
+          }
+        }
+        return undefined;
+      },
+    });
+    const screen = await renderScreen(<DocumentSharedFolderSection
+      scope={{ serverId: served.homes.home!.id, accountId }} artifactId="art-1" editable />);
+    try {
+      await vi.waitFor(() => expect(screen.findByTestId('document-shared-folder.error')).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull();
+      const retry = 'document-shared-folder.error-action';
+      expect(screen.findByTestId(retry)).not.toBeNull();
+      await screen.pressByTestIdAsync(retry);
+      const option = `document-shared-folder.option.${destination.id}`;
+      await vi.waitFor(() => expect(screen.findByTestId(option)).not.toBeNull());
+      expect(screen.findByTestId('document-shared-folder.current')).not.toBeNull();
+      expect(screen.findByTestId(retry)).toBeNull();
+      await screen.pressByTestIdAsync(option);
+      await vi.waitFor(() => expect(selectedFolderId).toBe(destination.id));
+      await vi.waitFor(() => expect(screen.findByTestId(option)).toBeNull());
+      expect(screen.findByTestId(`document-shared-folder.option.${origin.id}`)).not.toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
   it('honors the shared-folder Action setting before a mounted move writes to Home', async () => {
     let writes = 0;
     const folder = { id: 'destination', name: 'Designs', parentId: null, projectKey: null,
