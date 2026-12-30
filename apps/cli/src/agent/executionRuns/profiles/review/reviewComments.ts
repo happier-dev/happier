@@ -372,7 +372,7 @@ export function createReviewRunCommentService(deps: Readonly<{
   return {
     async prepareNewRound(run: ExecutionRunState, captureOptions?: Readonly<{
       readPullRequestComparisonPage: ReadPullRequestComparisonPage;
-      readDocumentEdition?: (subject: ReviewDocumentSubjectV1) => ReturnType<typeof readReviewDocumentEditionV1>;
+      readDocumentEdition?: (request: Parameters<typeof readReviewDocumentEditionV1>[0]) => ReturnType<typeof readReviewDocumentEditionV1>;
       signal?: AbortSignal;
     }>, scope?: ReviewNewRoundScopeV1, subject?: ReviewDocumentSubjectV1) {
       const { reviewRecords } = readPorts(run);
@@ -382,12 +382,14 @@ export function createReviewRunCommentService(deps: Readonly<{
       if (subject && retainedInput.subject?.artifactId !== subject.artifactId) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' });
       }
-      const document = subject && await captureOptions?.readDocumentEdition?.(subject);
-      if (subject && !document) {
+      const retainedSubject = retainedInput.subject;
+      const document = retainedSubject
+        && await captureOptions?.readDocumentEdition?.(subject ?? { artifactId: retainedSubject.artifactId });
+      if (retainedSubject && !document) {
         throw createActionExecuteFailureError({ ok: false, errorCode: 'artifact_content_unavailable', error: 'artifact_content_unavailable' });
       }
       if (document && !document.ok) throw createActionExecuteFailureError(document);
-      const reviewInput = subject ? { ...retainedInput, subject } : retainedInput;
+      const reviewInput = document ? { ...retainedInput, subject: document.subject } : retainedInput;
       const cwd = run.launch?.cwd ?? deps.cwd;
       const prepare = async () => {
         const captured = reviewInput.comparisonId ? await readCapturedScmComparison({ cwd,

@@ -1837,20 +1837,25 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         throw workflowError('invalid_input');
       }
       const previousInputs = replayInputs;
+      const previousSubject = ReviewStartInputSchema.safeParse(previousInputs.reviewInput).data?.subject;
       const selectedSubject = replayRequest.subject;
+      const opensCurrentDocument = previousSubject && replaySource.accepted.origin?.reviewRoundAdmitted
+        && replayRequest.intent === 'another_round' && !replayRequest.reviewerIds && !selectedSubject;
+      const documentRequest = selectedSubject ?? (opensCurrentDocument ? { artifactId: previousSubject.artifactId } : undefined);
       let document;
-      if (selectedSubject) {
-        const previousSubject = ReviewStartInputSchema.safeParse(previousInputs.reviewInput).data?.subject;
-        if (previousSubject?.artifactId !== selectedSubject.artifactId || replayRequest.scope === 'new_commits'
+      if (documentRequest) {
+        if (previousSubject?.artifactId !== documentRequest.artifactId || replayRequest.scope === 'new_commits'
           || replayRequest.reviewerIds || reviewRoundInput === undefined) {
           throw workflowError('invalid_input');
         }
-        if (previousSubject.bodyVersion !== selectedSubject.bodyVersion) {
+        if (previousSubject.bodyVersion !== documentRequest.bodyVersion) {
           if (!replaySource.accepted.origin?.reviewRoundAdmitted || !args.readReviewDocumentEdition)
             throw workflowError('run_access_denied');
-          const opened = await args.readReviewDocumentEdition(selectedSubject, args.context);
+          const opened = await args.readReviewDocumentEdition(documentRequest, args.context);
           if (!opened.ok) throw createActionExecuteFailureError(opened);
-          document = { subject: selectedSubject, edition: opened.edition };
+          if (previousSubject.bodyVersion !== opened.subject.bodyVersion) {
+            document = { subject: opened.subject, edition: opened.edition };
+          }
         }
       }
       const continuationInputs: Record<string, JsonValue> = {};

@@ -2382,7 +2382,7 @@ it.each([
   }
 }));
 
-it('retains the saved Document edition when a detached native Review starts another round', async () => {
+it('opens the current Document edition when a detached native Review starts another round', async () => {
   const subject = { kind: 'document' as const, artifactId: 'release-notes', bodyVersion: 1 };
   const records = createInMemoryReviewRecordPortV1();
   const { reviewRound } = await records.start({
@@ -2392,11 +2392,21 @@ it('retains the saved Document edition when a detached native Review starts anot
   const reviewComments = createReviewRunCommentService({
     cwd: root, scope: { workspace }, execute: async () => ({ items: [], cursor: null }), reviewRecords: records,
   });
-  await reviewComments.prepareNewRound({ ...run(), sessionId: null, status: 'succeeded', intentInput: {
+  const current = { ...subject, bodyVersion: 3 };
+  const edition = { ref: { kind: 'doc' as const, artifactId: subject.artifactId }, revision: { headerVersion: 1, bodyVersion: current.bodyVersion },
+    title: 'Release notes', markdown: 'Current edition.' };
+  const prepared = await reviewComments.prepareNewRound({ ...run(), sessionId: null, status: 'succeeded', intentInput: {
     reviewRound, instructions: 'Review the clarity of the release notes.', scope: 'document', subject,
     reviewers: [{ kind: 'engine', engineId: DEFAULT_AGENT_ID }],
-  } });
+  } }, {
+    readPullRequestComparisonPage: async () => { throw new Error('Document requested SCM evidence'); },
+    readDocumentEdition: async request => {
+      expect(request).toEqual({ artifactId: subject.artifactId });
+      return { ok: true, edition, subject: current };
+    },
+  });
+  expect(prepared).toMatchObject({ reviewInput: { subject: current }, reviewDocumentEdition: edition });
   expect((await records.read(reviewRound.reviewId))?.rounds).toMatchObject([
-    { ordinal: 1, subject }, { ordinal: 2, subject },
+    { ordinal: 1, subject }, { ordinal: 2, subject: current },
   ]);
 });

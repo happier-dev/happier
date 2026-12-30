@@ -1,3 +1,4 @@
+import { ReviewStartInputSchema } from '../../reviews/reviewStart.js';
 import {
   WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
   WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
@@ -62,7 +63,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 import { WorkflowAcceptedDirectSourceV1Schema, WorkflowAcceptedSnapshotV1Schema, type WorkflowAcceptedSnapshotV1 } from '../../workflows/workflowDefinitionV1.js';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { ActionRequestAttributionV1Schema } from '../actionRequestAttributionV1.js';
-import { REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
+import { buildReviewStepsWorkflowV1, REVIEW_AND_CONVERGE_WORKFLOW_V1 } from '../../workflows/builtins/reviewAndConverge.js';
 import { PLAN_WITH_A_PANEL_WORKFLOW_V1 } from '../../workflows/builtins/planWithAPanel.js';
 import { FRESH_OPINIONS_WORKFLOW_V1 } from '../../workflows/builtins/freshOpinions.js';
 import { API_TOKEN_FULL_GRANT_V1 } from '../../auth/apiTokenGrant.js';
@@ -7309,6 +7310,71 @@ definition:
     } } });
     if (opened.kind !== 'available') throw new Error('admitted_snapshot_unavailable');
     expect(opened.content.inputs.previousRoundContext).not.toHaveProperty('costConsent');
+  });
+  it('admits a new Document round using the current edition opened by the requester', async () => {
+    const oldSubject = { kind: 'document' as const, artifactId: 'notes', bodyVersion: 1 };
+    const newSubject = { ...oldSubject, bodyVersion: 3 };
+    const oldEdition = { ref: { kind: 'doc' as const, artifactId: oldSubject.artifactId, serverId: 'home' },
+      revision: { headerVersion: 1, bodyVersion: 1 }, title: 'Release notes', markdown: 'Previous text.' };
+    const newEdition = { ...oldEdition, revision: { headerVersion: 1, bodyVersion: 3 }, markdown: 'Current text.' };
+    const program = buildReviewStepsWorkflowV1(ReviewStartInputSchema.parse({
+      scope: 'document', subject: oldSubject, instructions: 'Review.', reviewers: [
+        { kind: 'engine', engineId: 'codex' }, { kind: 'engine', engineId: 'opencode' },
+      ],
+    }), { reviewId: 'document-review', roundOrdinal: 1 }, undefined, undefined, undefined, oldEdition.title, oldEdition);
+    const effects = {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async (id: string) => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id)))),
+    };
+    const accepted = await materializeWorkflowAcceptedSnapshotV1({
+      definition: program.definition, admission: { kind: 'user' }, effects,
+      context: {
+        source: { kind: 'inline' }, inputs: program.inputs, machineId: 'machine-a', executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId: 'machine-a', directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct', originSessionId: 'origin-1', reviewRoundAdmitted: true },
+        authorization: { principal: { kind: 'host' } },
+      },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const original = { ...runSnapshot(), run: { ...runSnapshot().run, state: 'succeeded' },
+      acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain', binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId }, acceptedSnapshot: accepted.snapshot,
+      })) };
+    let admitted = '';
+    const owner = createWorkflowAccountRunActionOwner({ ...ownerDeps({ execute: async operation => {
+      if (operation.operation === 'get') {
+        if (operation.runId === runId) return original;
+        throw Object.assign(new Error('run_not_found'), { code: 'run_not_found' });
+      }
+      if (operation.operation === 'invocations.list') return { invocations: [] };
+      if (operation.operation === 'admit') {
+        admitted = String(operation.acceptedEnvelope);
+        return { ...runSnapshot(), kind: 'created' };
+      }
+      throw new Error('unexpected_storage_operation');
+    } }),
+      resolveMaterializationContext: async () => ({ effects }),
+      prepareWorkspace: async ({ projectTarget: { sessionPlacement, ...project } }) => ({
+        ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: project.directory }, ...(sessionPlacement ? { sessionPlacement } : {}) },
+      }),
+    });
+    const request = { actionId: 'workflow.run.start' as const, input: WorkflowRunStartRequestV1Schema.parse({
+      runId: '22222222-2222-4222-8222-222222222222', source: { kind: 'inline', definition: program.definition,
+        replay: { runId, intent: 'another_round' } },
+    }), context: { surface: 'ui' as const, authority: 'present_user' as const, callerPermissionMode: 'default', serverId: 'home',
+      externalActionTarget: { kind: 'machine' as const, machineId: 'machine-a' } },
+      readReviewDocumentEdition: async (request: Readonly<{ artifactId: string; bodyVersion?: number }>) => {
+        expect(request).toEqual({ artifactId: oldSubject.artifactId });
+        return { ok: true as const, subject: newSubject, edition: newEdition };
+      },
+    };
+    await expect(owner.execute(request)).resolves.toMatchObject({ admission: 'created' });
+    const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId: 'account-1', runId: request.input.runId },
+      envelope: parseWorkflowStoredContentEnvelopeV1(admitted) });
+    expect(opened).toMatchObject({ kind: 'available', content: { inputs: { reviewInput: { subject: newSubject } } } });
+    expect(JSON.stringify(opened)).toContain(newEdition.markdown);
+    expect(JSON.stringify(opened)).not.toContain(oldEdition.markdown);
   });
   it('reuses accepted placement for a Machine-only reviewer retry and carries the selected reviewers', async () => {
     if (!acceptedSnapshotResult.ok) throw new Error('snapshot_fixture_failed');

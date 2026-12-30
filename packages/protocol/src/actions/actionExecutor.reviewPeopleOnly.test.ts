@@ -108,7 +108,7 @@ describe('person-only Review admission', () => {
   });
 });
 
-it('reopens the selected Document edition in a person-only new round and leaves the later edition unchecked', async () => {
+it('opens the selected and current Document editions in distinct person-only rounds', async () => {
   const records = createInMemoryReviewRecordPortV1();
   const first = { kind: 'document' as const, artifactId: 'notes', bodyVersion: 1 };
   const selected = { ...first, bodyVersion: 2 };
@@ -122,8 +122,8 @@ it('reopens the selected Document edition in a person-only new round and leaves 
     artifactAction: async ({ actionId, input }) => {
       expect(actionId).toBe(ARTIFACT_GET_ACTION_ID_V1);
       const request = ArtifactActionInputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(input);
-      const bodyVersion = request.revision?.bodyVersion;
-      if (request.artifactId !== selected.artifactId || bodyVersion !== selected.bodyVersion) return { artifact: null };
+      const bodyVersion = request.revision?.bodyVersion ?? latest.bodyVersion;
+      if (request.artifactId !== selected.artifactId || (bodyVersion !== selected.bodyVersion && bodyVersion !== latest.bodyVersion)) return { artifact: null };
       return { artifact: {
         artifactId: selected.artifactId, ownerAccountId: 'editor', access: 'owner', publicAudience: 'none',
         header: { v: 1, title: 'Release notes', kind: PROMPT_DOC_ARTIFACT_KIND_V2 },
@@ -133,7 +133,9 @@ it('reopens the selected Document edition in a person-only new round and leaves 
     },
   });
   const context = { surface: 'ui', authority: 'present_user' } as const;
-  const start = (subject: typeof selected) => executor.execute('review.new_round', { reviewId: reviewRound.reviewId, subject }, context);
+  const start = (subject?: typeof selected) => executor.execute('review.new_round', {
+    reviewId: reviewRound.reviewId, ...(subject ? { subject } : {}),
+  }, context);
   const started = await start(selected);
   if (!started.ok) throw new Error(`Document new round refused: ${JSON.stringify(started)}`);
   expect(started).toMatchObject({
@@ -141,9 +143,9 @@ it('reopens the selected Document edition in a person-only new round and leaves 
   });
   expect(await start({ ...selected, artifactId: 'unrelated' })).toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
   expect(await start({ ...selected, bodyVersion: 4 })).toMatchObject({ ok: false });
+  expect(await start()).toMatchObject({ ok: true, result: { reviewRound: { roundOrdinal: 3 } } });
   const reopened = await records.read(reviewRound.reviewId);
   expect(reopened?.rounds).toMatchObject([
-    { ordinal: 1, subject: first }, { ordinal: 2, subject: selected },
+    { ordinal: 1, subject: first }, { ordinal: 2, subject: selected }, { ordinal: 3, subject: latest },
   ]);
-  expect(reopened?.rounds.some(round => round.subject?.bodyVersion === latest.bodyVersion)).toBe(false);
 });

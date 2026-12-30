@@ -1870,7 +1870,7 @@ type WorkflowActionExecuteArgsV1 = {
     captureDefinition?: (context: ActionExecutorContext) => Promise<unknown>;
   } : TActionId extends typeof WORKFLOW_RUN_START_ACTION_ID_V1 ? {
     /** Host-private Artifact read using the replay admission's requester. */
-    readReviewDocumentEdition?: (subject: import('../../reviews/reviewKindsV1.js').ReviewDocumentSubjectV1, context: ActionExecutorContext)
+    readReviewDocumentEdition?: (subject: import('../../reviews/reviewKindsV1.js').ReviewDocumentEditionRequestV1, context: ActionExecutorContext)
       => ReturnType<typeof import('./review/rounds.js').readReviewDocumentEditionV1>;
   } : TActionId extends typeof WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1 ? {
     /** Expected revision from the already-admitted generic Artifact delete. */

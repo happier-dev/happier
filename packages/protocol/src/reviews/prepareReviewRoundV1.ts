@@ -4,7 +4,7 @@ import { ScmCommitOidSchema } from '../scm/commitPublication.js';
 import { isFirstPartyGitScmBackendId } from '../scm/backendIdentity.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { createActionExecuteFailureError, type ActionExecuteFailure } from '../actions/actionExecutionResult.js';
-import type { ReviewDocumentSubjectV1 } from './reviewKindsV1.js';
+import type { ReviewDocumentEditionRequestV1, ReviewDocumentSubjectV1 } from './reviewKindsV1.js';
 import { RpcError } from '../rpc/errors.js';
 import { isJsonObject } from '../json/strictJsonValue.js';
 import { isPersonOnlyReviewRoundV1, readReviewRoundRangeV1, type ReviewArtifactV1, type ReviewRecordPortV1, type ReviewRecordStartResultV1,
@@ -163,7 +163,7 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   readHistory?: (input: ScmLogListRequest, target: ReviewRoundComparisonCaptureV1['target']) => Promise<ScmLogListResponse>;
   scope?: ReviewNewRoundScopeV1;
   subject?: ReviewDocumentSubjectV1;
-  readDocumentEdition?: (subject: ReviewDocumentSubjectV1) => Promise<{ ok: true } | ActionExecuteFailure>;
+  readDocumentEdition?: (request: ReviewDocumentEditionRequestV1) => Promise<{ ok: true; subject: ReviewDocumentSubjectV1 } | ActionExecuteFailure>;
   startedAt: number;
   signal?: AbortSignal;
 }>): Promise<ReviewPreparedRoundV1> {
@@ -172,13 +172,16 @@ export async function prepareReviewHumanRoundV1(review: ReviewArtifactV1, deps: 
   if (!isPersonOnlyReviewRoundV1(previous)) {
     throw new RpcError('Agents took part in this Review. Continue it by its Run: pass runId, and sessionId if the Run belongs to a Session.', 'invalid_parameters');
   }
-  const subject = deps.subject ?? previous.subject;
-  if (deps.subject) {
-    if (previous.subject?.artifactId !== deps.subject.artifactId || !deps.readDocumentEdition) {
-      throw new RpcError('invalid_parameters', 'invalid_parameters');
-    }
-    const loaded = await deps.readDocumentEdition(deps.subject);
+  if (deps.subject && previous.subject?.artifactId !== deps.subject.artifactId) {
+    throw new RpcError('invalid_parameters', 'invalid_parameters');
+  }
+  const retainedSubject = previous.subject;
+  let subject: ReviewDocumentSubjectV1 | undefined;
+  if (retainedSubject) {
+    if (!deps.readDocumentEdition) throw new RpcError('invalid_parameters', 'invalid_parameters');
+    const loaded = await deps.readDocumentEdition(deps.subject ?? { artifactId: retainedSubject.artifactId });
     if (!loaded.ok) throw createActionExecuteFailureError(loaded);
+    subject = loaded.subject;
   }
   const retained = previous.comparisonCapture;
   const pullRequest = readReviewPullRequestCaptureV1(review)?.source;

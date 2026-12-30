@@ -19,6 +19,10 @@ export const ReviewDocumentSubjectV1Schema = lazyZodSchema(() => z.strictObject(
   bodyVersion: ArtifactRevisionV1Schema.shape.bodyVersion,
 }));
 export type ReviewDocumentSubjectV1 = z.infer<typeof ReviewDocumentSubjectV1Schema>;
+export type ReviewDocumentEditionRequestV1 = Readonly<{
+  artifactId: string;
+  bodyVersion?: number;
+}>;
 /** The authorized edition carried to the execution host and retained for its findings. */
 export const ReviewDocumentEditionV1Schema = lazyZodSchema(() => z.strictObject({
   ref: PromptDocArtifactRefV1Schema,
@@ -29,13 +33,14 @@ export const ReviewDocumentEditionV1Schema = lazyZodSchema(() => z.strictObject(
 export type ReviewDocumentEditionV1 = z.infer<typeof ReviewDocumentEditionV1Schema>;
 
 export const REVIEW_DOCUMENT_SENTENCE_GUIDANCE_V1 = 'Review the exact saved Document below. Use evidence to quote the full relevant sentence verbatim. Omit evidence when no sentence supports the finding.';
-export async function materializeReviewDocumentEditionV1(subject: ReviewDocumentSubjectV1, artifact: Readonly<{
+export async function materializeReviewDocumentEditionV1(subject: ReviewDocumentEditionRequestV1, artifact: Readonly<{
   id: string;
   header: Readonly<Record<string, unknown>> | null;
   revision: ArtifactRevisionV1;
   body: ArtifactBodyV1 | null;
 }> | null, options: Readonly<{ serverId?: string; signal?: AbortSignal }> = {}) {
-  if (!artifact || artifact.id !== subject.artifactId || artifact.revision.bodyVersion !== subject.bodyVersion) {
+  if (!artifact || artifact.id !== subject.artifactId
+    || (subject.bodyVersion !== undefined && artifact.revision.bodyVersion !== subject.bodyVersion)) {
     return { ok: false, errorCode: 'artifact_revision_unavailable', error: 'artifact_revision_unavailable', effectAttempted: false } as const;
   }
   const { readPromptDocInLibrary } = await import('../prompts/library/promptLibraryActionOperations.js');
@@ -48,7 +53,8 @@ export async function materializeReviewDocumentEditionV1(subject: ReviewDocument
     title: document.title,
     markdown: document.markdown,
   };
-  return { ok: true, edition } as const;
+  const selected: ReviewDocumentSubjectV1 = { kind: 'document', artifactId: document.artifactId, bodyVersion: document.revision.bodyVersion };
+  return { ok: true, edition, subject: selected } as const;
 }
 
 export const ReviewSourceKindV1Schema = z.enum(['direct', 'workflow']);

@@ -10,7 +10,7 @@ import { readReviewRunActionPayload } from '../executionRuns.js';
 import { readActionFailureEnvelope } from '../actionFailureEnvelope.js';
 import { ARTIFACT_GET_ACTION_ID_V1 } from '../../../artifacts/artifactActionIdsV1.js';
 import { ArtifactActionOutputSchemasV1 } from '../../../artifacts/artifactActionsV1.js';
-import { materializeReviewDocumentEditionV1, type ReviewDocumentSubjectV1 } from '../../../reviews/reviewKindsV1.js';
+import { materializeReviewDocumentEditionV1, type ReviewDocumentEditionRequestV1 } from '../../../reviews/reviewKindsV1.js';
 import { readLatestReviewRoundForWorkflowV1, type ReviewArtifactV1, type ReviewRoundBindingV1, type ReviewRoundComparisonCaptureV1, type ReviewRoundStartV1 } from '../../../reviews/reviewArtifactV1.js';
 import type { ReviewCommentListActionRequestV1 } from '../../../reviews/comments/actions.js';
 import { PROJECT_SOURCE_READ_ACTION_ID_V1 } from '../../specs/projectSourcesActionIdsV1.js';
@@ -140,11 +140,12 @@ type RoundActionInvocation = Readonly<{
 }>;
 
 /** Open the saved operand as the admitted requester, through the Artifact revision owner. */
-export async function readReviewDocumentEditionV1(subject: ReviewDocumentSubjectV1, ctx: ActionExecutorContext,
-  executeHostChild: (actionId: typeof ARTIFACT_GET_ACTION_ID_V1, input: Readonly<{ artifactId: string; revision: { bodyVersion: number } }>,
+export async function readReviewDocumentEditionV1(subject: ReviewDocumentEditionRequestV1, ctx: ActionExecutorContext,
+  executeHostChild: (actionId: typeof ARTIFACT_GET_ACTION_ID_V1, input: Readonly<{ artifactId: string; revision?: { bodyVersion: number } }>,
     context: ActionExecutorContext) => Promise<ActionExecuteResult>) {
   const loaded = await executeHostChild(ARTIFACT_GET_ACTION_ID_V1, {
-    artifactId: subject.artifactId, revision: { bodyVersion: subject.bodyVersion },
+    artifactId: subject.artifactId,
+    ...(subject.bodyVersion === undefined ? {} : { revision: { bodyVersion: subject.bodyVersion } }),
   }, ctx);
   if (!loaded.ok) return loaded;
   const { artifact } = ArtifactActionOutputSchemasV1[ARTIFACT_GET_ACTION_ID_V1].parse(loaded.result);

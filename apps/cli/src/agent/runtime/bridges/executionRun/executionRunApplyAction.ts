@@ -144,14 +144,6 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
     if (newRound && !newRound.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid new-round input' };
     }
-    const changedDocumentEdition = newRound?.data.subject !== undefined
-      && ReviewStartInputSchema.safeParse(run.intentInput).data?.subject?.bodyVersion !== newRound.data.subject.bodyVersion;
-    const freshReview = newRound?.data.fresh || changedDocumentEdition;
-    const continuity = resolveReviewRunContinuityV1(current, newRound?.success
-      ? { kind: 'new_round', fresh: freshReview || newRound.data.reviewer !== undefined }
-      : { kind: 'follow_up' });
-    if (!continuity.ok) return continuity;
-    const continueRetained = continuity.continuity === 'continues' && !continuity.savedWork;
     const reviewCustody = {
       requesterWorkAttributionV1: run.requesterWorkAttributionV1,
       admittedAccountId: run.admittedAccountId,
@@ -180,6 +172,12 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
       const { reviewInput, linkRun, reviewDocumentEdition, ...prepared } = preparedReview;
+      const changedDocumentEdition = reviewInput.subject?.bodyVersion
+        !== ReviewStartInputSchema.safeParse(run.intentInput).data?.subject?.bodyVersion;
+      const freshReview = newRound.data.fresh || changedDocumentEdition;
+      const continuity = resolveReviewRunContinuityV1(current,
+        { kind: 'new_round', fresh: freshReview || reviewer !== undefined });
+      const continueRetained = continuity.ok && continuity.continuity === 'continues' && !continuity.savedWork;
       let started: ExecutionRunStartResult;
       try {
         const { reviewRetryFromRunId: _previousRetry, savedReviewDocument: _savedReviewDocument, ...roundInput } = readRecord(round.intentInput);
@@ -201,7 +199,7 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
             ...(reviewInput.subject ? { subject: reviewInput.subject } : {}),
             ...(reviewDocumentEdition ? { reviewDocumentEdition } : {}),
             ...prepared, previousRoundContext, reviewRoundSettlement: 'execution',
-            ...(continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
+            ...(continuity.ok && continuity.savedWork ? { reviewRetryFromRunId: run.runId } : {}) },
           ...(run.runtimeSettings?.accountSettings ? { accountSettings: run.runtimeSettings.accountSettings } : {}),
           ...(run.display ? { display: run.display } : {}),
           permissionMode: args.effectiveCallerPermissionMode ?? run.permissionMode,
@@ -232,6 +230,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         ...(prepared.comparisonId ? { comparisonId: prepared.comparisonId } : {}) } };
     }
 
+    const continuity = resolveReviewRunContinuityV1(current, { kind: 'follow_up' });
+    if (!continuity.ok) return continuity;
     const parsed = ReviewFollowUpInputSchema.safeParse(args.params.input ?? {});
     if (!parsed.success) {
       return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid follow-up input' };
