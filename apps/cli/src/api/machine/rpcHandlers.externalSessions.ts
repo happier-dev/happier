@@ -500,7 +500,9 @@ export function createExternalSessionRpcActionExecutor(
       const admitted = await captureExternalSessionOperationExecutionContext(actionId, input, executionContext);
       const authorization = admitted?.externalActionExecutionAuthorization;
       const binding = authorization?.binding;
-      const transcriptTarget = binding && binding.actionId === actionId ? readForeignRetainedSessionTranscriptTargetV1(binding) : undefined;
+      const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
+      const transcriptTarget = !usesCloud && binding?.actionId === actionId
+        ? readForeignRetainedSessionTranscriptTargetV1(binding) : undefined;
       if (binding && transcriptTarget) {
         const page = actionId === EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID;
         const parsed = (page ? ExternalSessionTranscriptPageRequestSchema : ExternalSessionTranscriptReadAfterRequestSchema).safeParse(input);
@@ -529,7 +531,6 @@ export function createExternalSessionRpcActionExecutor(
         }
         return { ok: true, result };
       }
-      const usesCloud = projectExternalSessionCloudActionScopeV1(actionId, input) === true;
       const cloudRead = usesCloud ? openExternalSessionCloudReadScope({
         authorization: admitted?.externalActionExecutionAuthorization,
         signal: admitted?.signal ?? new AbortController().signal,

@@ -454,7 +454,8 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
         ...(input.signal ? { signal: input.signal } : {}) }), input.signal);
   let rootAdmittedTarget: ExternalActionTargetV1 | undefined;
   const rootBinding = executionAuthorization?.success ? executionAuthorization.data.binding : undefined;
-  const retainedTranscript = rootBinding && accountPrincipal?.authority === 'present_user'
+  const externalSessionCloud = readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
+  const retainedTranscript = rootBinding && !externalSessionCloud && accountPrincipal?.authority === 'present_user'
     ? readForeignRetainedSessionTranscriptTargetV1(rootBinding) : undefined;
   if (retainedTranscript && executionAuthorization?.success) {
     const authorization = executionAuthorization.data;
@@ -473,8 +474,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const requesterConfirmation = rootBinding?.workflowRequesterConfirmation;
   const pressedWorkflowStart = rootBinding !== undefined && isRestrictedWorkflowStartBindingV1(rootBinding);
   const scopedDetachedRun = rootBinding !== undefined && isScopedDetachedRunBindingV1(rootBinding);
-  const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success
-    && readExternalSessionCloudActionScopeV1(actionId.data, envelope.data) === true;
+  const externalSessionCloudPat = apiTokenPrincipal && executionAuthorization?.success && externalSessionCloud;
   if (externalSessionCloudPat && executionAuthorization.data.binding.accountId !== executionAuthorization.data.binding.custodianAccountId) {
     // The full-Account material stays on the requester's Machine. Verify before returning
     // the content-free refusal, without opening the envelope or selecting a profile.

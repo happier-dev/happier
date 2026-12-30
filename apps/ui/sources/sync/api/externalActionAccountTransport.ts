@@ -96,7 +96,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     ExternalActionRequestEnvelopeV1Schema, parseExternalActionResponseEnvelopeV1, readExternalActionResponseExecutionV1, projectExternalActionHttpFailureV1, ExternalActionExecutionAuthorizationV1Schema,
     ExternalActionExecutionAuthorizationRequestV1Schema, bindExternalActionExecutionAuthorizationHttpPathV1, isRestrictedWorkflowStartBindingV1, isScopedDetachedRunBindingV1, startsEncryptedForeignRunV1,
     isExternalActionSubmittedUnknownHttpResponse, projectExternalActionManagedAdmissionV1, projectExternalActionWorkflowPreparationTargetV1,
-    type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
+    projectExternalSessionCloudActionScopeV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -1687,6 +1687,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         || params.managedContinuation !== undefined;
     const foreignGuest = custody !== undefined && custody.custodian.accountId !== account.accountId;
     const retainedTranscriptSessionId = foreignGuest && binding.target.kind === 'session'
+        && !projectExternalSessionCloudActionScopeV1(binding.actionId, params.input)
         && isRetainedSessionTranscriptActionIdV1(binding.actionId) ? binding.target.sessionId : undefined;
     const retainedSessionTranscript = retainedTranscriptSessionId !== undefined;
     if (retainedSessionTranscript && (params.invocation || params.authority !== 'present_user')) return failure('present_user_required');
@@ -3807,7 +3808,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             credential: account.credentialAuthorityKind, authority: params.authority ?? params.invocation?.authority, caller, surface });
     // This Action would carry the person's sign-in, and that Machine runs their Sessions without it.
     if (actsOnSession && !reviewCountSession && !requestedRestrictedAttachedReview && foreignCustody && custody.sessionStart === 'scoped'
-        && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId))
+        && !(target.kind === 'session' && isRetainedSessionTranscriptActionIdV1(params.actionId)
+            && !projectExternalSessionCloudActionScopeV1(params.actionId, params.input))
         && !(custody.accessClass === 'restricted' && isSessionShellTargetV1(params.actionId, target))
         && !bringsPersonSignInToFullMachineV1({ actionId: params.actionId, input: params.input, accessClass: custody.accessClass,
             accountEncryptionMode: isAttachedExecutionRunStartV1(params.actionId, params.input)

@@ -1,6 +1,6 @@
 import { readForeignRetainedSessionTranscriptTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, prepareExternalActionResponseEnvelopeV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { ActionExecuteResult, ExternalActionDaemonDispatchRequest, ExternalActionDaemonDispatchResultV1 } from '@happier-dev/protocol';
 import type { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { isSocketRpcActionApiServerOriginAuthorizationContext } from '@happier-dev/protocol/socketRpc';
@@ -192,6 +192,7 @@ export function registerExternalActionRpcHandler(
     const tokenLocalHistoryRead = tokenAdmission && isGuestApiTokenLocalHistoryRead(binding);
     const retainedGuestTranscript = options.sessionId === undefined
       && 'authentication' in request.principal && request.principal.authority === 'present_user'
+      && !readExternalSessionCloudActionScopeV1(request.actionId, request.envelope)
       && readForeignRetainedSessionTranscriptTargetV1(binding) !== undefined;
     const guestApiToken = tokenAdmission && options.prepareRequesterAccountContext !== undefined && isGuestApiTokenActionCustody(binding);
     const refusedTargetPhase = signal?.aborted ? 'target_cancelled'

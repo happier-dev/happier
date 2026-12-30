@@ -25,7 +25,8 @@ import { projectExternalActionHandoffAdmissionV1, projectExternalActionPendingRe
     projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1, projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
     readExternalActionProjectSourceSetupEnvelopeV1, readExternalActionReviewDocumentSubjectEnvelopeV1, projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
     projectExternalActionContributedActionEnvelopeV1, projectExternalActionTeamQuotaEnvelopeResourceIdV1,
-    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1, projectExternalActionSessionBatchEnvelopeOperandsV1 } from '@happier-dev/protocol/actions/externalActionApi';
+    projectExternalActionDeploymentReadEnvelopeAdmissionV1, projectExternalActionDiscussionEnvelopeOperandsV1,
+    projectExternalActionSessionBatchEnvelopeOperandsV1, readExternalSessionCloudActionScopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { SOCKET_RPC_EVENTS } from "@happier-dev/protocol/socketRpc";
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SessionStopInputSchema } from '@happier-dev/protocol/actions/specs/session/control';
@@ -548,7 +549,8 @@ async function isAccountActionTransportCiphertextAllowed(
         const { currentness: { encryptionMode: mode } } = fence.account;
         if (mode !== 'e2ee') return false;
         // A retained guest transcript uses the Session's invocation frame.
-        if (!requesterAccountContext && !invocationTransportKey && readForeignRetainedSessionTranscriptTargetV1(binding)) {
+        if (!requesterAccountContext && !invocationTransportKey && !readExternalSessionCloudActionScopeV1(binding.actionId, envelope)
+            && readForeignRetainedSessionTranscriptTargetV1(binding)) {
             return isExternalActionInvocationTransportFrameV2(ciphertext);
         }
         // The validated saved Describe carries the invocation key in its single installation codec.
