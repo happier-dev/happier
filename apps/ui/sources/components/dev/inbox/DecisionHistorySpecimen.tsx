@@ -131,7 +131,7 @@ export function DecisionHistorySpecimen(props: Readonly<{ state: DecisionHistory
                 setTimeout(() => put('arrived'), 2_500);
                 return { localId, status: 'sending' };
             }}
-            onOpenSource={() => undefined} onOpenOutcome={() => undefined} onOpenRun={() => undefined} automationName={row.answeredThrough ? 'Claude' : undefined} rule={describeLeadAnswerRule(lead) ?? undefined} onChangeRule={openLead} onClose={() => setSelected(null)} />;
+            onOpenSource={() => undefined} onOpenOutcome={() => undefined} onOpenRun={() => undefined} automationName={row.answeredThrough ? 'Claude' : undefined} rule={row.answeredThrough ? describeLeadAnswerRule(lead) ?? undefined : undefined} onChangeRule={openLead} onClose={() => setSelected(null)} />;
     };
     return <DecisionHistoryView history={history} selectedKey={selected} onSelect={setSelected} renderDetail={renderDetail}
         show={show} onShow={setShow} leadTrigger={LEAD_TRIGGER} lead={props.lead ? <LeadAnswerSection lead={props.lead === 'loading' ? null : lead} reading={props.lead === 'loading'} onOpen={openLead} onReadAgain={() => undefined} /> : null} />;

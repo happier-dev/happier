@@ -30,6 +30,8 @@ type ChoicesProps = Readonly<{
   recommendedIndex: number | null;
   /** An answer that was given: the chosen ones stand out, the others step back. */
   recorded?: boolean;
+  /** The question leads its own page: each choice is a card, and a check at its end marks the one that counts. */
+  prominent?: boolean;
   /** The choices a correction replaces, struck through where they are no longer chosen. */
   replaced?: ReadonlySet<number>;
   canInteract: boolean;
@@ -52,6 +54,7 @@ type ChoiceProps = Readonly<{
   selected: boolean;
   recommended: boolean;
   recorded: boolean;
+  prominent: boolean;
   replaced: boolean;
   canInteract: boolean;
   inTray: boolean;
@@ -89,6 +92,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       selected={props.selected.has(choiceIndex)}
       recommended={props.recommendedIndex === choiceIndex}
       recorded={props.recorded === true}
+      prominent={props.prominent === true}
       replaced={props.replaced?.has(choiceIndex) === true && !props.selected.has(choiceIndex)}
       canInteract={props.canInteract}
       inTray={props.inTray}
@@ -100,7 +104,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
       focusRef={choiceIndex === 0 ? props.firstChoiceRef : undefined}
     />
   ));
-  if (multiSelect) return tiled ? <View style={styles.tiles}>{rendered}</View> : <>{rendered}</>;
+  if (multiSelect) return tiled || props.prominent ? <View style={[tiled ? styles.tiles : styles.group, props.prominent && styles.cards]}>{rendered}</View> : <>{rendered}</>;
   return (
     <HappierItemGroupBehavior
       accessibilityRole="radiogroup"
@@ -110,7 +114,7 @@ export function AskUserQuestionChoices(props: ChoicesProps) {
         <View
           role="radiogroup"
           accessibilityLabel={props.questionLabel}
-          style={tiled ? styles.tiles : styles.group}
+          style={[tiled ? styles.tiles : styles.group, props.prominent && styles.cards]}
         >
           {projected}
         </View>
@@ -141,7 +145,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
     if (key === 'Enter' && props.selected && props.onSubmitKey()) return true;
     return groupItem.onKeyDown(key);
   };
-  const { selected, inTray, tiled } = props;
+  const { selected, inTray, tiled, prominent } = props;
   const dimmed = !props.canInteract && !(props.recorded && selected);
   const control = (
     <HappierPressable
@@ -175,11 +179,13 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           (inTray
             ? styles.optionButtonSelectedInTray
             : styles.optionButtonSelected),
-        props.recorded && dimmed && styles.optionButtonDisabled,
+        prominent && !tiled && styles.card,
+        prominent && !tiled && selected && styles.cardSelected,
+        props.recorded && dimmed && !props.replaced && styles.optionButtonDisabled,
         pressed && props.canInteract && styles.optionButtonPressed,
       ]}
     >
-      {props.multiSelect ? (
+      {prominent ? null : props.multiSelect ? (
         <View
           style={[
             styles.checkboxOuter,
@@ -208,7 +214,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
             messageId={props.messageId}
             blockId={`tool-question-${props.questionIndex}-option-${props.choiceIndex}-label`}
             text={props.choice.label}
-            style={[styles.optionLabel, props.replaced && styles.optionLabelReplaced]}
+            style={[styles.optionLabel, prominent && styles.cardLabel, props.replaced && styles.optionLabelReplaced]}
           />
           {props.recommended ? (
             <Text
@@ -228,6 +234,7 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
           />
         ) : null}
       </View>
+      {prominent ? <View style={styles.cardMark}>{selected ? <Icon name="check-circle" size={18} color={theme.colors.text.primary} /> : null}</View> : null}
     </HappierPressable>
   );
   if (!tiled) return control;
@@ -236,6 +243,8 @@ function AskUserQuestionChoiceRow(props: ChoiceProps) {
       style={[
         styles.tile,
         selected && (inTray ? styles.optionButtonSelectedInTray : styles.optionButtonSelected),
+        prominent && styles.cardTile,
+        prominent && selected && styles.cardTileSelected,
       ]}
     >
       {props.picture}
@@ -262,6 +271,40 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: 8,
     borderWidth: 1,
     borderColor: theme.colors.border.default,
+  },
+  // Lab `.os6`: an answer on its own page.
+  cards: {
+    gap: theme.space.s8,
+  },
+  card: {
+    alignItems: 'center',
+    gap: theme.space.s12,
+    paddingVertical: 10,
+    paddingHorizontal: 13,
+    borderRadius: 13,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    backgroundColor: 'transparent',
+    boxShadow: `inset 0 0 0 1px ${theme.colors.border.default}`,
+  },
+  cardSelected: {
+    borderColor: theme.colors.text.primary,
+    boxShadow: 'none',
+  },
+  cardTile: {
+    borderRadius: 13,
+    backgroundColor: 'transparent',
+  },
+  cardTileSelected: {
+    borderColor: theme.colors.text.primary,
+    boxShadow: `0 0 0 1px ${theme.colors.text.primary}`,
+  },
+  cardLabel: {
+    ...Typography.variant('body', 'medium'),
+  },
+  cardMark: {
+    width: 18,
+    height: 18,
   },
   optionButtonInTile: {
     borderWidth: 0,

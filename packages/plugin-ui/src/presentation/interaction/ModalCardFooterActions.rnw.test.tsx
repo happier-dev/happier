@@ -33,6 +33,24 @@ describe('HappierModalCardFooterActions on a phone sheet', () => {
     expect(getComputedStyle(row).alignItems).toBe('stretch');
   });
 
+  it('keeps Cancel left of the one main action when a sheet asks for it, and last under several', () => {
+    const slots = (count: number) => {
+      const view = mountThroughReactNativeWeb(<HappierModalCardFooterActions phoneSheet phoneCancel gap={8}
+        cancel={<View testID="dismiss" />}>
+        {Array.from({ length: count }, (_, index) => <View key={index} testID={`action-${index}`} />)}
+      </HappierModalCardFooterActions>);
+      const row = view.container.querySelector<HTMLElement>('[data-testid="dismiss"]')!.parentElement!.parentElement!;
+      return { style: getComputedStyle(row), order: [...row.children].map(slot => (slot.firstElementChild as HTMLElement).dataset.testid) };
+    };
+    const one = slots(1);
+    expect(one.order).toEqual(['dismiss', 'action-0']);
+    // Too long for one line, the main action goes above Cancel and neither is cut.
+    expect([one.style.flexDirection, one.style.flexWrap]).toEqual(['row', 'wrap-reverse']);
+    const two = slots(2);
+    expect(two.order).toEqual(['action-1', 'action-0', 'dismiss']);
+    expect(two.style.flexDirection).toBe('column');
+  });
+
   // UISYS-FOOTER-FRAGMENT-1211: what counts as one footer action is decided here. A pair a plugin groups in a Fragment is
   // two actions, stacked with the primary first, exactly as when it supplies them separately.
   it('counts actions grouped in a Fragment one by one', () => {

@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { HappierListDetailLayout, useHappierCollectionLayout, useHappierMaterialColorResolver } from '@happier-dev/plugin-ui/presentation';
 
 import type { DecisionHistoryResult, DecisionHistoryRow as Decision } from '@/activity/history/decisionHistoryTypes';
-import { InboxSection } from '@/components/inbox/InboxSection';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -20,18 +19,18 @@ import { Typography } from '@/constants/Typography';
 import { buildSessionListDateGroups } from '@/sync/domains/session/listing/sessionListDateGroups';
 import { t } from '@/text';
 import { useWindowFontScale } from '@/utils/platform/useWindowFontScale';
-import { decisionTimeOf, wasAnsweredForPerson } from './decisionPresentation';
+import { decisionTimeOf, describeDecisionDay, wasAnsweredForPerson } from './decisionPresentation';
 import type { LeadTrigger } from './automationAnswerer';
 import { DecisionHistoryRow } from './DecisionHistoryRow';
 import { useEarlierDecisions } from './useEarlierDecisions';
 
 const LIST_MIN_WIDTH_PX = 360;
 const DETAIL_MIN_WIDTH_PX = 440;
-const LIST_PREFERRED_RATIO = 0.48;
+const LIST_PREFERRED_RATIO = 0.59;
 
 export type DecisionHistoryShow = 'all' | 'forYou';
 
-type Entry = Readonly<{ row: Decision; title?: string; first: boolean; last: boolean }>;
+type Entry = Readonly<{ row: Decision; title?: string }>;
 
 /** What was decided, by day, with the open decision beside the list (on a phone, its own page). */
 export const DecisionHistoryView = React.memo(function DecisionHistoryView(props: Readonly<{
@@ -58,7 +57,7 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
     const selected = React.useMemo(() => history.rows.find(row => row.key === selectedKey) ?? null, [history.rows, selectedKey]);
     const entries = React.useMemo(() => buildSessionListDateGroups({ items: history.rows, readMeaningfulActivityAt: decisionTimeOf })
         .flatMap((day): Entry[] => day.items.map((row, index) => ({
-            row, first: index === 0, last: index === day.items.length - 1, ...(index === 0 ? { title: day.title } : {}),
+            row, ...(index === 0 ? { title: describeDecisionDay(decisionTimeOf(row), day.title) } : {}),
         }))), [history.rows]);
     const missing = history.unavailable.length;
     const missingSessions = history.unavailable.filter(({ source }) => 'sessionId' in source).length;
@@ -82,10 +81,10 @@ export const DecisionHistoryView = React.memo(function DecisionHistoryView(props
         </>
     );
     const renderItem = React.useCallback(({ item }: { item: Entry }) => (
-        <InboxSection testID={`decision-history.day:${item.row.key}`} title={item.title} surface="page"
-            virtualizedSegment={item.first && item.last ? undefined : { first: item.first, last: item.last }}>
+        <ItemGroup surface="none" header="none" style={item.title ? styles.day : styles.next}>
+            {item.title ? <Text accessibilityRole="header" style={styles.dayTitle}>{item.title}</Text> : null}
             <DecisionHistoryRow row={item.row} selected={item.row.key === selectedKey} onOpen={onSelect} showReason={show === 'forYou'} leadTrigger={leadTrigger} />
-        </InboxSection>
+        </ItemGroup>
     ), [leadTrigger, onSelect, selectedKey, show]);
     const list = (
         <VirtualizedItemList<Entry>
@@ -146,6 +145,9 @@ function DetailSlot(props: Readonly<{ row: Decision; render: (row: Decision, asP
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0 },
     show: { marginTop: theme.space.s12 },
+    day: { marginTop: 22 },
+    next: { marginTop: theme.space.s8 },
+    dayTitle: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary, marginBottom: theme.space.s8 },
     line: { marginTop: theme.space.s12, marginBottom: theme.space.s4 },
     footer: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: theme.space.s8, paddingVertical: theme.space.s20 },
     footerText: { ...Typography.variant('meta'), color: theme.colors.text.secondary },

@@ -1306,6 +1306,7 @@ function resolveStaticInstanceTitle(ref: DestinationRef, { href, destination, pr
     if (!href) return null;
     const pathname = href.split(/[?#]/, 1)[0]!;
     if (isApprovalInstanceRef(ref)) return t('approvals.title');
+    if (isInboxHistoryRef(ref)) return t('inbox.work.history.open');
     if (ref.kind === 'settings') {
         // Entity pages supply their current identity after hydration. The route's
         // generic native-header title must not stand in for that identity.
@@ -1323,7 +1324,7 @@ export function resolveWorkspaceDestinationInstanceRoute(catalog: readonly Compa
     const destination = href ? resolveCurrentAppDestination(catalog, href) : null;
     const presentation = destination?.kind === 'plugin' && destination.container === 'appPage'
         ? resolvePluginPageView(destination, catalog, destination.destination.pluginId, readPluginAppPageRouteView(ref.params.view))
-        : destination;
+        : destination && isInboxHistoryRef(ref) ? { ...destination, icon: 'clock-counter-clockwise' as const } : destination;
     return { href, destination, presentation };
 }
 
@@ -1474,6 +1475,12 @@ export function readDestinationSessionAddress(ref: DestinationRef): Readonly<{ s
 export function isApprovalInstanceRef(ref: DestinationRef): boolean {
     return ref.kind === 'inbox'
         && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'inbox/approvals/[id]';
+}
+
+/** What was decided is its own page of the Inbox, with its own name and mark. */
+function isInboxHistoryRef(ref: DestinationRef): boolean {
+    return ref.kind === 'inbox'
+        && matchWorkspaceDestinationRoute(ref.params.workspacePathname ?? '')?.routeKey === 'inbox/history';
 }
 
 function readSettingsEntityTitleDemand(ref: DestinationRef) {

@@ -5,6 +5,7 @@ import { Timeline, type TimelineItemContent } from '@happier-dev/plugin-ui';
 
 import type { DecisionHistoryRow, DecisionOutcomeItem, DecisionOutcomesResult } from '@/activity/history/decisionHistoryTypes';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
+import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { SaveMemoryDecisionSheet } from '@/components/memory/SaveMemoryDecisionSheet';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { areAllQuestionsAnswered, buildQuestionFormAnswers } from '@/components/tools/renderers/workflow/questionAnswers';
@@ -13,8 +14,7 @@ import { QuestionFields } from '@/components/tools/renderers/workflow/QuestionFi
 import type { QuestionFormState } from '@/components/tools/renderers/workflow/useQuestionForm';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { RoundButton } from '@/components/ui/buttons/RoundButton';
-import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -22,19 +22,18 @@ import { Typography } from '@/constants/Typography';
 import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { QuestionCorrection, QuestionCorrectionsResult, SendQuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
 import { t } from '@/text';
-import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
+import { useDeviceType } from '@/utils/platform/responsive';
 import {
-    describeCorrectedAnswer, describeCorrectionFailure, describeDecisionAnswer, describeDecisionSubject, describeWholeDecision, useDecisionAnswerer, useDecisionSourceName, type DecisionAnswerer,
+    describeCorrectedAnswer, describeCorrectionFailure, describeDecisionAnswer, describeDecisionMoment, describeDecisionSubject, describeWholeDecision, useDecisionAnswerer, useDecisionSourceName, type DecisionAnswerer,
 } from './decisionPresentation';
 
 type Step =
     | Readonly<{ kind: 'answered'; key: string; at: number }>
     | Readonly<{ kind: 'corrected'; key: string; at: number; correction: QuestionCorrection }>
+    | Readonly<{ kind: 'arrival'; key: string; at: number; correction: QuestionCorrection }>
     | Readonly<{ kind: 'outcome'; key: string; at: number; item: DecisionOutcomeItem }>;
 
-const OUTCOME_GLYPH: Readonly<Record<DecisionOutcomeItem['kind'], IconName>> = {
-    ended: 'check', running: 'play', stopped: 'stop', failed: 'warning', artifact: 'file', file: 'file', message: 'chat',
-};
+const NAME_SLOT = '\u0001';
 
 export type DecisionDetailProps = Readonly<{
     row: DecisionHistoryRow;
@@ -62,6 +61,8 @@ export type DecisionDetailProps = Readonly<{
 export const DecisionDetail = React.memo(function DecisionDetail(props: DecisionDetailProps) {
     const { row, outcomes, corrections, asPage } = props;
     const { theme } = useUnistyles();
+    // On a phone the bar's actions are touch height and share its width.
+    const phone = useDeviceType() === 'phone';
     const answerer = useDecisionAnswerer(row, props.automationName);
     const sourceName = useDecisionSourceName(row, outcomes.sessionTitle);
     const questions = row.questions;
@@ -100,18 +101,17 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
         }
     };
     const expired = row.kind === 'question' && !questions;
+    const barLine = refusal ? t(`inbox.work.history.refusal.${refusal}`) : !now ? null
+        : latest?.status === 'arrived' ? t('inbox.work.history.correctionSent') : latest?.status === 'sending' ? t('answerTogether.sending') : null;
     const title = row.kind === 'approval' ? t('inbox.work.history.anApproval')
         : answerer?.kind === 'you' ? t('inbox.work.history.yourAnswer')
         : answerer ? t('inbox.work.history.nameAnswer', { name: answerer.name }) : t('inbox.work.history.anAnswer');
-    const facts = [sourceName, row.projectName, row.completedAt === undefined ? null : formatAsOfTime(row.completedAt)].filter((fact): fact is string => Boolean(fact));
 
     return (
         <View testID="decision-history.detail" style={styles.root}>
             <PaneHeader
                 testID="decision-history.detail.header"
                 title={title}
-                line={{ segments: facts }}
-                actions={expired ? null : <RoundButton testID="decision-history.open-source" size="small" display="ghost" title={t('inbox.work.history.openSource')} onPress={props.onOpenSource} />}
                 {...(asPage ? { navigation: { onBack: props.onClose, includeTopInset: true, backTestID: 'decision-history.back' } } : { onClose: props.onClose })}
             />
             <ScrollView style={styles.scroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
@@ -149,38 +149,38 @@ export const DecisionDetail = React.memo(function DecisionDetail(props: Decision
                         {props.onChangeRule ? <TextLinkButton testID="decision-history.change-rule" label={t('inbox.work.lead.changeRule')} onPress={props.onChangeRule} /> : null}
                     </View>
                 ) : null}
-                {draft ? <Text style={styles.reason}>{t('inbox.work.history.correctionGoesTo', { name: sourceName })}</Text> : (
-                    <>
-                        {now ? <Text accessibilityLiveRegion="polite" style={styles.reason}>{t('inbox.work.history.correctionSent')}</Text> : null}
-                        <DecisionSteps row={row} answerer={answerer} outcomes={outcomes} corrections={corrections.corrections}
-                            sourceName={sourceName} onOpenOutcome={props.onOpenOutcome} />
-                        {refusal ? (
-                            <View testID="decision-history.read-only" style={styles.note}>
-                                <Icon name="lock" size={16} color={theme.colors.text.tertiary} />
-                                <Text style={[styles.reason, styles.noteText]}>{t(`inbox.work.history.refusal.${refusal}`)}</Text>
-                            </View>
-                        ) : null}
-                    </>
+                {draft ? (
+                    <View style={styles.goesTo}>
+                        {row.agentId ? <AgentIcon agentId={row.agentId} size={18} /> : null}
+                        <Text style={[styles.reason, styles.grow]}>
+                            {t('inbox.work.history.correctionGoesTo', { name: NAME_SLOT }).split(/(\u0001)/u).map((part, index) => part === NAME_SLOT
+                                ? <Text key={index} style={styles.goesToName}>{sourceName}</Text> : part)}
+                        </Text>
+                    </View>
+                ) : (
+                    <DecisionSteps row={row} answerer={answerer} outcomes={outcomes} corrections={corrections.corrections}
+                        sourceName={sourceName} onOpenOutcome={props.onOpenOutcome} onOpenSource={expired ? undefined : props.onOpenSource} />
                 )}
             </ScrollView>
             {draft ? (
                 <PagePinnedBar appearance="embedded" style={styles.bar}>
-                    <View style={styles.barEnd}>
-                        <RoundButton testID="decision-history.cancel" size="small" display="ghost" title={t('common.cancel')} disabled={sending} onPress={() => setDraft(null)} />
-                        <RoundButton testID="decision-history.send" size="small" title={t('inbox.work.history.sendCorrection')} disabled={!canSend} loading={sending} busyKeepsTitle onPress={() => { void send(); }} />
-                    </View>
+                    <RoundButtonSizeScope size={phone ? 'sheet' : 'normal'} presentation="inline"><View style={styles.barEnd}>
+                        <RoundButton testID="decision-history.cancel" display="ghost" title={t('common.cancel')} disabled={sending} onPress={() => setDraft(null)} />
+                        <RoundButton testID="decision-history.send" title={t('inbox.work.history.sendCorrection')} disabled={!canSend} loading={sending} busyKeepsTitle onPress={() => { void send(); }} />
+                    </View></RoundButtonSizeScope>
                 </PagePinnedBar>
-            ) : canCorrect || seed ? (
+            ) : canCorrect || seed || barLine ? (
                 <PagePinnedBar appearance="embedded" style={styles.bar}>
-                    <View style={styles.barEnd}>
+                    <RoundButtonSizeScope size={phone ? 'sheet' : 'normal'} presentation="inline"><View style={styles.barEnd}>
+                        {barLine ? <Text testID={refusal ? 'decision-history.read-only' : undefined} accessibilityLiveRegion="polite" style={[styles.reason, phone ? styles.barLinePhone : styles.barLine]}>{barLine}</Text> : null}
                         {seed ? (
-                            <View ref={rememberRef} collapsable={false}>
-                                <RoundButton testID="decision-history.remember" size="small" display="secondary" disabled={remembered}
+                            <View ref={rememberRef} collapsable={false} style={phone ? styles.grow : undefined}>
+                                <RoundButton testID="decision-history.remember" display="secondary" disabled={remembered}
                                     title={remembered ? t('tools.askUserQuestion.remembered') : t('tools.askUserQuestion.rememberThis')} onPress={() => setRemembering(true)} />
                             </View>
                         ) : null}
-                        {canCorrect ? <RoundButton testID="decision-history.correct" size="small" title={t('inbox.work.history.correct')} onPress={() => setDraft(standing)} /> : null}
-                    </View>
+                        {canCorrect ? <RoundButton testID="decision-history.correct" style={phone ? styles.grow : undefined} display={now ? 'ghost' : undefined} title={t('inbox.work.history.correct')} onPress={() => setDraft(standing)} /> : null}
+                    </View></RoundButtonSizeScope>
                 </PagePinnedBar>
             ) : null}
             {remembering && seed ? (
@@ -199,50 +199,50 @@ function DecisionSteps(props: Readonly<{
     corrections: readonly QuestionCorrection[];
     sourceName: string;
     onOpenOutcome: (item: DecisionOutcomeItem) => void;
+    onOpenSource?: () => void;
 }>) {
     const { theme } = useUnistyles();
-    const { row, answerer, outcomes, corrections, sourceName, onOpenOutcome } = props;
+    const { row, answerer, outcomes, corrections, sourceName, onOpenOutcome, onOpenSource } = props;
     const steps = React.useMemo(() => {
         const all: Step[] = [
             ...(row.completedAt === undefined ? [] : [{ kind: 'answered' as const, key: 'answered', at: row.completedAt }]),
             ...outcomes.items.map(item => ({ kind: 'outcome' as const, key: item.key, at: item.at, item })),
-            ...corrections.map(correction => ({ kind: 'corrected' as const, key: correction.localId, at: correction.at, correction })),
+            ...corrections.flatMap(correction => [
+                { kind: 'corrected' as const, key: correction.localId, at: correction.at, correction },
+                { kind: 'arrival' as const, key: `${correction.localId}:arrival`, at: correction.at, correction },
+            ]),
         ];
         return all.sort((a, b) => a.at - b.at);
     }, [corrections, outcomes.items, row.completedAt]);
-    const glyph = (name: IconName) => <Icon name={name} size={14} color={theme.colors.text.secondary} />;
-    const heading = (lead: string, words?: string | null) => (
-        <Text style={styles.step}><Text style={styles.stepLead}>{lead}</Text>{words ? ` · ${words}` : ''}</Text>
-    );
+    const open = (key: string, onPress: () => void) => <TextLinkButton testID={`decision-history.open:${key}`} label={t('common.open')} onPress={onPress} />;
+    // The way to the work stands where the work says something; until then beside the answer itself.
+    const answerOpens = onOpenSource && outcomes.items.length === 0 ? onOpenSource : undefined;
     const renderStep = (step: Step): TimelineItemContent => {
-        const time = <Text style={styles.time}>{formatAsOfTime(step.at)}</Text>;
+        const time = <Text style={styles.time}>{describeDecisionMoment(step.at)}</Text>;
+        const heading = (lead: string, answer?: string | null) => <Text style={styles.step}>{answer ? t('inbox.work.history.stepAnswer', { step: lead, answer }) : lead}</Text>;
         if (step.kind === 'answered') {
             const lead = row.kind === 'approval' ? describeDecisionAnswer(row)
                 : answerer?.kind === 'you' ? t('inbox.work.history.youAnswered')
                 : answerer ? t('inbox.work.history.nameAnswered', { name: answerer.name }) : t('inbox.work.history.wasAnswered');
-            return { glyph: glyph(row.kind === 'approval' ? 'shield-check' : 'chat'), heading: heading(lead, row.kind === 'approval' || !row.answer?.described ? null : describeDecisionAnswer(row)), time };
+            return { glyph: null, time, heading: heading(lead, row.kind === 'approval' || !row.answer?.described ? null : describeDecisionAnswer(row)),
+                trailing: answerOpens ? open('source', answerOpens) : undefined };
         }
         if (step.kind === 'corrected') {
-            return {
-                glyph: glyph('pencil-simple'), time,
-                heading: heading(t('inbox.work.history.youCorrected'), describeCorrectedAnswer(row, step.correction.draft)),
-                body: <CorrectionArrival correction={step.correction} name={sourceName} row={row} />,
-            };
+            return { glyph: null, own: true, time, heading: heading(t('inbox.work.history.youCorrected'), describeCorrectedAnswer(row, step.correction.draft)) };
+        }
+        if (step.kind === 'arrival') {
+            return { glyph: step.correction.status === 'sending' ? <ActivitySpinner size={13} color={theme.colors.text.secondary} /> : null,
+                heading: <CorrectionArrival correction={step.correction} name={sourceName} row={row} /> };
         }
         const { item } = step;
-        return {
-            glyph: glyph(OUTCOME_GLYPH[item.kind]), time,
-            heading: item.open
-                ? <Text accessibilityRole="link" numberOfLines={2} onPress={() => onOpenOutcome(item)} style={[styles.stepLead, styles.link]}>{outcomeWords(item)}</Text>
-                : heading(outcomeWords(item)),
-        };
+        return { glyph: null, time, heading: heading(outcomeWords(item)), trailing: open(item.key, () => onOpenOutcome(item)) };
     };
     if (steps.length === 0 && outcomes.status !== 'loading' && outcomes.status !== 'partial') return null;
     return (
         <View testID="decision-history.outcomes" style={styles.outcomes}>
             <Text accessibilityRole="header" style={styles.section}>{t('inbox.work.history.outcomes')}</Text>
             <CorePluginUiPresentationScope>
-                <Timeline<Step> inline timeAlign="end" accessibilityLabel={t('inbox.work.history.outcomes')} items={steps} keyForItem={step => step.key} renderItem={renderStep} />
+                <Timeline<Step> inline marker="dot" accessibilityLabel={t('inbox.work.history.outcomes')} items={steps} keyForItem={step => step.key} renderItem={renderStep} />
             </CorePluginUiPresentationScope>
             {outcomes.status === 'loading' ? <ActivitySpinner size="small" color={theme.colors.text.tertiary} />
                 : outcomes.status === 'partial' ? <Text style={styles.reason}>{t('inbox.work.history.outcomesPartial')}</Text> : null}
@@ -263,7 +263,6 @@ function outcomeWords(item: DecisionOutcomeItem): string {
 }
 
 function CorrectionArrival(props: Readonly<{ correction: QuestionCorrection; name: string; row: DecisionHistoryRow }>) {
-    const { theme } = useUnistyles();
     const { correction, name, row } = props;
     const waiting = correction.status === 'waiting_for_computer';
     // The Home keeps a correction until the computer takes it; only an absent computer is worth waiting words.
@@ -274,9 +273,8 @@ function CorrectionArrival(props: Readonly<{ correction: QuestionCorrection; nam
         : correction.status === 'not_confirmed' ? t('inbox.work.history.notConfirmed', { name })
         : t('inbox.work.history.correctionFailed', { reason: describeCorrectionFailure(correction.reason) });
     return (
-        <View testID={`decision-history.arrival:${correction.status}`} accessibilityLiveRegion="polite" style={styles.arrival}>
-            {correction.status === 'arrived' ? <Icon name="check" size={14} color={theme.colors.text.secondary} /> : null}
-            <Text style={[styles.arrivalText, correction.status === 'failed' && styles.failed, correction.status === 'not_confirmed' && styles.attention]}>{words}</Text>
+        <View testID={`decision-history.arrival:${correction.status}`} accessibilityLiveRegion="polite">
+            <Text style={[styles.step, correction.status === 'failed' && styles.failed, correction.status === 'not_confirmed' && styles.attention]}>{words}</Text>
         </View>
     );
 }
@@ -291,18 +289,17 @@ const styles = StyleSheet.create((theme) => ({
     answer: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
     reason: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     leadLinks: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16, rowGap: theme.space.s4 },
-    note: { flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8, paddingTop: theme.space.s4 },
-    noteText: { flex: 1 },
-    outcomes: { gap: theme.space.s8, paddingTop: theme.space.s8 },
-    section: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary },
-    step: { ...Typography.variant('body'), color: theme.colors.text.primary },
-    stepLead: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
-    link: { color: theme.colors.text.link },
-    time: { ...Typography.variant('meta'), lineHeight: Typography.variant('body').lineHeight, color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'] },
-    arrival: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },
-    arrivalText: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 1 },
+    goesTo: { flexDirection: 'row', alignItems: 'flex-start', gap: 9 },
+    goesToName: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
+    grow: { flex: 1 },
+    outcomes: { gap: theme.space.s8 },
+    section: { ...Typography.variant('body', 'medium'), color: theme.colors.text.secondary },
+    step: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
+    time: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     failed: { color: theme.colors.state.danger.textForeground },
     attention: { color: theme.colors.state.attention.textForeground },
     bar: { paddingHorizontal: theme.space.s20, paddingVertical: theme.space.s12, borderTopWidth: 1, borderTopColor: theme.colors.border.default },
     barEnd: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'flex-end', alignItems: 'center', gap: theme.space.s8 },
+    barLinePhone: { width: '100%' },
+    barLine: { flexGrow: 1, flexShrink: 1, flexBasis: 200 },
 }));

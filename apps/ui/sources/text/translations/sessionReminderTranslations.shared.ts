@@ -15,10 +15,9 @@ export const en = {
     quietNextWeek: 'Until next week',
     stopQuiet: 'Don’t tell me',
     title: 'Remind me',
-    inOneHour: 'In 1 hour',
-    inThreeHours: 'In 3 hours',
-    tomorrowMorning: 'Tomorrow morning',
-    nextWeek: 'Next week',
+    dayPart: { night: 'Tonight', morning: 'This morning', afternoon: 'This afternoon', evening: 'This evening' },
+    tomorrow: 'Tomorrow', onMonday: 'On Monday',
+    atTime: ({ when, time }: { when: string; time: string }) => `${when} at ${time}`,
     custom: 'Choose date and time…',
     customTitle: 'Choose date and time',
    

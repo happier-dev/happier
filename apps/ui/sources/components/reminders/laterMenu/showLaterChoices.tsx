@@ -18,10 +18,10 @@ function LaterChoicesCard(props: Readonly<{
 }>) {
     const { theme } = useUnistyles();
     const pluginTheme = React.useMemo(() => projectPluginUiTheme(theme), [theme]);
-    const { item, select } = useLaterMenuChoices(props.choices, true);
+    const { item, select } = useLaterMenuChoices({ ...props.choices, iconColor: theme.colors.text.secondary }, true);
     const [busy, setBusy] = React.useState(false);
     const writing = React.useRef(false);
-    const rows = item?.submenu.items ?? [];
+    const rows = (item?.submenu.items ?? []).map(({ icon, ...row }) => ({ ...row, leading: icon }));
     return <HappierRadioChoiceList
         presentation="rows"
         theme={pluginTheme}

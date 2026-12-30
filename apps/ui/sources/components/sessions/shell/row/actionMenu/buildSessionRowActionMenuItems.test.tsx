@@ -334,6 +334,16 @@ describe('buildSessionRowMoreMenuItems', () => {
         expect(reminder.submenu.items[0]?.checked).toBe(true);
     });
 
+    it('names each time of Later by its part of the day and its clock', () => {
+        const clock = (hour: number) => new Date(2026, 11, 30, hour).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+        const titles = (hour: number) => buildLaterMenuItem({
+            wording: 'later', nowMs: new Date(2026, 11, 30, hour).getTime(), current: null, presets: [], canSchedule: true, canClear: false,
+        }).submenu.items.slice(0, 4).map(item => item.title);
+        expect(titles(11)).toEqual([`This afternoon at ${clock(12)}`, `This afternoon at ${clock(14)}`, `Tomorrow at ${clock(9)}`, `On Monday at ${clock(9)}`]);
+        // Three hours from late evening are tomorrow already.
+        expect(titles(22).slice(0, 2)).toEqual([`This evening at ${clock(23)}`, `Tomorrow at ${clock(1)}`]);
+    });
+
     it('inserts an exact selected timestamp when no preset matches', () => {
         const target = createSessionActionTarget({
             session: makeSession(), serverId: 'server_1', currentUserId: 'user_1', isConnected: true,

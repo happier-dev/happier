@@ -6,11 +6,15 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { DecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import type { LeadAnswerPreview, LeadAnswerRule, LeadAnswers } from '@/activity/leadAnswers/leadAnswerTypes';
 import { describeDecisionAnswer, describeDecisionSubject } from '@/components/inbox/history/decisionPresentation';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
+import { Avatar } from '@/components/ui/avatar/Avatar';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
+import { getAvatarUrl } from '@/sync/domains/profiles/profile';
+import { useProfile } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
 import type { CustomModalInjectedProps } from '@/modal';
 import type { CustomModalChromeConfig } from '@/modal/types';
@@ -61,12 +65,16 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
         setBusy({ kind, wasOn: on });
         setFailed(null);
         const result = await (kind === 'off' ? lead.turnOff() : lead.save(rule));
-        if (result.kind === 'saved') return onClose();
+        if (result.kind === 'saved') {
+            if (kind === 'save') publishPresentationNotice({ key: 'lead-answers', severity: 'info',
+                message: agent ? t('inbox.work.lead.onNow', { name: agent }) : t('inbox.work.lead.onNowUnnamed') });
+            return onClose();
+        }
         setEdited(rule);
         setFailed({ failure: result.failure, wasOn: on });
         // The owner shows what is saved now; the person's own choice stays in the sentence.
         setBusy(null);
-    }, [lead, on, onClose, rule]);
+    }, [agent, lead, on, onClose, rule]);
 
     useModalCardChrome(setChrome, React.useMemo(() => ({
         kind: 'card' as const,
@@ -74,8 +82,13 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
         title: unavailable ? t('inbox.work.lead.title') : <LeadAnswerRuleSentence name={name} rule={rule} projects={lead.projects} disabled={busy !== null} onChange={change} />,
         footer: unavailable ? null : (
             <ModalCardFooterActions
-                cancel={on ? undefined : { onPress: onClose, disabled: busy !== null, testID: 'lead-answers.cancel' }}
-                note={t('inbox.work.lead.correctable')}
+                cancel={on ? undefined : { onPress: onClose, disabled: busy !== null, testID: 'lead-answers.cancel' }} phoneCancel
+                lead={failure ? undefined : (
+                    <View style={styles.note}>
+                        <Icon name="file-text" size={16} color={theme.colors.text.secondary} />
+                        <Text style={styles.noteText}>{t('inbox.work.lead.correctable')}</Text>
+                    </View>
+                )}
                 status={failure} statusTone="danger" statusTestID="lead-answers.failure"
             >
                 {on ? <RoundButton testID="lead-answers.off" display="ghost" title={t('inbox.work.lead.turnOff')} loading={busy?.kind === 'off'}
@@ -85,7 +98,7 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
                     onPress={() => { if (unchanged) onClose(); else void settle('save'); }} />
             </ModalCardFooterActions>
         ),
-    }), [agent, busy, change, complete, failure, lead.projects, name, on, onClose, ready, rule, settle, unavailable, unchanged]));
+    }), [agent, busy, change, complete, failure, lead.projects, name, on, onClose, ready, rule, settle, theme, unavailable, unchanged]));
 
     const previews = props.questions.slice(0, PREVIEWED_QUESTIONS).map(row => lead.preview(rule, row));
     const theirs = previews.filter(preview => preview.goesTo === 'lead');
@@ -107,7 +120,7 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
                             {theirs.map(preview => <Card key={preview.row.key} preview={preview} />)}
                         </Column>
                         <Column stacked={phone} testID="lead-answers.yours" title={t('inbox.work.lead.yours')} count={yours.length} empty={t('inbox.work.lead.none')}
-                            mark={<Icon name="user-circle" size={16} color={theme.colors.text.secondary} />}>
+                            mark={<OwnMark />}>
                             {yours.map(preview => <Card key={preview.row.key} preview={preview} />)}
                         </Column>
                     </View>
@@ -123,20 +136,28 @@ export const LeadAnswerWindow = React.memo(function LeadAnswerWindow(props: Lead
 
 export const LEAD_ANSWER_WINDOW_CHROME: CustomModalChromeConfig = {
     kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
-    dimensions: { size: 'md' }, testID: 'lead-answers-window',
+    dimensions: { size: 'md', width: 640 }, testID: 'lead-answers-window',
 };
 
 function Column(props: Readonly<{ stacked: boolean; testID: string; title: string; mark: React.ReactNode; count: number; empty: string; children: React.ReactNode }>) {
     return (
-        <View testID={props.testID} style={[styles.column, props.stacked && styles.columnStacked]}>
+        <View testID={props.testID} style={[styles.column, props.stacked ? styles.columnStacked : styles.columnTall]}>
             <View accessibilityRole="header" style={styles.columnHead}>
                 {props.mark}
                 <Text style={styles.columnTitle}>{props.title}</Text>
                 <Text style={styles.count}>{props.count}</Text>
             </View>
-            {props.count === 0 ? <Text style={styles.none}>{props.empty}</Text> : props.children}
+            {props.count === 0 ? <Text style={[styles.none, !props.stacked && styles.noneTall]}>{props.empty}</Text> : props.children}
         </View>
     );
+}
+
+const OWN_MARK_KEYS = ['id', 'avatar', 'linkedProviders'] as const;
+const selectOwnMark = (profile: ReturnType<typeof useProfile>) => ({ id: profile.id, imageUrl: getAvatarUrl(profile), thumbhash: profile.avatar?.thumbhash });
+
+function OwnMark() {
+    const { id, imageUrl, thumbhash } = useProfile(selectOwnMark, OWN_MARK_KEYS);
+    return <Avatar id={id} size={18} imageUrl={imageUrl} thumbhash={thumbhash} />;
 }
 
 function Card(props: Readonly<{ preview: LeadAnswerPreview }>) {
@@ -160,18 +181,23 @@ function sameRule(left: LeadAnswerRule, right: LeadAnswerRule): boolean {
 const styles = StyleSheet.create((theme) => ({
     body: { gap: theme.space.s12 },
     caption: { ...Typography.variant('body'), color: theme.colors.text.secondary, textAlign: 'center' },
+    note: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    noteText: { ...Typography.variant('body'), color: theme.colors.text.secondary, flexShrink: 1 },
     waiting: { flexDirection: 'row', justifyContent: 'center', alignItems: 'center', gap: theme.space.s8, paddingVertical: theme.space.s20 },
     columns: { flexDirection: 'row', alignItems: 'stretch', gap: theme.space.s12 },
     stacked: { flexDirection: 'column' },
     columnStacked: { flexGrow: 0, flexShrink: 0, flexBasis: 'auto' },
+    // Tall enough for the five, so a card that moves to the other side moves nothing else (lab `.two6`).
+    columnTall: { minHeight: 330, padding: theme.space.s12, gap: theme.space.s8 },
     column: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, gap: theme.space.s6, padding: theme.space.s10,
-        borderRadius: theme.borderRadius.lg, backgroundColor: theme.colors.surface.inset },
+        borderRadius: 16, backgroundColor: theme.colors.surface.inset },
     columnHead: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, paddingHorizontal: theme.space.s4, paddingVertical: theme.space.s4 },
-    columnTitle: { ...Typography.variant('label', 'semiBold'), color: theme.colors.text.primary, flex: 1, minWidth: 0 },
+    columnTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary, flex: 1, minWidth: 0 },
     count: { ...Typography.variant('body'), color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
-    none: { ...Typography.variant('body'), color: theme.colors.text.tertiary, paddingHorizontal: theme.space.s4, paddingBottom: theme.space.s4 },
-    card: { gap: theme.space.s2, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10, borderRadius: theme.borderRadius.md,
-        borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.surface.base },
+    none: { ...Typography.variant('body'), color: theme.colors.text.secondary, textAlign: 'center', paddingVertical: theme.space.s10 },
+    noneTall: { paddingVertical: 60 },
+    card: { gap: theme.space.s2, paddingHorizontal: theme.space.s12, paddingVertical: theme.space.s10, borderRadius: 11,
+        borderWidth: 1, borderColor: theme.colors.border.default, backgroundColor: theme.colors.edge.cardFill },
     question: { ...Typography.variant('body', 'medium'), color: theme.colors.text.primary },
     fact: { ...Typography.variant('body'), color: theme.colors.text.secondary },
     promise: { ...Typography.variant('body'), color: theme.colors.text.secondary, textAlign: 'center', paddingTop: theme.space.s4 },

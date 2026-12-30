@@ -24,6 +24,8 @@ export const ModalCardFlowBackContext = React.createContext<ModalCardFlowBack | 
 export function ModalCardFooterActions(props: Readonly<{
   /** The quiet dismissal; `title` names it when it is not Cancel (Back one step in, Close after a run). */
   cancel?: Readonly<{ onPress: () => void; testID?: string; disabled?: boolean; title?: string }>;
+  /** Keeps `cancel` in a phone sheet's footer beside its one main action; without it the head's X is the way out there. */
+  phoneCancel?: boolean;
   /** One line, or two short lines that stack on a wide footer (a cost over "Cancel any time") and join on a phone. */
   note?: HappierModalCardFooterNote | null;
   noteTestID?: string;
@@ -116,13 +118,13 @@ export function ModalCardFooterActions(props: Readonly<{
   if (ownLine) return <View style={{ gap: phoneSheet ? theme.space.s8 : theme.space.s12 }}>
     {ownLine}
     <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-      cancel={cancel}
+      cancel={cancel} phoneCancel={props.phoneCancel}
       {...(wideLead && leadFit.stacked ? { note: leadSlot } : {})}>
       {actions}
     </HappierModalCardFooterActions>
   </View>;
   return <HappierModalCardFooterActions phoneSheet={phoneSheet} gap={theme.space.s8}
-    cancel={cancel}
+    cancel={cancel} phoneCancel={props.phoneCancel}
     note={leadSlot ?? status ?? noteAction ?? note}>
     {actions}
   </HappierModalCardFooterActions>;

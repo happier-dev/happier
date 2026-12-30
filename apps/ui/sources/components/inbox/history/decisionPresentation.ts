@@ -6,7 +6,10 @@ import { useSessionDisplayNameSource } from '@/sync/store/hooks';
 import { useKnownAccountActor } from '@/components/account/useKnownAccountActor';
 import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
 import type { QuestionCorrection, QuestionCorrectionDraft, QuestionCorrectionFailureReason } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
+import { countCalendarDaysAgo } from '@/sync/domains/session/listing/sessionListDateGroups';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { getSessionName } from '@/utils/sessions/sessionUtils';
 
 /** Who gave the answer, as the record says it; null when nobody was recorded. */
@@ -86,6 +89,19 @@ function joinAnswers(row: DecisionHistoryRow, described: Readonly<Record<string,
 
 /** A row's clock: the day heading says the day, the row only its time. */
 export const decisionTimeOf = (row: DecisionHistoryRow): number => row.completedAt ?? 0;
+
+/** Today stays "Today"; every other day reads as its date, with the year once it isn't this one. */
+export function describeDecisionDay(at: number, todayTitle: string, now: number = Date.now()): string {
+    if (countCalendarDaysAgo(at, now) <= 0) return todayTitle;
+    return formatWithCachedDateTimeFormatter(at, undefined, {
+        weekday: 'long', day: 'numeric', month: 'long', ...(new Date(at).getFullYear() === new Date(now).getFullYear() ? {} : { year: 'numeric' }),
+    });
+}
+
+/** A step's own line: the day, and its time. */
+export function describeDecisionMoment(at: number): string {
+    return `${describeDecisionDay(at, t('sessionHistory.today'))}, ${formatAsOfTime(at, at)}`;
+}
 
 /** Stable while the same row stays open. */
 export function useDecisionSourceName(row: DecisionHistoryRow, title?: string): string {

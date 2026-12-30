@@ -100,6 +100,7 @@ export function QuestionFields(props: QuestionFieldsProps) {
                   multiSelect={question.multiSelect}
                   selected={form.selections.get(qIndex) ?? NO_SELECTION}
                   recorded={recorded}
+                  prominent={props.prominent}
                   replaced={replaced?.selections.get(qIndex)}
                   recommendedIndex={recommended?.questionIndex === qIndex ? recommended.optionIndex : null}
                   canInteract={canInteract}
@@ -222,7 +223,11 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: -6,
   },
   questionTextProminent: {
-    ...Typography.variant('title'),
+    ...Typography.default('semiBold'),
+    fontSize: 19,
+    lineHeight: 26,
+    letterSpacing: -0.35,
+    marginBottom: 6,
   },
   description: {
     fontSize: 13,

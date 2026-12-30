@@ -25,6 +25,8 @@ export type TimelineItemContent = Readonly<{
    * under a precise pointer it appears with hover or keyboard focus; under a finger it stays in place.
    */
   trailing?: ReactNode;
+  /** With `marker="dot"`: the reader's own step, its dot in full ink. */
+  own?: boolean;
 }>;
 
 export type TimelineProps<Item> = Readonly<{
@@ -50,6 +52,11 @@ export type TimelineProps<Item> = Readonly<{
    * history): the rows render in place, with no scroller of their own, and `header` stands on the sentences' column.
    */
   inline?: boolean;
+  /**
+   * `glyph` (default) frames each event's glyph on the rail. `dot` is a short trail of steps: a plain dot for each,
+   * and a glyph only where a step has one (a spinner while it goes on).
+   */
+  marker?: 'glyph' | 'dot';
   testID?: string;
 }>;
 
@@ -60,6 +67,32 @@ const TIMELINE_METRICS = Object.freeze({
   rowInsetPx: 7,
   sentenceInsetPx: 3,
 });
+const DOT_RAIL_METRICS = Object.freeze({ markerPx: 13, dotPx: 9, railPx: 1, rowInsetPx: 8 });
+
+/** One step on the plain rail: its dot sits on the sentence's first line. */
+function DotTimelineRow({ content, last }: Readonly<{ content: TimelineItemContent; last: boolean }>): ReactElement {
+  const theme = usePluginTheme();
+  const { markerPx, dotPx, railPx, rowInsetPx } = DOT_RAIL_METRICS;
+  const dotTop = 5;
+  return (
+    <Row gap="medium" align="flex-start" style={{ paddingBottom: last ? 0 : rowInsetPx * 2 }}>
+      <Stack align="center" style={{ width: markerPx, alignSelf: 'stretch' }}>
+        {last ? null : (
+          <Stack style={{ position: 'absolute', top: dotTop + dotPx, bottom: -(rowInsetPx * 2 + dotTop), left: (markerPx - railPx) / 2, width: railPx, backgroundColor: theme.colors.divider }} />
+        )}
+        {content.glyph ? <Stack style={{ marginTop: 3 }}>{content.glyph}</Stack> : (
+          <Stack style={{ marginTop: dotTop, width: dotPx, height: dotPx, borderRadius: dotPx / 2, backgroundColor: content.own ? theme.colors.text : theme.colors.mutedText, ...(content.own ? { boxShadow: `0 0 0 3px ${theme.colors.control}` } : {}) }} />
+        )}
+      </Stack>
+      <Stack gap="none" grow style={{ minWidth: 0 }}>
+        {content.heading}
+        {content.time}
+        {content.body}
+      </Stack>
+      {content.trailing}
+    </Row>
+  );
+}
 
 /** The same marker and sentence layout for an inline, stand-alone, or host-windowed rail. */
 export function TimelineRow({ content, first, last, timeAlign }: Readonly<{
@@ -148,7 +181,7 @@ export function TimelineHeading({ children }: Readonly<{ children: ReactNode }>)
 }
 
 /** A themed event rail over List's scrolling, accessibility and viewport ownership. */
-export function Timeline<Item>({ renderItem, endContent, timeAlign = 'sentence', inline = false, ...props }: TimelineProps<Item>): ReactElement {
+export function Timeline<Item>({ renderItem, endContent, timeAlign = 'sentence', inline = false, marker = 'glyph', ...props }: TimelineProps<Item>): ReactElement {
   const lastIndex = props.items.length - 1;
   const sentenceColumn = useTimelineSentenceColumn();
   // With no event there is no rail to line up with, so what follows stands where the empty state does.
@@ -164,7 +197,9 @@ export function Timeline<Item>({ renderItem, endContent, timeAlign = 'sentence',
           <HappierList {...(inlineLabel === undefined ? {} : { accessibilityLabel: inlineLabel })}>
             {props.items.map((item, index) => (
               <View key={props.keyForItem(item, index)} role="listitem">
-                <TimelineRow content={renderItem(item, index)} first={index === 0} last={index === lastIndex} timeAlign={timeAlign} />
+                {marker === 'dot'
+                  ? <DotTimelineRow content={renderItem(item, index)} last={index === lastIndex} />
+                  : <TimelineRow content={renderItem(item, index)} first={index === 0} last={index === lastIndex} timeAlign={timeAlign} />}
               </View>
             ))}
           </HappierList>
@@ -183,7 +218,9 @@ export function Timeline<Item>({ renderItem, endContent, timeAlign = 'sentence',
       })}
       // List owns each row's list membership; a second listitem here would nest one inside another.
       renderItem={(item: Item, index: number) => (
-        <TimelineRow content={renderItem(item, index)} first={index === 0} last={index === lastIndex} timeAlign={timeAlign} />
+        marker === 'dot'
+          ? <DotTimelineRow content={renderItem(item, index)} last={index === lastIndex} />
+          : <TimelineRow content={renderItem(item, index)} first={index === 0} last={index === lastIndex} timeAlign={timeAlign} />
       )}
     />
   );

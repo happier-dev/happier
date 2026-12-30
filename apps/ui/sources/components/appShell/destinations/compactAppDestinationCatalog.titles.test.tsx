@@ -34,7 +34,7 @@ import * as workspaceRoutes from '@/components/appShell/workspace/workspaceRoute
 import * as workspaceRefs from '@/sync/domains/workspaces/workspaceRefs';
 import {
     hrefForDestinationRef,
-    readDestinationInstanceTitle,
+    resolveWorkspaceDestinationInstanceRoute, readDestinationInstanceTitle,
     resolveCompactAppDestinations,
     resolveDestinationRefFromHref,
     useDestinationInstanceTitles,
@@ -280,6 +280,12 @@ describe('Project destination instance titles', () => {
         expect(hook.getCurrent().get('1')).not.toBe(t('artifacts.notFound'));
         await hook.unmount();
     });
+    it('names the Inbox page of past decisions History, with its own mark, before that page has loaded', () => {
+        const ref = destination('/inbox/history');
+        expect(readDestinationInstanceTitle(catalog, ref)).toBe('History');
+        expect(resolveWorkspaceDestinationInstanceRoute(catalog, ref).presentation?.icon).toBe('clock-counter-clockwise');
+    });
+
     it('restores a decided approval subject before and after its artifact arrives without a mounted page', async () => {
         const request = { v: 1 as const, status: 'executed' as const, createdAtMs: 1, updatedAtMs: 3,
             createdBy: { surface: 'system' as const }, actionId: 'session.title.set' as const,

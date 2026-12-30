@@ -202,6 +202,11 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
   );
 });
 
+/** A sentence that is its window's own title: the chips stand in its lines, so the lines leave them room. */
+export function WorkflowSentenceTitle(props: Readonly<{ children: React.ReactNode }>) {
+  return <Text style={styles.sentenceTitle}>{props.children}</Text>;
+}
+
 /** A word of the sentence: copy, never a control. It wraps together with the chip it introduces. */
 export function WorkflowSentenceWord(
   props: Readonly<{ children: string; testID?: string; size?: 'compact' }>,
@@ -301,7 +306,11 @@ const styles = StyleSheet.create((theme) => ({
     height: 'auto',
     borderRadius: theme.borderRadius.md,
     paddingHorizontal: theme.space.s10,
-    paddingVertical: theme.space.s2,
+  },
+  sentenceTitle: {
+    ...Typography.variant('display'),
+    lineHeight: 44,
+    color: theme.colors.text.primary,
   },
   titleLabel: {
     ...Typography.variant('display'),

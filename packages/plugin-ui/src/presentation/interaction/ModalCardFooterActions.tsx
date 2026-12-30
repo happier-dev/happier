@@ -7,6 +7,8 @@ export type HappierModalCardFooterActionsProps = Readonly<{
   note?: React.ReactNode;
   phoneSheet?: boolean;
   preservePhoneActionOrder?: boolean;
+  /** A phone sheet leaves `cancel` to its head's X. This keeps it in the footer too: left of the one main action, or last under several. */
+  phoneCancel?: boolean;
   gap: number;
   children?: React.ReactNode;
 }>;
@@ -63,7 +65,13 @@ export function FooterActionsLayout(props: Omit<HappierModalCardFooterActionsPro
   if (props.phoneSheet) {
     // Phone pairs normally put the primary first. A result sheet can keep its declared reading order.
     const stacked = actions.length > 1;
-    const ordered = actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions;
+    const cancel = props.phoneCancel && props.cancel ? [{ key: 'cancel', action: props.cancel }] : [];
+    // Side by side while both fit whole; otherwise the main action stands above Cancel.
+    if (cancel.length > 0 && actions.length === 1) return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
+      style={[styles.row, styles.wrappingPair, { gap }, surfaceBinding?.style]}>
+      {[...cancel, ...actions].map(({ key, action }) => <View key={key} style={styles.fillPairAction}>{action}</View>)}
+    </View>;
+    const ordered = [...(actions.length === 2 && !props.preservePhoneActionOrder ? [...actions].reverse() : actions), ...cancel];
     return <View testID={testID} {...{ dataSet: surfaceBinding?.dataSet }}
       style={[stacked ? styles.phoneStack : styles.phoneRow, { gap }, surfaceBinding?.style]}>
       {ordered.map(({ key, action }) => <View key={key}

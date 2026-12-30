@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { LeadAnswerProject, LeadAnswerRule } from '@/activity/leadAnswers/leadAnswerTypes';
 import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { SentenceChoice } from '@/components/workflows/sentence/SentenceChoice';
+import { WorkflowSentenceTitle } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { t } from '@/text';
 import { describeLeadAnswerKinds, describeLeadAnswerProjects, LEAD_ANSWER_KINDS } from './leadAnswerPresentation';
 
@@ -26,7 +27,7 @@ export function LeadAnswerRuleSentence(props: Readonly<{
     })), [projects, rule.projectIds]);
     // The sentence is one phrase in every language; its two choices stand where that language puts them.
     const parts = t('inbox.work.lead.sentence', { name: props.name, kinds: KINDS_SLOT, projects: PROJECTS_SLOT }).split(/([\u0001\u0002])/u);
-    return <>{parts.map((part, index) => part === KINDS_SLOT ? (
+    return <WorkflowSentenceTitle>{parts.map((part, index) => part === KINDS_SLOT ? (
         <SentenceChoice key={index} testID="lead-answers.kinds" size="title" title={t('inbox.work.lead.whichQuestions')} disabled={props.disabled}
             label={rule.kinds.length === 0 ? t('inbox.work.lead.chooseKinds') : describeLeadAnswerKinds(rule)} items={kinds}
             onSelect={id => onChange({ ...rule, kinds: LEAD_ANSWER_KINDS.filter(kind => rule.kinds.includes(kind) !== (kind === id)) })} />
@@ -34,5 +35,5 @@ export function LeadAnswerRuleSentence(props: Readonly<{
         <SentenceChoice key={index} testID="lead-answers.projects" size="title" title={t('inbox.work.lead.whichProjects')} disabled={props.disabled}
             label={rule.projectIds.length === 0 ? t('inbox.work.lead.chooseProjects') : describeLeadAnswerProjects(rule, projects)} items={places}
             onSelect={id => onChange({ ...rule, projectIds: rule.projectIds.includes(id) ? rule.projectIds.filter(other => other !== id) : [...rule.projectIds, id] })} />
-    ) : <React.Fragment key={index}>{part}</React.Fragment>)}</>;
+    ) : <React.Fragment key={index}>{part}</React.Fragment>)}</WorkflowSentenceTitle>;
 }
