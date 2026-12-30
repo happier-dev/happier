@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { loadVitestPackageForNodeRequire } from '@/dev/vitestRnShim';
 import { createHydratedPlainMachineFixture, createMachineFixture, createPlainMachineReadHttpResponseFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainAccountEncryptionCurrentnessHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -102,8 +103,18 @@ const authoredAccountArtifact = await (async () => {
         entry: compiled.relativePath, digest: computePluginUiArtifactFileSetSha256DigestV1([{ relativePath: compiled.relativePath, bytes: compiled.bytes }]),
         files: [{ relativePath: compiled.relativePath, digest: computePluginUiArtifactSha256DigestV1(compiled.bytes), byteSize: compiled.bytes.length }],
         builtWith: { bundler: 'esbuild', version: compiled.esbuildVersion }, executable: { exports: compiled.exports }, hostUiApiRange: '^1.0.0' });
-    return { manifest, graph, bytes: compiled.bytes };
+    return { manifest, graph, bytes: compiled.bytes, externalSpecifiers: compiled.externalSpecifiers };
 })();
+
+const disposeAccountArtifactBridges: (() => void)[] = [];
+beforeAll(async () => {
+    for (const specifier of authoredAccountArtifact.externalSpecifiers) {
+        disposeAccountArtifactBridges.push(await loadVitestPackageForNodeRequire(specifier));
+    }
+});
+afterAll(() => {
+    for (const dispose of disposeAccountArtifactBridges) dispose();
+});
 
 const concurrentScope = { serverId: 'concurrent-home', accountId: 'concurrent-account' };
 beforeEach(async () => {
