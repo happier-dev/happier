@@ -2,6 +2,7 @@ import valueParser from 'postcss-value-parser';
 
 import { parseDesignStylesheet, type DesignLayerTreeV1 } from './designMarkup.js';
 import type { DesignPackageFontFaceV1 } from './designPackageV1.js';
+import type { DesignTokenModeV1 } from './designSystemV1.js';
 
 function familyName(value: string): string {
     return value.trim().replace(/\s+/gu, ' ').toLowerCase();
@@ -27,6 +28,10 @@ type FontScene = Readonly<{
     styles?: Readonly<Record<string, string>>;
     stylesheet?: string;
 }>;
+
+export function designFrameFontTokens(modeId: string | undefined, modes: readonly DesignTokenModeV1[]) {
+    return (modeId === undefined ? modes : modes.filter(mode => mode.id === modeId)).map(mode => mode.tokens);
+}
 
 /** Project the packaged faces used by the retained scene, including CSS shorthand, tokens and SVG text. */
 export function collectDesignFontFaces(

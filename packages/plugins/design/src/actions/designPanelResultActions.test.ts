@@ -4,7 +4,10 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createDesignMixFixture, frameId, pinned, work } from '../../testkit/designMixFixture.js';
+import { createDesignPackageAssetV1, decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
 import { createPricingWork } from '../testkit/pricingWork.js';
+import { saveDesignImprovementRound } from '../ui/designImproveResults.js';
+import { DesignPanelImproveEvaluationSchema, projectDesignImprovementFacts } from '../workflows/designPanelResults.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 import { designPanelResultActions } from './designPanelResultActions.js';
 
@@ -110,4 +113,87 @@ it.each([false, true])('carries the judged picture only with its saved environme
     expect(reopened).toMatchObject({ best: { image: draftImage, scene: {
         viewports: draft.viewports, themeModes: draft.themeModes, frames: { [frameId]: { layerTree: draft.frames[frameId]!.layerTree } },
     } } });
+});
+
+it.each([
+    { choice: 'automatic', alreadyInstalled: false },
+    { choice: 'automatic', alreadyInstalled: true },
+    { choice: 'manual after a size and theme change', alreadyInstalled: false },
+])('reopens the chosen draft font after Undo ($choice, already installed: $alreadyInstalled)', async ({ choice, alreadyInstalled }) => {
+    const manual = choice !== 'automatic';
+    const font = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 1));
+    const siblingFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 2));
+    const spareFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 3));
+    const unusedFont = createDesignPackageAssetV1('font/woff2', Uint8Array.of(0x77, 0x4f, 0x46, 0x32, 4));
+    const face = { assetId: font.assetId, family: 'Brand Face' };
+    const siblingFace = { assetId: siblingFont.assetId, family: 'Sibling Face' };
+    const spareFace = { assetId: spareFont.assetId, family: 'Brand Face', style: 'italic' };
+    const unusedFace = { assetId: unusedFont.assetId, family: 'Unused Face' };
+    const home = await createDesignMixFixture({
+        pictures: [font, siblingFont, spareFont, unusedFont], fontFaces: [face, siblingFace, spareFace, unusedFace],
+    });
+    onTestFinished(home.dispose);
+    const { ref } = pinned('destination');
+    const before = home.rows.get(ref.artifactId)!;
+    before.frames[frameId]!.viewportId = 'mobile';
+    before.frames[frameId]!.modeId = 'dark';
+    before.viewports = [{ id: 'mobile', name: 'Mobile', width: manual ? 412 : 390, height: 844 }];
+    before.themeModes = [{ id: 'dark', name: 'Dark', kind: 'dark', tokens: {
+        '--sc-font': '"Brand Face"', '--sc-background': manual ? '#ffaa00' : '#141a17',
+    } }];
+    before.assets = [siblingFont.assetId, spareFont.assetId, ...(alreadyInstalled ? [font.assetId] : [])];
+    before.roots.push('other');
+    before.nodes.other = { kind: 'frame', title: 'Unrelated', children: [] };
+    before.frames.other = { ...structuredClone(before.frames[frameId]!), frameId: 'other', styles: { 'font-family': 'Sibling Face' } };
+    const beforeRevision = home.revisions.get(ref.artifactId)!;
+    const seed = structuredClone(before);
+    seed.viewports[0]!.width = 390;
+    seed.themeModes[0]!.tokens['--sc-background'] = '#141a17';
+    seed.assets = [font.assetId, unusedFont.assetId];
+    home.advance(ref.artifactId, seed);
+    const seedRevision = home.revisions.get(ref.artifactId)!;
+    await home.invoke(DESIGN_ACTION_IDS.restore, { ref, expectedRevision: seedRevision, bodyVersion: beforeRevision.bodyVersion });
+
+    const source = { ref, revision: seedRevision, frameId, rounds: 2 };
+    const { best, saveRevision } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, { source, seed }) as {
+        best: { ref: typeof ref; revision: typeof seedRevision; scene: typeof seed };
+        saveRevision: typeof seedRevision;
+    };
+    const { draft } = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, {
+        source, best, draft: { title: 'Reviewed', html: '<section style="font-family:var(--sc-font)">New copy</section>', hypothesis: 'Clearer.' },
+    }) as { draft: typeof seed };
+    const draftImage = { ...ref, artifactId: 'image-of-draft', revision: seedRevision };
+    const { best: evaluated, ...review } = DesignPanelImproveEvaluationSchema.parse(await home.invoke(DESIGN_ACTION_IDS.panelSaveVariant, {
+        source, bestRef: best.ref, bestRevision: best.revision, saveRevision, draft, title: 'Reviewed', draftImage,
+        decision: { consumedImageCount: 1, value: { decision: 'continue', better: !manual, reason: 'Easier to scan.', notes: [] } },
+    }));
+    let chosen = evaluated;
+    if (manual) {
+        expect(home.revisions.get(ref.artifactId)).toEqual(saveRevision);
+        const rounds = projectDesignImprovementFacts(seedRevision, [
+            { kind: 'draft', round: 1, draft }, { kind: 'evaluated', round: 1, best: evaluated, review },
+        ]);
+        const rejected = rounds.rounds.find(({ round }) => round === 1);
+        if (rejected?.status !== 'rejected') throw new Error('Expected the projected rejected draft');
+        const revision = await saveDesignImprovementRound(home.invoke, source, rejected, rounds.saveRevision, 'Reviewed', new AbortController().signal);
+        chosen = { ref, revision };
+    }
+
+    const { bytes } = home.storedBodyAt(ref.artifactId, chosen.revision);
+    const reopened = decodeDesignPackageV1(bytes!);
+    expect(reopened.fontFaces).toHaveLength(3);
+    expect(reopened.fontFaces).toEqual(expect.arrayContaining([face, siblingFace, spareFace]));
+    expect(reopened.assets.get(font.assetId)?.bytes).toEqual(font.bytes);
+    expect(reopened.assets.get(siblingFont.assetId)?.bytes).toEqual(siblingFont.bytes);
+    expect(reopened.assets.get(spareFont.assetId)?.bytes).toEqual(spareFont.bytes);
+    expect(reopened.assets.has(unusedFont.assetId)).toBe(false);
+    const savedWork = home.rows.get(ref.artifactId)!;
+    expect(savedWork.frames.other!.layerTree).toEqual(before.frames.other!.layerTree);
+    const next = await home.invoke(DESIGN_ACTION_IDS.panelJudgeCandidates, { source, seed, best: chosen });
+    expect(next).toMatchObject({ best: {
+        ...(manual ? {} : { image: draftImage }),
+        scene: { viewports: before.viewports, themeModes: before.themeModes, frames: {
+            [frameId]: { layerTree: draft.frames[frameId]!.layerTree },
+        } },
+    } });
 });

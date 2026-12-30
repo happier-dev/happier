@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/plugin-sdk/resources';
 import { collectDesignBlockLayer, placeDesignBlock, refreshDesignBlockInstance, stampDesignBlockProvenance } from './designBlocks.js';
+import { designCutoutAttribution, designMediaCreditParts, writeDesignCopiedMediaAttribution } from './designUnsplashPhoto.js';
 import { importDesignHtml } from './designMarkup.js';
 import { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } from './designParameters.js';
 import { DesignSystemV1Schema } from './designSystemV1.js';
@@ -672,4 +673,41 @@ it('reports an unresolved Photo override when an imported update duplicates its 
     expect.soft(refreshed.localChangesKept).toBe(0);
     expect(refreshed.droppedSlots).toEqual(['Photo']);
     expect(editDesignWorkLayers(applied.work, 'frame', applied.inverse, 4).work.frames.frame!.layerTree).toEqual(localTree);
+});
+
+it.each([false, true])('updates a Library picture and its credit together, with a local cutout=%s', hasCutout => {
+    const tree = elementWithSlot('<img data-design-param="photo" alt="Photo">', 'library-original');
+    const sourceId = tree.roots[0]!;
+    const original = tree.nodes[sourceId]!;
+    if (original.kind !== 'element') throw new Error('Expected a picture');
+    const place = (author: string, assetId: string) => ({
+        ...original, assetId, attributes: { ...original.attributes, ...writeDesignCopiedMediaAttribution({
+            credit: { text: author }, rights: { label: 'CC BY 4.0' },
+        }, assetId) },
+    });
+    tree.nodes[sourceId] = place('Ada', 'library-original');
+    const block = { id: 'hero', title: 'Hero', revision: 1, layerTree: tree };
+    const placed = placeDesignBlock(block, 'system', id => `placed-${id}`).layerTree;
+    const rootId = placed.roots[0]!;
+    const frame = { frameId: 'frame', frameRevision: 1, layerTree: placed, stylesheet: '', styles: {} };
+    const subject = placed.nodes[rootId]!;
+    if (subject.kind !== 'element') throw new Error('Expected the placed picture');
+    const work: DesignWorkV1 = {
+        v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, roots: ['frame'],
+        nodes: { frame: { kind: 'frame', title: 'Main', children: [] } }, frames: { frame },
+        viewports: [], themeModes: [], assets: ['library-original', 'local-cutout', 'library-next'],
+    };
+    const current = hasCutout ? editDesignWorkLayers(work, 'frame', [
+        { op: 'set_asset', nodeId: rootId, assetId: 'local-cutout' },
+        { op: 'set_attributes', nodeId: rootId, attributes: designCutoutAttribution(subject, 'local-cutout')! },
+    ], 2).work.frames.frame! : frame;
+    const latest = { ...tree, nodes: { ...tree.nodes, [sourceId]: place('Bob', 'library-next') } };
+    const refreshed = refreshDesignBlockInstance(current.layerTree, rootId, { ...block, revision: 2, layerTree: latest }, 'system');
+    const edited = editLayers(current, refreshed.operations, 3);
+    const saved = JSON.parse(JSON.stringify(edited.frame.layerTree)) as typeof latest;
+    const selected = saved.nodes[saved.roots[0]!]!;
+    if (selected.kind !== 'element') throw new Error('Expected the refreshed picture');
+    expect(selected.assetId).toBe(hasCutout ? 'local-cutout' : 'library-next');
+    expect(designMediaCreditParts(selected).map(part => part.text).join('')).toBe(hasCutout ? 'Ada · CC BY 4.0' : 'Bob · CC BY 4.0');
+    expect(editLayers(edited.frame, edited.inverse, 4).frame.layerTree).toEqual(current.layerTree);
 });

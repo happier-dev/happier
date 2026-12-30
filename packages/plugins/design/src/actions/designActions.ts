@@ -26,7 +26,9 @@ import { DesignPreferencesSchema, readOpenedDesignBaseWidths, readOpenedDesignBr
 import { designId } from '../artifacts/designMarkup.js';
 import { decodeDesignImageAsset, DesignPickedImageV1Schema, DesignUploadedImageV1Schema, type DesignPickedImageV1 } from '../artifacts/designMediaImport.js';
 import { designWorkDocument, prepareDesignImageWork, prepareDesignRepoDraftCopy, type DesignWorkCreation } from '../artifacts/designWorkCreation.js';
-import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, mergeDesignWorkMedia, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
+import { collectDesignFontFaces, designFrameFontTokens } from '../artifacts/designFontClosure.js';
+import { DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1, fontFaceIdentityKey, mergeDesignWorkMedia,
+    type DesignPackageAssetV1, type DesignPackageReadOptionsV1 } from '../artifacts/designPackageV1.js';
 import { decodeDesignWorkContent } from '../artifacts/decodeDesignWorkContent.js';
 import { openPinnedStoreDesign } from '../artifacts/publishedDesignContentV1.js';
 import { applyDesignParameters, DesignParameterBatchInputSchema, type DesignParameterMedia } from '../artifacts/designParameters.js';
@@ -632,6 +634,36 @@ const putDesignFrameInput = z.strictObject({
     parentId: z.union([designId, z.null()]).optional(),
 });
 
+const putDesignFrameWithFontSourceInput = putDesignFrameInput.extend({
+    ...artifactMutation,
+    fontSource: z.strictObject({ ref: designArtifactRef, revision }),
+});
+
+type PutDesignFrame = z.output<typeof putDesignFrameInput>;
+type PutDesignFrameWithFontSource = z.output<typeof putDesignFrameWithFontSourceInput>;
+
+async function missingDesignFrameFonts(context: PluginAccountActionContext, basis: OpenArtifactWork,
+    frame: PutDesignFrame['frame'], source: PutDesignFrameWithFontSource['fontSource']): Promise<DesignParameterMedia | undefined> {
+    const origin = await openDesignWorkRevision(context, source.ref, source.revision);
+    if (!origin.media) return undefined;
+    const installedFaces = new Set(basis.media?.fontFaces.map(fontFaceIdentityKey));
+    const tokens = designFrameFontTokens(frame.modeId, origin.work.themeModes);
+    const fontFaces = collectDesignFontFaces(origin.media.fontFaces, [frame], tokens)
+        .filter(face => !installedFaces.has(fontFaceIdentityKey(face)));
+    if (!fontFaces.length) return undefined;
+    const assets = new Map<string, DesignPackageAssetV1>();
+    for (const { assetId } of fontFaces) {
+        const incoming = origin.media.assets.get(assetId)!;
+        const installed = basis.media?.assets.get(assetId);
+        if (installed && (installed.mime !== incoming.mime || installed.bytes.length !== incoming.bytes.length
+            || installed.bytes.some((byte, index) => byte !== incoming.bytes[index]))) {
+            conflict(source.revision, basis.artifact.revision);
+        }
+        assets.set(assetId, installed ?? incoming);
+    }
+    return { assets, fontFaces };
+}
+
 /** Preserve the existing linked frames' base widths before the first fixed size is stored. */
 async function inheritedViewportsBeforeFixedFrame(context: PluginAccountActionContext, basis: WorkMutationBasis) {
     const { work } = basis;
@@ -640,9 +672,13 @@ async function inheritedViewportsBeforeFixedFrame(context: PluginAccountActionCo
     return [...designViewports(work, { breakpoints, personalBreakpoints: [] })];
 }
 
-export async function writeDesignFrame(input: z.output<typeof putDesignFrameInput>, context: PluginAccountActionContext,
+export async function writeDesignFrame(input: PutDesignFrame | PutDesignFrameWithFontSource, context: PluginAccountActionContext,
     checkScene?: (work: DesignWorkV1) => void) {
-    const basis = await readMutation(context, input, { prepareSnapshotRewrite: true });
+    const fontSource = 'fontSource' in input && (
+        input.fontSource.ref.serverId !== input.ref.serverId || input.fontSource.ref.artifactId !== input.ref.artifactId
+        || input.fontSource.revision.bodyVersion !== input.expectedRevision.bodyVersion
+    ) ? input.fontSource : undefined;
+    const basis = await readMutation(context, input, fontSource ? undefined : { prepareSnapshotRewrite: true });
     const work = structuredClone(basis.work);
     if (input.viewport) {
         if (input.frame.viewportId !== input.viewport.id) fail('design_invalid_edit', 'Select the viewport for this frame.');
@@ -668,7 +704,10 @@ export async function writeDesignFrame(input: z.output<typeof putDesignFrameInpu
     if (previousFrame) assertDesignFrameWritePreservesLocks(previousFrame, frame);
     work.frames[id] = frame;
     checkScene?.(work);
-    if ('artifact' in basis) return { ...await save(context, basis, work), frameRevision };
+    if ('artifact' in basis) {
+        const media = fontSource && await missingDesignFrameFonts(context, basis, frame, fontSource);
+        return { ...await save(context, basis, work, undefined, media), frameRevision };
+    }
     return save(context, basis, work);
 }
 
@@ -902,6 +941,7 @@ export const designActions = {
     }, { invokingUi: true, editsRefArtifact: true, checkoutDestination: 'ref' }),
     [ids.frame]: action(ids.frame, { key: 'plugins.design.actions.frame.put', fallback: 'Put Design frame' }, z.union([
         putDesignFrameInput,
+        putDesignFrameWithFontSourceInput,
         // Insert another Work as a template: its frames are copied with the media, tokens and fields they use.
         z.strictObject({
             ...mutation, fromWork: z.strictObject({ ref, frameIds: z.array(designId).min(1).optional() }),

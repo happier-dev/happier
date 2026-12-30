@@ -3,11 +3,12 @@ import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { decodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import type { RenderGeometryObservationV1 } from '@happier-dev/plugin-sdk/ui/client';
 import { designFrameViewports, designViewports } from '../ui/editor/designWorkProjection.js';
-import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance } from './designBlocks.js';
+import { designBlockParameterKey, directParameterTextIds, readDesignBlockBaseline, readDesignBlockProvenance, readLocallyRenamedTextParameter } from './designBlocks.js';
 import { DESIGN_TARGET_ATTRIBUTE, designId, isDesignCssProperty, isDesignCssValue } from './designMarkup.js';
 import { DesignParameterV1Schema, isDesignColorValue } from './designParameterSchema.js';
 import { createDesignPackageAssetV1, type DesignPackageAssetV1, type DesignPackageFontFaceV1 } from './designPackageV1.js';
 import { DESIGN_RASTER_MIME_TYPES, isRasterImage } from './designMediaImport.js';
+import { designMediaAttributionPatch, readDesignMediaAttribution, setDesignMediaAttribution } from './designUnsplashPhoto.js';
 import {
     collectDesignLayerSubtree, designImageBindingEdit, designLayerLocks, designPlacementScopedKey, isDesignLayerEditLocked, isDesignParameterRangeValue,
     type DesignFrameV1, type DesignLayerEditV1, type DesignLayerTreeV1, type DesignParameterV1, type DesignWorkV1,
@@ -174,6 +175,7 @@ function resolveRow(workAssets: ReadonlySet<string>, existingAssets: DesignParam
 
 type DesignElement = Extract<DesignLayerTreeV1['nodes'][string], { kind: 'element' }>;
 type PlacementParameter = Exclude<DesignParameterV1, { kind: 'mode' }>;
+type PlacementParameterTarget = readonly [id: string, layer: DesignElement, original: DesignElement | undefined];
 type ParameterBindingMismatch = NonNullable<RenderGeometryObservationV1['parameterBindings']>[number];
 
 type LayerBindingEffect =
@@ -243,20 +245,29 @@ function placementParameterTargets(work: DesignWorkV1, frameId: string, rootId: 
     const frame = work.frames[frameId];
     if (!frame || !readDesignBlockProvenance(frame.layerTree.nodes[rootId]) || !work.parameters?.length) return;
     const suffix = designPlacementScopedKey('', rootId);
-    const fields = new Map<string, { parameter: PlacementParameter; targets: [string, DesignElement][] }>();
+    const declarations = new Map(work.parameters.map(parameter => [parameter.key, parameter]));
+    const fields = new Map<string, { parameter: PlacementParameter; targets: PlacementParameterTarget[] }>();
     for (const parameter of work.parameters) {
-        if (parameter.kind !== 'mode' && parameter.key.endsWith(suffix)) fields.set(parameter.key, { parameter, targets: [] });
+        if (parameter.kind !== 'mode' && (parameter.key.endsWith(suffix) || parameter.kind === 'text')) {
+            fields.set(parameter.key, { parameter, targets: [] });
+        }
     }
-    if (fields.size === 0) return;
+    if (!fields.size) return;
     const locks = designLayerLocks(frame.layerTree);
     const tree = collectDesignLayerSubtree(frame.layerTree, rootId);
+    const base = readDesignBlockBaseline(tree.nodes[rootId]!);
     for (const [nodeId, layer] of Object.entries(tree.nodes)) {
         if (layer.kind !== 'element') continue;
         const key = designBlockParameterKey(layer);
         const field = key === undefined ? undefined : fields.get(key);
-        field?.targets.push([nodeId, layer]);
+        if (!field) continue;
+        const original = base?.tree.nodes[nodeId];
+        const renamed = readLocallyRenamedTextParameter(base, nodeId, layer, declarations);
+        if (!field.parameter.key.endsWith(suffix) && !renamed) continue;
+        const authored = original?.kind === 'element' && (designBlockParameterKey(original) === key || renamed) ? original : undefined;
+        field.targets.push([nodeId, layer, authored]);
     }
-    return { fields, tree, locks };
+    return { fields, tree, locks, baseline: base?.tree };
 }
 
 function isPlacementContentParameter(parameter: PlacementParameter): boolean {
@@ -265,18 +276,15 @@ function isPlacementContentParameter(parameter: PlacementParameter): boolean {
 }
 
 function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof placementParameterTargets>>,
-    baseline: DesignLayerTreeV1, parameter: PlacementParameter, nodeId: string, layer: DesignElement) {
-    const original = baseline.nodes[nodeId];
-    if (original?.kind !== 'element' || designBlockParameterKey(original) !== parameter.key
-        || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
+    baseline: DesignLayerTreeV1, parameter: PlacementParameter, nodeId: string, layer: DesignElement,
+    original: DesignElement | undefined) {
+    if (!original || isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter))) return;
     if (parameter.kind === 'image') {
         const operations: DesignLayerEditV1[] = [];
-        if (layer.assetId !== original.assetId) {
-            operations.push(designImageBindingEdit(nodeId, original.assetId));
-        }
-        if (layer.attributes.alt !== original.attributes.alt) {
-            operations.push({ op: 'set_attributes', nodeId, attributes: { alt: original.attributes.alt ?? null } });
-        }
+        const attributes: Record<string, string | null> = layer.assetId === original.assetId ? {} : designMediaAttributionPatch(layer, readDesignMediaAttribution(original));
+        if (layer.assetId !== original.assetId) operations.push(designImageBindingEdit(nodeId, original.assetId));
+        if (layer.attributes.alt !== original.attributes.alt) attributes.alt = original.attributes.alt ?? null;
+        if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId, attributes });
         if (operations.length > 0) return { operations };
     } else if (isPlacementContentParameter(parameter)) {
         const textChildren = (tree: DesignLayerTreeV1, element: DesignElement) => element.children.flatMap((id, index) => {
@@ -304,10 +312,10 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
     const field = placement?.fields.get(key);
     if (!placement || !field?.targets.length) invalidValue(0, key, 'The parameter is no longer editable on this placement.');
     const operations: DesignLayerEditV1[] = [];
-    const baseline = readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree;
+    const { baseline } = placement;
     if (!baseline) return { operations };
-    for (const [nodeId, layer] of field.targets) {
-        const reset = readPlacementParameterReset(placement, baseline, field.parameter, nodeId, layer);
+    for (const [nodeId, layer, original] of field.targets) {
+        const reset = readPlacementParameterReset(placement, baseline, field.parameter, nodeId, layer, original);
         if (reset?.operations) operations.push(...reset.operations);
         if (!reset?.text) continue;
         const { current, expected } = reset.text;
@@ -347,7 +355,7 @@ function readPlacementValue(tree: DesignLayerTreeV1, layer: DesignElement, param
 export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: string, rootId: string) {
     const placement = placementParameterTargets(work, frameId, rootId);
     if (!placement) return [];
-    const baseline = readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree;
+    const { baseline } = placement;
     return [...placement.fields.values()].flatMap(({ parameter, targets }) => {
         const content = isPlacementContentParameter(parameter);
         const layer = targets.find(([id]) => !isDesignLayerEditLocked(placement.locks.get(id), content))?.[1];
@@ -355,40 +363,54 @@ export function projectDesignPlacementParameters(work: DesignWorkV1, frameId: st
         const actual = readPlacementValue(placement.tree, layer, parameter);
         const value = parameter.kind === 'image' ? actual : actual ?? designParameterDefaultValue(parameter);
         const edited = baseline !== undefined
-            && targets.some(([id, target]) => readPlacementParameterReset(placement, baseline, parameter, id, target) !== undefined);
+            && targets.some(([id, target, original]) => readPlacementParameterReset(placement, baseline, parameter, id, target, original) !== undefined);
         return [{ parameter, value, edited }];
     });
 }
 
-/** A prior Fill default follows its saved value only if the refreshed binding still carries it. */
+/** A saved Fill default follows a successful, unambiguous placement merge. */
 export function retainDesignPlacementFillDefaults(tree: DesignLayerTreeV1, parameters: readonly DesignParameterV1[],
-    edits: ReturnType<typeof projectDesignPlacementParameters>, copies?: Readonly<Record<string, string>>) {
+    edits: ReturnType<typeof projectDesignPlacementParameters>, retainedSlots: readonly string[], copies?: Readonly<Record<string, string>>) {
     const scalar = (value: ReturnType<typeof designParameterDefaultValue>) => typeof value === 'object' ? value.assetId : value;
+    const merged = new Set(retainedSlots);
     const saved = new Map(edits.flatMap(({ parameter, value }) => {
         const prior = scalar(designParameterDefaultValue(parameter));
-        return prior !== undefined && prior === scalar(value)
-            ? [[copies?.[parameter.key] ?? parameter.key, { kind: parameter.kind, value: prior }] as const] : [];
+        return prior !== undefined && prior === scalar(value) ? [[copies?.[parameter.key] ?? parameter.key,
+            { kind: parameter.kind, value: prior, mergedText: parameter.kind === 'text' && merged.has(parameter.key) }] as const] : [];
     }));
     if (!saved.size) return parameters;
     const locks = designLayerLocks(tree);
     const candidates = new Map(parameters.flatMap(parameter => {
         const prior = saved.get(parameter.key);
-        if (!prior || parameter.kind === 'mode' || parameter.kind !== prior.kind) return [];
-        const withSavedValue = DesignParameterV1Schema.safeParse(withDefaultValue(parameter, prior.value));
-        if (!withSavedValue.success || (parameter.kind === 'text' && parameter.required
-            && typeof prior.value === 'string' && !prior.value.trim())) return [];
-        return [[parameter.key, { parameter, replacement: withSavedValue.data, value: prior.value }] as const];
+        return parameter.kind !== 'mode' && prior?.kind === parameter.kind ? [[parameter.key, { parameter, prior }] as const] : [];
     }));
-    const retained = new Set<string>();
+    const retained = new Map<string, string | number | boolean>();
     for (const [id, layer] of Object.entries(tree.nodes)) {
         const key = designBlockParameterKey(layer);
         const candidate = key === undefined ? undefined : candidates.get(key);
         if (!candidate || layer.kind !== 'element' || isDesignLayerEditLocked(locks.get(id), isPlacementContentParameter(candidate.parameter))) continue;
-        if (!mismatchedParameterLayer(layer, candidate.parameter.kind)
-            && scalar(readPlacementValue(tree, layer, candidate.parameter)) === candidate.value) retained.add(candidate.parameter.key);
-        else candidates.delete(candidate.parameter.key);
+        const { parameter, prior } = candidate;
+        const value = scalar(readPlacementValue(tree, layer, parameter));
+        const previous = retained.get(parameter.key);
+        if (!mismatchedParameterLayer(layer, parameter.kind) && value !== undefined
+            && (value === prior.value || (prior.mergedText && typeof value === 'string'))
+            && (previous === undefined || previous === value)) {
+            retained.set(parameter.key, value);
+        } else {
+            candidates.delete(parameter.key);
+        }
     }
-    return parameters.map(parameter => retained.has(parameter.key) ? candidates.get(parameter.key)?.replacement ?? parameter : parameter);
+    return parameters.map(parameter => {
+        const value = retained.get(parameter.key);
+        if (!candidates.has(parameter.key) || value === undefined
+            || (parameter.kind === 'text' && parameter.required && typeof value === 'string' && !value.trim())) return parameter;
+        const replacement = DesignParameterV1Schema.safeParse(withDefaultValue(parameter, value));
+        return replacement.success ? replacement.data : parameter;
+    });
+}
+
+function imageBindingAttribution(assetId: string, original?: DesignLayerTreeV1['nodes'][string]) {
+    return readDesignMediaAttribution(original?.kind === 'element' && original.assetId === assetId ? original : undefined);
 }
 
 /** Use the same typed binding as Fill, applied to this placement's layers through the regular Undo-capable edit. */
@@ -400,20 +422,20 @@ export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: st
     const added = new Map<string, DesignPackageAssetV1>();
     const binding = resolveBinding(field.parameter, value, media?.assets, added, 0);
     const operations: DesignLayerEditV1[] = [];
-    const baseline = binding.kind === 'boolean' && binding.visible
-        ? readDesignBlockBaseline(placement.tree.nodes[rootId]!)?.tree : undefined;
-    for (const [nodeId, layer] of field.targets) {
-        const effect = layerBindingEffect(placement.tree, layer, binding, placement.locks.get(nodeId), key, 0, baseline?.nodes[nodeId]);
+    for (const [nodeId, layer, original] of field.targets) {
+        const baseline = binding.kind === 'boolean' ? placement.baseline?.nodes[nodeId] : original;
+        const effect = layerBindingEffect(placement.tree, layer, binding, placement.locks.get(nodeId), key, 0, baseline);
         if (!effect) continue;
         if (effect.kind === 'style') {
             if ((layer.styles[effect.property] ?? null) !== effect.value) {
                 operations.push({ op: 'set_styles', nodeId, styles: { [effect.property]: effect.value } });
             }
         } else if (effect.kind === 'image') {
+            const attributes: Record<string, string | null> = effect.assetId === layer.assetId ? {} : designMediaAttributionPatch(layer,
+                imageBindingAttribution(effect.assetId, original));
             if (effect.assetId !== layer.assetId) operations.push(designImageBindingEdit(nodeId, effect.assetId));
-            if (effect.alt !== undefined && effect.alt !== layer.attributes.alt) {
-                operations.push({ op: 'set_attributes', nodeId, attributes: { alt: effect.alt } });
-            }
+            if (effect.alt !== undefined && effect.alt !== layer.attributes.alt) attributes.alt = effect.alt;
+            if (Object.keys(attributes).length) operations.push({ op: 'set_attributes', nodeId, attributes });
         } else {
             const [first, ...others] = directParameterTextIds(placement.tree, layer);
             if (first === undefined) {
@@ -550,8 +572,24 @@ function replaceText(tree: DesignLayerTreeV1, layer: DesignElement, text: string
     }
 }
 
+function readFrameBindingBaselines(plan: TemplateFramePlan, keys: ReadonlySet<string>) {
+    const baselines = new Map<string, DesignLayerTreeV1['nodes'][string]>();
+    if (!plan.activeNodeIds.some(id => {
+        const layer = plan.source.layerTree.nodes[id] as DesignElement;
+        const key = designBlockParameterKey(layer);
+        return key !== undefined && keys.has(key) && (layer.tag === 'img'
+            || (layer.styles.display === 'none' && !layer.attributes[DISPLAY_BEFORE_FILL]));
+    })) return baselines;
+    for (const layer of Object.values(plan.source.layerTree.nodes)) {
+        const baseline = readDesignBlockBaseline(layer);
+        if (!baseline) continue;
+        for (const [id, authored] of Object.entries(baseline.tree.nodes)) baselines.set(id, authored);
+    }
+    return baselines;
+}
+
 function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typeof resolveRow>, rowIndex: number,
-    frameIds: ReadonlyMap<string, string>): DesignFrameV1 {
+    frameIds: ReadonlyMap<string, string>, baselines: ReturnType<typeof readFrameBindingBaselines>): DesignFrameV1 {
     const { source, locks, activeNodeIds } = plan;
     const nodes: DesignLayerTreeV1['nodes'] = { ...source.layerTree.nodes };
     const tree: DesignLayerTreeV1 = { roots: [...source.layerTree.roots], nodes };
@@ -564,20 +602,6 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         styles,
         layerTree: tree,
     };
-    const baselines = new Map<string, DesignLayerTreeV1['nodes'][string]>();
-    if (activeNodeIds.some(id => {
-        const layer = nodes[id] as DesignElement;
-        if (layer.styles.display !== 'none' || layer.attributes[DISPLAY_BEFORE_FILL]) return false;
-        const key = designBlockParameterKey(layer);
-        const binding = key === undefined ? undefined : row.bindings.get(key);
-        return binding?.kind === 'boolean' && binding.visible;
-    })) {
-        for (const layer of Object.values(nodes)) {
-            const baseline = readDesignBlockBaseline(layer);
-            if (!baseline) continue;
-            for (const [layerId, authored] of Object.entries(baseline.tree.nodes)) baselines.set(layerId, authored);
-        }
-    }
     const textBindings = new Set<string>();
     for (const id of activeNodeIds) {
         const original = nodes[id] as DesignElement;
@@ -612,7 +636,10 @@ function fillFrame(plan: TemplateFramePlan, frameId: string, row: ReturnType<typ
         if (effect?.kind === 'text') replaceText(tree, mutable(), effect.text);
         else if (effect?.kind === 'image') {
             const nextLayer = mutable();
-            nextLayer.assetId = effect.assetId;
+            if (effect.assetId !== original.assetId) {
+                setDesignMediaAttribution(nextLayer, imageBindingAttribution(effect.assetId, baselines.get(id)));
+                nextLayer.assetId = effect.assetId;
+            }
             if (effect.alt !== undefined) nextLayer.attributes.alt = effect.alt;
         } else if (effect?.kind === 'style') {
             const nextLayer = mutable();
@@ -659,6 +686,9 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
     const workAssets = new Set(work.assets);
     const framePlans = new Map(selected.map(id => [id, planTemplateFrame(work.frames[id]!)] as const));
     const { applicable, retained } = selectTemplateParameters(work.parameters ?? [], framePlans, work.frames);
+    const baselineKeys = new Set(applicable.filter(parameter => parameter.kind === 'image' || parameter.kind === 'boolean')
+        .map(parameter => parameter.key));
+    const frameBaselines = new Map([...framePlans].map(([id, plan]) => [id, readFrameBindingBaselines(plan, baselineKeys)]));
     const perRow = output === 'per-row';
     const group = !perRow && rows.length > 1;
     const outputWorks: DesignParameterWork[] = [];
@@ -692,7 +722,7 @@ export function applyDesignParameters(work: DesignWorkV1, media: DesignParameter
             result.work.roots.push(...children);
         }
         for (const [sourceFrameId, frameId] of ids) {
-            const frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids);
+            const frame = fillFrame(framePlans.get(sourceFrameId)!, frameId, resolved, rowIndex, ids, frameBaselines.get(sourceFrameId)!);
             if (viewport) frame.viewportId = viewport.id;
             const { frameRevision, viewportId, modeId } = frame;
             result.work.frames[frameId] = frame;

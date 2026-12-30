@@ -222,7 +222,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
     const inverses: { frameId: string; inverse: DesignLayerEditV1[] }[] = [];
     const droppedSlots = new Set<string>();
     let localChangesKept = 0;
-    let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'parameterCopies' | 'localChangesKept'> | undefined;
+    let detail: Omit<ReturnType<typeof refreshDesignBlockInstance>, 'operations' | 'parameters' | 'parameterCopies' | 'localChangesKept' | 'retainedLocalSlots'> | undefined;
     for (const { frameId, nodeId, systemRef, systemBodyVersion } of placements) {
         const frame = workFrame(work, frameId);
         const provenance = readDesignBlockProvenance(frame.layerTree.nodes[nodeId]);
@@ -249,7 +249,8 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             const refreshed = refreshDesignBlockInstance(frame.layerTree, nodeId, block, systemRef.artifactId, {
                 preserveParameters: mode !== 'reset', previousParameters: work.parameters, separateParameters: usage.referencedElsewhere.size > 0,
             });
-            const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept, ...metadata } = refreshed;
+            const { operations: refreshOperations, parameters: placementParameters, parameterCopies, localChangesKept: kept,
+                retainedLocalSlots, ...metadata } = refreshed;
             refreshedRootId = metadata.refreshedRootIds[0]!;
             fieldCopies = parameterCopies;
             localChangesKept += kept;
@@ -259,7 +260,7 @@ async function refreshWorkBlocks(context: PluginAccountActionContext, basis: Ope
             operations = refreshOperations;
             const replacement = refreshOperations.find(operation => operation.op === 'insert_layers');
             const fields = replacement && edits.length
-                ? retainDesignPlacementFillDefaults(replacement.layerTree, placementParameters, edits, parameterCopies)
+                ? retainDesignPlacementFillDefaults(replacement.layerTree, placementParameters, edits, retainedLocalSlots, parameterCopies)
                 : placementParameters;
             const parameters = reconcilePlacementParameters(work.parameters ?? [], usage, fields);
             if (parameters !== undefined) operations = [...operations, { op: 'set_parameters', parameters }];

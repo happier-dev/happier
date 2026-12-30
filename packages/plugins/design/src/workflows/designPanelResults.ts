@@ -6,8 +6,9 @@ import { designActionJsonSchema } from '../actions/designActionJsonSchema.js';
 import { WorkflowRunIdV1Schema } from '@happier-dev/plugin-sdk/automations';
 import { DiscussionCreateInputV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/plugin-sdk/actions';
 
+import { collectDesignFontFamilies, designFrameFontTokens } from '../artifacts/designFontClosure.js';
 import { designId, DesignLayerTreeV1Schema } from '../artifacts/designMarkup.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { DesignWorkV1Schema, type DesignWorkV1 } from '../artifacts/designWorkV1.js';
 
 export const DesignExplorationModeSchema = z.enum(['approaches', 'styles']);
 export type DesignExplorationMode = z.infer<typeof DesignExplorationModeSchema>;
@@ -88,6 +89,14 @@ export const DesignPanelImproveBestSchema = z.strictObject({
     /** The recorded save basis carried by a rejected round. */
     saveRevision: z.optional(ArtifactRevisionV1Schema),
 });
+
+/** A draft with font references can need media from the revision it was drawn on. */
+export function designImprovementFontSource(draft: DesignWorkV1, frameId: string,
+    origin: Pick<z.infer<typeof DesignPanelImproveBestSchema>, 'ref' | 'revision'>) {
+    const frame = draft.frames[frameId];
+    return frame && collectDesignFontFamilies([frame], designFrameFontTokens(frame.modeId, draft.themeModes)).size
+        ? { fontSource: origin } : {};
+}
 
 /** The one transient exact Work opened for the next authoring and Judge pass. */
 export const DesignPanelImproveAuthoringBestSchema = DesignPanelImproveBestSchema.extend({

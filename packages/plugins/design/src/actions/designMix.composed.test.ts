@@ -1,4 +1,4 @@
-import { designMediaCreditParts, writeDesignCopiedMediaAttribution } from '../artifacts/designUnsplashPhoto.js';
+import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, designMediaCreditParts, readDesignUnsplashPhoto, writeDesignCopiedMediaAttribution, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { placeDesignBlock } from '../artifacts/designBlocks.js';
 import { importDesignHtml } from '../artifacts/designMarkup.js';
 import { createDesignPackageAssetV1, decodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
@@ -800,5 +800,64 @@ it.each([false, true])('returns the Design name, grouped changes, and pinned bas
             designName: 'Shown Design', changeCount: 2,
             [reply ? 'message' : 'firstMessage']: { content: { proposal: { target: { ref, baseRevision: { bodyVersion: revision.bodyVersion } } } } },
         });
+    } finally { await f.dispose(); }
+});
+
+it.each([false, true])('does not attach the previous picture credit on a second Mix (linked=%s)', async linked => {
+    const initial = { assetId: 'first-picture', mime: 'image/png', bytes: Uint8Array.of(1) };
+    const local = { assetId: 'cover', mime: initial.mime, bytes: initial.bytes };
+    const replacement = { assetId: 'replacement', mime: 'image/gif', bytes: Uint8Array.of(2) };
+    const receiving = { ...replacement, assetId: local.assetId };
+    const pictures = [initial, local, replacement];
+    const f = await createDesignMixFixture({ pictures });
+    try {
+        f.rows.get('destination')!.assets = [local.assetId, replacement.assetId];
+        const first = f.rows.get('first')!;
+        first.assets = [initial.assetId];
+        const tree = importDesignHtml('<img alt="Cover">');
+        const nodeId = tree.roots[0]!;
+        const subject = tree.nodes[nodeId]!;
+        if (subject.kind !== 'element') throw new Error('Expected a picture');
+        subject.assetId = initial.assetId;
+        Object.assign(subject.attributes, linked ? {
+            [DESIGN_UNSPLASH_PHOTO_ATTRIBUTE]: writeDesignUnsplashPhoto({
+                imageUrl: 'https://images.unsplash.com/original',
+                credit: { text: 'Ada', url: 'https://unsplash.com/@ada', providerUrl: 'https://unsplash.com/' },
+            }, initial.assetId),
+        } : writeDesignCopiedMediaAttribution({ credit: { text: 'Ada' }, rights: { label: 'CC BY 4.0' } }, initial.assetId));
+        first.frames[frameId]!.layerTree = tree;
+        const insert = (nodeId: string) => [{ nodeId, target: { kind: 'insert' as const, parentId: 'card', index: 0 } }];
+        await f.invoke(ids.mixApply, { destination: pinned('destination'),
+            variants: [{ ...pinned('first'), selections: insert(nodeId) }] });
+        function picture(id: string) {
+            const frame = f.rows.get(id)!.frames[frameId]!;
+            const layer = Object.values(frame.layerTree.nodes).find(node => node.kind === 'element' && node.tag === 'img');
+            if (layer?.kind !== 'element') throw new Error('Expected the copied picture');
+            return layer;
+        }
+        const copied = picture('destination');
+        expect(copied.assetId).toBe(local.assetId);
+        expect(designMediaCreditParts(copied, readDesignUnsplashPhoto(copied)).map(part => part.text).join('')).toContain('Ada');
+
+        const localWork = f.rows.get('destination')!;
+        const localFrame = localWork.frames[frameId]!;
+        const copiedId = Object.entries(localFrame.layerTree.nodes).find(([, node]) => node === copied)![0];
+        await f.invoke(ids.edit, { ref: pinned('destination').ref, expectedRevision: f.revisions.get('destination')!,
+            frameId, expectedFrameRevision: localFrame.frameRevision, mutationId: 'replace-picture',
+            operations: [{ op: 'set_asset', nodeId: copiedId, assetId: replacement.assetId }] });
+        const edited = picture('destination');
+        expect(edited.assetId).toBe(replacement.assetId);
+        expect(designMediaCreditParts(edited, readDesignUnsplashPhoto(edited))).toEqual([]);
+
+        pictures[1] = receiving;
+        f.rows.get('second')!.assets = [receiving.assetId];
+        await f.invoke(ids.mixApply, { destination: pinned('second'), variants: [{ ...pinned('destination'),
+            revision: f.revisions.get('destination')!, frameRevision: f.rows.get('destination')!.frames[frameId]!.frameRevision,
+            selections: insert(copiedId),
+        }] });
+        const saved = picture('second');
+        expect.soft(saved.assetId).toBe(receiving.assetId);
+        expect.soft(readDesignUnsplashPhoto(saved)).toBeUndefined();
+        expect(designMediaCreditParts(saved, readDesignUnsplashPhoto(saved))).toEqual([]);
     } finally { await f.dispose(); }
 });

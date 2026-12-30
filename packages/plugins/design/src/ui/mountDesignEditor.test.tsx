@@ -6621,18 +6621,18 @@ describe('Studio editing commands', () => {
         expect(f.status).toHaveBeenLastCalledWith('');
     });
 
-    it('clears the import preview after Retry places only the file that failed', async () => {
+    it.each([3, 2])('finishes a three-file import when file %i fails before saving', async (failedFile) => {
         let attempts = 0;
         const f = await studio({ beforeEdit: async () => {
-            if (++attempts === 2) throw new PluginError({ code: 'action_failed' });
+            if (++attempts === failedFile) throw new PluginError({ code: 'action_failed' });
         } });
         const panel = await openInsertPanel(f.host, 'uploads');
         await act(async () => insertChoice(panel, 'Import assets').click());
 
         const chooser = f.host.querySelector<HTMLInputElement>('input[aria-label="Import assets"]')!;
-        const files = [['first.svg', 'circle'], ['second.svg', 'rect']].map(([name, tag]) => {
+        const files = (['circle', 'rect', 'ellipse'] as const).map(tag => {
             const svg = `<svg viewBox="0 0 10 10"><${tag}/></svg>`;
-            const file = new File([svg], name!, { type: 'image/svg+xml' });
+            const file = new File([svg], tag + '.svg', { type: 'image/svg+xml' });
             Object.defineProperty(file, 'arrayBuffer', { value: async () => new TextEncoder().encode(svg).buffer });
             return file;
         });
@@ -6642,20 +6642,26 @@ describe('Studio editing commands', () => {
         const submit = [...preview.querySelectorAll('button')].find(button => button.textContent === 'Import into design')!;
         await act(async () => submit.click());
 
+        const names = files.map(file => file.name);
         const placed = () => Object.values(f.nodes()).flatMap(node => node.kind === 'element' && node.tag === 'img' ? [node.attributes.alt] : []);
-        expect(placed()).toEqual(['first.svg']);
-        expect(f.host.textContent).toContain('1 layers were imported before the next asset could be placed.');
-        const retry = f.status.mock.lastCall![1] as { label: string; run(): Promise<void> };
-        expect(retry.label).toBe('Retry');
-        await act(async () => retry.run());
-        expect(placed()).toEqual(['first.svg', 'second.svg']);
-        expect(f.writes().map(([, payload]) => {
+        const attempted = () => f.writes().map(([, payload]) => {
             const edit = payload as { operations: Array<{ layerTree?: { roots: string[]; nodes: Record<string, { attributes: { alt?: string } }> } }> };
             const tree = edit.operations[0]?.layerTree;
             return tree?.nodes[tree.roots[0]!]!.attributes.alt;
-        })).toEqual(['first.svg', 'second.svg', 'second.svg']);
+        });
+        expect(attempted()).toEqual(names.slice(0, failedFile));
+        expect(placed()).toEqual(names.slice(0, failedFile - 1));
+        const retry = f.status.mock.lastCall![1] as { label: string; run(): Promise<void> };
+        expect(retry.label).toBe('Retry');
+        await act(async () => retry.run());
+
+        expect(attempted()).toEqual([...names.slice(0, failedFile), ...names.slice(failedFile - 1)]);
+        expect(placed()).toEqual(names);
         expect(f.host.querySelector('[aria-label="Import preview"]')).toBeNull();
-        expect(f.host.textContent).not.toContain('1 layers were imported before the next asset could be placed.');
+
+        await f.reload();
+        expect(placed()).toEqual(names);
+        expect(f.media()!.assets.size).toBe(names.length);
     });
 
     it('commits two selected editable SVGs in one Work edit', async () => {

@@ -4656,7 +4656,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     try {
       // An image swaps for one picture, so SVG art keeps its original bytes there.
       const prepared = createDesignMediaLayers(target?.replace && item.mime === 'image/svg+xml' ? { ...item, svgMode: 'keep-original' } : item);
-      return await insertPreparedMedia(prepared, target, { pickedFile, workAssetId });
+      return await insertPreparedMedia([{ prepared, pickedFile }], target, { workAssetId });
     } catch (error) {
       const message = await refusalText(error, say('plugins.design.ui.theAssetCouldNotBe', 'The asset could not be inserted.'));
       if (root && !input.signal.aborted) input.onStatus(message);
@@ -4668,7 +4668,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     target: DesignLayerInsertTarget,
     onPlaced: () => void,
   ): Promise<readonly string[] | undefined> {
-    const inserted: string[] = [];
+    const groups: PreparedMediaGroup[] = [];
     const canStageFile = repo && input.hostApi?.version?.().actionFileUploads;
     let offset = 0;
     while (offset < items.length) {
@@ -4681,46 +4681,62 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           offset++;
         }
       }
-      const file = canStageFile && prepared.asset
+      const pickedFile = canStageFile && prepared.asset
         ? originalFile ?? new File([new Uint8Array(prepared.asset.bytes)], 'imported-image', { type: prepared.asset.mime })
         : undefined;
-      const ids = await insertPreparedMedia(prepared, target, {
-        pickedFile: file, additionalLayers, ...(offset === items.length ? { onPlaced } : {}),
-      });
-      if (!ids?.length) throw new Error(inserted.length
-        ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
-        : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));
-      inserted.push(...ids);
+      groups.push({ prepared, pickedFile, additionalLayers });
     }
-    return inserted;
+    return insertPreparedMedia(groups, target, { onPlaced });
   }
 
+  type PreparedMediaGroup = Readonly<{
+    prepared: ReturnType<typeof createDesignMediaLayers>;
+    pickedFile?: File | undefined;
+    additionalLayers?: readonly DesignLayerTreeV1[];
+  }>;
+
   async function insertPreparedMedia(
-    { asset, layerTree }: ReturnType<typeof createDesignMediaLayers>,
+    groups: readonly PreparedMediaGroup[],
     target?: DesignLayerInsertTarget,
-    { pickedFile, workAssetId, additionalLayers = [], onPlaced }: {
-      pickedFile?: File | undefined; workAssetId?: string | undefined; additionalLayers?: readonly DesignLayerTreeV1[];
-      onPlaced?: () => void;
-    } = {},
+    { workAssetId, onPlaced }: { workAssetId?: string | undefined; onPlaced?: () => void } = {},
   ): Promise<readonly string[] | undefined> {
-    if (!editable()) return;
+    if (!editable() || groups.length === 0) return;
     const frameId = target?.frameId ?? Object.keys(work.frames)[0];
     if (!frameId) {
       input.onStatus(say('plugins.design.ui.openAFrameToInsert', 'Open a frame to insert an image.'));
       return;
     }
-    let inserted: readonly string[] | undefined;
-    const replace = target?.replace;
-    const [placedId] = layerTree.roots;
-    const placedLayer = placedId === undefined ? undefined : layerTree.nodes[placedId];
-    const at = target?.at;
-    const layers = [at && placedLayer?.kind === 'element' ? { ...layerTree, nodes: { ...layerTree.nodes, [placedId!]: { ...placedLayer,
-      styles: { ...placedLayer.styles, position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px` } } } } : layerTree, ...additionalLayers];
-    const frameBasis = work.frames[frameId];
+    let frameBasis = work.frames[frameId];
+    const inserted: string[] = [];
+    let offset = 0;
+    // Retry replays this write starting at the first unacknowledged group.
     await enqueue(async (snapshot, refuse, retrying) => {
-      if (!editable()) return;
+      while (offset < groups.length && editable() && !stopped()) {
+        const ids = await placeGroup(frameId, groups[offset]!, snapshot, refuse, retrying);
+        if (!ids?.length) return;
+        inserted.push(...ids);
+        offset++;
+        snapshot = committed ?? snapshot;
+        frameBasis = snapshot.frames[frameId];
+      }
+      if (offset === groups.length) onPlaced?.();
+    });
+    if (offset === groups.length) return inserted;
+    if (onPlaced) throw new Error(inserted.length
+      ? say('plugins.design.ui.layersWereImportedBeforeThe', '{count} layers were imported before the next asset could be placed.', { count: inserted.length })
+      : say('plugins.design.ui.theAssetsCouldNotBePlaced', 'The assets could not be placed in this design.'));
+    return undefined;
+
+    async function placeGroup(frameId: string, { prepared: { asset, layerTree }, pickedFile, additionalLayers = [] }: PreparedMediaGroup,
+      snapshot: DesignWorkV1, refuse: RefuseSave, retrying: boolean) {
       const frame = snapshot.frames[frameId];
       if (!frame) throw new Error(say('plugins.design.ui.theSelectedFrameIsMissing2', 'The selected frame is missing.'));
+      const replace = target?.replace;
+      const [placedId] = layerTree.roots;
+      const placedLayer = placedId === undefined ? undefined : layerTree.nodes[placedId];
+      const at = target?.at;
+      const layers = [at && placedLayer?.kind === 'element' ? { ...layerTree, nodes: { ...layerTree.nodes, [placedId!]: { ...placedLayer,
+        styles: { ...placedLayer.styles, position: 'absolute', left: `${Math.round(at.x)}px`, top: `${Math.round(at.y)}px` } } } } : layerTree, ...additionalLayers];
       const operations: DesignLayerEditV1[] = replace && asset
         ? [{ op: 'set_asset', nodeId: replace, assetId: asset.assetId }]
         : layers.map(layerTree => ({ op: 'insert_layers', parentId: target?.parentId ?? null, layerTree }));
@@ -4756,13 +4772,10 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         }
         throw error;
       }
-      if (saved) {
-        advanceWaitingFrame(frameId, frameBasis);
-        inserted = replace ? [replace] : layers.flatMap(tree => tree.roots);
-        onPlaced?.();
-      }
-    });
-    return inserted;
+      if (!saved) return;
+      advanceWaitingFrame(frameId, frameBasis);
+      return replace ? [replace] : layers.flatMap(tree => tree.roots);
+    }
   }
 
   render();

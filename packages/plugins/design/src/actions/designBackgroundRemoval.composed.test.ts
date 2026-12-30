@@ -7,7 +7,10 @@ import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ArtifactActionInputSchemasV1 } from '@happier-dev/plugin-sdk/resources';
 
 import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_V1, encodeDesignPackageV1 } from '../artifacts/designPackageV1.js';
-import { DesignWorkV1Schema } from '../artifacts/designWorkV1.js';
+import { placeDesignBlock } from '../artifacts/designBlocks.js';
+import { serializeDesignMarkup } from '../artifacts/designCode.js';
+import { applyDesignParameters, planDesignPlacementParameterReset } from '../artifacts/designParameters.js';
+import { DesignWorkV1Schema, editDesignWorkLayers } from '../artifacts/designWorkV1.js';
 import { activate, activateAccount, manifest } from '../manifest.js';
 import { DESIGN_ACTION_IDS } from './designActionIds.js';
 
@@ -26,6 +29,7 @@ async function fixture(
     operation?: PluginActionOperationContextV1,
     coveringLock?: 'full' | 'content',
     unsplash = false,
+    libraryPlacement = false,
 ) {
     const work = DesignWorkV1Schema.parse({
         v: 1, kind: 'design_work.v1', roots: ['frame'],
@@ -53,6 +57,15 @@ async function fixture(
             } } },
         viewports: [], themeModes: [], assets: [original.assetId],
     });
+    if (libraryPlacement) {
+        const frame = work.frames.frame!;
+        const placed = placeDesignBlock({
+            id: 'hero', title: 'Hero', revision: 1, layerTree: frame.layerTree,
+            parameters: [{ key: 'hero', kind: 'image', label: 'Picture', defaultAssetId: original.assetId }],
+        }, 'system', id => id);
+        frame.layerTree = placed.layerTree;
+        work.parameters = placed.parameters;
+    }
     const header = { kind: work.kind, title: 'Preview' };
     let revision = baseRevision;
     let bytes = encodeDesignPackageV1({ snapshot: JSON.stringify(work), assets: [original] });
@@ -316,5 +329,34 @@ it('credits the Unsplash photographer on the cutout without linking the original
         expect(subject.assetId).toBe(cutout.assetId);
         expect(readDesignUnsplashPhoto(subject)).toBeUndefined();
         expect(designMediaCreditParts(subject)).toContainEqual({ text: 'Ada', href: 'https://unsplash.com/@ada' });
+    } finally { await kit.dispose(); }
+});
+
+it.each([
+    { unsplash: false, branch: 'reset' },
+    { unsplash: true, branch: 'reset' },
+    { unsplash: false, branch: 'fill' },
+    { unsplash: true, branch: 'fill' },
+])('keeps the original credit after restoring a Library cutout (%j)', async ({ unsplash, branch }) => {
+    const { kit, writes } = await fixture(undefined, 'owner', undefined, undefined, unsplash, true);
+    try {
+        await kit.invokeAction(DESIGN_ACTION_IDS.assetsRemoveBackground, request, { requesterAccount: accountScope, surface: 'ui' });
+        const packed = decodeDesignPackageV1(writes[0]!);
+        const saved = DesignWorkV1Schema.parse(JSON.parse(packed.snapshot));
+        const key = saved.parameters![0]!.key;
+        const frame = saved.frames.frame!;
+        const restoredTree = branch === 'reset'
+            ? editDesignWorkLayers(saved, 'frame', planDesignPlacementParameterReset(saved, 'frame', 'subject', key).operations, 7)
+                .work.frames.frame!.layerTree
+            : Object.values(applyDesignParameters(saved, packed, { rows: [{ values: {} }] })[0]!.work.frames)[0]!.layerTree;
+        const subject = restoredTree.nodes[restoredTree.roots[0]!]!;
+        if (subject.kind !== 'element') throw new Error('Expected the restored picture');
+        expect.soft(subject.assetId).toBe(original.assetId);
+        const photo = readDesignUnsplashPhoto(subject);
+        expect.soft(photo?.imageUrl).toBe(unsplash ? 'https://images.unsplash.com/original' : undefined);
+        expect.soft(designMediaCreditParts(subject, photo)).toContainEqual(unsplash
+            ? { text: 'Ada', href: 'https://unsplash.com/@ada' } : { text: 'Ada' });
+        expect(serializeDesignMarkup(restoredTree, packed)).toContain('Ada');
+        expect(frame.layerTree.nodes.subject).toMatchObject({ assetId: cutout.assetId });
     } finally { await kit.dispose(); }
 });

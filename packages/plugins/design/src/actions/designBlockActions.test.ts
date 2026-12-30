@@ -1285,7 +1285,13 @@ it.each([false, true])('copies only selected-frame fields and keeps a binding fi
         .toEqual(['Filled selected frame']);
 });
 
-it.each(['Template value', undefined])('reuses the last filled placement headline after a Library update (%s)', async defaultValue => {
+it.each([
+    { defaultValue: 'Template value' },
+    { defaultValue: undefined },
+    { defaultValue: 'Original default Ltd', suffix: ' Ltd' },
+    { defaultValue: 'Original default', suffix: ' Ltd' },
+    { defaultValue: 'Original default', rename: true },
+])('reuses the last filled placement headline after a Library update (%j)', async ({ defaultValue, suffix, rename }) => {
     const { rows, seed, invoke, readWork, context } = setup();
     const block = {
         id: 'hero', title: 'Hero', revision: 1,
@@ -1308,27 +1314,44 @@ it.each(['Template value', undefined])('reuses the last filled placement headlin
         }, context) as { works: { ref: { artifactId: string } }[] };
         return created.works[0]!.ref.artifactId;
     }
-    const saved = readWork(await fill('target', { [key]: 'Personal' }));
-    seed('saved', saved);
+    const filledWork = readWork(await fill('target', { [key]: 'Personal' }));
+    seed('saved', filledWork);
+    if (rename) {
+        const filledFrame = Object.values(filledWork.frames)[0]!;
+        await designActions[DESIGN_ACTION_IDS.edit].run({ ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
+            frameId: filledFrame.frameId, expectedFrameRevision: filledFrame.frameRevision, mutationId: 'rename-placement-headline',
+            operations: [{ op: 'rename_parameter', from: key, to: 'localHeadline' }, {
+                op: 'set_parameters', parameters: filledWork.parameters!.map(parameter => parameter.key === key
+                    ? { ...parameter, key: 'localHeadline', label: 'My headline' } : parameter),
+            }] }, context);
+    }
+    const saved = readWork('saved');
+    const expected = 'Personal' + (suffix ?? '');
     const control = readWork(await fill('saved', {}));
     expect(serializeDesignMarkup(Object.values(control.frames)[0]!.layerTree)).toContain('>Personal</h1>');
     const layerTree = structuredClone(block.layerTree);
     const headline = layerTree.nodes[layerTree.roots[0]!]!;
     if (headline.kind !== 'element') throw new Error('Expected the headline');
     headline.styles.color = 'red';
+    const authoredText = layerTree.nodes[headline.children[0]!]!;
+    if (authoredText.kind !== 'text') throw new Error('Expected the authored text');
+    if (suffix) authoredText.text += suffix;
     seed('system', { ...system, blocks: [{ ...block, revision: 2, layerTree,
         parameters: [{ ...block.parameters[0]!, label: 'Updated headline', defaultValue }] }] });
     const frame = Object.values(saved.frames)[0]!;
     const change = await invoke(ids.refresh, { ref: ref('saved'), expectedRevision: rows.get('saved')!.revision,
         placements: [{ frameId: frame.frameId, nodeId: frame.layerTree.roots[1]!, systemRef: ref('system') }] });
     expect(change).toMatchObject({ localChangesKept: 1, droppedSlots: [] });
-    expect(serializeDesignMarkup(readWork('saved').frames[frame.frameId]!.layerTree)).toContain('>Personal</h1>');
+    expect(serializeDesignMarkup(readWork('saved').frames[frame.frameId]!.layerTree)).toContain('>' + expected + '</h1>');
 
     const refilled = readWork(await fill('saved', {}));
     const html = serializeDesignMarkup(Object.values(refilled.frames)[0]!.layerTree);
-    expect(html).toContain('>Personal</h1>');
+    expect(html).toContain('>' + expected + '</h1>');
     expect(html).toContain('>Original default</h1>');
-    expect(refilled.parameters![0]).toMatchObject({ label: 'Updated headline', defaultValue: 'Personal' });
+    expect(refilled.parameters![0]).toMatchObject({
+        ...(rename ? { key: 'localHeadline', label: 'My headline' } : { label: 'Updated headline' }),
+        defaultValue: expected,
+    });
 
     const renderTarget = { ref: ref('saved'), revision: rows.get('saved')!.revision, frameId: frame.frameId,
         frameRevision: readWork('saved').frames[frame.frameId]!.frameRevision, viewportId: 'screen', modeId: 'light', filledValues: {} };
@@ -1340,10 +1363,10 @@ it.each(['Template value', undefined])('reuses the last filled placement headlin
         async render([input]) {
             if (!input) throw new Error('Expected the render request');
             if ('rasterExpression' in input) {
-                expect(input.rasterExpression).toContain('>Personal</h1>');
+                expect(input.rasterExpression).toContain('>' + expected + '</h1>');
                 return { ok: true, observations: [{ kind: 'screenshot', pngBase64: 'capture' }] };
             }
-            expect(input.html).toContain('>Personal</h1>');
+            expect(input.html).toContain('>' + expected + '</h1>');
             return { ok: true, observations: [{ kind: 'lint/geometry', nodes: [] }] };
         },
         async persist() {

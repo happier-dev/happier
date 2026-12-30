@@ -6,7 +6,7 @@ import { ArtifactRevisionV1Schema, type ArtifactRevisionV1 } from '@happier-dev/
 import type { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../actions/designActionIds.js';
-import { designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
+import { designImprovementFontSource, designPanelVariantRevisionKey, type DesignPanelImproveInputSchema, type projectDesignImprovementRounds } from '../workflows/designPanelResults.js';
 import { DesignStylesheet } from './DesignStylesheet.js';
 import { designFailureWords, failureText, readableDesignMessage, type PresentDesignFailure } from './designMessages.js';
 import { sameDesignRevision } from './designDisplayedRevision.js';
@@ -229,6 +229,7 @@ export async function saveDesignImprovementRound(executeAction: Execute, improve
     const result = await executeAction(DESIGN_ACTION_IDS.frame, {
         ref: improve.ref, expectedRevision: basis, frame: unsaved,
         title: round.draft.nodes[improve.frameId]?.title ?? name,
+        ...designImprovementFontSource(round.draft, improve.frameId, { ref: improve.ref, revision: round.baseRevision }),
     } as unknown as JsonValue, { signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error(say('plugins.design.ui.approveSavingThisRoundTo', 'Approve saving this round to use it.'));
     return ArtifactRevisionV1Schema.parse(isRecord(result) ? result.revision : undefined);

@@ -91,15 +91,48 @@ function attributionLink(value: string | undefined): string | undefined {
 
 type ElementLayer = Extract<DesignLayerV1, { kind: 'element' }>;
 
+/** Only credit that belongs to the selected picture can travel with it. */
+export function readDesignMediaAttribution(layer: ElementLayer | undefined,
+    hasLinkedPhoto = layer !== undefined && readDesignUnsplashPhoto(layer) !== undefined): Record<string, string> {
+    if (!layer) return {};
+    const creditedAsset = layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE];
+    const hasCopiedCredit = creditedAsset === undefined || creditedAsset === layer.assetId;
+    const attributes: Record<string, string> = {};
+    for (const name of DESIGN_MEDIA_CREDIT_ATTRIBUTES) {
+        const value = layer.attributes[name];
+        if (value !== undefined && (name === DESIGN_UNSPLASH_PHOTO_ATTRIBUTE ? hasLinkedPhoto : hasCopiedCredit)) {
+            attributes[name] = value;
+        }
+    }
+    return attributes;
+}
+
+export function designMediaAttributionPatch(layer: ElementLayer, selected: Readonly<Record<string, string>>) {
+    const patch: Record<string, string | null> = {};
+    for (const name of DESIGN_MEDIA_CREDIT_ATTRIBUTES) {
+        if (layer.attributes[name] !== selected[name]) patch[name] = selected[name] ?? null;
+    }
+    return patch;
+}
+
+export function setDesignMediaAttribution(layer: ElementLayer, selected: Readonly<Record<string, string>>) {
+    for (const name of DESIGN_MEDIA_CREDIT_ATTRIBUTES) {
+        const value = selected[name];
+        if (value === undefined) delete layer.attributes[name];
+        else layer.attributes[name] = value;
+    }
+}
+
 /** A copy may install the same bytes under a different Work-local ID. */
 export function remapDesignMediaAsset(layer: ElementLayer, assetId: string): void {
     if (layer.assetId === assetId) return;
     const photo = readDesignUnsplashPhoto(layer);
-    if (layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] === layer.assetId
-        && layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] !== undefined) {
-        layer.attributes[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] = assetId;
+    const attribution = readDesignMediaAttribution(layer, photo !== undefined);
+    if (attribution[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] !== undefined) {
+        attribution[DESIGN_COPIED_MEDIA_ASSET_ATTRIBUTE] = assetId;
     }
-    if (photo) layer.attributes[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE] = writeDesignUnsplashPhoto(photo, assetId);
+    if (photo) attribution[DESIGN_UNSPLASH_PHOTO_ATTRIBUTE] = writeDesignUnsplashPhoto(photo, assetId);
+    setDesignMediaAttribution(layer, attribution);
     layer.assetId = assetId;
 }
 
