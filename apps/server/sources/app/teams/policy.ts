@@ -2,7 +2,7 @@ import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, t
 import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
 import { countTeamManagedDefaultsEditsV1, replaceStoredSessionDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
-import { isLeveledSettingIdV1, LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1, type LeveledSettingChoicesV1 } from '@happier-dev/protocol/teams';
+import { isLeveledSettingIdV1, LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1 } from '@happier-dev/protocol/teams';
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
@@ -144,8 +144,10 @@ async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaul
     return managedPlacementsAudienceInTx(tx, checks);
 }
 
+type LeveledSettingChoices = NonNullable<ManagedSessionDefaultsV1['settings']>;
+
 /** What the Team fixed follows its newer choice, and ends when the choice is taken out. Settings of a newer release stay. */
-function followTeamChoices(fixed: LeveledSettingChoicesV1, settings: LeveledSettingChoicesV1): LeveledSettingChoicesV1 {
+function followTeamChoices(fixed: LeveledSettingChoices, settings: LeveledSettingChoices): LeveledSettingChoices {
     return Object.fromEntries(Object.entries(fixed).flatMap(([id, value]) =>
         !isLeveledSettingIdV1(id) ? [[id, value]] : Object.hasOwn(settings, id) ? [[id, settings[id]!]] : []));
 }
