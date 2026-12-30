@@ -3141,9 +3141,13 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
       const cwd = '/tmp/claude-project';
       const launchEnv = { CLAUDE_CONFIG_DIR: configDir };
       const sessionId = 'native-child-model';
-      const nativeSessionId = 'native-session';
-      const childToolId = 'toolu_child_probe';
-      const nativeChildId = 'a80c425719111141d';
+      // Four Claude Code 2.1.358 stdout frames from a foreground child without a child assistant frame.
+      const capturedFrames: readonly [unknown, unknown, unknown, unknown] | null = mode === 'completed-result'
+        ? JSON.parse(await readFile(new URL('./__fixtures__/foregroundChildCompletedResult.json', import.meta.url), 'utf8'))
+        : null;
+      const nativeSessionId = capturedFrames ? '69719a04-cdf0-46a4-83c1-71a7a01311be' : 'native-session';
+      const childToolId = capturedFrames ? 'toolu_xlqgs6wqs5' : 'toolu_child_probe';
+      const nativeChildId = capturedFrames ? 'a56f6802a7c402e56' : 'a80c425719111141d';
       const model = mode === 'completed-result' ? 'claude-haiku-5-5' : 'claude-haiku-4-5-20251001';
       const operations = createClaudeAgentSdkProviderOperations({
         ctx, directory: cwd, launchEnv, permissionMode: 'default',
@@ -3174,7 +3178,11 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         },
       };
       let projected = Promise.resolve();
+      let observedModelEvidence: { sidechainId?: string; text: string; sidechainAssistantModelId: string } | undefined;
       const subscription = runtime.watch(event => {
+        if (event.kind === 'transcript-message-committed' && event.sidechainAssistantModelId) {
+          observedModelEvidence = { sidechainId: event.sidechainId, text: event.text, sidechainAssistantModelId: event.sidechainAssistantModelId };
+        }
         if (event.kind === 'tool-call' || event.kind === 'tool-result' || event.kind === 'transcript-message-committed') {
           projected = projected.then(async () => { await projectRuntimeTranscriptEvent({ session: storage, event, provider: 'claude' }); });
         }
@@ -3199,12 +3207,12 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
         await operations.sendProviderTurnPrompt('Run a native child');
         await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledOnce());
         await exec.emit({ type: 'system', subtype: 'init', session_id: nativeSessionId });
-        await exec.emit({ type: 'assistant', uuid: 'lead-tool-row', session_id: nativeSessionId,
+        await exec.emit(capturedFrames?.[0] ?? { type: 'assistant', uuid: 'lead-tool-row', session_id: nativeSessionId,
           message: { id: 'lead-turn', role: 'assistant', model: 'claude-sonnet-4-6', content: [{
             type: 'tool_use', id: childToolId, name: 'Agent',
             input: { subagent_type: 'general-purpose', model: 'haiku', run_in_background: mode === 'background' },
           }] } });
-        await exec.emit({ type: 'system', subtype: 'task_started', task_id: nativeChildId,
+        await exec.emit(capturedFrames?.[1] ?? { type: 'system', subtype: 'task_started', task_id: nativeChildId,
           tool_use_id: childToolId, task_type: 'local_agent', session_id: nativeSessionId });
         if (mode === 'background') {
           const acknowledgement = claudeAsyncAgentLaunchAck({ taskId: nativeChildId, toolUseId: childToolId, uuid: 'ack' });
@@ -3251,23 +3259,15 @@ describe('bindClaudeAgentSdkFallbackSession', () => {
             expect(readChildTool()?.children).toContainEqual(expect.objectContaining({ kind: 'agent-text', text: cutOff }));
           });
         }
-        await exec.emit({ type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
+        await exec.emit(capturedFrames?.[2] ?? { type: 'system', subtype: 'task_notification', status: 'completed', task_id: nativeChildId,
           tool_use_id: childToolId, summary: 'Child result.', uuid: 'child-complete', session_id: nativeSessionId });
-        if (mode === 'completed-result') {
-          // The live SDK result arrived after task_notification, with no child
-          // assistant row on the stream. The journal was unavailable on the read.
+        if (capturedFrames) {
           await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded' }));
           expect((await readChild())?.display.subtitle).toBeUndefined();
-          await exec.emit({
-            type: 'user', uuid: 'foreground-child-result', session_id: nativeSessionId, parent_tool_use_id: null,
-            message: { role: 'user', content: [{
-              type: 'tool_result', tool_use_id: childToolId, content: [{ type: 'text', text: 'Child result.' }],
-            }] },
-            tool_use_result: {
-              status: 'completed', agentId: nativeChildId, agentType: 'general-purpose',
-              resolvedModel: model, content: [{ type: 'text', text: 'Child result.' }],
-            },
-          });
+          await exec.emit(capturedFrames[3]);
+          await vi.waitFor(() => expect(observedModelEvidence).toEqual({
+            sidechainId: childToolId, text: '', sidechainAssistantModelId: model,
+          }));
         }
         await vi.waitFor(async () => expect(await readChild()).toMatchObject({ status: 'succeeded', display: { subtitle: model } }));
         expect(readChildTool()?.tool).toMatchObject({ state: 'completed' });

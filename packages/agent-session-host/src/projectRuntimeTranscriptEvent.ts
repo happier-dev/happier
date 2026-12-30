@@ -1434,7 +1434,7 @@ async function projectRuntimeTranscriptEventContent(
   const provider = params.provider;
   const channel = event.role;
   const hasText = hasVisibleTranscriptText(event.text);
-  const omitBlankAssistant = channel === 'assistant' && !hasText;
+  const omitBlankAssistant = channel === 'assistant' && !hasText && !event.sidechainAssistantModelId;
   const commit = async (): Promise<NativeTranscriptCommitReceipt> => {
     if (event.role === 'user') {
       const result = await commitRequiredRuntimeTranscriptUserText({
