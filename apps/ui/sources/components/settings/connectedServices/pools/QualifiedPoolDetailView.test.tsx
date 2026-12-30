@@ -450,11 +450,7 @@ beforeEach(() => {
         return next;
     });
     setActiveAccount.mockReset();
-    setActiveAccount.mockImplementation(async input => ({
-        ...input.group,
-        activeAccountId: 'account' in input ? input.account.accountId : null,
-        ...('memberKey' in input ? { activeTeamCredentialMemberKey: input.memberKey } : {}),
-    }));
+    setActiveAccount.mockResolvedValue({ applied: true });
     deleteGroup.mockReset();
     deleteGroup.mockResolvedValue({ applied: true, metadataCleanup: { status: 'complete' } });
 });
