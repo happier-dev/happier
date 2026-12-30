@@ -3,11 +3,11 @@ import type { AnchoredListPositionV1 } from '@happier-dev/protocol/actions/ancho
 import * as React from 'react';
 
 import { entityReorderPreview, entityReorderRefused, type EntityFlatReorderBinding } from '@/components/ui/treeDragDrop/ui/EntityFlatReorder';
-import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { moveSuiteMomentStep, type SuiteMoment, type SuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import type { SuiteSheetTarget } from './SuiteSheet';
+import { momentStepName } from './suiteStartingStatePresentation';
 
 const MOVE_STEP = 'workflows.suite.step.move';
 type Move = Readonly<{ blockId: string; moment: SuiteMoment; index: number }>;
@@ -17,7 +17,7 @@ export function useSuiteStepReorder(target: SuiteSheetTarget, state: SuiteStarti
     const id = React.useId();
     return React.useMemo(() => {
         const shared = state.availableMoments.flatMap(moment => state.moments.filter(step => step.moment === moment && !step.test));
-        const items = shared.filter(step => !step.held).map(({ block }) => ({ id: block.id, title: workflowBlockCardName(block) }));
+        const items = shared.filter(step => !step.held).map(({ block }) => ({ id: block.id, title: momentStepName(block).text }));
         const draftId = `suite-steps:${id}`;
         const admitted = new WeakMap<object, Move>();
         const place = (sourceId: string, { anchorId, placement }: AnchoredListPositionV1): Move | null => {

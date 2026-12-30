@@ -37,6 +37,7 @@ export type WorkflowReferenceOption = Readonly<{
     unavailableReason?: string;
     /** What a saved workflow says it is for (`test`, `suite`). */
     purpose?: WorkflowDefinitionV1['purpose'];
+    stepCount?: number | null;
 }>;
 
 /** The built-in workflows, named by their catalog titles. */
@@ -261,6 +262,7 @@ export function useWorkflowReferenceLibrary(options?: Readonly<{ enabled?: boole
     const references = React.useMemo(
         (): readonly WorkflowReferenceOption[] => [
             ...library.definitions.map((definition) => ({ ref: definition.definitionId, title: formatWorkflowDefinitionLibraryTitle(definition),
+                stepCount: definition.stepCount,
                 ...(definition.purpose === undefined ? {} : { purpose: definition.purpose }),
                 ...(isSharedWithYouWorkflowDefinition(definition) ? { origin: 'shared' as const } : {}),
                 ...(definition.contentStatus === 'unavailable'

@@ -7042,6 +7042,75 @@ it.each(['A', 'B'] as const)('opens the actual Run %s producer after two edited 
   } });
 });
 
+it('runs commands added to Starting state around the saved suite test', async () => {
+  const { addSuiteCommand, readSuiteStartingState } = await import(
+    '../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState');
+  const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import(
+    '../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring');
+  const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await import(
+    '@happier-dev/protocol/workflows/workflowDocumentV1');
+
+  const directory = await projectDirectory();
+  const runId = randomUUID();
+  const definitionId = randomUUID();
+  const testId = randomUUID();
+  const revision = { headerVersion: 1, bodyVersion: 1 };
+  const draft = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: 'Command suite', definition: {
+    version: 1, purpose: 'suite', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [{ kind: 'workflow', id: 'check', workflowRef: testId, input: {}, onFailure: { then: 'continue' } }],
+  } });
+  const commands = ['printf "before test"', 'printf "after test"'];
+  const edited = addSuiteCommand(addSuiteCommand(draft, 'beforeAll', commands[0]!), 'afterAll', commands[1]!);
+  const validated = validateWorkflowEditorDraft(edited);
+  if (!validated.valid || !validated.normalizedDefinition) throw new Error(JSON.stringify(validated.issues));
+  const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
+    kind: 'happier.workflow', version: 1, title: edited.name, definition: validated.normalizedDefinition,
+  }));
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+  const definition = parsed.document.definition;
+  const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: definitionId, name: edited.name, definition });
+  expect(readSuiteStartingState(reopened).moments.map(({ moment }) => moment)).toEqual(['beforeAll', 'afterAll']);
+
+  const child: WorkflowDefinitionV1 = { version: 1, purpose: 'test', inputs: [], defaults: retainedConversationDefaults(),
+    blocks: [step('inside-test')] };
+  const storage = createWorkflowRunStorageTestkit({ runId, machineId, origin: { kind: 'direct' } });
+  const owner = createWorkflowRunActionOwner({
+    resolveAccountId: async () => accountId,
+    storage,
+    definitions: { get: async () => ({ definitionId, revision, definition, metadata: { title: edited.name } }) },
+    resolveEncryption: async () => ({ kind: 'available', witness: currentness }),
+    resolveMaterializationContext: async () => ({ effects: {
+      resolveTargetAvailability: async () => true,
+      readActionContract: async actionId => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(actionId)))),
+      readWorkflowDefinition: async ref => ref.kind === 'artifact' && ref.artifactId === testId
+        ? { sourceKey: testId, definitionId: testId, revision, definition: child } : null,
+    } }),
+    admitProjectWorkspace: async () => ({ ok: true, prepareWorkspace: async () => ({
+      ok: true, workspaceTarget: { project: { machineId, directory, checkoutRootPath: directory } },
+    }) }),
+  });
+  const context = { surface: 'ui', authority: 'present_user', callerPermissionMode: 'safe-yolo',
+    externalActionTarget: { kind: 'machine', machineId, project: { machineId, directory } } } as const;
+  const source = { kind: 'saved', definitionId, revision } as const;
+  await owner.execute({
+    actionId: WORKFLOW_RUN_START_ACTION_ID_V1, input: WorkflowRunStartRequestV1Schema.parse({ runId, source }), context,
+  });
+  const sessionInput = sessionInputBoundary();
+  const machineCommandRun = vi.fn(async () => ({ exitCode: 0, stdout: '', stderr: '' }));
+  const action = { executor: createActionExecutor({ ...createUnavailableActionTransportDeps(), machineCommandRun }),
+    buildContext: async (execution: Parameters<typeof buildWorkflowActionContext>[0]) => ({
+      ...buildWorkflowActionContext(execution), bypassApprovals: true,
+    }), observeRun: async () => { throw new Error('Command does not launch a Run'); } };
+  await expect(workflowDaemonProcess({ directory, storage, sessionInput, action })({ runId, attempt: 0,
+    expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! }))
+    .resolves.toMatchObject({ state: 'succeeded' });
+  expect(machineCommandRun.mock.calls).toEqual(commands.map(command => [expect.objectContaining({ command }), expect.anything()]));
+  expect(sessionInput.enqueue.mock.calls.map(([request]) => leafLabel(request.text))).toEqual(['inside-test']);
+  const [before, after] = machineCommandRun.mock.invocationCallOrder;
+  expect(before).toBeLessThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
+  expect(after).toBeGreaterThan(sessionInput.enqueue.mock.invocationCallOrder[0]!);
+});
+
 it.each(['plain', 'e2ee'] as const)('retains the original failed Command reading after two occurrence replays (%s)', async mode => {
   const directory = await projectDirectory();
   const { encryption, admissionCensus } = await createDirectRunKeyFixture(mode);

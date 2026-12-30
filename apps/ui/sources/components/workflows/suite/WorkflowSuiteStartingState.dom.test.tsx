@@ -50,15 +50,19 @@ const suite = (...blocks: WorkflowBlock[]): Draft => ({ ...createWorkflowEditorD
 const setup = (...body: WorkflowBlock[]): WorkflowBlock => ({ kind: 'group', purpose: 'setup', id: 'setup', body });
 
 const sources = (over: Partial<Sources> = {}): Sources => ({
-    context: { workspace }, directory: '~/work/shop', machineName: 'MacBook Pro', accountLifetime: undefined,
+    context: { workspace }, directory: '~/work/shop', machineId: 'mac', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [{ name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'uploads:clear', command: null, source: null }],
     readServices: async () => [],
+    readServiceReadyUrl: async () => null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'Accountant' }, { profileId: 'viewer', name: 'Viewer' }],
     readDatabases: async () => [],
+    readDatabaseParents: async () => ({ linkedParentId: 'main', branches: [], nextCursor: null }),
     readFile: async () => JSON.stringify({ log: { entries: [
         { request: { method: 'GET', url: 'https://maps.example/tile?key=REDACTED' }, response: { status: 200, content: { size: 2048 } } },
         { request: { method: 'GET', url: 'https://other.example/not-this' }, response: { status: 200, content: { size: 1 } } },
     ] } }),
+    readRecordingCommit: async () => true,
+    openRecordingCommit: async () => true,
     writeTestData: async () => true,
     ...over,
 });
@@ -116,6 +120,25 @@ async function reopen(draft: Draft): Promise<Draft> {
     if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
     return buildWorkflowEditorDraftFromDefinition({ draftId: 'again', name: draft.name, definition: parsed.document.definition });
 }
+
+it('reads the date and count of recorded answers for the service in the reopened suite', async () => {
+    const { readRecordedAnswerDetails } = await import('./suiteRecordedAnswers');
+    const reopened = await reopen(suite(setup(outside([MAPS]), browser), test));
+    const service = readSuiteStartingState(reopened).services[0]!;
+    const date = '2026-12-12T09:14:00.000Z';
+    const entry = (startedDateTime: string, url: string) => ({
+        startedDateTime, request: { method: 'GET', url },
+        response: { status: 200, content: { size: 12 } },
+    });
+    const file = JSON.stringify({ log: { entries: [
+        entry('2026-12-11T09:00:00.000Z', 'https://other.example/other'),
+        entry(date, 'https://maps.example/tile?key=REDACTED'),
+        entry('2026-12-12T09:15:00.000Z', 'https://maps.example/geocode'),
+    ] } });
+    const recording = readRecordedAnswerDetails(file, service);
+    expect(recording?.firstRequestAt).toBe(date);
+    expect(recording?.answers.map(answer => answer.path)).toEqual(['/tile', '/geocode']);
+});
 
 it('takes a project script as the test data and shows it again after the suite is reopened', async () => {
     const store = await open(suite(test));
@@ -419,4 +442,125 @@ it('takes a dropped step to the moment of the step it lands beside, and leaves o
     expect(drop.status).toBe('allowed');
     if (drop.status === 'allowed') expect(await binding!.execute(drop.effect)).toEqual({ status: 'applied' });
     expect(readSuiteStartingState(store.get()).moments.map(step => `${step.moment}:${step.block.id}`)).toEqual(['beforeAll:warm', 'beforeAll:tidy', 'beforeAll:seed']);
+});
+
+const field = (id: string) => shown(id) as Promise<HTMLInputElement>;
+const said = (id: string, text: string) => vi.waitFor(async () => { await act(async () => {}); expect(find(id)?.textContent, id).toContain(text); });
+
+it('takes a typed command at the chosen moment for every test, and types it again in its line', async () => {
+    const second: WorkflowBlock = { ...test, id: 'refund', name: 'Refund' };
+    const store = await open(suite(test, second));
+    const typeCommand = async (moment: string) => {
+        await press('start-add');
+        await press(`start-add-when:${moment}`);
+        await choose('step-command');
+        return field('start-command');
+    };
+    const commands = () => JSON.stringify(store.get()).match(/"command":\{"kind":"literal","value":"[^"]*"/gu)?.map(found => found.split('"').at(-2));
+    // Left with Escape, nothing was added and the section is one sentence again.
+    await typeCommand('beforeEach');
+    await type('start-command', 'pnpm never');
+    await key('Escape');
+    await gone('start-command');
+    expect(commands()).toBeUndefined();
+
+    await typeCommand('beforeEach');
+    await type('start-command', 'pnpm db:reset --quick');
+    await key('Enter');
+    await gone('start-command');
+    expect(commands()).toEqual(['pnpm db:reset --quick', 'pnpm db:reset --quick']);
+    expect(document.activeElement).toBe(find('start-add'));
+
+    const again = await open(await reopen(store.get()));
+    const [step] = readSuiteStartingState(again.get()).moments;
+    expect(step?.moment).toBe('beforeEach');
+    const line = `start-step-${step!.block.id}`;
+    expect((await shown(line)).textContent).toBe('pnpm db:reset --quick');
+    await press(`${line}-open`);
+    expect((await field(`${line}-command`)).value).toBe('pnpm db:reset --quick');
+    await type(`${line}-command`, 'pnpm db:reset');
+    await key('Enter');
+    await gone(`${line}-command`);
+    expect(document.activeElement).toBe(find(`${line}-open`));
+    expect(readSuiteStartingState(await reopen(again.get())).moments.map(({ block }) => block.kind === 'action' && block.input.command)).toEqual([literal('pnpm db:reset')]);
+});
+
+it('branches from another branch than the linked one, page by page, names it after a reopen and says when it is gone', async () => {
+    const app: WorkflowBlock = { kind: 'action', id: 'shop-web', name: 'shop-web', actionId: 'localServices.launcher.start',
+        input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } };
+    const link = { environmentId: 'qa', targetLinkId: 'shop-db' };
+    let deleted = false;
+    const asked: (string | undefined)[] = [];
+    const over = { sources: sources({ readDatabases: async () => [{ ...link, name: 'shop-db', platform: 'Neon' }], readDatabaseParents: async ({ cursor }) => {
+        asked.push(cursor);
+        return cursor ? { linkedParentId: 'br-1', branches: deleted ? [] : [{ branchId: 'br-9', name: 'staging' }], nextCursor: null }
+            : { linkedParentId: 'br-1', branches: [{ branchId: 'br-1', name: 'main' }], nextCursor: 'two' };
+    } }) };
+    const store = await open(suite(setup(app), test), over);
+    await press('start-add');
+    await choose('data');
+    await choose('branch');
+    await said('start-branch-parent.trigger', 'main');
+    expect(find('start-branch-body')?.textContent).toContain('Real rows, as they are on main');
+    // The linked branch is named on the first page; the rest is only read for a person who looks at the list.
+    expect(asked).toEqual([undefined]);
+    await press('start-branch-parent.trigger');
+    await choose('br-9');
+    await said('start-branch-parent.trigger', 'staging');
+    await press('start-branch-use');
+    await gone('start-branch-use');
+    const saved = await reopen(store.get());
+    expect(readSuiteStartingState(saved).data).toMatchObject({ link: { ...link, parentBranchId: 'br-9' } });
+
+    await open(saved, over);
+    await press('start-data');
+    await choose('branch');
+    await said('start-branch-parent.trigger', 'staging');
+    await press('start-branch-use');
+    await gone('start-branch-use');
+    deleted = true;
+    const last = await open(saved, over);
+    await press('start-data');
+    await choose('branch');
+    await said('start-branch-parent.trigger', 'This branch is gone');
+    expect(find('start-branch-use')?.getAttribute('aria-disabled')).toBe('true');
+    await press('start-branch-parent.trigger');
+    await choose('br-1');
+    await press('start-branch-use');
+    await gone('start-branch-use');
+    expect(readSuiteStartingState(last.get()).data).not.toHaveProperty('link.parentBranchId');
+});
+
+it('says from when saved answers are and whether they are committed, and takes the person to the commit', async () => {
+    const committed: string[] = [];
+    const file = JSON.stringify({ log: { entries: [{ startedDateTime: '2026-12-12T09:14:00', request: { method: 'GET', url: 'https://maps.example/tile' }, response: { status: 200, content: { size: 12 } } }] } });
+    const draft = suite(setup(outside([MAPS]), browser), test);
+    const at = { sources: sources({ readFile: async () => file, readRecordingCommit: async () => false, openRecordingCommit: async path => { committed.push(path); return true; } }) };
+    await open(draft, at);
+    await press('start-services');
+    await said('start-services-sheet-service:maps', '1 saved answer, from');
+    expect(find('start-services-sheet-service:maps')?.textContent).toContain('December');
+    await press('start-services-sheet-service:maps-answers');
+    await said('start-services-sheet-service:maps-saved', '09:14');
+    await said('start-services-sheet-service:maps-saved-kept', 'Not committed');
+    await press('start-services-sheet-service:maps-saved-commit');
+    await gone('start-services-sheet-service:maps-saved-kept');
+    await gone('start-services-sheet');
+    expect(committed).toEqual(['.happier/recordings/maps.har']);
+
+    await open(draft, { sources: sources({ readFile: async () => file }) });
+    await press('start-services');
+    await press('start-services-sheet-service:maps-answers');
+    await shown('start-services-sheet-service:maps-saved-kept');
+    expect(find('start-services-sheet-service:maps-saved-commit')).toBeNull();
+});
+
+it('says where a service answers that already runs, and how long a saved test is', async () => {
+    const app = (id: string, target: string): WorkflowBlock => ({ kind: 'action', id, name: id, actionId: 'localServices.launcher.start', input: { machineId: literal('mac'), workspace, targetId: literal(target) } });
+    const login: WorkflowBlock = { ...test, id: 'login', name: 'Sign in', workflowRef: '00000000-0000-4000-8000-000000000002' } as WorkflowBlock;
+    const draft = { ...suite(setup(app('web', 'one'), app('mail', 'two')), test), alwaysAtEnd: [login] };
+    await open(draft, { sources: sources({ readServiceReadyUrl: async id => id === 'one' ? 'http://localhost:5173/' : null }), testStepCounts: new Map([['00000000-0000-4000-8000-000000000002', 4]]) });
+    await said('start-step-web', 'Ready at localhost:5173');
+    expect(find('start-step-mail')?.textContent).toBe('mail');
+    expect(find('start-step-login')?.textContent).toContain('4 steps');
 });

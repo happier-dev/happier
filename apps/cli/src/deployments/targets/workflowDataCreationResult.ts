@@ -122,8 +122,10 @@ export function readWorkflowDataCreationResult(opened: unknown, reference: Deplo
         || ((authoredCorrelation !== undefined || run.data.invocationId === undefined)
             && !sameStrictJsonValue(correlation, authoredCorrelation)))) return refuseTargetMismatch();
     if (compact.success && (!run.success || run.data.invocationId !== record.index.id)) return refuseTargetMismatch();
-    const parentBranchRef = run.success && Object.hasOwn(raw, 'parentBranchRef')
-        ? DeploymentDataParentBranchRefV1Schema.parse(Reflect.get(raw, 'parentBranchRef')) : undefined;
+    const parentBranchRef = compact.success && compact.data.parentBranchId !== undefined
+        ? { providerProjectId: result.providerIdentity.providerResourceId, branchId: compact.data.parentBranchId }
+        : run.success && Object.hasOwn(raw, 'parentBranchRef')
+            ? DeploymentDataParentBranchRefV1Schema.parse(Reflect.get(raw, 'parentBranchRef')) : undefined;
     return { input, link, result, action, runOwned: run.success, parentBranchRef };
 }
 

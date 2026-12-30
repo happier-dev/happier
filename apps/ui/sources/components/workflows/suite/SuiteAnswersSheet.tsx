@@ -15,14 +15,18 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
+import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { readSuiteStartingState, setSuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
-import { readInlineAnswers, readRecordedAnswers } from './suiteRecordedAnswers';
+import { readInlineAnswers, readRecordedAnswerDetails } from './suiteRecordedAnswers';
 import { SuiteNoPlace } from './SuitePickSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
+import { recordedAt } from './suiteStartingStatePresentation';
+import type { SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteRead } from './useSuiteRead';
 
 /** Reads and writes one service of the suite; writing keeps every other service as it stands. */
@@ -59,19 +63,32 @@ export function RecordingFileField(props: SuiteSheetTarget & Readonly<{ service:
     );
 }
 
+/** What the service's file holds, read while it is on screen. */
+export function useSuiteRecording(sources: SuiteStartingStateSources | null, service: BrowserRequestServiceV1 | null) {
+    const file = service?.mode === 'answers' ? service.recordingFile : undefined;
+    const readFile = sources?.readFile;
+    const text = useSuiteRead(React.useMemo(() => file && readFile ? (signal: AbortSignal) => readFile(file, signal) : null, [file, readFile]));
+    const recording = React.useMemo(() => text.value === null || service === null ? null : readRecordedAnswerDetails(text.value, service), [service, text.value]);
+    return { ...text, file, recording, reading: file !== undefined && sources !== null && text.value === null && text.error === null };
+}
+
 type AnswersSheetProps = SuiteSheetProps & Readonly<{ serviceId: string; editable: boolean }>;
 
 /** A plain fact under the answers: what was done with them, or where they are kept. */
 function AnswersFact(props: Readonly<{ icon: IconName; title: string; path?: boolean; text: string; children?: React.ReactNode; testID: string }>): React.ReactElement {
     const { theme } = useUnistyles();
+    // Beside a file's name on a phone, the links would break the name in two.
+    const phone = useDeviceType() === 'phone';
+    const links = <View style={styles.links}>{props.children}</View>;
     return (
         <View testID={props.testID} style={styles.fact}>
             <Icon name={props.icon} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
             <View style={styles.what}>
                 <Text variant={props.path ? 'meta' : 'body'} style={props.path ? styles.path : styles.title}>{props.title}</Text>
                 <Text variant="meta" style={styles.quiet}>{props.text}</Text>
+                {phone && props.children ? links : null}
             </View>
-            <View>{props.children}</View>
+            {phone ? null : links}
         </View>
     );
 }
@@ -81,22 +98,26 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
     const { draftStore, editable, onClose, serviceId, sources, testID } = props;
     const [naming, setNaming] = React.useState(false);
     const service = useSuiteService(draftStore, serviceId);
-    const file = service?.recordingFile;
-    const readFile = sources?.readFile;
-    const read = React.useMemo(() => file && readFile ? (signal: AbortSignal) => readFile(file, signal) : null, [file, readFile]);
-    const text = useSuiteRead(read);
-    const recorded = React.useMemo(() => text.value === null || service === null ? null : readRecordedAnswers(text.value, service), [service, text.value]);
-    const answers = service === null ? [] : [...readInlineAnswers(service), ...(recorded ?? [])];
+    const text = useSuiteRecording(sources, service);
+    const { file, reading: loading, recording } = text;
+    const readCommit = sources?.readRecordingCommit;
+    // A folder without source control, or a computer that can't say, leaves the line without the words.
+    const committed = useSuiteRead(React.useMemo(() => file && readCommit ? (signal: AbortSignal) => readCommit(file, signal) : null, [file, readCommit])).value;
+    const answers = service === null ? [] : [...readInlineAnswers(service), ...(recording?.answers ?? [])];
+    const commit = async () => {
+        if (!file || !sources) return;
+        Modal.hideAll();
+        if (!await sources.openRecordingCommit(file)) void Modal.alertAsync(t('common.error'), t('common.requestFailed'));
+    };
     const title = t('workflowSuites.start.answersTitle', { name: service?.name ?? '' });
-    const subtitle = t('workflowSuites.start.answersLead');
+    const subtitle = recording?.firstRequestAt ? t('workflowSuites.start.answersFrom', { when: recordedAt(recording.firstRequestAt) }) : t('workflowSuites.start.answersLead');
     const footer = (
         <ModalCardFooterActions>
             <RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} />
         </ModalCardFooterActions>
     );
     // The field to name another file stands only where there is nothing to show, or the person asked for it.
-    const nothing = text.error !== null || (answers.length === 0 && (read === null || text.value !== null));
-    const loading = read !== null && text.value === null && text.error === null;
+    const nothing = text.error !== null || (answers.length === 0 && !loading);
     return (
         <SuiteSheetBody width="rows" setChrome={props.setChrome} title={title} subtitle={subtitle} testID={testID} footer={footer}>
             {service === null || !editable || !(naming || nothing) ? null : <RecordingFileField {...props} service={service} />}
@@ -122,7 +143,8 @@ function AnswersSheet(props: AnswersSheetProps): React.ReactElement {
                                 {!file ? null : (
                                     <View style={styles.factRows}>
                                         <AnswersFact testID={`${testID}-keys`} icon="key" title={t('workflowSuites.start.keysRemoved')} text={t('workflowSuites.start.keysMaskedNote')} />
-                                        <AnswersFact testID={`${testID}-kept`} icon="file" path title={file} text={t('workflowSuites.start.besideCode')}>
+                                        <AnswersFact testID={`${testID}-kept`} icon="file" path title={file} text={[t('workflowSuites.start.besideCode'), committed === false ? t('workflowSuites.start.notCommitted') : null].filter(Boolean).join(' · ')}>
+                                            {!editable || committed !== false ? null : <TextLinkButton testID={`${testID}-commit`} size="meta" tone="strong" label={t('workflowSuites.start.commit')} onPress={() => void commit()} />}
                                             {!editable || naming ? null : <TextLinkButton testID={`${testID}-rename`} size="meta" label={t('common.change')} onPress={() => setNaming(true)} />}
                                         </AnswersFact>
                                     </View>
@@ -146,6 +168,7 @@ const styles = StyleSheet.create(theme => ({
     masked: { color: theme.colors.text.tertiary, ...Typography.mono() },
     size: { color: theme.colors.text.tertiary, fontVariant: ['tabular-nums'], textAlign: 'right' },
     refused: { color: theme.colors.state.danger.textForeground, fontVariant: ['tabular-nums'] },
+    links: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     factRows: { gap: theme.space.s12, paddingHorizontal: theme.space.s4 },
     fact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12 },
     title: { color: theme.colors.text.primary, ...Typography.default('medium') },

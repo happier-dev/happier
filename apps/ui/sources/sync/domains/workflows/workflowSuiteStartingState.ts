@@ -1,9 +1,11 @@
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import {
     BROWSER_REQUEST_RULES_ACTION_IDS_V1,
     BROWSER_VIEW_OPEN_ACTION_ID_V1 as OPEN,
 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 as SCRIPT } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { BrowserRequestRulesV1Schema, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { DeploymentRunBranchCreateInputV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import {
     collectWorkflowBlockIds,
@@ -17,6 +19,7 @@ import {
     walkWorkflowBlocks,
     type WorkflowBlockListRef,
 } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { WorkflowMachineCommandInputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { workflowDefinitionInvocationBlocksV1, type WorkflowActionLeafV1, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -42,6 +45,7 @@ export type SuiteDatabaseLink = Readonly<{
     environmentId: string;
     targetLinkId: string;
     copy: 'schema' | 'data';
+    parentBranchId?: string;
 }>;
 
 export type SuiteTestData =
@@ -408,6 +412,34 @@ export function addSuiteMomentStep(draft: WorkflowEditorDraft, moment: SuiteMome
     return place ? insertWorkflowBlock(place.draft, { list: place.list, index: place.index, block }) : draft;
 }
 
+export function addSuiteCommand(draft: WorkflowEditorDraft, moment: SuiteMoment, command: string): WorkflowEditorDraft {
+    if (!WorkflowMachineCommandInputV1Schema.shape.command.safeParse(command).success) return draft;
+    return addSuiteMomentStep(draft, moment, {
+        kind: 'action', id: newId(draft, 'command'), actionId: MACHINES_COMMAND_RUN_ACTION_ID_V1,
+        input: { command: literal(command) },
+    });
+}
+
+/** The command of a step that runs one; null for every other step, and for one that takes its command from elsewhere. */
+export function readSuiteCommand(block: WorkflowBlock): string | null {
+    const command = valueOf(asAction(block, MACHINES_COMMAND_RUN_ACTION_ID_V1)?.input.command);
+    return typeof command === 'string' ? command : null;
+}
+
+/** Tests that all have the same steps keep the same command. */
+export function setSuiteCommand(draft: WorkflowEditorDraft, blockId: string, command: string): WorkflowEditorDraft {
+    if (!WorkflowMachineCommandInputV1Schema.shape.command.safeParse(command).success) return draft;
+    const change = (block: WorkflowBlock): WorkflowBlock => {
+        const action = asAction(block, MACHINES_COMMAND_RUN_ACTION_ID_V1);
+        return action ? { ...action, input: { ...action.input, command: literal(command) } } : block;
+    };
+    const wrapped = findWrappedStep(draft, blockId);
+    if (!wrapped) return updateWorkflowBlock(draft, blockId, change);
+    return updateSuiteTestRows(draft, wrapped.rows, steps => ({
+        ...steps, [wrapped.from]: steps[wrapped.from].map((block, position) => position === wrapped.index ? change(block) : block),
+    }));
+}
+
 /** `index` counts the moment's own steps as `readSuiteStartingState` lists them (for a step of one test, that test's), the moved one included. */
 export function moveSuiteMomentStep(draft: WorkflowEditorDraft, blockId: string, moment: SuiteMoment, index?: number): WorkflowEditorDraft {
     const { moments } = readSuiteStartingState(draft);
@@ -445,19 +477,26 @@ function isPerTestMoment(moment: SuiteMoment): moment is PerTestMoment {
     return moment === 'beforeEach' || moment === 'afterEach';
 }
 
+/** A step inside the tests' own groups, and every test that has the same one. */
+function findWrappedStep(draft: WorkflowEditorDraft, blockId: string) {
+    const { rows, plain } = readSuiteTestRows(draft);
+    const owner = rows.find(({ steps }) => [...steps.beforeEach, ...steps.afterEach].some(block => block.id === blockId));
+    if (!owner) return undefined;
+    const from: PerTestMoment = owner.steps.beforeEach.some(block => block.id === blockId) ? 'beforeEach' : 'afterEach';
+    return { owner, from, index: owner.steps[from].findIndex(block => block.id === blockId), rows: plain && sharedSuiteTestSteps(rows) ? rows : [owner] };
+}
+
 function editWrappedMoment(
     draft: WorkflowEditorDraft,
     blockId: string,
     destination?: Readonly<{ moment: PerTestMoment; placeIn: (list: readonly WorkflowBlock[]) => number | undefined }>,
 ): WorkflowEditorDraft | undefined {
-    const { rows, plain } = readSuiteTestRows(draft);
-    const owner = rows.find(({ steps }) => [...steps.beforeEach, ...steps.afterEach].some(block => block.id === blockId));
-    if (!owner) return undefined;
-    const from = owner.steps.beforeEach.some(block => block.id === blockId) ? 'beforeEach' : 'afterEach';
-    const index = owner.steps[from].findIndex(block => block.id === blockId);
+    const wrapped = findWrappedStep(draft, blockId);
+    if (!wrapped) return undefined;
+    const { from, index, owner } = wrapped;
     // Every test runs the same steps in the same order, so the place found in one holds for all.
     const target = destination?.placeIn(owner.steps[destination.moment].filter(block => block.id !== blockId));
-    return updateSuiteTestRows(draft, plain && sharedSuiteTestSteps(rows) ? rows : [owner], steps => {
+    return updateSuiteTestRows(draft, wrapped.rows, steps => {
         const block = steps[from][index]!;
         const next = { ...steps, [from]: steps[from].filter((_, position) => position !== index) };
         if (!destination) return next;
@@ -490,7 +529,10 @@ function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
     if (typeof environmentId !== 'string' || typeof targetLinkId !== 'string' ||
         (create.input.initialization && initialization !== 'parent-schema' && initialization !== 'parent-data')) return undefined;
 
-    const short = Object.keys(create.input).length === 4 && valueOf(create.input.v) === 1 && initialization !== undefined;
+    const compact = DeploymentRunBranchCreateInputV1Schema.safeParse(Object.fromEntries(
+        Object.entries(create.input).map(([field, binding]) => [field, binding.kind === 'literal' ? binding.value : binding]),
+    ));
+    const short = compact.success;
     const correlation = result(list.groupId, create.id, 'correlation');
     const removals = layout.end.flatMap(({ block }) => {
         const remove = asAction(block, REMOVE_BRANCH);
@@ -520,7 +562,8 @@ function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
 
     const choice: Extract<SuiteTestData, { kind: 'branch' }> = {
         kind: 'branch',
-        link: { environmentId, targetLinkId, copy: initialization === 'parent-data' ? 'data' : 'schema' },
+        link: { environmentId, targetLinkId, copy: initialization === 'parent-data' ? 'data' : 'schema',
+            ...(compact.success && compact.data.parentBranchId !== undefined ? { parentBranchId: compact.data.parentBranchId } : {}) },
         scripts: scripts.map(({ name }) => name),
     };
     return { choice, create, remove, app, scripts, list, bindings, short };
@@ -545,6 +588,7 @@ function shortBranchInput(link: SuiteDatabaseLink): Action['input'] {
     return {
         v: literal(1), environmentId: literal(link.environmentId), targetLinkId: literal(link.targetLinkId),
         initialization: literal(link.copy === 'data' ? 'parent-data' : 'parent-schema'),
+        ...(link.parentBranchId === undefined ? {} : { parentBranchId: literal(link.parentBranchId) }),
     };
 }
 

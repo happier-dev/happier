@@ -3151,3 +3151,15 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         await failureHook.unmount();
     });
 });
+
+it('exposes the saved test step count in workflow reference options', async () => {
+    const { useWorkflowReferenceLibrary } = await import('../presentation/workflowReferenceOptions');
+    const definition = { ...content, purpose: 'test' as const };
+    await createWorkflowDefinition({ definitionId, definition, metadata: { title: 'Saved test' } });
+    publishHomeAccountChange(serverId, [definitionId], { changeKinds: ['artifact'], feedPageConsumed: true });
+    const hook = await renderHook(() => useWorkflowReferenceLibrary());
+    await waitLoaded(hook);
+    expect(hook.getCurrent().options.find(option => option.ref === definitionId)).toMatchObject({
+        title: 'Saved test', purpose: 'test', stepCount: 1,
+    });
+});

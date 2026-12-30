@@ -3,14 +3,16 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { IconName } from '@/components/ui/icons/Icon';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowBlockCardSubtitle } from '@/sync/domains/workflows/workflowBlockLabel';
 import {
-    readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
+    readSuiteCommand, readSuiteStartingState, setSuiteOutsideServices, setSuiteSignIn, SUITE_BRANCH_PLATFORM, trySetSuiteTestData,
     type SuiteMoment, type SuiteTestData, type SuiteTestDataWriteResult,
 } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
+import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
 import { workflowBlockGlyph } from '../presentation/workflowBlockKindGlyph';
+import type { readRecordedAnswerDetails } from './suiteRecordedAnswers';
 
 export const momentLabel = (moment: SuiteMoment): string => t(`workflowSuites.start.moment.${moment}`);
 
@@ -45,17 +47,31 @@ export function describeServices(services: readonly BrowserRequestServiceV1[]): 
     return (named ?? []).map(describeService).join(' · ');
 }
 
-/** The one plain sentence of what a run does with a service. */
-export function describeServiceRun(service: BrowserRequestServiceV1): string {
+/** The one plain sentence of what a run does with a service; once its file is read, how much is in it and from when. */
+export function describeServiceRun(service: BrowserRequestServiceV1, recording: ReturnType<typeof readRecordedAnswerDetails> = null): string {
     if (service.mode === 'passThrough') return t('workflowSuites.start.liveLine');
     if (service.mode === 'block') return t('workflowSuites.start.blockedLine');
+    if (service.recordingFile && recording && recording.answers.length > 0) {
+        const count = recording.answers.length + (service.answers?.length ?? 0);
+        return recording.firstRequestAt ? t('workflowSuites.start.savedFrom', { count, when: recordedAt(recording.firstRequestAt, 'day') }) : t('workflowSuites.start.savedCount', { count });
+    }
     if (service.recordingFile) return t('workflowSuites.start.savedIn', { file: service.recordingFile });
     return service.answers?.length ? t('workflowSuites.start.savedCount', { count: service.answers.length }) : t('workflowSuites.start.notSaved');
 }
 
+/** What a step's line calls it: its own name, or the command it runs, as it was typed. */
+export function momentStepName(block: WorkflowBlock): Readonly<{ text: string; mono: boolean }> {
+    const command = block.name?.trim() ? null : readSuiteCommand(block);
+    return command === null ? { text: workflowBlockCardName(block), mono: false } : { text: command, mono: true };
+}
+
+/** "12 December at 09:14": when answers were recorded, and the day alone where there is less room. */
+export const recordedAt = (iso: string, only?: 'day'): string =>
+    formatWithCachedDateTimeFormatter(Date.parse(iso), undefined, { day: 'numeric', month: 'long', ...(only ? {} : { hour: '2-digit', minute: '2-digit' }) });
+
 export function momentStepGlyph(block: WorkflowBlock): IconName {
     if (block.kind === 'workflow') return 'check-square';
-    if (block.kind === 'action' && block.actionId === 'projects.script.run') return 'terminal';
+    if (block.kind === 'action' && (block.actionId === 'projects.script.run' || readSuiteCommand(block) !== null)) return 'terminal';
     if (block.kind === 'action' && block.actionId === 'localServices.launcher.start') return 'hard-drives';
     return workflowBlockGlyph(block);
 }
@@ -63,7 +79,9 @@ export function momentStepGlyph(block: WorkflowBlock): IconName {
 /** What a step does, said beside its name only where its glyph doesn't say it already: a script, a service and a test do. */
 export function describeMomentStep(block: WorkflowBlock, name: string): string | null {
     const said = block.kind === 'workflow' || (block.kind === 'action' && (block.actionId === 'projects.script.run' || block.actionId === 'localServices.launcher.start'));
-    return said ? null : workflowBlockCardSubtitle(block, name);
+    if (said) return null;
+    const command = readSuiteCommand(block);
+    return command === null ? workflowBlockCardSubtitle(block, name) : command === name ? null : command;
 }
 
 const PROBE_SERVICE: BrowserRequestServiceV1 = { id: 'probe', name: 'probe', origins: ['https://probe.invalid'], mode: 'block' };

@@ -164,6 +164,7 @@ export type DeploymentTargetRoleCommonInputV1 = z.infer<typeof DeploymentTargetR
 export const DeploymentRunBranchCreateInputV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1), environmentId: id, targetLinkId: id,
     initialization: z.enum(['parent-schema', 'parent-data']),
+    parentBranchId: z.optional(id),
 }));
 export const DeploymentRunBranchDeleteInputV1Schema = lazyZodSchema(() => z.strictObject({
     v: z.literal(1),

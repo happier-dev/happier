@@ -55,6 +55,17 @@ export function buildPreviewBranchReadInput(detail: Readonly<{
   return { ...input.data, providerIdentity: input.data.providerIdentity };
 }
 
+const branchPage = z.object({
+  branches: z.array(z.object({ branchId: z.string(), name: z.string() })),
+  nextCursor: z.optional(z.nullable(z.string())),
+});
+
+/** Parent candidates from the deployment target's native branch inventory. */
+export function readDeploymentBranchPage(value: unknown) {
+  const page = branchPage.safeParse(value);
+  return page.success ? { branches: page.data.branches, nextCursor: page.data.nextCursor ?? null } : null;
+}
+
 type PreviewDataRows = NonNullable<NonNullable<DeploymentEnvironmentReadDetailV1['content']>['previewTemplate']>['data'];
 type ManagedPreviewSelection = Extract<PreviewDataRows[number], { kind: 'managed' }>;
 export type PreviewParent = z.infer<typeof DeploymentDataPreviewParentV1Schema>;

@@ -1,12 +1,14 @@
 import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { pluginSkillIdV1 } from '@happier-dev/protocol/prompts/library/skills/skillLibraryItemV1';
+import { SCM_OPERATION_ERROR_CODES } from '@happier-dev/protocol/scm';
+import { resolveWorkspaceSubpathV1 } from '@happier-dev/protocol/workspaces';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import * as React from 'react';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { browserProfileName } from '@/components/browser/profile/BrowserProfileStatus';
 import { readSavedBrowserProfiles } from '@/components/browser/profile/readSavedBrowserProfiles';
-import { previewBranchTargets } from '@/components/projects/deployments/previewDatabaseBranches';
+import { buildPreviewBranchReadInput, previewBranchTargets, readDeploymentBranchPage } from '@/components/projects/deployments/previewDatabaseBranches';
 import { readProjectEffectiveDefinition } from '@/components/projects/projectSetup/projectEffectiveDefinition';
 import { createProjectManifestActionClient } from '@/components/projects/projectSetup/projectManifestActionClient';
 import { describeProjectCommandSource, findProjectInvocation } from '@/components/projects/projectSetup/projectScriptPresentation';
@@ -29,8 +31,10 @@ import { readCurrentProjectAccountRows } from '@/sync/store/domains/projectAccou
 import { useMachineDisplayNamesById } from '@/sync/store/hooks';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { HappyError } from '@/utils/errors/errors';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { requestOpenResource } from '@/utils/url/openResource';
 
 import type { SuiteDatabaseChoice, SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 
@@ -60,6 +64,33 @@ async function readAccountDatabases(lifetime: ServerAccountScopeLifetime, projec
     return targets.map(({ targetLink, title }) => ({ environmentId: targetLink.environmentId, targetLinkId: targetLink.id, name: names.get(targetLink.id) || title, platform: title }));
 }
 
+async function readDatabaseParents(lifetime: ServerAccountScopeLifetime,
+    choice: Parameters<SuiteStartingStateSources['readDatabaseParents']>[0], signal: AbortSignal): ReturnType<SuiteStartingStateSources['readDatabaseParents']> {
+    const { createDeploymentReadTransport } = await import('@/components/projects/deployments/deploymentReadTransport');
+    const { createDeploymentActions, deploymentControllerActionTarget } = await import('@/components/projects/deployments/deploymentActions');
+    const transport = createDeploymentReadTransport(lifetime);
+    const [detail, declared] = await Promise.all([
+        transport.readEnvironment(lifetime.scope, choice.environmentId, { signal }),
+        readPluginAccountAvailability(lifetime.scope).ensureCurrentAccountExecutionDeclarations({ family: 'deploymentTargets' }),
+    ]);
+    if (!detail.ok) throw unavailable(detail.failure.code);
+    if (declared.kind !== 'available') throw unavailable(declared.code);
+    const target = previewBranchTargets(declared.declarations, detail.value).find(row => row.targetLink.id === choice.targetLinkId);
+    if (!target) throw unavailable('deployment_unavailable');
+    if (!hasDeploymentArtifactContentV1(target.targetLink)) throw unavailable('credential_unavailable');
+    const opened = await transport.readTargetLinks(lifetime.scope, [target.targetLink], { signal });
+    if (!opened.ok) throw unavailable(opened.failure.code);
+    const [link] = opened.value;
+    const input = link && buildPreviewBranchReadInput(detail.value, link);
+    if (!input) throw unavailable('credential_unavailable');
+    const result = await createDeploymentActions(lifetime).invokePlatformAction(target.actionId,
+        { ...input, ...(choice.cursor ? { cursor: choice.cursor } : {}) },
+        { signal, externalActionTarget: deploymentControllerActionTarget(detail.value.environment.controllerMachineId) });
+    const page = readDeploymentBranchPage(result);
+    if (!page) throw unavailable('provider_response_invalid');
+    return { linkedParentId: input.providerIdentity.providerEnvironment, ...page };
+}
+
 /** The live reads of a suite's pickers; `databases` keeps the plugins that can branch one at hand. Null while nobody chose the computer and folder the suite runs in. */
 export function useSuiteStartingStateSources(place: SuitePlace | null, accountLifetime: ServerAccountScopeLifetime | null | undefined, databases: boolean): SuiteStartingStateSources | null {
     const serverId = place?.serverId ?? null;
@@ -71,18 +102,37 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
     const machineName = useMachineDisplayNamesById([machineId ?? undefined], { serverId: serverId ?? undefined })[machineId ?? ''] ?? null;
     return React.useMemo((): SuiteStartingStateSources | null => {
         if (serverId === null || machineId === null || directory === null || !binding) return null;
+        const filesystemScope = { machineId, rootPath: directory, serverId };
+        const readProjectText = async (path: string, signal: AbortSignal) => {
+            const file = await workspaceReadFile(filesystemScope, path, { wholeFile: true, signal });
+            if (!file.success) throw unavailable(file.errorCode ?? file.error);
+            const decoded = await decodeWorkspaceFileText(file.content);
+            if (decoded.kind !== 'text') throw unavailable(decoded.kind);
+            return decoded;
+        };
         const readWorkspaceRef = () => {
             const rows = readCurrentProjectAccountRows(storage.getState());
             if (!rows || !areServerAccountScopesEqual(rows.scope, binding.scope)) return undefined;
             const id = resolveWorkflowProjectWorkspaceRefId({ machineId, directory, serverId: binding.scope.serverId, workspaceRefs: rows.workspaceRefs });
             return rows.workspaceRefs.find(ref => ref.id === id);
         };
+        const readServiceTargets = async () => {
+            const key = { machineId, serverId, scope: 'workspace', workspaceRoot: directory, accountId: binding.scope.accountId, credentialKey: binding.credentialKey } as const;
+            // The shared launcher feed answers while somebody follows it.
+            const release = subscribeLocalServiceLauncherStore(key, () => {});
+            try {
+                await readLocalServiceLauncherStore(key);
+                const state = getLocalServiceLauncherState(key);
+                if (state.refreshError !== null) throw unavailable(state.refreshError);
+                return selectLocalServiceLaunchTargets(state);
+            } finally { release(); }
+        };
         return {
             get context() {
                 const workspaceId = readWorkspaceRef()?.id;
                 return workspaceId === undefined ? {} : { workspace: { kind: 'literal' as const, value: { serverId: binding.scope.serverId, workspaceId, machineId, rootPath: directory } } };
             },
-            machineName,
+            machineId, machineName,
             get directory() { return formatPathRelativeToHome(directory, storage.getState().machines[machineId]?.metadata?.homeDir ?? undefined); },
             accountLifetime,
             readScripts: async signal => {
@@ -98,30 +148,43 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                     return { name, command: described.command, source: described.badge };
                 });
             },
-            readServices: async () => {
-                const key = { machineId, serverId, scope: 'workspace', workspaceRoot: directory, accountId: binding.scope.accountId, credentialKey: binding.credentialKey } as const;
-                // The shared launcher feed answers while somebody follows it.
-                const release = subscribeLocalServiceLauncherStore(key, () => {});
-                try {
-                    await readLocalServiceLauncherStore(key);
-                    const state = getLocalServiceLauncherState(key);
-                    if (state.refreshError !== null) throw unavailable(state.refreshError);
-                    return selectLocalServiceLaunchTargets(state).filter(target => target.actions.includes('start')).map(target => ({
-                        id: target.id, name: target.title, command: target.commandPreview ?? null,
-                        input: Object.fromEntries(Object.entries(buildLocalServiceLauncherStartRequest({ target, machineId }))
-                            .map(([name, value]) => [name, { kind: 'literal', value }])) as WorkflowActionLeafV1['input'],
-                    }));
-                } finally { release(); }
+            readServices: async () => (await readServiceTargets()).filter(target => target.actions.includes('start')).map(target => ({
+                id: target.id, name: target.title, command: target.commandPreview ?? null,
+                input: Object.fromEntries(Object.entries(buildLocalServiceLauncherStartRequest({ target, machineId }))
+                    .map(([name, value]) => [name, { kind: 'literal', value }])) as WorkflowActionLeafV1['input'],
+            })),
+            readServiceReadyUrl: async targetId => {
+                const target = (await readServiceTargets()).find(candidate => candidate.id === targetId);
+                return target?.readiness === 'ready' ? target.endpointUrl ?? null : null;
             },
             readSignIns: async () => (await readSavedBrowserProfiles(executeValue, machineId)).filter(profile => profile.storageMode === 'user')
                 .map(profile => ({ profileId: profile.profileId, name: browserProfileName(profile) })),
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
-            readFile: async (path, signal) => {
-                const file = await workspaceReadFile({ machineId, rootPath: directory, serverId }, path, { wholeFile: true, signal });
-                if (!file.success) throw unavailable(file.errorCode ?? file.error);
-                const decoded = await decodeWorkspaceFileText(file.content);
-                if (decoded.kind !== 'text') throw unavailable(decoded.kind);
-                return decoded.text;
+            readFile: async (path, signal) => (await readProjectText(path, signal)).text,
+            readRecordingCommit: async (path, signal) => {
+                const absolute = resolveWorkspaceSubpathV1(directory, path);
+                if (!absolute.ok) throw unavailable(absolute.reason);
+                const { machineScmStatusSnapshot } = await import('@/sync/ops/scm/machineScm');
+                const status = await machineScmStatusSnapshot(machineId, { cwd: directory, detail: 'facts' },
+                    { serverId, accountId: binding.scope.accountId, signal });
+                if (!status.success && status.errorCode === SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY) return false;
+                if (!status.success) throw unavailable(status.errorCode ?? SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
+                const root = 'snapshot' in status ? status.snapshot?.repo.rootPath : undefined;
+                if (!root) throw unavailable(SCM_OPERATION_ERROR_CODES.REPOSITORY_REFRESH_FAILED);
+                const repositoryPath = resolvePathRelativeToRoot({ path: absolute.path, root, preservePathSpelling: true });
+                if (!repositoryPath || repositoryPath === '.') throw unavailable('outside_root');
+                const { fetchWorkspaceFileAtRevision } = await import('@/scm/files/fetchWorkspaceFileAtRevision');
+                const [file, committed] = await Promise.all([
+                    readProjectText(path, signal),
+                    fetchWorkspaceFileAtRevision({ scope: filesystemScope, path: repositoryPath, selector: { side: 'before', area: 'included' }, signal }),
+                ]);
+                if (!committed.success && committed.errorCode === SCM_OPERATION_ERROR_CODES.NOT_FOUND) return false;
+                if (!committed.success) throw unavailable(committed.errorCode);
+                return file.hash === committed.sha256;
+            },
+            openRecordingCommit: async path => {
+                const workspaceId = readWorkspaceRef()?.id;
+                return workspaceId !== undefined && await requestOpenResource({ kind: 'workspace_source_control', machineId, workspaceId, folderPath: path }, { accountScope: binding.scope });
             },
             writeTestData: async request => {
                 await sync.prepareAuthoringMemory(binding);
@@ -139,6 +202,7 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
                 });
                 return navigation !== undefined && await navigation;
             },
+            readDatabaseParents: (choice, signal) => readDatabaseParents(binding, choice, signal),
         };
     }, [accountLifetime, binding, directory, executeValue, machineId, machineName, serverId]);
 }

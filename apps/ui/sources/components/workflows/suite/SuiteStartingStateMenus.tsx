@@ -92,7 +92,7 @@ export function SuiteSignInMenu({ offers, signIns, state, target, trigger, open,
 }
 
 /** "Add…": the lines the suite doesn't have yet, then what can be done around its tests, at the moment chosen above it. */
-export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: SuiteStartingState }>): React.ReactElement {
+export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: SuiteStartingState; onTypeCommand: (moment: SuiteMoment) => void; controlRef: React.ComponentProps<typeof TextLinkButton>['controlRef'] }>): React.ReactElement {
     const { theme } = useUnistyles();
     const { state, target } = props;
     const [open, setOpen] = React.useState(false);
@@ -111,6 +111,7 @@ export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: 
         item('step-script', t('workflowSuites.start.addScript'), 'terminal', 'steps'),
         item('step-service', t('workflowSuites.start.addService'), 'hard-drives', 'steps'),
         item('step-test', t('workflowSuites.start.addTest'), 'check-square', 'steps'),
+        item('step-command', t('workflowSuites.start.addCommand'), 'pencil-simple', 'steps'),
     ];
     return (
         <DropdownMenu testID={`${target.testID}-add-menu`} open={open} onOpenChange={setOpen} items={items} matchTriggerWidth={false}
@@ -124,10 +125,11 @@ export function SuiteAddMenu(props: Readonly<{ target: SuiteSheetTarget; state: 
                 else if (id === 'step-script') showSuiteScriptSheet({ ...target, testID: `${target.testID}-step-script` }, moment);
                 else if (id === 'step-service') showSuiteServiceSheet({ ...target, testID: `${target.testID}-step-service` }, moment);
                 else if (id === 'step-test') showSuiteTestSheet({ ...target, testID: `${target.testID}-step-test` }, moment, target.sources?.accountLifetime);
+                else if (id === 'step-command') props.onTypeCommand(moment);
                 else chooseData(id, target);
             }}
             trigger={({ open: expanded, toggle }) => (
-                <TextLinkButton testID={`${target.testID}-add`} tone="strong" label={t('workflowSuites.start.add')} expanded={expanded} onPress={toggle} />
+                <TextLinkButton testID={`${target.testID}-add`} tone="strong" controlRef={props.controlRef} label={t('workflowSuites.start.add')} expanded={expanded} onPress={toggle} />
             )} />
     );
 }

@@ -128,7 +128,7 @@ export type WorkflowSuiteCopy = Readonly<{
         thenScript: (params: Readonly<{ script: string }>) => string; withCopy: string;
         agent: string; agentNote: string;
         /** The menu of what can be added. */
-        addData: string; addServices: string; addScript: string; addService: string; addTest: string;
+        addData: string; addServices: string; addScript: string; addService: string; addTest: string; addCommand: string;
         /** Names the choice of when something added will run. */
         when: string;
         scriptTitle: string; addScriptTitle: string; testTitle: string;
@@ -154,6 +154,12 @@ export type WorkflowSuiteCopy = Readonly<{
         seeAnswers: string; newService: string; address: string; addressInvalid: string; addressTaken: string; removeService: string;
         answersTitle: (params: Readonly<{ name: string }>) => string; answersLead: string; answersFile: string; answersFileInvalid: string;
         noAnswers: string; noAnswersNote: string; keysRemoved: string; keysMaskedNote: string; besideCode: string;
+        /** Where a service of the suite answers now. */
+        readyAt: (params: Readonly<{ address: string }>) => string;
+        branchFrom: string; branchGone: string; fillCopyFrom: (params: Readonly<{ branch: string }>) => string;
+        /** When the answers of a file were recorded. */
+        answersFrom: (params: Readonly<{ when: string }>) => string; savedFrom: (params: Readonly<{ count: number; when: string }>) => string;
+        notCommitted: string; commit: string;
     }>;
 }>;
 

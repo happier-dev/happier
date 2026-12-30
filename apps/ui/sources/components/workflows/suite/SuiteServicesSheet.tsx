@@ -25,7 +25,7 @@ import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
-import { RecordingFileField, showSuiteAnswersSheet, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
+import { RecordingFileField, showSuiteAnswersSheet, useSuiteRecording, useSuiteService, writeSuiteService } from './SuiteAnswersSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
 import { describeServiceRun } from './suiteStartingStatePresentation';
 
@@ -43,6 +43,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
     const [open, setOpen] = React.useState(false);
     const phone = useDeviceType() === 'phone';
     const service = useSuiteService(props.draftStore, props.serviceId);
+    const saved = useSuiteRecording(props.sources, service);
     if (service === null) return null;
     const testID = `${props.testID}-service:${service.id}`;
     const withoutAnswers = service.mode === 'answers' && !service.recordingFile && !service.answers?.length;
@@ -64,7 +65,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
                         <Text variant="body" style={styles.title}>{service.name}</Text>
                         <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>
                     </View>
-                    <Text variant="meta" style={styles.sentence}>{describeServiceRun(service)}</Text>
+                    <Text variant="meta" style={styles.sentence}>{saved.error ?? describeServiceRun(service, saved.recording)}</Text>
                     {withoutAnswers && props.editable ? <View style={styles.file}><RecordingFileField {...props} testID={testID} service={service} /></View> : null}
                 </View>
                 {service.mode !== 'answers' || withoutAnswers ? null : (

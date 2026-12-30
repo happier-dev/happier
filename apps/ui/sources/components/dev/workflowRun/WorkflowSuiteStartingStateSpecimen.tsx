@@ -9,6 +9,8 @@ import { SuiteStartingStateSection } from '@/components/workflows/suite/Workflow
 import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { createWorkflowEditorDraft, type WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
+import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 
 type Binding = WorkflowActionLeafV1['input'][string];
 type Literal = Extract<Binding, { kind: 'literal' }>;
@@ -35,20 +37,28 @@ const rules = action('outside', 'browser.requestRules.set', { browserSessionId: 
     { id: 'mail', name: 'Postmark', origins: ['https://api.postmarkapp.com'], mode: 'answers' },
     { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
 ] }) });
+const run = (id: string, command: string) => action(id, 'machines.command.run', { command: literal(command) });
+const LOGIN = '00000000-0000-4000-8000-000000000002';
+const login: WorkflowBlock = { ...test('login', 'Signing in as an accountant'), workflowRef: LOGIN } as WorkflowBlock;
 const setup = (...body: WorkflowBlock[]): WorkflowBlock => ({ kind: 'group', purpose: 'setup', id: 'setup', body });
 const DATABASE = { environmentId: literal('qa'), targetLinkId: literal('ledger-db') };
 
+const BRANCH_SETUP = setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings')));
+const BRANCH_END = [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })];
+const LOST_FILE = '.happier/recordings/lost.har';
 type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[] }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
 const SCENES = {
     nothing: { blocks: tests },
     plain: { blocks: [setup(browser()), ...tests] },
     three: { blocks: [setup(script('seed', 'db:reset'), app(), rules, browser('accountant')), ...tests] },
-    four: { blocks: [setup(app(), rules, browser('accountant')), { kind: 'loop', id: 'loop', repetition: { kind: 'items', items: literal(['desktop', 'phone']), execution: 'sequential', failurePolicy: 'collect_outcomes' },
+    four: { blocks: [setup(app(), login, rules, browser('accountant')), { kind: 'loop', id: 'loop', repetition: { kind: 'items', items: literal(['desktop', 'phone']), execution: 'sequential', failurePolicy: 'collect_outcomes' },
         body: [{ kind: 'group', id: 'row', body: [{ ...setup(script('seed', 'db:reset')), id: 'row-setup' }, test('t0', 'Checkout')], always: [script('clear', 'uploads:clear')] }] }],
-        end: [script('stop', 'services:stop'), action('note', 'notifications.send', {}, 'Tell the team')] },
-    branch: { blocks: [setup(action('create-db', 'happier.deploy.neon/actions/branches-create', DATABASE), script('seed', 'db:seed', result('create-db', 'environmentBindings')), app(result('create-db', 'environmentBindings'))), ...tests],
-        end: [action('remove-db', 'happier.deploy.neon/actions/branches-delete', { ...DATABASE, correlation: result('setup', 'create-db', 'correlation'), branchId: result('setup', 'create-db', 'branchId') })] },
+        end: [run('down', 'docker compose down'), action('note', 'notifications.send', {}, 'Tell the team')] },
+    branch: { blocks: [BRANCH_SETUP, ...tests], end: BRANCH_END },
+    branchScript: { blocks: [BRANCH_SETUP, ...tests.map((leaf, index): WorkflowBlock => ({ kind: 'group', id: `g${index}`, body: [{ ...setup(script(`fill${index}`, 'basket:fill')), id: `s${index}` }, leaf] }))], end: BRANCH_END },
+    unreadable: { blocks: [setup(app(), action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
+        { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', recordingFile: LOST_FILE }] }) }), browser()), ...tests] },
     oneTest: { blocks: [setup(app()), tests[0]!,
         { kind: 'group', id: 'own', body: [{ ...setup(script('fill', 'basket:fill'), script('coupon', 'coupons:add')), id: 'own-setup' }, test('own-test', 'Checkout with a saved card, a coupon and a second delivery address')], always: [script('empty', 'basket:clear')] },
         { kind: 'group', id: 'refund', body: [test('refund-test', 'Refund')], always: [script('undo', 'refunds:clear')] }, ...tests.slice(1)], end: [script('stop', 'services:stop')] },
@@ -58,11 +68,11 @@ export const isWorkflowSuiteStartingStateScene = (scene: string | undefined): sc
 
 const RECORDING = JSON.stringify({ log: { entries: [
     ['GET', '/maps/api/js?key=REDACTED', 200, 312_400], ['GET', '/maps/api/geocode/json?address=x', 200, 4_812], ['POST', '/v1/places:searchText', 200, 9_140], ['GET', '/maps/vt/icon', 404, 1_210],
-].map(([method, path, status, size]) => ({ request: { method, url: `https://maps.googleapis.com${path}` }, response: { status, content: { size } } })) } });
+].map(([method, path, status, size]) => ({ startedDateTime: '2026-12-12T09:14:00', request: { method, url: `https://maps.googleapis.com${path}` }, response: { status, content: { size } } })) } });
 
 /** What the pickers would read on the suite's computer; no request leaves the page. */
 export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = {
-    context: { workspace }, directory: '~/shop', machineName: 'MacBook Pro', accountLifetime: undefined,
+    context: { workspace }, directory: '~/shop', machineId: 'mac', machineName: 'MacBook Pro', accountLifetime: undefined,
     readScripts: async () => [
         { name: 'db:reset', command: 'pnpm db:reset', source: 'package.json' }, { name: 'db:seed', command: 'pnpm db:seed', source: 'package.json' },
         { name: 'db:seed-qa', command: 'node scripts/seedQa.mjs', source: 'happier.json' }, { name: 'uploads:clear', command: 'make uploads-clear', source: 'Makefile' },
@@ -71,11 +81,21 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
         { id: 'web', name: 'shop-web', command: 'pnpm dev', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:shop') } },
         { id: 'mail', name: 'mailpit', command: 'docker compose up mailpit', input: { machineId: literal('mac'), workspace, targetId: literal('project-service:mail') } },
     ],
+    readServiceReadyUrl: async id => id === 'project-service:shop' ? 'http://localhost:5173/' : null,
     readSignIns: async () => [{ profileId: 'accountant', name: 'ledger-dev, accountant' }, { profileId: 'viewer', name: 'Viewer without rights' }],
     readDatabases: async () => [{ environmentId: 'qa', targetLinkId: 'ledger-db', name: 'ledger-db', platform: 'Neon' }],
-    readFile: async () => RECORDING,
+    readDatabaseParents: async ({ cursor }) => cursor ? { linkedParentId: 'main', branches: [{ branchId: 'old', name: 'before-invoices' }], nextCursor: null }
+        : { linkedParentId: 'main', branches: [{ branchId: 'main', name: 'main' }, { branchId: 'staging', name: 'staging' }], nextCursor: 'next' },
+    readFile: async path => {
+        if (path === LOST_FILE) throw new HappyError(t('common.requestFailed'), true, { code: 'server_unreachable' });
+        return RECORDING;
+    },
+    readRecordingCommit: async () => false,
+    openRecordingCommit: async () => false,
     writeTestData: async () => false,
 };
+
+const STEP_COUNTS: ReadonlyMap<string, number> = new Map([[LOGIN, 4]]);
 
 /** Steps are moved within one Account; the page has none signed in. */
 const LIFETIME: ServerAccountScopeLifetime = { scope: { serverId: 'home', accountId: 'specimen' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
@@ -92,7 +112,7 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
             <View>
                 <ListPresentationProvider value="page" pageInsets="contained">
                     <SuiteStartingStateSection draftStore={draftStore} onChange={setDraft} editable={!props.readOnly} accountLifetime={LIFETIME} testIDPrefix="suite-start"
-                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} signIn={!props.noSignIn} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
+                        sources={props.noPlace ? null : WORKFLOW_SUITE_STARTING_STATE_SOURCES} signIn={!props.noSignIn} testStepCounts={STEP_COUNTS} {...(props.readOnly ? {} : { onOpenStep: () => {} })} />
                 </ListPresentationProvider>
             </View>
         </ScrollView>

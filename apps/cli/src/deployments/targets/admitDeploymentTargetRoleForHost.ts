@@ -267,9 +267,13 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
             ? `happier-run-${createHash('sha256').update(JSON.stringify([branchCreationCorrelation.runId,
                 branchCreationCorrelation.invocationId])).digest('hex').slice(0, 32)}`
             : undefined;
+        const { parentBranchId, ...createChoice } = linkChoice ?? {};
         operands = {
             ...(name ? { name } : {}),
-            ...(linkChoice ?? (shortDelete && shortDelete.success ? shortDelete.data : {})),
+            ...(linkChoice ? createChoice : shortDelete && shortDelete.success ? shortDelete.data : {}),
+            ...(parentBranchId === undefined ? {} : { parentBranchRef: {
+                providerProjectId: content.providerIdentity.providerResourceId, branchId: parentBranchId,
+            } }),
             serverId: host.serverId, environmentId: selectedDetail.environment.id, expectedRevision: selectedDetail.environment.revision,
             targetLinkId: targetLink.id, expectedTargetLinkRevision: targetLink.revision,
             credentialPrincipal: content.credentialPrincipal, credentialRef,
@@ -611,7 +615,8 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         targetLinkId: selectedLink.targetLink.id, linkRevision: selectedLink.targetLink.revision,
     } : undefined;
     const createReview = reviewedLink ? {
-        detail: `Environment ${reviewedLink.environmentId} (revision ${reviewedLink.environmentRevision}); database link ${reviewedLink.targetLinkId} (revision ${reviewedLink.linkRevision}).`,
+        detail: `Environment ${reviewedLink.environmentId} (revision ${reviewedLink.environmentRevision}); database link ${reviewedLink.targetLinkId} (revision ${reviewedLink.linkRevision}).`
+            + (linkChoice?.parentBranchId === undefined ? '' : ` Parent branch ${linkChoice.parentBranchId}.`),
         async assertCurrent(signal: AbortSignal) {
             const context = { ...request.context, signal };
             const current = await readDeploymentTargetEnvironmentForHost({

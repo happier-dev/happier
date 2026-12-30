@@ -101,13 +101,25 @@ it('offers the services the computer can start in that folder', async () => {
         requests.push(request.payload);
         return { protocolVersion: 1, snapshot: LocalServiceLauncherSnapshotV1Schema.parse({ v: 1, machineId: PLACE.machineId, updatedAt: 1, targets: [{
             id: 'project-service:shop', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'shop' }, commandPreview: 'pnpm dev', machineId: PLACE.machineId, title: 'shop-web', confidence: 'high', state: 'available', actions: ['start'],
+        }, {
+            id: 'managed:ready', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'ready' },
+            machineId: PLACE.machineId, title: 'Ready web', confidence: 'high', state: 'available', actions: ['manage'],
+            readiness: 'ready', endpointUrl: 'http://127.0.0.1:5173',
+        }, {
+            id: 'managed:waiting', source: 'managed_service', sourceClass: { kind: 'managed_service', managedServiceId: 'waiting' },
+            machineId: PLACE.machineId, title: 'Waiting web', confidence: 'high', state: 'available', actions: ['manage'],
+            readiness: 'not_ready', endpointUrl: 'http://127.0.0.1:5174',
         }] }) };
     });
-    const services = await (await openSources()).readServices(signal());
+    const sources = await openSources();
+    const services = await sources.readServices(signal());
 
     expect(requests).toEqual([expect.objectContaining({ workspaceRoot: PLACE.directory })]);
     expect(services).toEqual([expect.objectContaining({ id: 'project-service:shop', name: 'shop-web', command: 'pnpm dev',
         input: expect.objectContaining({ targetId: { kind: 'literal', value: 'project-service:shop' }, machineId: { kind: 'literal', value: PLACE.machineId } }) })]);
+    expect(await sources.readServiceReadyUrl('managed:ready', signal())).toBe('http://127.0.0.1:5173');
+    expect(await sources.readServiceReadyUrl('managed:waiting', signal())).toBeNull();
+    expect(await sources.readServiceReadyUrl('managed:absent', signal())).toBeNull();
 });
 
 it('reads a recording of the folder as text', async () => {
@@ -132,6 +144,44 @@ it('preserves the typed Home refusal when reading saved answers', async () => {
     await expect(sources.readFile('.happier/recordings/checkout.har', signal())).rejects.toMatchObject({ code: refusal.errorCode });
 });
 
+it('compares the current recording to its exact committed file', async () => {
+    const path = '.happier/recordings/checkout.har';
+    const text = '{"log":{"entries":[]}}';
+    const bytes = Buffer.from(text);
+    const { createHash } = await import('node:crypto');
+    const version = (file: Buffer) => ({ success: true, contentBase64: file.toString('base64'), sizeBytes: file.length,
+        sha256: createHash('sha256').update(file).digest('hex') });
+    let workingReadable = true;
+    let committed: ReturnType<typeof version> | { success: false; errorCode: string } = version(bytes);
+    rpc.machine.mockImplementation(async ({ method, payload }: Readonly<{ method: string; payload: unknown }>) => {
+        if (method === RPC_METHODS.STAT_FILE) return { success: true, exists: true, kind: 'file', sizeBytes: bytes.length, modifiedMs: 1 };
+        if (method === RPC_METHODS.SCM_STATUS_SNAPSHOT) return { success: true, snapshot: { repo: { rootPath: '/' } } };
+        if (method === RPC_METHODS.SCM_FILE_READ) {
+            expect(payload).toMatchObject({ cwd: PLACE.directory, path: `repo/${path}`, selector: { side: 'before', area: 'included' } });
+            return committed;
+        }
+        return undefined;
+    });
+    await answerExternalActionAccountForHome(homes, homeId, { machineId: PLACE.machineId, actionId: 'daemon.filesystem.readFile', tokenEpoch: 0,
+        execute: async input => {
+            expect(input).toMatchObject({ path: `${PLACE.directory}/${path}` });
+            return workingReadable
+                ? { success: true, content: bytes.toString('base64') }
+                : { success: false, error: 'Recording unavailable', errorCode: 'permission_denied' };
+        } });
+    const sources = await openSources();
+    expect(await sources.readRecordingCommit(path, signal())).toBe(true);
+    committed = version(Buffer.from('{"log":{"entries":[{}]}}'));
+    expect(await sources.readRecordingCommit(path, signal())).toBe(false);
+    committed = { success: false, errorCode: 'not_found' };
+    expect(await sources.readRecordingCommit(path, signal())).toBe(false);
+    committed = { success: false, errorCode: 'blob_unavailable' };
+    await expect(sources.readRecordingCommit(path, signal())).rejects.toMatchObject({ code: 'blob_unavailable' });
+    committed = version(bytes);
+    workingReadable = false;
+    await expect(sources.readRecordingCommit(path, signal())).rejects.toMatchObject({ code: 'permission_denied' });
+});
+
 it('offers the databases of the saved Environments under the names people gave them', async () => {
     const pluginId = 'com.example.preview-database';
     const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activate' } } as const;
@@ -141,9 +191,11 @@ it('offers the databases of the saved Environments under the names people gave t
         deploymentTargetRoleWithNativeSelectorV1(DeploymentTargetRoleInputProtocolSchemasV1[role].jsonSchema, nativeSelectorSchema);
     const name = defineProtocolString();
     const read = { title: 'List branches', execution, surfaces: ['ui'], dangerLevel: 'safe', readOnly: true, inputSchema: roleSchema('branches.list'),
-        resultSchema: defineProtocolObject({ branches: defineProtocolArray(defineProtocolObject({ name }, { policy: 'closed' })),
-            previewParent: DeploymentDataPreviewParentV1ProtocolSchema.optional() }, { policy: 'closed' }),
-        run: async () => ({ branches: [] }) } as const;
+        resultSchema: defineProtocolObject({ branches: defineProtocolArray(defineProtocolObject({ branchId: name, name }, { policy: 'closed' })),
+            previewParent: DeploymentDataPreviewParentV1ProtocolSchema.optional(), nextCursor: name.optional() }, { policy: 'closed' }),
+        run: async (input: unknown) => typeof input === 'object' && input !== null && 'cursor' in input && input.cursor === 'next'
+            ? { branches: [{ branchId: 'snapshot', name: 'Snapshot' }] }
+            : { branches: [{ branchId: 'main', name: 'Main' }], nextCursor: 'next' } } as const;
     const write = { ...read, readOnly: false, dangerLevel: 'writesRemote', confirmation: { title: 'Change database?' } } as const;
     const plugin = definePlugin({ id: pluginId, version: '1.0.0', displayName: 'Preview database',
         actions: { parents: read, create: { ...write, inputSchema: roleSchema('branches.create') },
@@ -158,6 +210,19 @@ it('offers the databases of the saved Environments under the names people gave t
         const link = createDeploymentTargetLinkHeaderV1({ id: 'data-link', environmentId: environment.id, role: 'data', targetKind: 'database', machines: [], members: [],
             source: { kind: 'plugin', contribution: { pluginId, localId: 'database' } } });
         const { content } = createDeploymentEnvironmentDetailV1({ environment, targetLinks: [] });
+        if (!environment.controllerMachineId) throw new Error('Expected the Deployment controller');
+        await answerExternalActionAccountForHome(homes, homeId, {
+            machineId: environment.controllerMachineId, actionId: 'action.invoke', tokenEpoch: 0,
+            requesterInvocation: 'required', execute: async raw => {
+                const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
+                const invocation = getActionSpec('action.invoke').inputSchema.parse(raw);
+                expect(invocation.action).toEqual({ pluginId, localId: 'parents' });
+                expect(invocation.input).toMatchObject({
+                    targetLinkId: link.id, providerIdentity: { providerResourceId: 'internal-project-id' },
+                });
+                return read.resultSchema.parse(await read.run(invocation.input));
+            },
+        });
         await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
             header: { kind: 'deployment-environment.v1', title: environment.id }, body: JSON.stringify(content) });
         await account.createArtifactDocument({ artifactId: link.contentArtifactId, header: { kind: 'deployment-target-link.v1', title: 'Customer database' }, body: JSON.stringify({
@@ -169,7 +234,15 @@ it('offers the databases of the saved Environments under the names people gave t
         homes.answer(homeId, path, { body: { ok: true, items: [environment], nextCursor: null } });
         homes.answer(homeId, `${path}/${environment.id}`, { body: { ok: true, environment, targetLinks: [link] } });
 
-        expect(await (await openSources(true)).readDatabases(signal())).toEqual([
+        const sources = await openSources(true);
+        expect(await sources.readDatabases(signal())).toEqual([
             { environmentId: environment.id, targetLinkId: 'data-link', name: 'Customer database', platform: 'Example Postgres' }]);
+        const linkChoice = { environmentId: environment.id, targetLinkId: 'data-link' };
+        expect(await sources.readDatabaseParents(linkChoice, signal())).toEqual({
+            linkedParentId: 'main', branches: [{ branchId: 'main', name: 'Main' }], nextCursor: 'next',
+        });
+        expect(await sources.readDatabaseParents({ ...linkChoice, cursor: 'next' }, signal())).toEqual({
+            linkedParentId: 'main', branches: [{ branchId: 'snapshot', name: 'Snapshot' }], nextCursor: null,
+        });
     } finally { account.dispose(); }
 });

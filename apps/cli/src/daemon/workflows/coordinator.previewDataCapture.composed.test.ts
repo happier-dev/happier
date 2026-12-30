@@ -151,7 +151,7 @@ describe('Workflow preview data creation capture composition', () => {
             } finally { await mounted.dispose(); restoreHttp(); await app.close(); }
         });
 
-    it.each([
+    const scenarios = [
         { name: 'reports a missing Supabase connection and keeps the branch for Close', providerKind: 'supabase' },
         { name: 'creates Neon with its own password and binds the saved connections before Deploy approval', providerKind: 'neon' },
         { name: 'recovers a reviewed suite child when its frozen Workflow output rejects the receipt', providerKind: 'neon', suiteDatabase: true, approvalSchemaMismatch: true },
@@ -190,7 +190,14 @@ describe('Workflow preview data creation capture composition', () => {
         { name: 'correlates a grouped branch creation with its Run without authored ids', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true },
         { name: 'refuses a grouped branch create authored with another Run id', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, foreignCreate: true },
         { name: 'allows link teardown after the Run branch becomes current', providerKind: 'neon', terminal: 'succeeded', hostCorrelation: true, linkedBranch: true, shortLink: true, savedNativeSetup: true },
-    ] as const)('$name', async scenario => {
+    ] as const;
+    const alternateParent = { name: 'selected parent', providerKind: 'neon', suiteDatabase: true,
+        shortLink: true, savedNativeSetup: true, selectedParent: 'other-parent-A' } as const;
+
+    it.each(scenarios)('$name', runPreviewCase);
+    it('uses the parent selected in the saved suite', () => runPreviewCase(alternateParent));
+
+    async function runPreviewCase(scenario: (typeof scenarios)[number] | typeof alternateParent) {
         const { providerKind } = scenario;
         const suiteDatabase = 'suiteDatabase' in scenario;
         const suiteFailure = 'suiteFailure' in scenario;
@@ -253,6 +260,7 @@ describe('Workflow preview data creation capture composition', () => {
         if (!descriptor) throw new Error('Provider credentials declaration required');
         const credentialRef = { service: { pluginId: plugin.manifest.id, localId: descriptor.id }, accountId: 'connected-A' };
         const parentBranchId = isNeon ? 'parent-branch-A' : 'parent-project-A';
+        const selectedParent = 'selectedParent' in scenario ? scenario.selectedParent : undefined;
         const parentProjectId = 'root-project-A';
         const provider = DeploymentTargetLinkProviderContentV1Schema.parse({ credentialPrincipal: { kind: 'account', accountId,
             purpose: { consumer: action, purpose: 'deploy-manage' }, target: { kind: 'account', account: credentialRef } },
@@ -552,7 +560,7 @@ describe('Workflow preview data creation capture composition', () => {
             finally { parent.close(); }
         }
         const providerRequests: { pathname: string; body: unknown; authorization: string | null }[] = [];
-        const neonBranch = { id: 'child-branch-A', project_id: parentProjectId, parent_id: parentBranchId,
+        const neonBranch = { id: 'child-branch-A', project_id: parentProjectId, parent_id: selectedParent ?? parentBranchId,
             name: 'pr-17', default: false, protected: false, current_state: 'ready' };
         const neonParent = { id: parentBranchId, project_id: parentProjectId, name: 'main', default: true,
             protected: true, current_state: 'ready' };
@@ -592,7 +600,7 @@ describe('Workflow preview data creation capture composition', () => {
                 if (init?.method === 'POST' && parsed.pathname === `${projectPath}/branches`) {
                     const body = await new Response(init.body).json();
                     if (rightLost) environments.get(template.id)!.environment.capabilities.deploy = false;
-                    if (!movedDuringAsk) expect(body.branch).toMatchObject({ name: shortLink ? expect.stringMatching(/^happier-run-[a-f0-9]{32}$/u) : terminal || suiteDatabase ? 'workflow-data' : 'pr-17', parent_id: parentBranchId, init_source: initialization });
+                    if (!movedDuringAsk) expect(body.branch).toMatchObject({ name: shortLink ? expect.stringMatching(/^happier-run-[a-f0-9]{32}$/u) : terminal || suiteDatabase ? 'workflow-data' : 'pr-17', parent_id: selectedParent ?? parentBranchId, init_source: initialization });
                     if (shortLink || terminal) {
                         expect(body.annotation_value).toMatchObject({ 'happier.run': runId });
                         expect(body.annotation_value).not.toHaveProperty('happier.invocation');
@@ -1128,7 +1136,8 @@ describe('Workflow preview data creation capture composition', () => {
             const suite: WorkflowDefinitionV1 = { ...grouped, purpose: 'test',
                 blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [
                     { kind: 'action', id: 'run-create', actionId, input: shortLink ? { v: literal(1), environmentId: common.environmentId!,
-                        targetLinkId: common.targetLinkId!, initialization: literal(initialization) } : { ...common, name: literal('workflow-data'),
+                        targetLinkId: common.targetLinkId!, initialization: literal(initialization),
+                        ...(selectedParent ? { parentBranchId: literal(selectedParent) } : {}) } : { ...common, name: literal('workflow-data'),
                         providerIdentity: literal(provider.providerIdentity), providerEnvironment: literal(provider.providerEnvironment),
                         ...(isNeon ? { purpose: literal('data.connection'), id: literal('database'), audience: literal({}),
                             database: literal(neonDatabase.name), role: literal(neonRole.name),
@@ -1148,12 +1157,42 @@ describe('Workflow preview data creation capture composition', () => {
                     input: { workspace: literal(project), selection: literal({ kind: 'named', name: 'test' }) },
                 }] : [])], alwaysAtEnd: [removeRunBranch('remove-data'),
                     ...(repeatCleanup ? [removeRunBranch('retry-remove-data')] : [])] };
+            const suiteId = 'c860941f-455e-4320-9c2a-f4d12f750ae1';
+            const testId = 'c860941f-455e-4320-9c2a-f4d12f750ae2';
+            const revision = { headerVersion: 1, bodyVersion: 1 };
+            const selectedTest = suite.blocks.find(block => block.id === 'test');
+            let savedSuite: WorkflowDefinitionV1 | undefined;
+            if (selectedParent) {
+                if (!selectedTest) throw new Error('Expected the suite’s Project test');
+                const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await import(
+                    '@happier-dev/protocol/workflows/workflowDocumentV1');
+                const { buildWorkflowEditorDraftFromDefinition } = await import(
+                    '../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring');
+                const { readSuiteStartingState } = await import(
+                    '../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState');
+                const title = 'Selected branch parent';
+                const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
+                    kind: 'happier.workflow', version: 1, title,
+                    definition: { ...suite, purpose: 'suite', blocks: suite.blocks.map(block => block === selectedTest
+                        ? { kind: 'workflow', id: 'check-test', workflowRef: testId, input: {}, onFailure: { then: 'continue' } }
+                        : block) },
+                }));
+                if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
+                savedSuite = parsed.document.definition;
+                const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: suiteId, name: title, definition: savedSuite });
+                expect(readSuiteStartingState(reopened).data).toMatchObject({ kind: 'branch', link: { parentBranchId: selectedParent } });
+            }
             const materialize = (definition: WorkflowDefinitionV1) => materializeWorkflowAcceptedSnapshotV1({ definition,
-                context: { source: { kind: 'inline' }, inputs: terminal && !hostCorrelation ? { runId } : {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
+                context: { source: definition === savedSuite ? { kind: 'saved', definitionId: suiteId, revision, savedBy: null } : { kind: 'inline' },
+                    inputs: terminal && !hostCorrelation ? { runId } : {}, machineId, executionTarget: { kind: 'session' }, workspaceTarget: { project: workspace },
                     origin: { kind: 'direct', originSessionId: 'person-session', authenticatedStarterV1: {
                         requestRef: 'person-started-preview', requester: { serverId: 'home', accountId } } },
                     authorization: { principal: { kind: 'host' } } }, admission: { kind: 'user' },
-                effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
+                effects: {
+                    ...(definition === savedSuite && selectedTest ? { readWorkflowDefinition: async (ref: { kind: string; artifactId?: string }) =>
+                        ref.kind === 'artifact' && ref.artifactId === testId ? { sourceKey: testId, definitionId: testId, revision,
+                            definition: { ...suite, blocks: [selectedTest], alwaysAtEnd: [] } } : null } : {}),
+                    resolveTargetAvailability: async () => true, readActionContract: async id => {
                     const declaration = plugin.manifest.contributes.actions?.find(candidate => id === `${action.pluginId}/actions/${candidate.id}`);
                     if (!declaration) return freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(ActionIdSchema.parse(id))));
                     const outputSchema = structuredClone(declaration.resultSchema);
@@ -1165,7 +1204,7 @@ describe('Workflow preview data creation capture composition', () => {
                     return freezeWorkflowActionContractV1({ ...declaration, outputSchema });
                 } } });
             const materialized = await materialize(
-                suiteDatabase ? suite
+                suiteDatabase ? savedSuite ?? suite
                     : hostCorrelation ? grouped : terminal ? cleanup : composed.definition);
             if (!materialized.ok) throw new Error(JSON.stringify(materialized.error));
             const accepted = materialized.snapshot;
@@ -1782,5 +1821,5 @@ describe('Workflow preview data creation capture composition', () => {
             for (const dispose of fixtureDisposers.reverse()) await dispose();
             if (projectRoot) await rm(projectRoot, { recursive: true, force: true });
         }
-    });
+    }
 });

@@ -8,7 +8,7 @@ import { EntityFlatReorderList } from '@/components/ui/treeDragDrop/ui/EntityFla
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
-import { readSuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { addSuiteCommand, readSuiteStartingState, type SuiteMoment } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
@@ -24,6 +24,7 @@ import { SuiteAddMenu, SuiteDataMenu, SuiteSignInMenu, useSuiteSignIns } from '.
 import { describeServices, describeTestData, momentLabel, branchRefusal, readSuiteOffers } from './suiteStartingStatePresentation';
 import type { SuitePlace, SuiteStartingStateSources } from './suiteStartingStateSources';
 import { useSuiteStartingStateSources } from './useSuiteStartingStateSources';
+import { useSuiteStepFacts, useSuiteTestStepCounts } from './useSuiteStepFacts';
 import { useSuiteStepReorder } from './useSuiteStepReorder';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
@@ -46,11 +47,16 @@ export type WorkflowSuiteStartingStateProps = Readonly<{
 export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProps): React.ReactElement {
     const databases = useWorkflowEditorSelector(props.draftStore, draft => branchRefusal(draft).kind === 'updated');
     const sources = useSuiteStartingStateSources(props.place ?? null, props.accountLifetime, databases && props.editable);
-    return <SuiteStartingStateSection {...props} sources={sources} />;
+    const testStepCounts = useSuiteTestStepCounts(props.draftStore, props.accountLifetime);
+    return <SuiteStartingStateSection {...props} sources={sources} testStepCounts={testStepCounts} />;
 }
 
 /** The section itself: quiet lines of what is set, and "Add…" for the rest. While nothing is set it is one sentence beside its name. */
-export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps & Readonly<{ sources: SuiteStartingStateSources | null }>): React.ReactElement {
+export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps & Readonly<{
+    sources: SuiteStartingStateSources | null;
+    /** How many steps a saved test has, by its workflow. */
+    testStepCounts?: ReadonlyMap<string, number>;
+}>): React.ReactElement {
     const { draftStore, editable, onChange, signIn = true, sources, testIDPrefix } = props;
     const draft = useWorkflowEditorSelector(draftStore, readWholeDraft);
     const state = React.useMemo(() => readSuiteStartingState(draft), [draft]);
@@ -60,6 +66,10 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
     const target = React.useMemo((): SuiteSheetTarget => ({ draftStore, onChange, sources, testID: testIDPrefix }), [draftStore, onChange, sources, testIDPrefix]);
     const anchorRef = React.useRef<View | null>(null);
     const [signInOpen, setSignInOpen] = React.useState(false);
+    const addControl = React.useRef<Readonly<{ focus?: () => void }> | null>(null);
+    const keepAddControl = React.useCallback((control: Readonly<{ focus?: () => void }> | null) => { addControl.current = control; }, []);
+    const [typing, setTyping] = React.useState<SuiteMoment | null>(null);
+    const facts = useSuiteStepFacts(state, sources, props.testStepCounts);
     const signIns = useSuiteSignIns(sources, state.signedInAs !== null || signInOpen);
 
     const pointer = useHoverCapablePrimaryPointer();
@@ -68,7 +78,7 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
 
     const data = describeTestData(state.data);
     const offersSignIn = React.useMemo(() => signIn && readSuiteOffers(draft).signIn, [draft, signIn]);
-    const bare = data === null && state.services.length === 0 && state.moments.length === 0;
+    const bare = data === null && state.services.length === 0 && state.moments.length === 0 && typing === null;
     const signedIn = state.signedInAs === null ? null : signIns.value === null ? t('workflowSuites.start.profile')
         : signIns.value.find(profile => profile.profileId === state.signedInAs)?.name ?? t('workflowSuites.start.profileGone');
     const signInMenu = signedIn === null && !offersSignIn ? null : (
@@ -94,8 +104,13 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
                 key: `${own}:${test.id}`, moment: own, testId: test.id, label: t(`workflowSuites.start.momentOf.${own}`, { test: testNames.get(test.id) ?? workflowBlockCardName(test) }),
             })))),
             { key: moment, moment, testId: undefined, label: momentLabel(moment) },
-        ]).filter(line => state.moments.some(step => step.moment === line.moment && step.test?.id === line.testId)).map(({ key, moment, testId, label }) => ({ key, label, content: (
-            <SuiteMomentEntries target={target} state={state} moment={moment} testId={testId} editable={editable} issues={props.issues}
+        ]).filter(line => (typing === line.moment && line.testId === undefined) || state.moments.some(step => step.moment === line.moment && step.test?.id === line.testId)).map(({ key, moment, testId, label }) => ({ key, label, content: (
+            <SuiteMomentEntries target={target} state={state} moment={moment} testId={testId} editable={editable} issues={props.issues} facts={facts}
+                {...(typing === moment && testId === undefined ? { typing: (command: string | null, byKey: boolean) => {
+                    if (byKey) addControl.current?.focus?.();
+                    setTyping(null);
+                    if (command !== null) onChange(addSuiteCommand(draftStore.get(), moment, command));
+                } } : {})}
                 {...(props.onOpenStep ? { onOpenStep: (blockId: string) => props.onOpenStep?.(blockId, anchorRef) } : {})} />
         ) })),
     ];
@@ -109,7 +124,7 @@ export function SuiteStartingStateSection(props: WorkflowSuiteStartingStateProps
                         {signInMenu}
                     </View>
                 )}
-                action={editable ? <SuiteAddMenu target={target} state={state} /> : undefined}>
+                action={editable ? <SuiteAddMenu target={target} state={state} onTypeCommand={setTyping} controlRef={keepAddControl} /> : undefined}>
                 {bare ? null : (
                     <EntityFlatReorderList binding={reorder} testID={`${testIDPrefix}-steps`}>
                         {lines.map((line, index) => (
