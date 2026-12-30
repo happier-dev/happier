@@ -161,6 +161,8 @@ export type HappierUiPalette = Readonly<{
    * flat. Floating bars that carry their own elevation (find, selection actions) do not read it.
    */
   menuLift?: HappierPortableStyle;
+  /** The cast shadow a notice floating over a page stands on: the host's notice step. Absent, it floats flat. */
+  noticeLift?: HappierPortableStyle;
   /**
    * A navigation column's open row (the plane's selected chip) and a row under the pointer. The
    * column's plane itself is the host's (`appShellColumnSurface`); a column never paints its own.

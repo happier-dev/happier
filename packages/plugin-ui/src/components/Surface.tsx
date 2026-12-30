@@ -88,6 +88,11 @@ export function SurfaceChrome({
 
 /** A semantic content surface with no implicit interior spacing. */
 export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProps): ReactElement {
+  const theme = usePluginTheme();
+  const palette = useOptionalHappierUiPalette(theme);
+  // An announced floating surface is a notice over the page: it casts the shadow the host's own notices cast.
+  const lift = announce !== undefined && props.materialRole === 'floating' && palette?.noticeLift
+    ? { borderRadius: theme.radii.panel, ...palette.noticeLift } : undefined;
   const surface = <SurfaceChrome {...props} />;
   const interaction = onNoticeInteraction === undefined ? undefined : {
     onMouseEnter: () => onNoticeInteraction.setHovered(true),
@@ -96,7 +101,7 @@ export function Surface({ announce, onNoticeInteraction, ...props }: SurfaceProp
     onBlur: () => onNoticeInteraction.setFocused(false),
   };
   return announce === undefined ? surface
-    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
+    : <View role={announce} accessibilityLiveRegion={announce === 'alert' ? 'assertive' : 'polite'} style={lift ? [ANNOUNCED_STYLE, lift] : ANNOUNCED_STYLE} {...interaction}>{surface}</View>;
 }
 
 /** An in-flow card surface with the standard inset. */
