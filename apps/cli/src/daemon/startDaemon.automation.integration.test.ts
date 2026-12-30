@@ -4517,7 +4517,7 @@ describe('startDaemon automation wiring (integration)', () => {
       const { ConnectedServiceRefreshCoordinator } = await import('./connectedServices/refresh/ConnectedServiceRefreshCoordinator');
       const applySpy = vi.spyOn(ConnectedServiceRefreshCoordinator.prototype, 'handleExternalCredentialUpdate');
       const { logger } = await import('@/ui/logger');
-      const warn = vi.spyOn(logger, 'warn');
+      const warn = vi.mocked(logger.warn);
       let trackedSessions: Map<number, TrackedSession> | undefined;
       const webhookModule = await import('./sessions/onHappySessionWebhook');
       vi.mocked(webhookModule.createOnHappySessionWebhook).mockImplementation((params) => {
