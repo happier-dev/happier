@@ -16,6 +16,7 @@ import {
 } from '@/components/sessions/shell/SessionListIdentity';
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { formatSessionAttentionReminderDateTime } from '@/components/reminders/laterMenu/sessionAttentionReminderAction';
+import type { WaitingForComputer } from '@/components/workflows/run/waitingOccurrence';
 import { describeWorkflowRunState, isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -137,6 +138,7 @@ function InboxWorkflowRunRow(props: Readonly<{
 function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>,
     'testID' | 'selected' | 'showDivider' | 'title' | 'facts' | 'onPress'> & Readonly<{ timestamp: number; failed?: boolean; repeat?: InboxFailureRepeat }>) {
     const { timestamp, failed, repeat, ...row } = props;
+    if (repeat?.waiting) return <InboxWorkRow {...row} facts={[repeat.waiting.since, repeat.waiting.detail]} wrapNoticeCopy mark={<Icon name="timer" size={16} />} />;
     if (repeat?.running) return <InboxWorkRow {...row} facts={[t('sessionCompanion.overview.runningNow')]} mark={<ActivitySpinner size="small" />} />;
     return <InboxWorkRow {...row} narrow={failed} time={<InboxRelativeTime timestamp={timestamp} />}
         trailingAccessory={repeat?.onPress ? <RoundButton testID={`${row.testID}.repeat`} size="small" display="secondary"
@@ -145,7 +147,7 @@ function InboxRunUpdateRow(props: Pick<React.ComponentProps<typeof InboxWorkRow>
 }
 
 /** Doing a failed thing once more from its row: the way to do it, and how the new try stands. */
-export type InboxFailureRepeat = Readonly<{ running?: boolean; pending?: boolean; onPress?: () => void }>;
+export type InboxFailureRepeat = Readonly<{ running?: boolean; /** The new try's computer is off. */ waiting?: WaitingForComputer; pending?: boolean; onPress?: () => void }>;
 
 function InboxAutomationRunRow(props: Readonly<{
     item: Extract<InboxWorkItem, { kind: 'automation_run' }>;

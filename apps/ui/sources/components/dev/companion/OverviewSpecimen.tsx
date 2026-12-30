@@ -36,6 +36,7 @@ const REPEATS: readonly (readonly [ReturnType<typeof failedRun>, InboxFailureRep
     [failedRun('stock', 'Stock list'), { onPress: () => {} }],
     [failedRun('prices', 'Delivery prices'), { pending: true, onPress: () => {} }],
     [failedRun('letters', 'Thank-you letters'), { running: true }],
+    [failedRun('orders', 'Order summary'), { running: true, waiting: { since: 'Waiting since 11:40', detail: 'For Shop computer. It starts when that’s on' } }],
 ];
 const NOTHING = async () => {};
 

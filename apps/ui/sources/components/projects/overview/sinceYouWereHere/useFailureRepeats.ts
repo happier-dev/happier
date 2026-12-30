@@ -5,7 +5,9 @@ import { workflowRunPresentedFailureAt, type WorkflowRunSummaryV1 } from '@happi
 import { useAutomationRunNowController } from '@/components/automations/list/useAutomationRunNowController';
 import type { InboxFailureRepeat } from '@/components/inbox/workGroups/InboxWorkItemRow';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
+import { readWaitingForComputer } from '@/components/workflows/run/waitingOccurrence';
 import { isTerminalWorkflowRunState } from '@/components/workflows/presentation/workflowLifecyclePresentation';
+import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { createWorkflowRunAgainRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { storage, useWorkflowRunRows } from '@/sync/domains/state/storage';
@@ -48,6 +50,9 @@ export function useFailureRepeats(rows: readonly ProjectSinceYouWereHereRow[], n
     });
     const active = useWorkflowRunWindow('active', { enabled: rows.some(row => triggerOf(readFailedRun(row)?.row)), demanded: presented, readMode: 'complete', includeFailureDetails: false });
     // A start from here counts at once; the Home's list follows.
+    // Queued work on a computer that is off waits for it; the Home names that computer in the same Runs.
+    const queued = [...triedRuns, ...active.rows].flatMap(({ summary }) => summary?.state === 'queued' && summary.machineId ? [{ summary, machineId: summary.machineId }] : []);
+    const machines = useMachinePresenceSummaries(lifetime?.scope.serverId, queued.map(({ machineId }) => machineId), lifetime);
     const activeTriggers = new Set([...running.map(({ failure }) => failure.row), ...active.rows.filter(({ summary }) => stillRuns(summary))].map(triggerOf));
     const tried = new Set(tries.map(({ failure }) => failure.key));
 
@@ -60,7 +65,12 @@ export function useFailureRepeats(rows: readonly ProjectSinceYouWereHereRow[], n
         if (!automationId) {
             return failure.kind === 'workflow_run' ? { onPress: () => navigate(createWorkflowRunAgainRoute(failure.runId, lifetime.scope.serverId)) } : undefined;
         }
-        if (activeTriggers.has(automationId)) return { running: true };
+        if (activeTriggers.has(automationId)) {
+            const waiting = queued.findIndex(run => triggerOf(run) === automationId);
+            const words = waiting < 0 || !machines[waiting] ? null
+                : readWaitingForComputer(queued[waiting]!.summary, machines[waiting]!, Date.parse(queued[waiting]!.summary.createdAt));
+            return words ? { running: true, waiting: words } : { running: true };
+        }
         const state = trigger.stateFor(automationId);
         return {
             pending: state === 'submitting' || state === 'reconciling',

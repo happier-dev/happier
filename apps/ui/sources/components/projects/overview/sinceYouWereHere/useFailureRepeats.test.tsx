@@ -7,6 +7,8 @@ import { installWorkflowActionHttpBoundary } from '@/dev/testkit/fixtures/workfl
 import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppRuntimeHarness';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { storage } from '@/sync/domains/state/storageStore';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -101,6 +103,23 @@ describe('Do it now on what didn’t work', () => {
         await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
         expect(hook.getCurrent().rows).toEqual([stockList, other]);
         expect(hook.getCurrent().repeatOf(other)?.onPress).toBeTypeOf('function');
+        await hook.unmount();
+    });
+
+    it('says which computer a repeat waits for instead of that it runs', async () => {
+        activeRuns = [createWorkflowRunSummaryFixture({ id: 'again', ownerAccountId: 'nora', state: 'queued', machineId: 'shop',
+            createdAt: new Date().toISOString(), origin: { kind: 'automation', automationId: 'stock-list' } })];
+        const shop = (on: boolean) => createMachineFixture({ id: 'shop', active: on, activeAt: on ? Date.now() : Date.now() - 86_400_000,
+            metadata: { ...createMachineFixture().metadata!, displayName: 'Shop computer' } });
+        const scope = storage.getState().profileScope!;
+        const hook = await renderHook(() => useFailureRepeats([stockList], () => {}, true));
+        await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)?.running).toBe(true));
+        await act(async () => { await publishMachineInventoryForTest(scope, [shop(false)]); });
+        await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true, waiting: {
+            since: expect.stringContaining('Waiting since'), detail: expect.stringContaining('For Shop computer') } }));
+        expect(hook.getCurrent().repeatOf(stockList)?.onPress).toBeUndefined();
+        await act(async () => { await publishMachineInventoryForTest(scope, [shop(true)]); });
+        await vi.waitFor(() => expect(hook.getCurrent().repeatOf(stockList)).toEqual({ running: true }));
         await hook.unmount();
     });
 
