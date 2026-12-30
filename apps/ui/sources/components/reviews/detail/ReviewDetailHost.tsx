@@ -677,7 +677,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     const storedRunIds = new Set(storedRound?.runs.map(ref => ref.runId));
     return [...storedRound?.runs ?? [], ...liveReviewerRuns.flatMap(({ source }) => storedRunIds.has(source.runId) ? [] : [{
       kind: 'execution' as const, runId: source.runId,
-      ...('machineId' in source && source.machineId !== undefined ? { machineId: source.machineId } : { sessionId: source.sessionId }),
+      ...('sessionId' in source ? { sessionId: source.sessionId } : { machineId: source.machineId }),
     }])];
   }, [liveReviewerRuns, storedRound?.runs]);
   // One scoped native Run read serves progress, questions, Stop and terminal recovery.
