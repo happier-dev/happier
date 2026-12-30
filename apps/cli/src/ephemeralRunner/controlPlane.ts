@@ -453,12 +453,11 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
   const stopRuntimeOnce = async () => {
     const stopOwner = runtimeStopOwner ?? runtime?.stop;
     if (!stopOwner) return;
-    runtimeStopPromise ??= stopOwner();
-    try {
-      await runtimeStopPromise;
-    } catch (error) {
-      stopFailure ??= asError(error);
-    }
+    runtimeStopPromise ??= stopOwner().catch((error: unknown) => {
+      runtimeStopPromise = null;
+      throw error;
+    });
+    return runtimeStopPromise;
   };
 
   const beginDecline = () => {
@@ -521,7 +520,12 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
           // waits until no late runtime can escape local cleanup.
         }
       }
-      await stopRuntimeOnce();
+      try {
+        await stopRuntimeOnce();
+      } catch (error) {
+        stopPromise = null;
+        throw error;
+      }
       if (materialized !== null) {
         try {
           await releaseMaterializedOnce();
@@ -549,7 +553,11 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
       // An in-content Decline may be awaiting a response. The existing close
       // control is the local escape; it never starts a competing request.
       declineAbort?.abort(new Error('Ephemeral Runner close requested'));
-      await stop().catch(() => undefined);
+      try {
+        await stop();
+      } catch {
+        if (stopPromise === null) return 'kept_open';
+      }
       if (runPromise !== null) await runPromise;
       return 'stopped';
     })();
@@ -861,7 +869,7 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
             signal: lifetime.signal,
             onRuntimeStopReady: (stopOwner) => {
               runtimeStopOwner ??= stopOwner;
-              if (lifetime.signal.aborted) void stopRuntimeOnce();
+              if (lifetime.signal.aborted) void stopRuntimeOnce().catch(() => undefined);
             },
             onRuntimeConnectionState: (next) => {
               unsubscribeConnection?.();
@@ -963,8 +971,8 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
         try {
           await stop();
         } catch (error) {
-          if (externalStopRequested || terminal.status !== 'failed') throw error;
           stopFailure ??= asError(error);
+          if (externalStopRequested || terminal.status !== 'failed') throw error;
         }
         if (externalStopRequested) return { status: 'cancelled' };
         if (terminal.status === 'failed') throw terminal.error;
@@ -973,12 +981,14 @@ export function createEphemeralRunnerController<Manifest, Materialized, Preparat
       } catch (error) {
         const normalized = asError(error);
         const wasCancelled = externalStopRequested;
-        await stop().catch(() => undefined);
+        if (stopFailure === null) {
+          await stop().catch((stopError: unknown) => { stopFailure ??= asError(stopError); });
+        }
         await settleDecline(wasCancelled).catch((declineError: unknown) => {
           stopFailure ??= asError(declineError);
           closeUnconfirmed = true;
         });
-        if (wasCancelled && materialized !== null) {
+        if (materialized !== null) {
           try {
             await releaseMaterializedOnce();
           } catch (releaseError) {

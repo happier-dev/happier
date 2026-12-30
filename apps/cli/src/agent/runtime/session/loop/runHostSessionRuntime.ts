@@ -1135,28 +1135,31 @@ async function runHostedSessionRuntime(
   let runtimeStopRequested = false;
   let runtimeStopDelegate: (() => Promise<void>) | null = null;
   let runtimeStopDispatchPromise: Promise<void> | null = null;
-  let resolveRuntimeStop!: () => void;
-  let rejectRuntimeStop!: (error: unknown) => void;
-  const runtimeStopCompletion = new Promise<void>((resolve, reject) => {
-    resolveRuntimeStop = resolve;
-    rejectRuntimeStop = reject;
-  });
+  let runtimeStopCompletion: PromiseWithResolvers<void> | null = null;
   const dispatchRuntimeStop = (): void => {
-    if (!runtimeStopRequested || runtimeStopDelegate === null || runtimeStopDispatchPromise !== null) {
+    const attempt = runtimeStopCompletion;
+    if (attempt === null || runtimeStopDelegate === null || runtimeStopDispatchPromise !== null) {
       return;
     }
     runtimeStopDispatchPromise = runtimeStopDelegate().then(
-      () => resolveRuntimeStop(),
-      (error) => rejectRuntimeStop(error),
+      () => attempt.resolve(),
+      (error) => {
+        if (config.runtimeAuthority?.scope === 'session') {
+          runtimeStopCompletion = null;
+          runtimeStopDispatchPromise = null;
+        }
+        attempt.reject(error);
+      },
     );
   };
   const requestRuntimeStop = (): Promise<void> => {
+    const attempt = runtimeStopCompletion ??= Promise.withResolvers<void>();
     runtimeStopRequested = true;
     startupStop.abort();
     // Once the Agent opened, the loop ends it in order.
     if (agentOpening) agentOpenStop.abort();
     dispatchRuntimeStop();
-    return runtimeStopCompletion;
+    return attempt.promise;
   };
   // This is the stable ordinary Session/process terminal owner. Expose it before
   // deferred Session attachment so a materialization/Stop race cannot fall back
@@ -1948,10 +1951,10 @@ async function runHostedSessionRuntime(
       await publishStartupSkillNotices?.();
       await session.endSessionAndClose();
       await cleanupFailedConstruction(false);
-      resolveRuntimeStop();
+      runtimeStopCompletion?.resolve();
       return true;
     } catch (error) {
-      rejectRuntimeStop(error);
+      runtimeStopCompletion?.reject(error);
       throw error;
     }
   };
@@ -5462,7 +5465,7 @@ async function runHostedSessionRuntime(
   }
   } catch (error) {
     modelTransitionRpc.settle(null);
-    if (runtimeStopRequested) rejectRuntimeStop(error);
+    runtimeStopCompletion?.reject(error);
     let preparationFailurePublished = false;
     let waitingInputsHeld = false;
     const metadataPublicationPending = error instanceof Error && 'code' in error

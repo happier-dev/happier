@@ -641,6 +641,46 @@ describe('ephemeral Runner endpoint control plane', () => {
     expect(h.ui.confirmActiveClose).toHaveBeenCalledTimes(2);
   });
 
+  it('can close the window after a failed Stop while retaining the live Session custody', async () => {
+    const f = fixture();
+    const h = harness();
+    const stopError = new Error('agent disposal failed once');
+    const runtimeStop = vi.fn(async () => h.settleTerminal({ status: 'completed' }))
+      .mockRejectedValueOnce(stopError);
+    vi.mocked(h.deps.startSession).mockImplementation(async ({ onRuntimeStopReady }) => {
+      onRuntimeStopReady(runtimeStop);
+      h.events.push('start');
+      return { terminal: h.terminal, stop: runtimeStop };
+    });
+    const controller = createEphemeralRunnerController({
+      activation: f,
+      home: { v: 1, homeServerIdentityId: 'srv_runner_home', canonicalServerUrl: 'https://home.example.test', revision: 1, endpoints: [{ kind: 'https', url: 'https://home.example.test' }] },
+      localState: { homeDirectory: '/runner/home', endpointHomeDirectory: '/endpoint/home', environment: {}, unsetEnvironmentVariables: [], dispose: vi.fn(async () => { h.events.push('state.dispose'); }) },
+      installation: f.installation, installationXWing,
+      dependencies: h.deps,
+      ui: h.ui,
+    });
+    const running = controller.run();
+    await vi.waitFor(() => expect(h.snapshots.at(-1)?.phase).toBe('running'));
+
+    try {
+      const firstStop = controller.stop();
+      const closeDuringStop = controller.requestClose();
+      await expect(firstStop).rejects.toBe(stopError);
+      expect(h.deps.releaseMaterialized).not.toHaveBeenCalled();
+      await expect(closeDuringStop).resolves.toBe('kept_open');
+
+      const closing = controller.requestClose();
+      await vi.waitFor(() => expect(runtimeStop).toHaveBeenCalledTimes(2));
+      await expect(closing).resolves.toBe('stopped');
+      await expect(running).resolves.toEqual({ status: 'cancelled' });
+      expect(h.deps.releaseMaterialized).toHaveBeenCalledOnce();
+    } finally {
+      h.settleTerminal({ status: 'completed' });
+      await running;
+    }
+  });
+
   it('stops a runtime that finishes starting after the endpoint user already chose Stop', async () => {
     const f = fixture();
     const h = harness();

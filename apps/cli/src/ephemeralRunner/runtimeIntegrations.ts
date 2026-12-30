@@ -545,7 +545,10 @@ export async function createProductionEphemeralRunnerApplication(input: Readonly
           }
           await runtimeStop();
           await terminalForStop;
-        })();
+        })().catch((error: unknown) => {
+          stopPromise = null;
+          throw error;
+        });
         return stopPromise;
       };
       onRuntimeStopReady(stopOrdinarySessionOnce);
