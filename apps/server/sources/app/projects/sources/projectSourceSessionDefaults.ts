@@ -1,4 +1,4 @@
-import { isDeepStrictEqual } from 'node:util';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { ProjectSessionDefaultsV1Schema } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
 import type { ProjectSessionDefaultsLeafV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsStorageV1';
 import type { ProjectSourcesUpdateInputV1, ProjectSourcesFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
@@ -50,11 +50,11 @@ export async function prepareProjectSourceSessionDefaultsInTx(tx: Tx, input: Rea
     const revision = previous.sessionDefaults?.revision ?? 'absent';
     if (revision !== input.patch.expectedRevision) return { ok: false, error: 'source_conflict' };
     const replacement = replaceStoredSessionDefaultsV1(row?.defaults, input.patch.defaults, ProjectSessionDefaultsV1Schema.shape);
-    if (previous.sessionDefaults && isDeepStrictEqual(row?.defaults, replacement)) {
+    if (previous.sessionDefaults && sameStrictJsonValue(row?.defaults, replacement)) {
         return { ok: true, sessionDefaults: previous.sessionDefaults, write: null };
     }
     const placement = input.patch.defaults?.placement;
-    if (placement?.kind === 'machine' && !isDeepStrictEqual(previous.sessionDefaults?.defaults?.placement, placement)) {
+    if (placement?.kind === 'machine' && !sameStrictJsonValue(previous.sessionDefaults?.defaults?.placement, placement)) {
         const accountIds = await input.audience();
         const admitted = await managedPlacementAudienceInTx(tx, { kind: 'accounts', accountIds }, placement);
         if (!admitted.ok) return admitted;
