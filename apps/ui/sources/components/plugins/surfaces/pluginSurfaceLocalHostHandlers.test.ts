@@ -123,6 +123,7 @@ it('puts document titles in a returned Task draft even when the App has not open
                 sourceInstance: { source: INTERNAL_TASK_SOURCE_V1, sourceInstanceId: '2f1c9b4e-7a55-4a8c-9d2e-0b6f4c3a1d78' } },
             presentation: { label: 'Finished task', typeLabel: 'Task' },
         };
+        if (!handlers.openResource) throw new Error('Expected the openResource handler');
         expect(await handlers.openResource({
             version: 1, requestId: 'report', surface: workbench, method: 'openResource',
             payload: { ...address, serverId, reportDraft: { text: 'Finished.', artifactIds: [...rows.keys()], taskAttachment } },

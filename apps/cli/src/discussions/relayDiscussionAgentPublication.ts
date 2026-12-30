@@ -40,7 +40,7 @@ export async function relayDiscussionAgentPublication(
       const resumed = await requestInactiveSessionResume({
         credentials, sessionId, localId: publication.approvedActionReplay.artifactId,
         rawSession: transport.rawSession,
-        metadata: tryDecryptSessionOwnerMetadataView({ credentials, sessionId, rawSession: transport.rawSession,
+        metadata: tryDecryptSessionOwnerMetadataView({ credentials, rawSession: transport.rawSession,
           accountEncryptionMode: transport.accountEncryptionCurrentness.mode, ...(transport.mode === 'e2ee' ? { ctx: transport.ctx } : {}) }) ?? {},
         sessionEncryptionMode: transport.mode, executionAuthority: 'account_automation', waitForReady: true,
         ...(signal ? { signal } : {}),

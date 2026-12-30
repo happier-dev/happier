@@ -155,7 +155,9 @@ describe('Second opinion source admission (SQLite)', () => {
                 const value = SessionAccessGrantSetActionInputV1Schema.parse(input);
                 const result = await inTx(tx => putSessionAccessGrantInTx(tx, { ...actor, sessionId: value.sessionId,
                     subject: value.subject, grant: { accessLevel: value.accessLevel, canApprovePermissions: value.canApprovePermissions } }));
-                return result.ok ? { changed: result.changed, grant: { subject: result.subject, ...result.value } } : fail(result.error);
+                if (!result.ok) return fail(result.error);
+                if (!('value' in result)) throw new Error('Expected an explicit Session access grant');
+                return { changed: result.changed, grant: { subject: result.subject, ...result.value } };
             },
         };
         // Approval storage and origin currentness are host ports. Decision and replay run through the executor.

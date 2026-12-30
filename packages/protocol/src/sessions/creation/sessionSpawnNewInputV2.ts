@@ -284,8 +284,12 @@ export const SessionSpawnNewMachineActionInputV2Schema: typeof SessionSpawnNewAc
 export type SessionSpawnNewActionAuthoringInputV2 = z.infer<typeof SessionSpawnNewMachineActionInputV2Schema>;
 
 /** Project the target and its placement onto one address for the same Home. */
+export function projectSessionSpawnHomeV2(input: SessionSpawnNewInputV2,
+  executionTarget: SessionExecutionTargetV1, isSameHome: (serverId: string) => boolean): SessionSpawnNewInputV2;
 export function projectSessionSpawnHomeV2(input: SessionSpawnNewActionAuthoringInputV2,
-  executionTarget: SessionExecutionTargetV1, isSameHome: (serverId: string) => boolean): SessionSpawnNewActionAuthoringInputV2 {
+  executionTarget: SessionExecutionTargetV1, isSameHome: (serverId: string) => boolean): SessionSpawnNewActionAuthoringInputV2;
+export function projectSessionSpawnHomeV2(input: SessionSpawnNewInputV2 | SessionSpawnNewActionAuthoringInputV2,
+  executionTarget: SessionExecutionTargetV1, isSameHome: (serverId: string) => boolean): SessionSpawnNewInputV2 | SessionSpawnNewActionAuthoringInputV2 {
   const placement = input.sessionPlacement;
   if (placement?.kind === 'in_place') {
     return { ...input, executionTarget,

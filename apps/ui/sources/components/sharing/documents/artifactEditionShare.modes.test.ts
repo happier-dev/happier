@@ -169,8 +169,9 @@ it.each([
         }
         if (returning && path === '/v1/discussions' && method === 'GET') {
             const creationLocalId = target.searchParams.get('creationLocalId');
-            const matches = storedReturn && (!creationLocalId || storedReturn.discussion.creationLocalId === creationLocalId);
-            return Response.json({ discussions: matches ? [storedReturn.discussion] : [], nextCursor: null });
+            const discussions = storedReturn && (!creationLocalId || storedReturn.discussion.creationLocalId === creationLocalId)
+                ? [storedReturn.discussion] : [];
+            return Response.json({ discussions, nextCursor: null });
         }
         if (returning && path === '/v1/discussions' && method === 'POST') {
             if (storedReturn) throw new Error('Return already committed');
