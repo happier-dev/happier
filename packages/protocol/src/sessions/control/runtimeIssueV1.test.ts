@@ -268,6 +268,11 @@ describe('runtime authentication recovery', () => {
     expect(message).toMatch(/brokered Team/);
     expect(message).toMatch(/own login/);
   });
+  it('says that a signed-out account needs a new sign-in, also when the account is not shared', () => {
+    const message = readSessionStartupFailurePreview('connected_service_credential_reconnect_required');
+    expect(message).toMatch(/account.*signed out/iu);
+    expect(message).not.toMatch(/Team|shared/iu);
+  });
   it('names the computer behind a model connection, personal or Team, when it could not be reached', () => {
     expect(readSessionStartupFailurePreview('broker_unavailable')).toMatch(/computer.*model connection/iu);
   });
