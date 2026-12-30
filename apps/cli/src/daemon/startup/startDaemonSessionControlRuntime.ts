@@ -832,7 +832,7 @@ import {
 import { resolveCurrentRuntimeAuthFailureSource } from '../connectedServices/runtimeAuth/resolveCurrentRuntimeAuthFailureSource';
 import { resolveRuntimeAuthFailureSourceProfile } from '../connectedServices/runtimeAuth/resolveRuntimeAuthFailureSourceProfile';
 import { resolveProviderAccountUsageSourceProfile } from '../connectedServices/accountUsage/resolveProviderAccountUsageSourceProfile';
-import { createConnectedServiceSessionAuthSwitchCore } from '../connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
+import { createConnectedServiceSessionAuthSwitchCore, runOutsideConnectedServiceAuthSwitch } from '../connectedServices/runtimeAuth/connectedServiceSessionAuthSwitchCore';
 import { shouldCommitAutomaticGroupApplySessionEvent } from '../connectedServices/runtimeAuth/automaticGroupApplySessionEvents';
 import {
   readRuntimeAuthUsageLimitFailureAtMs,
@@ -6489,7 +6489,7 @@ export async function startDaemonSessionControlRuntime(
     sessionId: string,
     signal: AbortSignal,
     options: Readonly<{ observingActionId?: string }> & Pick<Parameters<typeof observeSessionRunnerChildTurns>[0],
-      'admission' | 'holdInput' | 'acknowledgeBoundary'> = {},
+      'admission' | 'holdInput' | 'acknowledgeBoundary' | 'onWorkingRun'> = {},
   ): Promise<PlannedRunnerRestartSignalGateResult> => {
     const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), sessionId);
     if (!tracked) return 'activity_observation_unavailable';
@@ -13108,13 +13108,40 @@ export async function startDaemonSessionControlRuntime(
           trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId)?.reattachedFromDiskMarker === true;
         const reportDeferredFailure = options.onDeferredFailure;
         const holdCommittedGeneration: HoldProjectedGeneration | undefined = reportDeferredFailure && (async (generation) => {
-          if (!connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)) return false;
           const tracked = trackedSessionOnProcess(params.trackedSessionsByKey, current.pid, sessionId);
           if (await readsPoolForEveryRequest(tracked ?? null, generation.serviceId)) return false;
 
+          // Observe the Run owner before taking any receiving admission or
+          // persisting a tentative binding. Keep the wait with the selected switch.
+          const joining = new AbortController();
+          const switchSignal = AbortSignal.any([joining.signal, signal]);
+          const running = Promise.withResolvers<boolean>();
+          const runBoundary = tracked && !readSessionRunnerDaemonLaunchRefusalV1(tracked.startedBy)
+            ? waitForSessionRunnerChildTurns(sessionId, switchSignal, {
+                onWorkingRun: () => { running.resolve(true); },
+              }).then(result => {
+                running.resolve(false);
+                return result;
+              })
+            : undefined;
+          const hasWorkingRun = runBoundary && await running.promise;
+          signal.throwIfAborted();
+          if (!hasWorkingRun && !connectedServiceTurnDeferralQueue.isTurnInFlight(sessionId)) return false;
+
           // Offer the change before the consumer saves tentative bindings. At
           // the boundary the selected callback reconciles under the Session lock.
-          const joining = new AbortController();
+          const waitForRunBoundary = hasWorkingRun && runBoundary ? async (selectedSignal: AbortSignal) => {
+            const cancel = () => joining.abort();
+            selectedSignal.addEventListener('abort', cancel, { once: true });
+            try {
+              if (selectedSignal.aborted) cancel();
+              const ready = await runBoundary;
+              selectedSignal.throwIfAborted();
+              if (ready !== true) throw new Error('activity_observation_unavailable');
+            } finally {
+              selectedSignal.removeEventListener('abort', cancel);
+            }
+          } : undefined;
           let selected = false;
           let immediate = false;
           const settlement = connectedServiceTurnDeferralQueue.requestSwitch({
@@ -13123,20 +13150,22 @@ export async function startDaemonSessionControlRuntime(
             policy: 'defer_until_turn_boundary',
             target: normalizeSwitchTarget(generation),
             requestIdentity: sessionId,
-            signal: AbortSignal.any([joining.signal, signal]),
+            signal: switchSignal,
+            waitForRunBoundary,
             runSwitch: Object.assign(
-              async (switchSignal?: AbortSignal, acknowledge?: () => void) => {
-                if (!switchSignal || !acknowledge) {
+              async (selectedSignal?: AbortSignal, acknowledge?: () => void) => {
+                if (!selectedSignal || !acknowledge) {
                   immediate = true;
                   return;
                 }
                 // A newer pool change can replace the selected callback. Read
                 // all current pools so that one held switch covers the Session.
-                await reconcileObservedSessionGenerations(current, switchSignal, {
-                  catchUp: true,
-                  live: true,
-                  projectionBoundary: { signal: switchSignal, acknowledge },
-                });
+                await runOutsideConnectedServiceAuthSwitch(() =>
+                  reconcileObservedSessionGenerations(current, selectedSignal, {
+                    catchUp: true,
+                    live: true,
+                    projectionBoundary: { signal: selectedSignal, acknowledge },
+                  }));
               },
               { onDeferred: () => { selected = true; } },
             ),

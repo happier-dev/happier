@@ -77,6 +77,7 @@ type ConnectedServiceSwitchRequest = Readonly<{
     signal?: AbortSignal;
     announceAccountSwitch?: false;
     runnerHold?: RunnerHeldSwitch;
+    waitForRunBoundary?: (signal: AbortSignal) => Promise<void>;
     runSwitch: RunSwitch;
 }>;
 
@@ -99,6 +100,7 @@ type PendingSwitch = {
     target: TurnDeferralTarget;
     noticeOccurrenceId: string | null;
     runnerHold?: RunnerHeldSwitch;
+    waitingForRunBoundary: boolean;
     runSwitch: RunSwitch;
     executionCancellation: AbortController;
     requests: DeferredRequest[];
@@ -391,7 +393,7 @@ export function createConnectedServiceSwitchDeferralQueue(
         const target = 'kind' in input.target ? input.target : normalizeTarget(input.target);
         const pendingBySessionId = pendingFor(target);
         const pending = pendingBySessionId.get(sessionId);
-        if (!input.runnerHold && !pending?.runnerHold && shouldRunImmediately(input)) {
+        if (!input.runnerHold && !pending?.runnerHold && !input.waitForRunBoundary && shouldRunImmediately(input)) {
             return await input.runSwitch(input.signal);
         }
         if (pending?.runnerHold && input.runnerHold && !pending.settled && !pending.executionCancellation.signal.aborted) {
@@ -430,6 +432,7 @@ export function createConnectedServiceSwitchDeferralQueue(
                 .update(JSON.stringify([input.requestIdentity, target.serviceId, target.groupId, target.profileId, target.generation]))
                 .digest('hex'),
             runnerHold: input.runnerHold,
+            waitingForRunBoundary: input.waitForRunBoundary !== undefined,
             runSwitch: input.runSwitch,
             executionCancellation: new AbortController(),
             requests: [],
@@ -444,6 +447,18 @@ export function createConnectedServiceSwitchDeferralQueue(
         const result = joinPending(selected, input.signal, true);
         if (input.runnerHold) {
             void runWithRunnerHold(selected, input.runnerHold);
+        }
+        if (input.waitForRunBoundary) {
+            const signal = selected.executionCancellation.signal;
+            void input.waitForRunBoundary(signal).then(() => {
+                if (signal.aborted) return;
+                selected.waitingForRunBoundary = false;
+                if (shouldRunImmediately(input)) return applyAtBoundary(sessionId);
+            }, (error) => {
+                if (signal.aborted) return;
+                settlePending(selected, 'reject', error);
+                if (shouldRunImmediately(input)) return applyAtBoundary(sessionId);
+            });
         }
         if (pending) {
             admitPendingEvent(pending, {
@@ -512,6 +527,24 @@ export function createConnectedServiceSwitchDeferralQueue(
         }
     };
 
+    const applyAtBoundary = (sessionId: string): void | Promise<void> => {
+        const account = pendingAccounts.get(sessionId);
+        // A receiving hold or an active Run still owns the account boundary.
+        if (account?.runnerHold || account?.waitingForRunBoundary) return;
+        const model = pendingModels.get(sessionId);
+        if ((!account && !model) || account?.executing || model?.executing) return;
+
+        const admission = Promise.withResolvers<void>();
+        const apply = async (): Promise<void> => {
+            // Stop ends the answer; the account and model the person chose still apply.
+            if (account) await executePendingSwitch(account, 'completed_at_boundary', admission.resolve);
+            // An accepted account restart settles the held model; the replacement reads saved intent.
+            if (model) await executePendingSwitch(model, 'completed_at_boundary', admission.resolve);
+        };
+        void apply().finally(admission.resolve);
+        return admission.promise;
+    };
+
     const recordTurnLifecycleEvent = (input: Readonly<{
         sessionId: string;
         event: ConnectedServiceTurnLifecycleEvent;
@@ -537,21 +570,7 @@ export function createConnectedServiceSwitchDeferralQueue(
             return;
         }
         state.inFlight = false;
-        const account = pendingAccounts.get(sessionId);
-        // The receiving runner owns the boundary for both choices while an account hold is active.
-        if (account?.runnerHold) return;
-        const model = pendingModels.get(sessionId);
-        if ((!account && !model) || account?.executing || model?.executing) return;
-
-        const admission = Promise.withResolvers<void>();
-        const applyAtBoundary = async (): Promise<void> => {
-            // Stop ends the answer; the account and model the person chose still apply.
-            if (account) await executePendingSwitch(account, 'completed_at_boundary', admission.resolve);
-            // An accepted account restart settles the held model; the replacement reads saved intent.
-            if (model) await executePendingSwitch(model, 'completed_at_boundary', admission.resolve);
-        };
-        void applyAtBoundary().finally(admission.resolve);
-        return admission.promise;
+        return applyAtBoundary(sessionId);
     };
 
     const isTurnInFlight = (sessionId: string): boolean => {

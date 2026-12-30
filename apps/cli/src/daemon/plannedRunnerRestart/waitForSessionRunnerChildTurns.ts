@@ -15,8 +15,9 @@ export async function waitForSessionRunnerChildTurns(input: Readonly<{
   admission?: PlannedRunnerRestartSignalAdmission;
   holdInput?: () => Promise<void>;
   acknowledgeBoundary?: () => void;
+  onWorkingRun?: () => void;
 }>): Promise<PlannedRunnerRestartSignalGateResult> {
-  const { signal, readRuns, assertSessionProcessCurrent, readForegroundActivity, admission, holdInput, acknowledgeBoundary } = input;
+  const { signal, readRuns, assertSessionProcessCurrent, readForegroundActivity, admission, holdInput, acknowledgeBoundary, onWorkingRun } = input;
   const readActive = async (): Promise<boolean> => {
     const { runs } = ExecutionRunListResponseSchema.parse(await readRuns(RUNNER_REPLACEMENT_RUN_LIST_REQUEST));
     await assertSessionProcessCurrent();
@@ -44,11 +45,12 @@ export async function waitForSessionRunnerChildTurns(input: Readonly<{
         // Leave foreground input on the old account until the Run settles.
         await holdInput?.();
         acknowledgeBoundary?.();
-        return readForegroundActivity() ?? true;
+        return onWorkingRun ? true : readForegroundActivity() ?? true;
       }
       // Foreground input remains available while a background Run is working.
       acknowledgeBoundary?.();
-      if (!holdInput && readForegroundActivity()) return 'turn_in_progress';
+      onWorkingRun?.();
+      if (!onWorkingRun && !holdInput && readForegroundActivity()) return 'turn_in_progress';
       if (await changed === 'aborted') return 'activity_observation_unavailable';
     } finally { observation.abort(); }
   }
