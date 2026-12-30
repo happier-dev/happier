@@ -45,7 +45,7 @@ import { readWorkflowStepResult, resolveWorkflowCodeResultContract, storeWorkflo
 import { workflowBlockOrdinalV1, workflowBlockReferenceLabel } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
-import { decideWorkflowMetricAlertObservation, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriod, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { decideWorkflowMetricAlertObservation, evaluateWorkflowMetricSeries, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriod, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert, type CompleteMetricPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
@@ -2981,36 +2981,41 @@ async function executeBlockBody(
         const callPath = scope.flatMap(segment => segment.kind === 'workflow' ? [segment.blockId] : []);
         const observationKey = callPath.length === 0 ? block.id : JSON.stringify([...callPath, block.id]);
         const prior = root.alertConditionStates?.[observationKey] ?? null;
+        const series = await readWorkflowAnomalySeries(condition, runtime);
+        const latest = series.periods.at(-1);
+        const { viewId } = series.provenance;
+        const view = typeof viewId === 'string' ? { viewId } : {};
         let decision: ReturnType<typeof decideWorkflowMetricAlertObservation>;
-        let recoveryReading: { periodTo: number; value: number } | undefined;
+        let recoveryReading: CompleteMetricPeriod | undefined;
         if (usesOrderedWorkflowMetricAlert(condition)) {
-          const series = await readWorkflowAnomalySeries(condition, runtime);
-          const { viewId } = series.provenance;
           const now = cause.triggerKind === 'schedule' ? cause.evidence.scheduledFor : root.acceptedAtMs;
           const folded = foldWorkflowMetricAlertObservations(readWorkflowMetricAlertSeries({
-            series, condition, prior, now, ...(typeof viewId === 'string' ? { viewId } : {}),
+            series, condition, prior, now, ...view,
           }), prior);
           decision = folded;
-          if (folded.kind === 'deliver') {
+          if (folded.kind === 'deliver' &&
+            (folded.readings.length > 1 || folded.readings[0]?.periodTo !== latest?.period.to)) {
+            const periodStarts = new Map(series.periods.map(({ period }) => [period.to, period.from]));
             alertDetails = folded.readings.map(({ kind, periodTo, value }) => {
               const prefix = kind === 'recovery' ? 'Back to normal for'
                 : kind === 'severe' ? 'Crossed the second limit for' : 'Crossed the limit for';
-              return `${prefix} ${formatWorkflowMetricAlertPeriod(periodTo, value)}`;
+              return `${prefix} ${formatWorkflowMetricAlertPeriod(periodTo, value, periodStarts.get(periodTo))}`;
             }).join('\n');
-          } else if (folded.kind === 'deliverRecovery') recoveryReading = folded.readings.at(-1);
-        } else {
-          const observation = await evaluateWorkflowAnomalyCondition(condition, runtime);
-          decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now() });
-          if (observation.periodTo !== undefined && observation.latestValue !== undefined) {
-            recoveryReading = { periodTo: observation.periodTo, value: observation.latestValue };
+          } else if (folded.kind === 'deliverRecovery') {
+            const recoveryPeriodTo = folded.readings.at(-1)?.periodTo;
+            recoveryReading = series.periods.find(({ period }) => period.to === recoveryPeriodTo);
           }
+        } else {
+          const observation = evaluateWorkflowMetricSeries(series, condition);
+          decision = decideWorkflowMetricAlertObservation({ ...observation, condition, prior, now: Date.now(), ...view });
+          recoveryReading = latest;
         }
         matched = decision.kind === 'deliver' || decision.kind === 'deliverRecovery';
         if (decision.kind === 'deliver') deliveredAlert = { observationKey, state: decision.state };
         else if (decision.kind === 'deliverRecovery') {
           if (!recoveryReading) throw new WorkflowInputResolutionError('invalid_condition');
           recovery = { observationKey, state: decision.state, message: `Back to normal for ${formatWorkflowMetricAlertPeriod(
-            recoveryReading.periodTo, recoveryReading.value,
+            recoveryReading.period.to, recoveryReading.value, recoveryReading.period.from,
           )}`, destinations: prior?.reachedDestinations, partial: prior?.signal === 'recovered' };
         } else if (decision.kind !== 'skip') {
           await context.deps.store.commitFact({ key: root.key, lifecycle: root.lifecycle,

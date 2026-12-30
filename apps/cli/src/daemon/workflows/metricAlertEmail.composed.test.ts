@@ -34,6 +34,7 @@ import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportD
 import { ANALYTICS_VIEW_ACTION_IDS } from '../../../../../packages/plugins/analytics-views/src/actionIds';
 import { createRegisteredWorkbenchFixture } from '../../../../../packages/plugins/analytics-views/src/databaseWorkbench.testkit';
 import { plugin as analyticsViews } from '../../../../../packages/plugins/analytics-views/src/manifest';
+import { formatWorkflowMetricAlertPeriod } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { WorkflowRuntimeInterruption, workflowInvocationKey } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore, createTestWorkflowCoordinator } from './workflowCoordinator.testkit';
 
@@ -115,8 +116,11 @@ const alertScenarios = [
   { name: 'one look sees Monday and Tuesday cross and Wednesday recover', kind: 'catch-up',
     observed: [[-1, 25], [0, 40], [1, 80], [2, 30]],
     checks: [[0], [3, 40, 80, 30], [3]] },
+  { name: 'latest crossing uses the authored text and older readings explain the look', kind: 'details',
+    observed: [[-1, 25], [0, 40], [1, 30], [2, 41], [3, 30], [4, 42], [5, 62], [6, 30], [7, 80]],
+    checks: [[0], [1, 40], [2, 30], [4, 41, 30], [6, 42], [7, 30], [8, 80]] },
   { name: 'interrupted send retains its admitted number', kind: 'retry',
-    observed: [[-1, 25], [0, 40]], checks: [[0], [1, 40]] },
+    observed: [[-1, 25], [0, 40], [1, 42]], checks: [[0], [2, 40]] },
   { name: 'streak through a gap checked daily', kind: 'streak',
     observed: [[-5, 20], [-4, 10], [-3, 20], [-1, 20], [0, 42], [1, 10]],
     checks: [[-5], [-4], [-3], [-2], [-1], [0, 20], [0], [1], [2, 10]] },
@@ -142,11 +146,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
   const ordered = scenario.kind !== 'legacy';
   const policy = scenario.kind === 'streak'
     ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 2, minimumSampleCount: 7 }
-    : scenario.kind === 'catch-up' || scenario.kind === 'retry'
+    : scenario.kind === 'catch-up' || scenario.kind === 'details' || scenario.kind === 'retry'
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 35, consecutiveReadings: 1, severeThreshold: 70 }
       : scenario.kind === 'ordered'
       ? { kind: 'threshold' as const, direction: 'above' as const, threshold: 15, consecutiveReadings: 1, severeThreshold: 30 }
       : { kind: 'anomaly' as const, robustScoreThreshold: 3, minAbsoluteChange: 5, minPercentChange: 10 };
+  const authoredMessage = 'Daily orders changed';
   const day = 86_400_000;
   const accountId = 'metric-owner';
   const machineId = 'machine-1';
@@ -257,12 +262,12 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         materializedLeaves: accepted.snapshot.materializedLeaves,
         automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'daily', triggerRevision: 1,
           occurredAt: scheduledFor, evidence: { scheduledFor }, occurrenceKey: 'A'.repeat(43) }) });
+      const savedMessage = () => {
+        const notice = [...store.records.values()].find(record => record.blockId === 'notice');
+        return notice?.execution?.kind === 'action' ? notice.execution.input?.message : undefined;
+      };
       if (beforeResume) {
         await expect(run()).rejects.toThrow(WorkflowRuntimeInterruption);
-        const savedMessage = () => {
-          const notice = [...store.records.values()].find(record => record.blockId === 'notice');
-          return notice?.execution?.kind === 'action' ? notice.execution.input?.message : undefined;
-        };
         const admittedMessage = savedMessage();
         expect(admittedMessage).toContain('Observed value: 40');
         beforeResume();
@@ -274,6 +279,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
       const result = await run();
       expect(result.state, JSON.stringify([result, store.list()])).toBe('succeeded');
       alertConditionStates = store.records.get(rootKey)?.alertConditionStates;
+      return savedMessage();
     };
 
     const check = async (previewTo: number, after: number) => {
@@ -308,13 +314,13 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         }
       }
       const priorMail = email.sent.length;
-      const beforeResume = scenario.kind === 'retry' && offset === 1
+      const beforeResume = scenario.kind === 'retry' && offset === 2
         ? () => {
           expect(email.sent.length - priorMail).toBe(1);
           workbench.recordPeriod(period(0), 99, 8);
         }
         : undefined;
-      await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(`check-${index}`, due, beforeResume));
+      const sentMessage = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => runAt(`check-${index}`, due, beforeResume));
       if (destination === 'inbox') {
         inboxCount += expected.length ? 1 : 0;
         const inbox = await home.readInbox();
@@ -335,7 +341,24 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
         const sent = notices[0]!;
         expect(sent).toMatchObject({ envelope: { from: email.mailbox, to: ['person@example.com'] } });
         const mail = Buffer.from(sent.mimeBase64, 'base64').toString('utf8');
-        if (ordered) {
+        if (scenario.kind === 'details') {
+          if (offset === 1 || offset === 8) {
+            expect(sentMessage).toBe(authoredMessage);
+          } else if (offset === 4) {
+            expect(sentMessage).toBe([
+              authoredMessage, '',
+              'Crossed the limit for period 2026-12-16. Observed value: 41.',
+              'Back to normal for period 2026-12-17. Observed value: 30.',
+            ].join('\n'));
+          } else if (offset === 6) {
+            expect(sentMessage).toBe([
+              authoredMessage, '',
+              'Crossed the limit for period 2026-12-18. Observed value: 42.',
+            ].join('\n'));
+          }
+        } else if (scenario.kind === 'streak' && offset === 0) {
+          expect(sentMessage).toBe(authoredMessage);
+        } else if (ordered) {
           let previousPosition = -1;
           for (const value of expected) {
             const position = mail.indexOf(`Observed value: ${value}`);
@@ -344,7 +367,7 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
           }
         }
         if (scenario.kind === 'catch-up') {
-          for (const days of [1, 2, 3]) expect(mail).toContain(new Date(jump + days * day).toISOString());
+          for (const days of [0, 1, 2]) expect(mail).toContain(period(days));
           expect(mail).toContain('Back to normal');
           expect(alertConditionStates?.notice).toMatchObject({ lastObservedPeriodTo: due, lastDeliveredAt: expect.any(Number) });
         }
@@ -382,3 +405,14 @@ it.each(deliveries)('matches a saved question to $destination for a $mode Accoun
     await workbench.dispose();
   }
 }, 120_000); // Starts Channels, Email, the Database workbench and Analytics Views for real.
+
+it('formats a whole UTC day differently from a timed metric alert period', () => {
+  const start = Date.UTC(2026, 11, 29);
+  const end = Date.UTC(2026, 11, 29, 14);
+  expect(formatWorkflowMetricAlertPeriod(Date.UTC(2026, 11, 30), 41, start))
+    .toBe('period 2026-12-29. Observed value: 41.');
+  expect(formatWorkflowMetricAlertPeriod(end, 41, start))
+    .toBe('period ending 2026-12-29 14:00 UTC. Observed value: 41.');
+  expect(formatWorkflowMetricAlertPeriod(Date.UTC(2026, 11, 30), 41))
+    .toBe('period ending 2026-12-30 00:00 UTC. Observed value: 41.');
+});

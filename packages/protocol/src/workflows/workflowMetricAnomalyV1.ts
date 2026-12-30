@@ -530,8 +530,13 @@ export function foldWorkflowMetricAlertObservations(
   return { kind: delivery ?? latest.kind, state: { ...latest.state, lastDeliveredAt }, readings };
 }
 
-export function formatWorkflowMetricAlertPeriod(periodTo: number, value: number): string {
-  return `period ending ${new Date(periodTo).toISOString()}. Observed value: ${value}.`;
+export function formatWorkflowMetricAlertPeriod(periodTo: number, value: number, periodFrom?: number): string {
+  const end = new Date(periodTo).toISOString();
+  const dayMs = 24 * 60 * 60 * 1_000;
+  const period = periodFrom !== undefined && periodTo - periodFrom === dayMs && periodTo % dayMs === 0
+    ? `period ${new Date(periodFrom).toISOString().slice(0, 10)}`
+    : `period ending ${end.slice(0, 10)} ${end.slice(11, 16)} UTC`;
+  return `${period}. Observed value: ${value}.`;
 }
 
 /** Preview a selected range against earlier complete periods in the supplied series. */
