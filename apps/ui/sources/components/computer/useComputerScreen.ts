@@ -5,7 +5,6 @@ import { useMachinePresenceSummary } from '@/sync/domains/machines/reachability/
 import { describeCheckoutUnreachable, useCheckoutReachabilityPresentation } from '@/components/workspaces/reachability/checkoutReachabilityModel';
 
 import type { ComputerScreenViewerProps } from './ComputerScreenViewer';
-import { computerTargetKey } from './ComputerTargetPicker';
 import { resolveComputerTargetPickerForSession } from './openComputerTargetPickerForSession';
 import { showComputerTargetPicker, type ComputerTargetPickerRequest } from './showComputerTargetPicker';
 import type { ComputerScope, ComputerMachinePersonScope, ComputerActionExecute } from '@/sync/domains/computer/computerControlClient';
@@ -103,13 +102,11 @@ export function useComputerScreen(props: Readonly<{
     // Control owns the Machine's readable name. Presence titles can be "Loading…" or "Locked machine",
     // which are status placeholders, not names to put in recovery sentences. Unnamed copy stays generic.
     const machineName = control.machineName;
-    const selectedTarget = control.selection?.selectedTarget ?? null;
-    const { applySelection } = control;
+    const { applySelection, currentShare } = control;
     const resolveChooseWindow = React.useCallback((): ComputerTargetPickerRequest | null => {
         const params = {
             serverId, accountLifetime, commandBridge, machineId: scope.machineId, machineName,
-            currentTargetKey: selectedTarget ? computerTargetKey(selectedTarget) : null,
-            currentProvider: control.selection?.provider,
+            currentShare,
             access: control.selection?.access ?? control.selection?.approvalDisplay.access,
             onSelected: applySelection,
         };
@@ -119,8 +116,8 @@ export function useComputerScreen(props: Readonly<{
         }
         if (!accountLifetime?.isCurrent() || !selectActiveServerAccountScopeForServer(accountLifetime.scope, serverId)) return null;
         return { ...params, scope, purpose: null, machineName: machineName ?? t('computerUse.presentation.tabFallback'),
-            agentName: t('browserPresence.agentFallbackName'), agentless: true, currentTargetKey: params.currentTargetKey };
-    }, [accountLifetime, applySelection, commandBridge, control.selection?.access, control.selection?.approvalDisplay.access, control.selection?.provider, machineName, props.execute, scope, selectedTarget, serverId]);
+            agentName: t('browserPresence.agentFallbackName'), agentless: true };
+    }, [accountLifetime, applySelection, commandBridge, control.selection?.access, control.selection?.approvalDisplay.access, currentShare, machineName, props.execute, scope, serverId]);
     const chooseWindow = React.useCallback(() => {
         const request = resolveChooseWindow();
         if (request) showComputerTargetPicker(request);

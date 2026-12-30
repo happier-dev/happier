@@ -468,7 +468,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
           index < spokenOutcomes.length - 1 && !/[.!?。！？]$/.test(text) ? `${text}.` : text).join(' ');
         if (endingReadout !== null) {
           endingReadout += ` ${text}`;
-        } else if (actionRun && params.onActionReadout && spokenOutcomes.every(outcome => outcome.disposition === 'told')
+        } else if (params.onActionReadout && spokenOutcomes.every(outcome => outcome.disposition === 'told')
           && !outcomes.some(({ result }) => isVoiceActionApprovalPending(result))) {
           throwIfAborted(params.signal);
           afterReadout = await params.onActionReadout(text);

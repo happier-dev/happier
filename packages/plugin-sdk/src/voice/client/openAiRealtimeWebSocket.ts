@@ -5,11 +5,12 @@ import type {
   VoiceClientAuthArtifact,
   VoiceRealtimeConnectionCloseReason,
   VoiceRealtimeJsonValue,
+  VoiceReplayTextTurn,
   VoiceRuntimePlatform,
   VoiceSdkHandleConnectionDriver,
   VoiceOutputPlayback,
 } from '../client.js';
-import { normalizeOpenAiRealtimeEventType, readOpenAiRealtimeIdentity } from './openAiRealtimeWire.js';
+import { encodeOpenAiRealtimeTextTurn, normalizeOpenAiRealtimeEventType, readOpenAiRealtimeIdentity } from './openAiRealtimeWire.js';
 
 type OpenInput = Parameters<VoiceSdkHandleConnectionDriver['open']>[0];
 
@@ -75,6 +76,7 @@ export type OpenAiRealtimeWebSocketDriverInput = Readonly<{
   model: string | null;
   conversationId: string | null;
   sessionUpdate: VoiceRealtimeJsonValue;
+  takeEarlierTurns?: () => readonly VoiceReplayTextTurn[];
   greetOnOpen?: boolean;
   onSyntheticResponseRequested?: () => void;
   createWebSocket?: CreateRealtimeWebSocket;
@@ -186,6 +188,9 @@ export function createOpenAiRealtimeWebSocketDriver(input: OpenAiRealtimeWebSock
           try {
             opened = true;
             sendJson(input.sessionUpdate);
+            for (const turn of input.takeEarlierTurns?.() ?? []) {
+              sendJson(encodeOpenAiRealtimeTextTurn(turn));
+            }
             if (input.greetOnOpen) {
               input.onSyntheticResponseRequested?.();
               sendControl({ type: 'response.create' });

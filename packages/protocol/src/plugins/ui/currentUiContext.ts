@@ -112,6 +112,9 @@ export type CurrentUiContextSnapshotV1 = z.infer<typeof CurrentUiContextSnapshot
 export const CurrentUiContextReadResultV1Schema = lazyZodSchema(() => z.strictObject({
   ...CurrentUiContextSnapshotV1Schema.shape,
   revealableTargets: z.optional(z.array(CurrentUiCommandDescriptorV1Schema)),
+  // The local App supplies the admitted location to Voice. Captured snapshots omit these ids.
+  session: z.optional(z.strictObject({ sessionId: CurrentUiTextV1Schema, title: z.optional(CurrentUiTextV1Schema) })),
+  executionRun: z.optional(z.strictObject({ sessionId: CurrentUiTextV1Schema, runId: CurrentUiTextV1Schema })),
 }));
 export type CurrentUiContextReadResultV1 = z.infer<typeof CurrentUiContextReadResultV1Schema>;
 

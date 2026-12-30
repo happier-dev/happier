@@ -2238,7 +2238,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each(['auto', 'live_watch'] as const)('updates Hosted Voice when a Computer window is shared in %s and sends its marked picture before a spoken response', async observationMode => {
+  it.each(['auto', 'live_watch', 'reconnected', 'unshared'] as const)('updates Hosted Voice when a Computer window is shared in %s and sends its marked picture before a spoken response', async scenario => {
+    const recovering = scenario === 'reconnected' || scenario === 'unshared';
+    const observationMode = scenario === 'live_watch' ? 'live_watch' : 'auto';
     const { getRegisteredVoiceVisualFeature, getVoiceSessionAttemptId, getVoiceSessionPresentedBinding } = await import('@/voice/session/voiceSessionStore');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
     const { installVoicePictureCanvas } = await import('@/dev/testkit/harness/voicePictureCanvas');
@@ -2247,7 +2249,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext,
     });
     const capture = vi.spyOn(realtimeMicSession, 'createRealtimeMicSession').mockImplementation(browser.createMicSession);
-    serveHostedVoiceCalls();
+    const reconnectOpening = createDeferred<() => void>();
+    serveHostedVoiceCalls(recovering ? reconnectOpening.resolve : undefined);
     const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
     await environment.configureVoice({ ...acceptHostedVoiceProcessing(voice), providerId: HAPPIER_HOSTED_VOICE_PROVIDER_ID,
       visual: { ...voice.visual, observationMode } });
@@ -2306,6 +2309,22 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       const guide = sent()[pointing]!.item.content.find((part: { text?: string }) => part.text?.includes(draw.name));
       const target = JSON.parse(guide?.text?.match(/Use target (\{[^\n]*?\})/)?.[1] ?? 'null');
       expect(target).toEqual({ kind: 'capture', captureRef: questionPicture.id });
+      if (recovering) {
+        socket.emit('close', { code: 1006, reason: '' });
+        const release = await reconnectOpening.promise;
+        if (scenario === 'unshared') feature.stopSharing();
+        release();
+        await waitForTestEvent(subscribeToVoiceSessionSnapshot, getVoiceSessionSnapshot, snapshot => snapshot.status === 'connected');
+        const replacement = XaiVoiceWebSocket.instances.at(-1)!;
+        expect(replacement).not.toBe(socket);
+        const wire = () => replacement.sent.map(frame => JSON.parse(frame));
+        await vi.waitFor(() => expect(wire().filter(event => event.type === 'response.create')).toHaveLength(1));
+        const events = wire();
+        const pictures = events.filter(event => event.item?.content?.some((part: { type: string }) => part.type === 'input_image'));
+        expect(pictures).toHaveLength(scenario === 'unshared' ? 0 : 1);
+        if (scenario === 'reconnected') expect(events.indexOf(pictures[0])).toBeLessThan(events.findIndex(event => event.type === 'response.create'));
+        return;
+      }
       emit({ type: 'response.created', event_id: 'point_reply', response: { id: 'point-reply', status: 'in_progress' } });
       emit({ type: 'response.done', event_id: 'point_done', response: { id: 'point-reply', status: 'completed', output: [{
         type: 'function_call', call_id: 'draw-arrow', name: draw.name, arguments: JSON.stringify({
@@ -2582,8 +2601,8 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       expect(marks1080.text).toContain('"at":{"x":938,"y":926}');
 
       raster.encodesWebp = false; // WebKit cannot encode WebP.
-      // While Voice makes a reply or runs a step for it, the call says that it works instead of only "Connected".
-      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('idle'));
+      // While a question waits, and while Voice makes a reply or runs a step for it, the call says that it works.
+      await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('thinking'));
       emit({ type: 'response.created', event_id: 'looking', response: { id: 'look', status: 'in_progress' } });
       await vi.waitFor(() => expect(getVoiceSessionSnapshot().mode).toBe('thinking'));
       emit({ type: 'response.done', event_id: 'looked', response: { id: 'look', status: 'completed', output: [{
@@ -3678,8 +3697,6 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         ]));
         call.personSays('What is the weather like?');
         await vi.waitFor(() => expect(call.replyRequests()).toBe(replyRequests + 2));
-        heldReply.resolve();
-        await vi.waitFor(() => expect(result('first')).toMatchObject({ ok: true, status: 'accepted', title: 'Cedar Plan' }));
         const weather = { type: 'message', id: 'weather_item', role: 'assistant' };
         const firstWeatherSource = call.speaker.sources.length;
         call.beginReply('weather', weather.id);
@@ -3689,6 +3706,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         call.endReply('weather', [weather]);
         await vi.waitFor(() => expect(call.speaker.sources[firstWeatherSource]?.start).toHaveBeenCalled());
         call.speaker.sources[firstWeatherSource]!.onended?.();
+        expect(call.forcedWords()).toEqual([]);
+        heldReply.resolve();
+        await vi.waitFor(() => expect(result('first')).toMatchObject({ ok: true, status: 'accepted', title: 'Cedar Plan' }));
         await vi.waitFor(() => expect(call.forcedWords()).toEqual([cedarQueued]));
         const fails = order === 'after an overtaken readout fails';
         if (fails) {
@@ -4118,7 +4138,7 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     }
   });
 
-  it.each(['ready', 'unreadable', 'late', 'new', 'forget', 'shared credential changed', 'colleague shared credential', 'memory off', 'mixed services', 'oversize'] as const)(
+  it.each(['ready', 'voice and instructions changed', 'unreadable', 'late', 'new', 'forget', 'shared credential changed', 'colleague shared credential', 'memory off', 'mixed services', 'oversize'] as const)(
     'sends committed OpenAI words only if retained Home context is %s', async mode => {
     const browser = installVoiceWebRtcBrowserBoundary({ createAudioContext: () => new TestVoiceAudioContext() as unknown as AudioContext });
     if (mode === 'shared credential changed' || mode === 'colleague shared credential') {
@@ -4138,8 +4158,19 @@ describe('realtime_openai source-composed WebRTC gate', () => {
     };
     const defaultVoiceRequest = voiceRequest.getMockImplementation();
     const mixed = mode === 'mixed services';
+    const reconfigured = mode === 'voice and instructions changed';
+    const initialInstructions = 'Use the fictional phrase Indigo Kite.';
+    const configureOpenAi = async (voiceName: string, instructions: string) => {
+      const voice = voiceSettingsParse(environment.persistedAccountSettings.voiceSettingsV1);
+      const providerId = openAiEntry().providerId;
+      const provider = voice.providers[providerId]!;
+      await environment.configureVoice({ ...voice, providers: { ...voice.providers, [providerId]: {
+        ...provider, config: { ...provider.config as Readonly<Record<string, unknown>>, voice: voiceName, instructions },
+      } } });
+    };
     const newStretchWords = 'words spoken only after switching back to OpenAI';
     try {
+      if (reconfigured) await configureOpenAi('marin', initialInstructions);
       for (let index = 0; index < 3; index += 1) {
         if (index === 2) {
           await composed.runtime.dispose();
@@ -4185,12 +4216,20 @@ describe('realtime_openai source-composed WebRTC gate', () => {
           const replayed = frames.filter(frame => frame.type === 'conversation.item.create');
           expect(JSON.stringify(frames)).not.toContain('local words stay in History');
           expect(JSON.stringify(frames)).not.toContain('words spoken only to Hosted');
-          if (mode === 'ready' || (mixed && index === 2)) {
+          if (mode === 'ready' || reconfigured || (mixed && index === 2)) {
             const expected = mixed ? newStretchWords : words;
             expect(replayed, `cold OpenAI Start ${index + 1}`).toEqual(expect.arrayContaining([expect.objectContaining({
               item: expect.objectContaining({ content: [expect.objectContaining({ text: expected })] }),
             })]));
             if (mixed) expect(JSON.stringify(frames)).not.toContain(words);
+            if (reconfigured) {
+              const { readVoiceReplayStretch } = await import('@/voice/persistence/voiceProviderConversationMetadata');
+              const { readSessionOwnerMetadataView } = await import('@/sync/domains/session/readSessionOwnerMetadataView');
+              const carrier = storage.getState().sessions[OPENAI_HISTORY_SESSION_ID];
+              const metadata = carrier && readSessionOwnerMetadataView(carrier);
+              expect(readVoiceReplayStretch(metadata)?.endpoint).toBe('https://api.openai.com/v1/realtime/calls');
+              expect(JSON.stringify(metadata)).not.toContain(initialInstructions);
+            }
           } else {
             expect(replayed, `cold OpenAI Start ${index + 1}`).toEqual([]);
             lateRead.resolve();
@@ -4221,7 +4260,9 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         }
         await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
         if (index === 0) {
-          if (mode === 'forget') {
+          if (reconfigured) {
+            await configureOpenAi('cedar', 'Speak in shorter sentences.');
+          } else if (mode === 'forget') {
             const { invalidatePersistentVoiceTranscript } = await import('@/voice/persistence/invalidatePersistentVoiceTranscript');
             await invalidatePersistentVoiceTranscript(storage.getState().settingsScope);
           } else if (mode === 'mixed services') {
@@ -4705,6 +4746,76 @@ describe('realtime_openai source-composed WebRTC gate', () => {
         composed.hostLease.revoke();
         browser.restore();
         await accountExecutable.dispose();
+      }
+    });
+
+    it('replays earlier words only to the same OpenAI API-key Connected Account', async () => {
+      const { OPENAI_CONNECTED_ACCOUNT_SERVICE } = await import('../../../../../packages/plugins/openai/src/auth/service');
+      await environment.installConnectedAccountSettings();
+      const select = (accountId: string) => environment.selectConnectedAccount({
+        kind: 'account', account: { service: OPENAI_CONNECTED_ACCOUNT_SERVICE, accountId },
+      });
+      await select('machine-key-a');
+      const browser = installVoiceWebRtcBrowserBoundary();
+      const composed = await environment.createRuntime(browser, {
+        useProductionAccountOperations: true,
+        respondToDaemonAccountOperation: async () => ({
+          status: 200, finalUrl: clientAuthUrl, headers: {},
+          body: new TextEncoder().encode(JSON.stringify(environment.createClientAuthProviderResponse(
+            'ek_source_composed', Math.floor(Date.now() / 1000) + 60,
+          ))),
+        }),
+      });
+      const words = 'Earlier words for my first Connected Account';
+      try {
+        for (const index of [0, 1, 2]) {
+          if (index === 2) await select('machine-key-b');
+          const pageRead = createDeferred<void>();
+          onTranscriptPageRead = path => {
+            if (path.split('/')[3] === OPENAI_HISTORY_SESSION_ID) pageRead.resolve();
+          };
+          const starting = composed.adapter.start({
+            sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+            conversationSelection: { kind: 'continue', conversationSessionAddress: {
+              sessionId: OPENAI_HISTORY_SESSION_ID, serverId: accountConnection.serverId,
+            } },
+          });
+          const peer = await browser.peerCreated(index);
+          await peer.remoteDescriptionSet;
+          if (index > 0) {
+            await Promise.race([pageRead.promise, starting.then(() => {
+              throw new Error('Voice finished connecting before the Home page was read');
+            })]);
+            await new Promise<void>(resolve => setImmediate(resolve));
+          }
+          peer.channel.open();
+          await starting;
+          if (index === 0) {
+            peer.channel.message(JSON.stringify({
+              type: 'conversation.item.input_audio_transcription.completed',
+              event_id: 'connected-account-words', item_id: 'connected-account-user', content_index: 0,
+              transcript: words, usage: { type: 'duration', seconds: 1 },
+            }));
+            await waitForTestEvent(storage.subscribe, () => expect(
+              readCanonicalVoiceTranscriptSnapshot(OPENAI_HISTORY_SESSION_ID),
+            ).toEqual([expect.objectContaining({ role: 'user', text: words })]));
+          } else {
+            const replay = peer.channel.sent.map(frame => JSON.parse(String(frame)))
+              .filter(frame => frame.type === 'conversation.item.create');
+            if (index === 1) {
+              expect(replay).toEqual(expect.arrayContaining([expect.objectContaining({
+                item: expect.objectContaining({ content: [expect.objectContaining({ text: words })] }),
+              })]));
+            } else {
+              expect(replay).toEqual([]);
+            }
+          }
+          await composed.adapter.stop({ sessionId: composed.controlSessionId });
+        }
+      } finally {
+        await composed.runtime.dispose();
+        composed.hostLease.revoke();
+        browser.restore();
       }
     });
 

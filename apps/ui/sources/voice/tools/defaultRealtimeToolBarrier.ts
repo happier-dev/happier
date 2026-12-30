@@ -132,7 +132,7 @@ export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarr
       // The projection only copies valid JSON and removes fields.
       return compactVoiceToolResultForProvider(actionId, output, wrapped) as typeof output;
     },
-    readSuccessReadoutDisposition: readActionReadoutDisposition,
+    readActionReadoutDisposition,
     doesToolSpeakItsOwnAnswer: (output, call) => {
       const outcome = resolveSpokenActionOutcome({ t: call.toolName, args: call.arguments, result: output });
       return outcome !== null && typeof outcome !== 'string' && outcome.kind === 'delegated_reply';

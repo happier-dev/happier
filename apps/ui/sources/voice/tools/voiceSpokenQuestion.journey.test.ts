@@ -81,6 +81,7 @@ const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/
 const { registerVoiceGlancePresentation } = await import('@/components/voice/presence/voiceCompanionSectionReveal');
 const { VOICE_RUNTIME_CONFIG_DEFAULTS } = await import('../runtime/voiceRuntimeConfigDefaults');
 const { t } = await import('@/text');
+const { resolveVoiceToolResultHumanSummary } = await import('../context/resolveVoiceToolResultHumanSummary');
 const initial = storage.getState();
 
 const SESSION = 'blue-notes';
@@ -244,7 +245,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             handlers: createVoiceToolHandlers({ playHostText: async request => speaksExactWords ? await exactWords.play(request)
                 : { status: 'unavailable', code: 'host_text_playback_unavailable' },
                 ...(openSessionOnScreen ? { currentUiContext: {
-                    readCurrentUiContext: () => ({ navigation: { area: 'session', screen: 'session', title: metadata.summary.text }, commands: [] }),
+                    readCurrentUiContext: () => ({ navigation: { area: 'session', screen: 'session', title: metadata.summary.text },
+                        session: { sessionId: SESSION }, commands: [] }),
                     readCurrentSessionId: () => SESSION, resolveCurrentUiCommand: () => null, subscribe: () => () => {},
                 } } : {}),
                 ...(boundSession && currentSessionId ? { currentSessionAddress: { serverId, sessionId: currentSessionId } } : {}),
@@ -437,20 +439,23 @@ describe('What Voice asks aloud before it does something', () => {
     describe('Computer takeover during approved input', () => {
         type Interruption = Extract<ComputerActionResultV1, { status: 'interrupted' }>;
         const settlements = [
-            { name: 'before the first step', completion: 'known', inputResult: null },
-            { name: 'after dispatch', completion: 'known', inputResult: { status: 'dispatched' } },
-            { name: 'after verification', completion: 'known', inputResult: { status: 'verified', property: 'address' } },
-            { name: 'after a refusal', completion: 'known', inputResult: { status: 'failed', code: 'stale_capture' } },
-            { name: 'with a known interruption and no receipt', completion: 'known' },
-            { name: 'with unknown delivery', completion: 'unknown' },
-        ] satisfies readonly (Pick<Interruption, 'completion' | 'inputResult'> & { name: string })[];
+            { name: 'before the first step', completion: 'known', inputResult: null, interruptionCause: 'human_interrupted', says: 'errors.personHadControl' },
+            { name: 'after dispatch', completion: 'known', inputResult: { status: 'dispatched' }, interruptionCause: 'human_interrupted', says: 'errors.personHadControl' },
+            { name: 'after partial typing', completion: 'known', code: 'text_partially_typed', inputResult: { status: 'verified', property: 'address' }, interruptionCause: 'human_interrupted', says: 'errors.personHadControl' },
+            { name: 'after a refusal', completion: 'known', inputResult: { status: 'failed', code: 'stale_capture' }, interruptionCause: 'human_interrupted', says: 'errors.personHadControl' },
+            { name: 'with a known takeover and no receipt', completion: 'known', interruptionCause: 'human_interrupted', says: 'errors.personHadControl' },
+            { name: 'after an ordinary stop', completion: 'known', interruptionCause: 'user_canceled', says: 'voiceSurface.actionCanceled' },
+            { name: 'with unknown delivery', completion: 'unknown', interruptionCause: 'human_interrupted', says: 'errors.scmOutcomeUnknown' },
+        ] satisfies readonly (Pick<Interruption, 'completion' | 'code' | 'inputResult' | 'interruptionCause'> & {
+            name: string; says: 'errors.personHadControl' | 'voiceSurface.actionCanceled' | 'errors.scmOutcomeUnknown';
+        })[];
 
-        it.each(settlements)('reports the input result $name and leaves the rest stopped', async ({ name: _name, ...settlement }) => {
+        it.each(settlements)('reports the input result $name and leaves the rest stopped', async ({ name: _name, says, ...settlement }) => {
             const actionId = 'computer.input';
             call = await startCall({}, null, { asksFirst: actionId });
             await call.sharesScreen();
             const toolInput = { actionId, input: { captureId: 'picture', operation: { kind: 'click', x: 0, y: 0 } } };
-            const interrupted = { ...SCREEN, status: 'interrupted', code: 'human_interrupted', ...settlement } satisfies Interruption;
+            const interrupted = { ...SCREEN, status: 'interrupted', ...settlement } satisfies Interruption;
             call.computerInput.mockReturnValueOnce(interrupted);
 
             const answer = await call.calls('action_execute', toolInput);
@@ -464,8 +469,12 @@ describe('What Voice asks aloud before it does something', () => {
             await vi.waitFor(() => expect(call.told).toHaveLength(1));
             const report = call.told[0]!.split('\n')[0]!;
             const { result } = JSON.parse(report.slice(report.indexOf('{'))) as { result: unknown };
-            const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : 'human_interrupted';
+            const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : settlement.interruptionCause;
             expect(result).toMatchObject({ ok: false, errorCode });
+            expect(resolveVoiceToolResultHumanSummary({ toolName: 'action_execute', toolInput, toolResult: result,
+                shareFilePaths: false, shareSessionSummary: false, outcomeOnly: true,
+            })).toBe(t(says));
+            if ('code' in settlement) expect(result).toHaveProperty('details.code', settlement.code);
             if ('inputResult' in settlement) {
                 expect(result).toHaveProperty('details.inputResult', settlement.inputResult);
             } else {

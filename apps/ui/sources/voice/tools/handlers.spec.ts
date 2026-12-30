@@ -1996,16 +1996,29 @@ describe('voice tool handlers', () => {
   });
 
   it('names the Session the person is looking at in the screen read', async () => {
-    const current = await mountCurrentUiContext();
+    const { renderScreen } = await import('@/dev/testkit');
+    const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+    const { CurrentRouteLocationProvider } = await import('@/components/appShell/workspace/currentRouteLocation');
+    const { useSessionSurfaceActivation } = await import('@/components/sessions/shell/view/useSessionSurfaceActivation');
+    const { useCurrentUiContextVoiceToolPort } = await import('@/components/appShell/currentUiContext/currentUiContextVoiceToolPort');
     const { createVoiceToolHandlers } = await import('./handlers');
-    let open: string | null = 's1';
-    const tools = createVoiceToolHandlers({
-      resolveSessionId: () => null,
-      currentUiContext: { ...current.port, readCurrentSessionId: () => open },
-    });
+    const Wrapper = await createMountedCurrentUiContextWrapper({ withAppShellActions: true });
+    const observed: { port: ReturnType<typeof useCurrentUiContextVoiceToolPort> } = { port: null };
+    function ObserveVoice() { observed.port = useCurrentUiContextVoiceToolPort(); return null; }
+    function SessionSurface({ sessionId }: { sessionId: string }) {
+      useSessionSurfaceActivation({ sessionId, serverId: homeA, surfaceFocused: true, surfaceVisible: true, routeAnchor: false });
+      return null;
+    }
+    function tree(pathname: string, params: Record<string, string>) {
+      return React.createElement(CurrentRouteLocationProvider, { value: { pathname, params } },
+        React.createElement(Wrapper, null,
+          params.id && React.createElement(SessionSurface, { sessionId: params.id, key: params.id }), React.createElement(ObserveVoice)));
+    }
+    const mounted = await renderScreen(tree('/session/s1', { id: 's1' }));
+    const tools = createVoiceToolHandlers({ resolveSessionId: () => null, currentUiContext: observed.port! });
 
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's1' } });
-    open = 's2';
+    await mounted.update(tree('/session/s2', { id: 's2' }));
     expect(JSON.parse(await tools.readCurrentUiContext({}))).toMatchObject({ session: { sessionId: 's2' } });
     // The list says which one is open, both as the direct tool and through action_execute; Voice hears exactly that.
     const { redactVoiceToolResultValue } = await import('@/voice/context/redactVoiceToolResult');
@@ -2039,7 +2052,7 @@ describe('voice tool handlers', () => {
     for (const list of await lists()) expect(list).not.toHaveProperty('openSession');
     account.replaceVoice({ ...storage.getState().settings.voice,
       privacy: { ...storage.getState().settings.voice.privacy, currentUiContextMode: 'on_demand' } });
-    open = null;
+    await mounted.update(tree('/workflows/new', {}));
     expect(JSON.parse(await tools.readCurrentUiContext({}))).not.toHaveProperty('session');
     expect(await commit()).not.toHaveProperty('details.openSession');
   });
@@ -4120,6 +4133,9 @@ describe('voice tool handlers', () => {
     ledger.markReadoutFinished();
     await expect(review(firstAnswer, earlyTurn)).resolves.toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
     expect(daemonRpc).not.toHaveBeenCalled();
+    // "Go through my questions" while one is open and unanswered reads that one again.
+    await expect(review({ operation: 'start' })).resolves.toEqual(first);
+    ledger.markReadoutFinished();
     const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => helperId, currentServerId: homeA, decisionLedger: ledger })
       .answerUserActionRequest!({ requestId: 'first',
       answers: [{ question: 'First question?', values: ['Blue'] }] },
@@ -4161,8 +4177,38 @@ describe('voice tool handlers', () => {
     ledger.markReadoutFinished();
     await expect(review({ operation: 'skip' }))
       .resolves.toMatchObject({ ok: true, result: { status: 'finished', sent: 1, waiting: 0, open: 3, privateCount: 1 } });
-    await expect(review({ operation: 'check' })).resolves.toMatchObject({ ok: true, result: { status: 'check' } });
-    expect(show).toHaveBeenCalledWith(expect.objectContaining({ props: expect.objectContaining({ view: 'check' }) }));
+    // No question is open now, so there is nothing to wait for.
+    await expect(review(firstAnswer)).resolves.toMatchObject({ ok: false, errorCode: 'action_unavailable' });
+    const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: tools,
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false }),
+      submitResults: async () => {},
+      continueResponse: async () => {},
+    });
+    const check = (responseId: string, callId: string) => ({
+      v: 1 as const, responseId, callId, toolName: 'action_execute', order: 0,
+      arguments: { actionId: 'ui.voice_global.questions.review', input: { operation: 'check' } },
+    });
+    const beforeWindow = show.mock.calls.length;
+    try {
+      const result = await barrier.run({ responseId: 'check-and-send', turnOrigin: 'person',
+        personTurnSeq: ledger.beginPersonTurn(), calls: [
+          check('check-and-send', 'check'),
+          { v: 1, responseId: 'check-and-send', callId: 'send', order: 1, toolName: 'sendSessionMessage',
+            arguments: { sessionTitle: 'Second', message: 'Run checks', reply: 'none' } },
+        ],
+      });
+      expect(result.results).toEqual([
+        expect.objectContaining({ callId: 'check', status: 'success' }),
+        expect.objectContaining({ callId: 'send', status: 'cancelled' }),
+      ]);
+      expect(show).toHaveBeenCalledTimes(beforeWindow + 1);
+      expect(show).toHaveBeenLastCalledWith(expect.objectContaining({ props: expect.objectContaining({ view: 'check' }) }));
+      const fresh = await barrier.run({ responseId: 'fresh-check', turnOrigin: 'person',
+        personTurnSeq: ledger.beginPersonTurn(), calls: [check('fresh-check', 'fresh')] });
+      expect(fresh.results).toEqual([expect.objectContaining({ callId: 'fresh', status: 'success' })]);
+    } finally { barrier.dispose(); }
     const replaceSecond = (text: string, createdAt: number) => {
       const session = sessions[0];
       sessions[0] = createSessionFixture({ ...session, agentState: { requests: { second: ask(text, createdAt) } } });
@@ -4213,6 +4259,51 @@ describe('voice tool handlers', () => {
     } else {
       expect(writes).toEqual([]);
     }
+
+    // Two Sessions ask the same thing: each question and its confirmation say whose it is, and only then.
+    const title = (index: number, summaryText: string) => ({ ...sessions[index].metadata!, summary: { text: summaryText, updatedAt: now }, summaryText });
+    const askBoth = (cedar: string, willow: string, createdAt: number) => {
+      for (const [index, id, text, name] of [[0, 'same-cedar', cedar, 'Cedar relay'], [1, 'same-willow', willow, 'Willow docs']] as const) {
+        const session = createSessionFixture({ ...sessions[index], metadata: title(index, name),
+          agentState: { requests: { [id]: ask(text, createdAt + index) } }, pendingUserActionRequestCount: 1 });
+        sessions[index] = session;
+        storage.getState().sessions[session.id] = session;
+        sessionDetailReplies.set(session.id, session);
+      }
+    };
+    const shareTitles = (shareSessionSummary: boolean) => account.replaceVoice({ ...storage.getState().settings.voice,
+      privacy: { ...storage.getState().settings.voice.privacy, shareSessionSummary } });
+    const answer = async (question: string, value: string) => {
+      ledger.markReadoutFinished();
+      const confirmation = await review({ operation: 'propose', answers: [{ question, values: [value] }] });
+      ledger.markReadoutFinished();
+      return { confirmation, next: await review({ operation: 'confirm' }) };
+    };
+    shareTitles(true);
+    daemonRpc.mockClear();
+    askBoth('Which color?', 'Which color?', now + 10);
+    expect(await review({ operation: 'start' })).toMatchObject({ ok: true, result: { status: 'question', session: 'Cedar relay' } });
+    const cedar = await answer('Which color?', 'Blue');
+    expect(cedar.confirmation).toMatchObject({ ok: true, result: { status: 'confirmation', session: 'Cedar relay' } });
+    // The first one is answered and gone, but the person has just heard the same words.
+    expect(cedar.next).toMatchObject({ ok: true, result: { status: 'question', session: 'Willow docs' } });
+    const willow = await answer('Which color?', 'Red');
+    expect(willow.confirmation).toMatchObject({ ok: true, result: { status: 'confirmation', session: 'Willow docs' } });
+    expect(daemonRpc.mock.calls.map(([request]) => [request.sessionId, (request.payload as { answers: unknown }).answers])).toEqual([
+      ['s1', expect.objectContaining({ 'Which color?': ['Blue'] })],
+      ['s2', expect.objectContaining({ 'Which color?': ['Red'] })],
+    ]);
+    askBoth('Which font?', 'Which size?', now + 20);
+    const onlyOne = await review({ operation: 'start' });
+    expect(JSON.stringify(onlyOne)).toContain('Which font?');
+    expect(onlyOne.result).not.toHaveProperty('session');
+    await review({ operation: 'skip' });
+    await review({ operation: 'skip' });
+    shareTitles(false);
+    askBoth('Which icon?', 'Which icon?', now + 30);
+    const unnamed = await review({ operation: 'start' });
+    expect(JSON.stringify(unnamed)).toContain('Which icon?');
+    expect(JSON.stringify(unnamed)).not.toContain('Cedar relay');
   });
 
   it.each([

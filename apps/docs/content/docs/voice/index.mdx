@@ -120,7 +120,8 @@ In 0.3 development builds, Voice Action tools use the same session-messaging sch
 
 Say "Go through my questions" to answer what your agents ask, in the order the Inbox shows it. Voice reads one question,
 repeats your answer, and sends it when you confirm. Say "skip" to leave a question open, or "later" with a time to be
-reminded. "Check them all together" opens the remaining answers on screen, where you send them in one go. Approvals and
+reminded. When two Sessions ask the same question, Voice names the Session with the question and again before you confirm,
+if you share Session titles with Voice. "Check them all together" opens the remaining answers on screen, where you send them in one go. Approvals and
 permissions are not part of this.
 
 From a Home call with no bound Session to receive the answer, ask Voice to wait for the answer in the call. When Session titles are shared with Voice, it names the recipient as it passes along a message it will wait for.
@@ -287,7 +288,9 @@ your unsent draft stay independent.
 ### Type to Voice and choose when it speaks
 
 In 0.3 development, the Voice card has a text field. Send a message there during a
-conversation, or at rest to start one with the microphone closed.
+conversation, or at rest to start one with the microphone closed. At rest, open the
+card by pressing and holding the Orb, with Arrow Up while the Orb has focus, or with
+**Open Voice glance** in the command palette.
 
 **Spoken replies** under **Settings → Voice → Conversations → During the
 conversation** decides when Voice speaks: **Automatic** speaks when you talk and

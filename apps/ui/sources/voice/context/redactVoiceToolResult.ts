@@ -44,6 +44,7 @@ import { VoiceAttemptFailureKindSchema, VoiceAttemptRecoveryActionSchema } from 
 import { ConnectedServiceCredentialHealthStatusV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import {
+  isCurrentUiContextPrivacyAction,
   isInventoryPrivacyVoiceToolName,
   isRecentMessagesPrivacyVoiceToolName,
 } from '@/sync/domains/settings/actionSettingsPolicy';
@@ -446,7 +447,7 @@ export function isVoiceToolResultBlockedByPrivacy(
 ): boolean {
   const spec = findVoiceExecutionActionSpecByName(toolName);
   const actionId = spec?.id ?? toolName;
-  if (spec?.bindings?.voiceActionById === 'current_ui' && prefs?.currentUiContextMode === 'off') return true;
+  if (prefs?.currentUiContextMode === 'off' && isCurrentUiContextPrivacyAction(actionId, spec)) return true;
   if (prefs?.sharePermissionRequests !== true && accountRequestReadActions.has(actionId)) return true;
   if (prefs?.shareDeviceInventory !== true && isInventoryPrivacyVoiceToolName(actionId)) return true;
   if (prefs?.shareRecentMessages !== true && isRecentMessagesPrivacyVoiceToolName(actionId)) return true;

@@ -330,10 +330,8 @@ describe('voice session lifecycle edge contracts', () => {
         const config = readLocalConversationVoiceSettings(voice);
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
             ...voice, providers: { ...voice.providers, local_conversation: { schemaVersion: 1, config: {
-                ...config, tts: { ...config.tts, provider: 'local_neural', autoSpeakReplies: false,
-                    localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-                        voiceId: 'af_heart', speed: 1, execution: 'daemon' },
-                },
+                ...config, stt: { ...config.stt, provider: 'local_neural',
+                    localNeural: { assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', language: 'en', execution: 'daemon' } },
             } } },
         } } });
         const controller = createVoiceSessionLifecycleController();

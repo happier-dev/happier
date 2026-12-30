@@ -79,13 +79,14 @@ describe('warmDaemonVoiceInferenceOnVoiceHomeAttach', () => {
             } } };
             const warmModels = vi.fn(async (_packIds: readonly string[]) => {});
             await warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels });
-            expect(warmModels).toHaveBeenCalledWith(expect.arrayContaining(['stt-pack']), undefined);
-            expect(warmModels.mock.calls[0]?.[0]).toHaveLength(2);
+            expect(warmModels).toHaveBeenCalledWith(['stt-pack'], undefined);
+            expect(warmModels.mock.calls).toHaveLength(2);
+            expect(warmModels.mock.calls.every(([packIds]) => packIds.length === 1)).toBe(true);
             expect(probe).toHaveBeenCalledTimes(1);
             storage.getState().applySettingsLocal({ featureToggles: { 'voice.daemonInference': false } });
             await expect(warmDaemonVoiceInferenceOnVoiceHomeAttach({ settings, warmModels }))
                 .rejects.toMatchObject({ code: 'feature_disabled' });
-            expect(warmModels).toHaveBeenCalledTimes(1);
+            expect(warmModels).toHaveBeenCalledTimes(2);
         } finally { probe.mockRestore(); }
     });
 

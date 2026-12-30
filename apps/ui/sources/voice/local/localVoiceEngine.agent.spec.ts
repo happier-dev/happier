@@ -1595,21 +1595,17 @@ describe('local voice engine agent behavior', () => {
         await toggleLocalVoiceTurn('s1');
 
         await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
-        expect(readWarmRequests()).toHaveLength(1);
-        expect(readWarmRequests()[0]).toMatchObject({
-            machineId: 'machine-1',
-            payload: { packIds: [
-                'kokoro-82m-v1.0-onnx-q8-wasm',
-                'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17',
-            ] },
-        });
+        expect(readWarmRequests()).toMatchObject([
+            { machineId: 'machine-1', payload: { packIds: ['sherpa-onnx-streaming-zipformer-en-20M-2023-02-17'] } },
+            { machineId: 'machine-1', payload: { packIds: ['kokoro-82m-v1.0-onnx-q8-wasm'] } },
+        ]);
     }, 60_000);
 
     it.each([
         { status: 429, code: 'model_not_installed' },
         { status: 503, code: 'model_not_installed' },
         { status: 503, code: 'runtime_unavailable' },
-    ])('surfaces an attach-time daemon model warm failure ($code, $status)', async ({ status, code }) => {
+    ])('surfaces a selected recognizer warm failure ($code, $status)', async ({ status, code }) => {
         let rejectWarm!: (error: unknown) => void;
         configureWarmTransport(() =>
             new Promise<unknown>((_resolve, reject) => {
@@ -1628,15 +1624,12 @@ describe('local voice engine agent behavior', () => {
                         local_conversation: { schemaVersion: 1, config: {
                             ...readLocalConversationVoiceSettings(storage.getState().settings.voice),
                             conversationMode: 'agent',
-                            tts: {
-                                ...readLocalConversationVoiceSettings(storage.getState().settings.voice).tts,
+                            stt: {
+                                ...readLocalConversationVoiceSettings(storage.getState().settings.voice).stt,
                                 provider: 'local_neural',
-                                autoSpeakReplies: false,
                                 localNeural: {
-                                    model: 'kokoro',
-                                    assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-                                    voiceId: 'af_heart',
-                                    speed: 1,
+                                    assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+                                    language: 'en',
                                     execution: 'daemon',
                                 },
                             },
@@ -2044,27 +2037,28 @@ describe('local voice engine agent behavior', () => {
 
     it.each([
         ['during a turn', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'settingsPlugins.targetSelection.unreachableThisHome'],
-        ['while speech starts', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'settingsPlugins.targetSelection.unreachableThisHome'],
-        ['while speech starts', RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'errors.scmOutcomeUnknown'],
+        ['while recognition starts', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE, 'settingsPlugins.targetSelection.unreachableThisHome'],
+        ['while recognition starts', RPC_ERROR_CODES.OUTCOME_UNKNOWN, 'errors.scmOutcomeUnknown'],
     ] as const)('says why when the Home is lost %s (%s)', async (moment, rpcErrorCode, message) => {
         const storage = await getStorage();
         const voice = storage.getState().settings.voice;
         const local = readLocalConversationVoiceSettings(voice);
         const lost = Object.assign(new Error('Socket not connected'), { rpcErrorCode });
-        const speechStarts = moment === 'while speech starts';
-        if (speechStarts) configureWarmTransport(() => Promise.reject(lost));
+        const recognitionStarts = moment === 'while recognition starts';
+        if (recognitionStarts) configureWarmTransport(() => Promise.reject(lost));
         storage.__setState({ settings: { ...storage.getState().settings, voice: {
             ...voice, providerId: 'local_conversation', providers: { ...voice.providers,
                 local_conversation: { schemaVersion: 1, config: {
                     ...local, conversationMode: 'agent',
-                    tts: { ...local.tts, autoSpeakReplies: false, ...(speechStarts ? { provider: 'local_neural', localNeural: {
-                        model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm', voiceId: 'af_heart', speed: 1, execution: 'daemon',
-                    } } : {}) },
+                    tts: { ...local.tts, autoSpeakReplies: false },
+                    ...(recognitionStarts ? { stt: { ...local.stt, provider: 'local_neural', localNeural: {
+                        assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', language: 'en', execution: 'daemon',
+                    } } } : {}),
                 } },
             },
         } } });
         await localVoiceEngine.toggleLocalVoiceTurn(VOICE_AGENT_GLOBAL_SESSION_ID);
-        if (!speechStarts) {
+        if (!recognitionStarts) {
             readTurnRpc.mockRejectedValueOnce(lost);
             await expect(localVoiceEngine.sendLocalVoiceAgentTextTurn(VOICE_AGENT_GLOBAL_SESSION_ID, 'hello', {
                 localId: 'home-lost-in-turn', deliveryCommand: 'interrupt_and_send',

@@ -26,7 +26,7 @@ import { VoiceTargetIdentity } from './VoiceTargetIdentity';
 import { useVoiceReadAloud, VoiceReadAloudGlyph, VoiceReadAloudStatus, VoiceReadAloudStop, type VoiceReadAloud } from './VoiceReadAloud';
 import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
-import { registerVoiceGlancePresentation, revealVoiceCompanionSection } from './voiceCompanionSectionReveal';
+import { registerVoiceGlancePresentation, revealVoiceCompanionSection, useCloseVoiceGlanceWithCall } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
 
 import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
@@ -68,21 +68,35 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     // A reading is presented with its Stop whatever the call can do next; only the call's own pill
     // and the rest mic depend on Voice being available here.
     const reading = resolveVoicePresenceReadAloud(voice, readAloud);
+    // One Voice section for rest, call and reading: it stays open, with its words, when the mark grows into the pill.
+    const anchorRef = React.useRef<View | null>(null);
+    const [open, setOpen] = React.useState(false);
+    const available = voice.availability !== 'unavailable';
+    React.useLayoutEffect(() => available ? registerVoiceGlancePresentation((expanded) => {
+        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
+    }) : undefined, [available]);
+    const callPresented = presentsVoiceCallStatus(voice);
+    const close = React.useCallback(() => {
+        fireAndForget(executePresentationAction('ui.voice_global.glance.close', {}), { tag: 'VoiceTopBar.glance.close' });
+    }, []);
+    useCloseVoiceGlanceWithCall(callPresented, React.useCallback(() => setOpen(false), []));
+    const section = <VoiceGlancePopover open={available && open} anchorRef={anchorRef} placement="bottom" onRequestClose={close} />;
     if (reading?.alone) {
-        return (
-            <VoiceTopBarAnatomy testID={`${testID}-read-aloud`}
+        return <>
+            <VoiceTopBarAnatomy anchorRef={anchorRef} testID={`${testID}-read-aloud`}
                 mark={<View style={stylesheet.readAloudMark}><VoiceReadAloudGlyph size="pill" /></View>}
                 label={<VoiceReadAloudStatus phase={reading.readAloud.phase} size="pill" />}
                 showDivider
                 transport={<VoiceReadAloudStop readAloud={reading.readAloud} size="pill" testID={`${testID}-read-aloud-stop`} />}
             />
-        );
+            {section}
+        </>;
     }
-    if (voice.availability === 'unavailable') return null;
-    if (holding || !presentsVoiceCallStatus(voice)) {
+    if (!available) return null;
+    if (holding || !callPresented) {
         const holdHint = holdEnabled && voice.canHoldToTalk && voice.surfaceState !== 'connecting' ? t('voicePresence.holdToTalkHint') : null;
-        return (
-            <View style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>
+        return <>
+            <View ref={anchorRef} collapsable={false} style={[stylesheet.rest, holding ? stylesheet.restHeld : null]}>
                 {/* It grows away from the strip's trailing end, so the mark stays where the finger is. */}
                 {holding && voice.live ? <VoiceStatusLine voice={voice} size="pill" testID={`${testID}-hold-status`} /> : null}
                 <VoiceHoldButton
@@ -104,35 +118,35 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
                     icon={holding ? <VoiceMark voice={voice} size={MARK_SIZE} /> : <VoiceMarkArt pose="mic" size={MARK_SIZE} />}
                 />
             </View>
-        );
+            {section}
+        </>;
     }
-    return <VoiceTopBarPill
-        voice={voice}
-        readAloud={readAloud}
-        testID={testID}
-        beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-        isActivelyFocused={isActivelyFocused}
-    />;
+    return <>
+        <VoiceTopBarPill
+            voice={voice}
+            readAloud={readAloud}
+            testID={testID}
+            anchorRef={anchorRef}
+            open={open}
+            beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
+            isActivelyFocused={isActivelyFocused}
+        />
+        {section}
+    </>;
 });
 
 const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
     voice: VoiceAttemptControlProjection;
     readAloud?: VoiceReadAloud;
     testID: string;
+    anchorRef: React.RefObject<View | null>;
+    open: boolean;
     beginHoldToTalk?: VoiceAttemptControlProjection['beginHoldToTalk'];
     isActivelyFocused: boolean;
 }>) {
     const styles = stylesheet;
-    const { voice } = props;
+    const { voice, open } = props;
     const reading = resolveVoicePresenceReadAloud(voice, props.readAloud);
-    const anchorRef = React.useRef<View | null>(null);
-    const [open, setOpen] = React.useState(false);
-    React.useLayoutEffect(() => registerVoiceGlancePresentation((expanded) => {
-        if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
-    }), []);
-    const close = React.useCallback(() => {
-        fireAndForget(executePresentationAction('ui.voice_global.glance.close', {}), { tag: 'VoiceTopBar.glance.close' });
-    }, []);
     // The label shows the Voice section: in the Companion when it is beside the work, otherwise
     // anchored under the pill. The mark handles the call's primary action and hold.
     const toggleOpen = React.useCallback(() => {
@@ -140,7 +154,7 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
             { tag: 'VoiceTopBar.glance' });
     }, [open]);
     return (
-        <VoiceTopBarAnatomy anchorRef={anchorRef} testID={props.testID}
+        <VoiceTopBarAnatomy anchorRef={props.anchorRef} testID={props.testID}
             mark={<VoiceHoldButton
                 testID={`${props.testID}-mark`}
                 accessibilityLabel={voice.primaryActionLabel ?? t('voiceAssistant.endVoice')}
@@ -185,7 +199,6 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
             transport={open && !reading && (voice.recoveryAvailable || voice.canDismissFailedAttempt === true)
                 ? null
                 : <VoiceTransport voice={voice} readAloud={props.readAloud} size="pill" testID={`${props.testID}-transport`} />}
-            overlay={<VoiceGlancePopover open={open} anchorRef={anchorRef} placement="bottom" onRequestClose={close} />}
         />
     );
 });

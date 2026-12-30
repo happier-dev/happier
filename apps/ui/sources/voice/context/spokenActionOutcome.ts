@@ -1,4 +1,4 @@
-import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { DECISION_ACTION_IDS, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, isComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { SETTINGS_DECLARATION_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { VOICE_BRIEF_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/voiceConversationActionIdsV1';
 import { SettingsDeclarationActionOutputSchemasV1 } from '@happier-dev/protocol/actions/settingsDeclarationActionFamily';
@@ -6,7 +6,7 @@ import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCo
 import { voiceSendAskWhichSession } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { ScmOperationOutcomeSchema } from '@happier-dev/protocol/scm/operationOutcome';
 import { ApprovalRequestStatusSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
-import { SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionInputEnqueueResultV1Schema, SessionMessageSendActionResultV1Schema, type SessionMessageSendResultV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionSpawnNewActionResultV1Schema, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -91,6 +91,13 @@ function readSendPresentation(body: Record<string, unknown>) {
   };
 }
 
+export function readSessionSendReplyTimeoutAdmission(result: unknown) {
+  const failure = record(result);
+  if (failure?.ok !== false || failure.errorCode !== 'session_reply_timeout') return undefined;
+  const admission = SessionInputEnqueueResultV1Schema.safeParse(record(failure.details)?.admission).data;
+  return admission?.status === 'accepted' ? admission : undefined;
+}
+
 export function readDeliveredAnswerSessionAddress(result: unknown): SessionAddress | undefined {
   const envelope = record(result);
   if (envelope?.ok !== true) return undefined;
@@ -120,6 +127,7 @@ export function resolveOpenRequestOutcome(result: unknown, browserOnly = false):
 
 /** Use the existing exact readout for outcomes that Voice can say directly. */
 export function readActionReadoutDisposition(result: unknown): 'told' | 'end' | undefined {
+  if (readSessionSendReplyTimeoutAdmission(result)) return 'told';
   const envelope = record(result);
   if (envelope?.ok !== true) return;
   const { body } = readOwnerOutput(envelope);
@@ -245,9 +253,14 @@ export function resolveSpokenActionOutcome(
   const memoryOff = resolveSessionMemoryOffSpokenOutcome(entry.result);
   if (memoryOff) return memoryOff;
   const envelope = record(entry.result);
-  if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'human_interrupted') {
-    const explanation = record(envelope.details)?.explanation;
+  const errorCode = envelope?.ok === false ? envelope.errorCode ?? envelope.code : undefined;
+  if (errorCode === 'human_interrupted' || errorCode === 'user_canceled') {
+    const explanation = errorCode === 'human_interrupted' && record(envelope?.details)?.explanation;
     if (typeof explanation === 'string') return explanation;
+    const actionId = resolveVoiceExecutionSpec(entry.t, entry.args)?.id;
+    if (actionId && isComputerVoiceShareActionId(actionId)) {
+      return errorCode === 'human_interrupted' ? t('errors.personHadControl') : t('voiceSurface.actionCanceled');
+    }
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'present_user_required') {
     return t('voiceSurface.approvalTapRequired');
@@ -260,6 +273,9 @@ export function resolveSpokenActionOutcome(
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
   let send: ReturnType<typeof readSendPresentation> | undefined;
   if (resolveVoiceExecutionSpec(entry.t, entry.args)?.id === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
+    if (readSessionSendReplyTimeoutAdmission(entry.result)) {
+      return `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+    }
     // No answer follows these, so they are said whether or not Voice waited for one.
     if (isVoiceSendRecipientQuestion(entry.result)) {
       return `${t('session.askRecord.notSent')}. ${t('errors.sessionNotSelected')}`;

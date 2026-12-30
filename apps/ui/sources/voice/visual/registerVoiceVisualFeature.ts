@@ -178,7 +178,9 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
     subscribeSharedContext(listener: () => void): () => void;
     /** The picture a turn may carry, typed or spoken: only what is shared now, under the person's Visual observation choice. */
     readSharedObservation(label: string, delivery?: SharedPictureDelivery): SharedVoiceObservation | null;
-    prepareSharedSpokenTurn(turnId: string, destination: string, signal: AbortSignal, requireDisclosedDestination?: boolean):
+    prepareSharedSpokenTurn(
+        turnId: string, destination: string, signal: AbortSignal, requireDisclosedDestination?: boolean, reason?: 'reconnect',
+    ):
         Promise<VoiceVisualMediaResult<VoiceAgentSpokenPicture & Readonly<{ source: SharedVoiceObservation }>> | null>;
     readHeldComputerObservation(
         label: string,
@@ -195,7 +197,7 @@ type RegisteredVoiceVisualFeature = Omit<VoiceVisualFeatureModule,
 }>;
 
 type SharedVoiceObservation = VoiceVisualMediaSource & Readonly<{ didSendImage?(): void }>;
-type SharedPictureDelivery = 'session_attachment' | 'local_voice';
+type SharedPictureDelivery = 'session_attachment' | 'local_voice' | 'reconnect';
 
 function readSharedBrowserDraft(selection: VoiceVisualSelection) {
     return readRegisteredBrowserContextAnnotationAdapter({ ...selection.target, scope: selection.accountScope })
@@ -216,9 +218,10 @@ function readSharedBrowserObservation(
     const localVoice = delivery === 'local_voice';
     const sessionAttachment = delivery === 'session_attachment';
     const flatten = sessionAttachment || concealment === 'blur' || (localVoice && !!concealment);
-    const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentDrawings?.has(draft.document) ? draft : null;
+    const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
+    const marked = draft && (draft.document.crop || draft.document.marks.length) && !sentToConnection?.has(draft.document) ? draft : null;
     const heldGuidance = draft && sentDrawings && held?.readGuidance(draft);
-    const guidance = heldGuidance && (marked || !sentDrawings?.has(heldGuidance)) ? heldGuidance : null;
+    const guidance = heldGuidance && (marked || !sentToConnection?.has(heldGuidance)) ? heldGuidance : null;
     if (!marked && !guidance && (!snapshot || concealment)) return null;
     let isCapturedPageCurrent: (() => boolean) | undefined;
     const isCurrent = () => !privateEntry.aborted && !shareSignal.aborted
@@ -1074,14 +1077,14 @@ export async function registerVoiceVisualFeature(
                 return result.ok && !selection.signal.aborted;
             } : undefined, !snapshot, undefined, delivery, !sessionAttachment);
         },
-        async prepareSharedSpokenTurn(turnId, destination, signal, requireDisclosedDestination) {
+        async prepareSharedSpokenTurn(turnId, destination, signal, requireDisclosedDestination, reason) {
             if (requireDisclosedDestination) {
                 const share = registered.readComputerShare() ?? registered.readVoiceVisualSelection(attempt.attemptId);
                 if (share?.imageDestination !== destination) return null;
             }
             const accountScope = attempt.readAccountScope();
             const source = accountScope && mounted.readSharedObservation(
-                'Shared visual source', requireDisclosedDestination ? 'local_voice' : undefined,
+                'Shared visual source', requireDisclosedDestination ? 'local_voice' : reason,
             );
             if (!accountScope || !source || signal.aborted) return null;
             const lifetime = mergeAbortSignals([source.signal, signal, readPrivateEntryMediaSignal()]);
@@ -1119,7 +1122,9 @@ export async function registerVoiceVisualFeature(
             const annotated = !!(initial?.person.marks.length || initial?.person.crop || initial?.voice.marks.length);
             if ((!capture && !initial?.picture.uri) || (requireMarks && !annotated)) return null;
             const reuse = !!initial && (!capture || feature.shouldReuseComputerPicture(initial.person, true));
-            if (once && initial && reuse && sentDrawings.has(initial)) return null;
+            // A replacement connection has never received the still-shared drawing.
+            const sentToConnection = delivery === 'reconnect' ? undefined : sentDrawings;
+            if (once && initial && reuse && sentToConnection?.has(initial)) return null;
             let drawing: typeof initial = null;
             let disclosed: typeof initial = null;
             const isCurrent = () => !privateEntry.aborted && !selection.signal.aborted
@@ -1140,7 +1145,7 @@ export async function registerVoiceVisualFeature(
                     if (!held || !uri) return null;
                     const hasDrawing = !!(held.person.marks.length || held.person.crop || held.voice.marks.length);
                     if (once && hasDrawing) {
-                        if (held !== initial && sentDrawings.has(held)) return null;
+                        if (held !== initial && sentToConnection?.has(held)) return null;
                         drawing = held;
                     }
                     disclosed = held;

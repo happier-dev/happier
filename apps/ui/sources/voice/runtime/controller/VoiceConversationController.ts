@@ -127,7 +127,7 @@ export type VoiceConversationControllerDeps = Readonly<{
     event: VoiceTranscriptCanonicalEventV1;
   }>): void;
   onTransportEvent?(event: VoiceRealtimeTransportEvent, signal: AbortSignal): Promise<void>;
-  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal): Promise<boolean>;
+  onInputCommitted?(connection: VoiceRealtimeConnection, signal: AbortSignal, reason?: 'reconnect'): Promise<boolean>;
   /** Told at once and never waited for: the person's next words must not queue behind it. */
   onPersonTurnAdmitted?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
   onPersonTurnFinished?(ledger: VoiceSpokenDecisionLedger, seq: number): void;
@@ -829,11 +829,14 @@ export function createVoiceConversationController(
             connection: nextConnection,
             signal: attempt.abortController.signal,
           })));
-          if (unanswered && !unanswered.stopped) {
-            for (const event of replyControls ?? []) {
-              if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
-              await nextConnection.sendControl(event);
-              attempt.replyAwaited = !unanswered.stopped;
+          if (unanswered && !unanswered.stopped && owns(attempt) && deps.isSelectionCurrent()) {
+            const sentObservation = await deps.onInputCommitted?.(nextConnection, attempt.abortController.signal, 'reconnect');
+            if (!sentObservation) {
+              for (const event of replyControls ?? []) {
+                if (!owns(attempt) || !deps.isSelectionCurrent() || unanswered.stopped) break;
+                await nextConnection.sendControl(event);
+                attempt.replyAwaited = !unanswered.stopped;
+              }
             }
           }
         } catch (error) {

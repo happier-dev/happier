@@ -141,6 +141,38 @@ describe('local voice engine TTS behavior', () => {
         }
     });
 
+    it('keeps listening after a failed speaking warm-up and shows the failure when speaking is used', async () => {
+        await configureLocalSpeech();
+        const warmReply = createDeferred<unknown>();
+        const originalRpc = machineRpcWithServerScope.getMockImplementation();
+        const failure = { ok: false, errorCode: 'model_not_installed', error: 'daemon_voice_inference_model_not_installed' };
+        machineRpcWithServerScope.mockImplementation(request => {
+            if (request.method === RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM) return warmReply.promise;
+            if (request.method === RPC_METHODS.DAEMON_VOICE_INFERENCE_TTS_STREAM_START) return Promise.resolve(failure);
+            return originalRpc?.(request);
+        });
+        localVoicePendingEnqueue.mockImplementationOnce(async request => {
+            await publishLocalVoiceSubmittedUserMessage(request);
+            await publishLocalVoiceAssistantMessage({ sessionId: 's1', id: 'spoken-reply', text: 'A useful answer.' });
+            return acknowledgeLocalVoicePendingEnqueue(request);
+        });
+
+        await localVoiceEngine.toggleLocalVoiceTurn('s1');
+        await waitForLocalVoiceBoundaryEvent(`rpc:${RPC_METHODS.DAEMON_INFERENCE_MODELS_WARM}`);
+        warmReply.resolve(failure);
+        // Give the rejected warm request and its capture error handler a turn to settle.
+        await new Promise<void>(resolve => setTimeout(resolve, 0));
+        expect(localVoiceEngine.getLocalVoiceState()).toMatchObject({ status: 'recording', error: null });
+
+        emitSpeechRecEvent('result', { isFinal: true, results: [{ transcript: 'Question', confidence: 0.9, segments: [] }] });
+        await expect(localVoiceEngine.toggleLocalVoiceTurn('s1')).rejects.toMatchObject({ kind: 'tts_failed' });
+        expect(localVoicePendingEnqueue).toHaveBeenCalledOnce();
+        expect(voiceConversationRuntimeMachine.getSnapshot().error).toMatchObject({
+            kind: 'tts_failed',
+            reason: failure.error,
+        });
+    }, 60_000);
+
     it.each([
         ['computer disconnected', 'settingsProviders.errors.machineOfflineTitle'],
         ['speech stream closed before presence', 'settingsProviders.errors.machineOfflineTitle'],

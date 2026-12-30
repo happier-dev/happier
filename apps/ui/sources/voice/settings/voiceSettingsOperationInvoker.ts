@@ -241,10 +241,12 @@ export async function invokeVoiceSettingsOperation(operation: VoiceSettingsOpera
         if (isRoleModel && purpose === 'conversation' && voice.providerId !== 'local_conversation') return unavailable('local_voice_service_not_selected');
         if (isRoleModel && (dictation?.source === 'hosted' || selected.provider !== 'local_neural')) return unavailable('local_neural_engine_not_selected');
         const execution = isRoleModel ? resolveLocalNeuralExecutionPolicy({ requestedExecution: selected.localNeural.execution }).preferredExecution : 'daemon';
-        const selectedPackId = isRoleModel && role === 'stt_sherpa' && execution === 'daemon'
+        const usesDaemonStt = isRoleModel && role === 'stt_sherpa' && execution === 'daemon';
+        const selectedPackId = usesDaemonStt
             ? resolveLocalVoiceDaemonSttPackId(stt.localNeural.assetId, dictation ? voice.dictation.language : stt.localNeural.language)
             : selected.localNeural.assetId ?? getDefaultModelPackId(role);
-        const canonicalSelectedPackId = resolveCanonicalModelPackId(selectedPackId ?? '');
+        if (usesDaemonStt && selectedPackId === null) return unavailable('stt_language_unavailable');
+        const canonicalSelectedPackId = resolveCanonicalModelPackId(selectedPackId);
         const packId = input?.kind === 'model_pack' ? resolveCanonicalModelPackId(input.packId) : canonicalSelectedPackId;
         if (isRoleModel && input?.kind === 'model_pack' && packId !== canonicalSelectedPackId) return unavailable('selected_model_pack_changed');
         if (cancelsModel) {

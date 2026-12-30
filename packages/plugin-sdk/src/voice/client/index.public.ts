@@ -56,6 +56,7 @@ export {
   createOpenAiRealtimeTurnMapper,
   decodeOpenAiRealtimeResponseTools,
   decodeOpenAiRealtimeToolCall,
+  encodeOpenAiRealtimeTextTurn,
   encodeOpenAiRealtimeTruncate,
   normalizeOpenAiRealtimeEventType,
   readOpenAiRealtimeIdentity,

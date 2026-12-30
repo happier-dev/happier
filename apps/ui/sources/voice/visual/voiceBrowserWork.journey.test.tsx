@@ -1719,11 +1719,13 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
     });
 
     it.each([
-        { source: 'Voice card', clicked: false, confirmed: false },
-        { source: 'Voice card', clicked: true, confirmed: true },
-        { source: 'Browser toolbar', clicked: true, confirmed: true },
-        { source: 'Browser toolbar', clicked: true, confirmed: false },
-    ])('$source takes over while the click is sending (clicked: $clicked, confirmed: $confirmed)', async ({ source, clicked, confirmed }) => {
+        { source: 'Voice card', clicked: false, confirmed: false, lostActivationReply: false },
+        { source: 'Voice card', clicked: true, confirmed: true, lostActivationReply: false },
+        { source: 'Browser toolbar', clicked: true, confirmed: true, lostActivationReply: false },
+        { source: 'Browser toolbar', clicked: true, confirmed: false, lostActivationReply: false },
+        { source: 'Browser toolbar', clicked: true, confirmed: false, lostActivationReply: true },
+    ])('$source takes over while the click is sending (clicked: $clicked, confirmed: $confirmed, activation reply lost: $lostActivationReply)',
+        async ({ source, clicked, confirmed, lostActivationReply }) => {
         const { feature, machine, page, sent, site, work } = draft;
         const reached = createDeferred<void>();
         const release = createDeferred<void>();
@@ -1743,7 +1745,9 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 if (clicked ? method !== 'Runtime.evaluate' || sent.length === 0 : method !== 'Page.createIsolatedWorld') return;
                 page.beforeReply(undefined);
                 reached.resolve();
-                return release.promise;
+                return release.promise.then(() => {
+                    if (lostActivationReply) throw new Error('Chromium activation reply was lost');
+                });
             });
             await act(async () => {
                 deciding = draft.tool('approval_request_decide', { artifactId: asked.artifactId, decision: 'approve' });
@@ -1762,15 +1766,19 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
             expect(await deciding).toMatchObject(confirmed
                 ? { status: 'success', output: { status: 'page_answered' }, summary: 'The page answered: Message sent' }
                 : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'human_interrupted',
-                    summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
-                        : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` });
+                    ...(!lostActivationReply ? { summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
+                        : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` } : {}) });
+            if (lostActivationReply) expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).not.toBeNull());
             expect(card.getTextContent()).toContain(outcome);
             expect(resolveVoiceBrowserWorkAnnouncement(work.read())).toContain(outcome);
-            if (clicked && !confirmed) expect(card.getTextContent()).toContain(t('browserTool.clickedPage'));
-            expect(machine.getStatus(page)).toMatchObject({ controller: 'human', interruptionSettling: false, uncertain: false });
+            if (clicked && !confirmed) {
+                if (lostActivationReply) expect(card.getTextContent()).not.toContain(t('voicePresence.browserWork.notSent'));
+                else expect(card.getTextContent()).toContain(t('browserTool.clickedPage'));
+            }
+            expect(machine.getStatus(page)).toMatchObject({ controller: 'human', interruptionSettling: false, ...(!lostActivationReply ? { uncertain: false } : {}) });
             await card.pressByTestIdAsync('voice-browser-work-hand-back');
             await vi.waitFor(() => expect(card.findByTestId('voice-browser-work-hand-back')).toBeNull());
             await draft.answer(asked.artifactId);

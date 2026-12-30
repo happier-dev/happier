@@ -1372,6 +1372,100 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(getVoiceSessionAttemptId()).toBe(attempt);
         } finally { await screen.unmount(); await lifecycle.dispose(); }
     });
+    it.each(['orb', 'orb arrow', 'orb options', 'island', 'top_bar'] as const)('opens the Voice card at rest and starts one silent call with the typed words (%s)', async entry => {
+        const { lifecycle, sent, serverId, providerRequests } = await createHarness(false);
+        await presentBoundConversation(lifecycle, serverId);
+        const container = entry.startsWith('orb') ? 'orb' as const : entry as 'island' | 'top_bar';
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { VoicePresenceAppShellMount } = await import('@/components/voice/presence/VoicePresenceAppShellMount');
+        const { VoiceTopBarPresenceMount } = await import('@/components/voice/presence/VoiceTopBarPresence');
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const screen = await renderScreen(React.createElement(SessionCockpitChromeRegistryProvider, null,
+            React.createElement(VoicePresenceAppShellMount), React.createElement(VoiceTopBarPresenceMount)));
+        const card = () => screen.findByTestId('voice-glance-popover');
+        const field = () => screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function');
+        const run = (id: 'ui.voice_global.glance.open' | 'ui.voice_global.glance.close') => act(async () => {
+            expect(await createDefaultActionExecutor().execute(id, {}, { surface: 'ui' })).toMatchObject({ ok: true, result: { status: 'completed' } });
+        });
+        const open = async () => {
+            if (container !== 'orb') { await run('ui.voice_global.glance.open'); }
+            else {
+                const host = screen.findAllByTestId('voice-presence-float-host').find(node => typeof node.props.onLayout === 'function')!;
+                await act(async () => { host.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } }); });
+                const orb = screen.root.find(node => node.props.testID === 'voice-orb-body' && typeof node.props.onLongPress === 'function');
+                await act(async () => {
+                    if (entry === 'orb') orb.props.onLongPress();
+                    else if (entry === 'orb arrow') orb.props.onKeyDown({ key: 'ArrowUp' });
+                    else orb.props.onAccessibilityAction({ nativeEvent: { actionName: 'options' } });
+                });
+            }
+            await vi.waitFor(() => expect(field()).toBeDefined());
+        };
+        const typed = () => sent().filter(value => value.type === 'conversation.item.create' && JSON.stringify(value).includes('What needs attention?'));
+        const mints = () => providerRequests().filter(path => path.endsWith('/client_secrets')).length;
+        try {
+            expect(card()).toBeNull();
+            // At rest there are no turns to show, so asking for the transcript doesn't open the card.
+            const showTurns = (activityFeedEnabled: boolean) => act(async () => { storage.setState(state => ({ settings: { ...state.settings,
+                voice: { ...state.settings.voice, ui: { ...state.settings.voice.ui, activityFeedEnabled } } } })); });
+            await showTurns(true);
+            await act(async () => { await createDefaultActionExecutor().execute('ui.voice_global.transcript.set_visible', { visible: true }, { surface: 'ui' }); });
+            expect(card()).toBeNull();
+            await showTurns(false);
+            await open();
+            // Nothing about a running call at rest.
+            for (const control of ['mute', 'end', 'cancel-reply', 'interrupt']) {
+                expect(screen.findByTestId(`voice-glance-popover-transport-${control}`)).toBeNull();
+            }
+            await act(async () => { field()!.props.onChangeText('What needs attention?'); });
+            await run('ui.voice_global.glance.close');
+            await vi.waitFor(() => expect(card()).toBeNull());
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'disconnected', canStop: false });
+            expect(mints()).toBe(0);
+            await open();
+            expect(field()!.props.textSource.getPrompt()).toBe('What needs attention?');
+            await pressVoiceControl(screen, 'new-session-composer-send');
+            await vi.waitFor(() => expect(typed()).toHaveLength(1));
+            expect(lifecycle.getSnapshot()).toMatchObject({ status: 'connected', micMuted: true });
+            // The same card follows the call it started.
+            await vi.waitFor(() => expect(field()?.props.textSource.getPrompt()).toBe(''));
+            expect(mints()).toBe(1);
+            expect(typed()).toHaveLength(1);
+            expect(screen.findByTestId('voice-glance-popover-transport-end')).not.toBeNull();
+            // Putting the ended call away puts its card away too, as before.
+            await act(async () => { await lifecycle.stop(lifecycle.getSnapshot().sessionId!); });
+            await act(async () => {
+                expect(await createDefaultActionExecutor().execute('ui.voice_global.dismiss',
+                    { expectedAttempt: getVoiceSessionPresentedAttemptId(), kind: 'ended' }, { surface: 'ui' }))
+                    .toMatchObject({ ok: true, result: { status: 'completed' } });
+            });
+            await vi.waitFor(() => expect(card()).toBeNull());
+        } finally { await screen.unmount(); await lifecycle.dispose(); }
+    });
+    it.each(['orb', 'top_bar'] as const)('keeps the card opened at rest and its words when Voice cannot start (%s)', async container => {
+        const { lifecycle, serverId, providerRequests, rejectCredentials } = await createHarness(false);
+        await presentBoundConversation(lifecycle, serverId);
+        rejectCredentials();
+        storage.setState(state => ({ localSettings: { ...state.localSettings, voicePresenceContainer: container } }));
+        const { SessionCockpitChromeRegistryProvider } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
+        const { VoicePresenceAppShellMount } = await import('@/components/voice/presence/VoicePresenceAppShellMount');
+        const { VoiceTopBarPresenceMount } = await import('@/components/voice/presence/VoiceTopBarPresence');
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const screen = await renderScreen(React.createElement(SessionCockpitChromeRegistryProvider, null,
+            React.createElement(VoicePresenceAppShellMount), React.createElement(VoiceTopBarPresenceMount)));
+        const field = () => screen.findAllByTestId('new-session-composer-input').find(node => typeof node.props.onChangeText === 'function');
+        try {
+            await act(async () => { await createDefaultActionExecutor().execute('ui.voice_global.glance.open', {}, { surface: 'ui' }); });
+            await vi.waitFor(() => expect(field()).toBeDefined());
+            await act(async () => { field()!.props.onChangeText('What needs attention?'); });
+            await pressVoiceControl(screen, 'new-session-composer-send');
+            await vi.waitFor(() => expect(lifecycle.getSnapshot().errorPresentation).toBeTruthy());
+            await vi.waitFor(() => expect(screen.findByTestId('voice-glance-popover-composer-refusal')).not.toBeNull());
+            expect(field()!.props.textSource.getPrompt()).toBe('What needs attention?');
+            expect(providerRequests().filter(path => path.endsWith('/client_secrets'))).toHaveLength(1);
+        } finally { await screen.unmount(); await lifecycle.dispose(); }
+    });
     it('keeps typed words and starts once when Voice cannot start for them', async () => {
         const { lifecycle, serverId, providerRequests, rejectCredentials } = await createHarness(false);
         await presentBoundConversation(lifecycle, serverId);

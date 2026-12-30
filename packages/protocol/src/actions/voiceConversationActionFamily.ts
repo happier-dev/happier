@@ -92,8 +92,9 @@ const QuestionReviewVoiceToolInputSchema = lazyZodSchema(() => z.strictObject({
   remindAt: z.optional(z.number()),
 }));
 const QuestionReviewOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('question'), question: z.string(), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
-  z.strictObject({ status: z.literal('confirmation') }),
+  /** `session` is there only when another Session asks the same. */
+  z.strictObject({ status: z.literal('question'), question: z.string(), session: z.optional(z.string()), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
+  z.strictObject({ status: z.literal('confirmation'), session: z.optional(z.string()) }),
   z.strictObject({ status: z.literal('ask_when') }),
   z.strictObject({ status: z.literal('finished'), sent: z.number(), waiting: z.number(), open: z.number(), privateCount: z.number(), replaced: z.optional(z.literal(true)) }),
   z.strictObject({ status: z.literal('check'), open: z.number(), otherHomes: z.number() }),
@@ -307,7 +308,7 @@ function createVoiceConversationActionSpecs() {
   return VOICE_CONVERSATION_ACTION_IDS.map((id): PreNormalizedActionSpec => id === VOICE_QUESTION_REVIEW_ACTION_ID_V1 ? {
     id,
     title: 'Go through my questions',
-    description: 'Review questions in Inbox order. Use this tool for the entire review. Start on request. Read a question result and wait. Propose the answer the person gives using the exact question and offered labels, then read the proposed answer back and ask for confirmation. Confirm only on their next yes. Skip on request. For later, use the requested time in Unix milliseconds or ask when after ask_when. Check opens the remaining drafts at the first Home on screen. If otherHomes is positive, say how many questions remain at other Homes. When replaced is true, tell them the previous question is gone and read the new one. Never read private questions. At finished, report sent, waiting for a computer and left open in one sentence.',
+    description: 'Review questions in Inbox order. Use this tool for the entire review. Start on request. Read a question result and wait. Propose the answer the person gives using the exact question and offered labels, then read the proposed answer back and ask for confirmation. When a result has session, several Sessions ask the same: name that Session with the question and again when you ask for confirmation. Confirm only on their next yes. Skip on request. For later, use the requested time in Unix milliseconds or ask when after ask_when. Check opens the remaining drafts at the first Home on screen. If otherHomes is positive, say how many questions remain at other Homes. When replaced is true, tell them the previous question is gone and read the new one. Never read private questions. At finished, report sent, waiting for a computer and left open in one sentence.',
     safety: 'safe',
     returnsContent: 'none',
     sideEffectClass: 'write',

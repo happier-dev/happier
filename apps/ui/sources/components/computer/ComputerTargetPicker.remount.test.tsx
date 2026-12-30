@@ -28,7 +28,6 @@ const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orch
 const { SessionViewerDestinationScope, useSessionViewerDestinationScope } = await import('@/components/sessions/viewer/SessionViewerDestinationScope');
 const { useComputerTargetPicker } = await import('./useComputerTargetPicker');
 const { ComputerTargetPicker } = await import('./ComputerTargetPicker');
-const { computerTargetKeyV1 } = await import('@happier-dev/protocol/computer/v1');
 const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
 
@@ -73,7 +72,7 @@ describe('Computer target picker across Session shell replacement', () => {
             const destination = useSessionViewerDestinationScope('resize-session', serverId);
             const picker = useComputerTargetPicker({ scope: { serverId, sessionId: 'resize-session', machineId: 'machine' },
                 execute: frontDoor, accountLifetime: destination?.accountLifetime ?? null,
-                currentTargetKey: computerTargetKeyV1(target), onSelected, onClose });
+                currentShare: { target, sourceId: selected.sourceId }, onSelected, onClose });
             return <ComputerTargetPicker machineName="Studio" agentName="Claude" state={picker.state}
                 policy={{ asksBeforeScreenshots: true, asksBeforeInput: true }}
                 selectedKey={picker.selectedKey} onSelect={picker.setSelectedKey} access={picker.access} onAccessChange={picker.setAccess}

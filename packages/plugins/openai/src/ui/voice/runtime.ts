@@ -14,6 +14,7 @@ import {
   COMPUTER_NORMALIZED_COORDINATE_SPACE_V1,
   NORMALIZED_IMAGE_SIZE_V1,
   createOpenAiHostTextPlayback,
+  encodeOpenAiRealtimeTextTurn,
   resizeImageMark,
 } from '@happier-dev/plugin-sdk/voice/client';
 import { HAPPIER_HOSTED_VOICE_IDENTITY, OPENAI_REALTIME_PROVIDER_WIRE_PROTOCOL_V1, type VoiceAccountOperationService } from '@happier-dev/plugin-sdk/voice';
@@ -24,6 +25,7 @@ import {
   createOpenAiWebRtcSignaling,
   createOpenAiPcmDriver,
   OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS,
+  OPENAI_REALTIME_CALLS_URL,
   readOpenAiRealtimeWebSocketEndpoint,
 } from './connection.js';
 import {
@@ -277,7 +279,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           typedTurnsAnswerInText: attemptPolicy?.spokenReplies === 'automatic',
           replayEarlierTurns: false,
           ...(prepareConversationReplay ? { takeEarlierTurns: prepareConversationReplay(
-            preparedAdmission.kind === 'official' ? { endpoint: preparedAdmission.audience }
+            preparedAdmission.kind === 'official' ? { endpoint: OPENAI_REALTIME_CALLS_URL }
               : preparedAdmission.kind === 'hosted' ? {
                 endpoint: readReplayConnectionEndpoint(preparedAdmission.pcm.endpoint), account: 'home_hosted',
               } : {
@@ -446,7 +448,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
                 await opening;
                 // Each turn keeps its original role. Only text is carried: earlier
                 // Actions, their results and images are not replayed.
-                for (const turn of earlierTurns()) await driver.sendControl(encodeTurnItem(turn));
+                for (const turn of earlierTurns()) await driver.sendControl(encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn)));
                 // After the replay, so new speech can't get in front of the earlier words.
                 if (announcement && !await announcement) throw new Error('voice_connection_not_open');
               } finally {
@@ -486,7 +488,7 @@ function createOpenAiRealtimeProviderRuntime(mode: 'hosted' | 'external'): Realt
           onSent: rememberTypedTurn,
           async onOpen({ sendJson }) {
             await sendJson(sessionUpdate);
-            for (const turn of earlierTurns()) await sendJson(encodeTurnItem(turn));
+            for (const turn of earlierTurns()) await sendJson(encodeOpenAiRealtimeClientEvent(encodeOpenAiRealtimeTextTurn(turn)));
             if (activePreparedAuth.greetOnOpen) {
               onSyntheticResponseRequested?.();
               await sendJson(encodeOpenAiRealtimeClientEvent({ type: 'response.create' }));
@@ -585,13 +587,6 @@ function readReplayConnectionEndpoint(value: string): string {
 }
 
 type CompletedTurn = Readonly<{ role: 'user' | 'assistant'; text: string; audioItemId?: string }>;
-
-function encodeTurnItem({ role, text }: CompletedTurn): VoiceRealtimeJsonValue {
-  return encodeOpenAiRealtimeClientEvent({
-    type: 'conversation.item.create',
-    item: { type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
-  });
-}
 
 function appendCompletedOpenAiResponse(turns: CompletedTurn[], response: Record<string, unknown> | null): void {
   // OpenAI emits part-level done events even when a response is cancelled.

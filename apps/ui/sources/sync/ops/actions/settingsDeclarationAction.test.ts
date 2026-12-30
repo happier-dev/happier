@@ -2466,11 +2466,19 @@ describe('declared settings owner', () => {
             .toEqual({ ok: true, result: { anchor: 'voiceAdvanced.installSpeechModel', status: 'cancelled' } });
         expect(owner.openedInteractions).toEqual([]);
     });
+    const recognitionPack = 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17';
+    const speechOutputPack = 'kokoro-82m-v1.0-onnx-q8-wasm';
     it.each([
-        { anchor: 'voiceConversations.ttsUpdateModel', packId: 'kokoro-82m-v1.0-onnx-q8-wasm' },
-        { anchor: 'voiceConversations.sttUpdateModel', packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
-        { anchor: 'voiceDictation.sttUpdateModel', packId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' },
-    ])('refreshes an installed daemon model through web settings.invoke ($anchor)', async ({ anchor, packId }) => {
+        { anchor: 'voiceConversations.ttsUpdateModel', packId: speechOutputPack, language: 'en', explicit: false, unavailable: false },
+        { anchor: 'voiceConversations.sttUpdateModel', packId: recognitionPack, language: 'en', explicit: true, unavailable: false },
+        { anchor: 'voiceDictation.sttUpdateModel', packId: recognitionPack, language: 'en', explicit: true, unavailable: false },
+        ...['voiceConversations', 'voiceDictation'].flatMap(section => [
+            { anchor: `${section}.sttPrepareModel`, packId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8', language: 'fr', explicit: false, unavailable: false },
+            ...['Prepare', 'Update', 'Remove'].map(operation => ({
+                anchor: `${section}.stt${operation}Model`, packId: speechOutputPack, language: 'ja', explicit: false, unavailable: true,
+            })),
+        ]),
+    ])('handles daemon model selection through web settings.invoke ($anchor, $language)', async ({ anchor, packId, language, explicit, unavailable }) => {
         const before = storage.getState();
         const { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
@@ -2487,14 +2495,14 @@ describe('declared settings owner', () => {
         onTestFinished(() => { storage.setState(before, true); settingsMachineRpc.mockReset(); resetServerFeaturesClientForTests(); vi.unstubAllGlobals(); });
         const local = readLocalConversationVoiceSettings(settingsDefaults.voice);
         const stt = { ...local.stt, provider: 'local_neural' as const,
-            localNeural: { ...local.stt.localNeural, execution: 'daemon' as const, assetId: 'sherpa-onnx-streaming-zipformer-en-20M-2023-02-17' } };
+            localNeural: { ...local.stt.localNeural, execution: 'daemon' as const, assetId: recognitionPack, language } };
         const voice = writeLocalConversationVoiceSettings(settingsDefaults.voice, { ...local, stt,
             tts: { ...local.tts, provider: 'local_neural',
                 localNeural: { ...local.tts.localNeural, execution: 'daemon', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm' } } });
         const account = applySettings(settingsDefaults, normalizeVoiceSettingsLocalDelta({ experiments: true,
             featureToggles: { voice: true, 'voice.agent': true, 'voice.daemonInference': true, 'execution.runs': true },
             voice: { ...voice, providerId: 'local_conversation', executionMachine: { mode: 'fixed' as const, machineId: 'voice-machine' },
-                dictation: { ...voice.dictation, stt } } }, settingsDefaults));
+                dictation: { ...voice.dictation, language, stt } } }, settingsDefaults));
         storage.setState({ settings: account, machines: { 'voice-machine': createMachineFixture({ id: 'voice-machine', activeAt: Date.now() }) } });
         await installVoiceMachineFixture(storage.getState().machines);
         const { resolveVoiceExecutionMachineSelectionFromState } = await import('@/voice/settings/executionMachine');
@@ -2517,7 +2525,14 @@ describe('declared settings owner', () => {
             throw new Error('unexpected_machine_operation');
         });
         const owner = createOwner(undefined, true, true, account);
-        const result = await throughActionExecutor(owner.action).execute('settings.invoke', { anchor }, { surface: 'ui', authority: 'present_user' });
+        const result = await throughActionExecutor(owner.action).execute('settings.invoke', {
+            anchor, ...(explicit ? { input: { kind: 'model_pack', packId, machineId: 'voice-machine' } } : {}),
+        }, { surface: 'ui', authority: 'present_user' });
+        if (unavailable) {
+            expect(result).toEqual({ ok: true, result: { anchor, status: 'unavailable', reason: 'stt_language_unavailable' } });
+            expect(settingsMachineRpc).not.toHaveBeenCalled();
+            return;
+        }
         expect(result).toEqual({ ok: true, result: { anchor, status: 'completed', value: { packId } } });
         expect(settingsMachineRpc.mock.calls.map(([request]) => request.method))
             .toEqual(['daemon.inference.models.status', 'daemon.inference.models.install']);

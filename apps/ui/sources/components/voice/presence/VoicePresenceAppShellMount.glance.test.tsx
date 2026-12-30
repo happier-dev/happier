@@ -135,7 +135,7 @@ describe('the open glance and its container', () => {
     expect(screen.findByTestId('voice-presence-app-shell-root')).toBeNull();
   });
 
-  it('does not carry an idle Orb Glance request into the next call', async () => {
+  it('opens the Orb Glance at rest and does not carry a closed one into the next call', async () => {
     resetVoiceSessionStoreForTests();
     getStorage().setState(state => ({
       settings: {
@@ -152,15 +152,10 @@ describe('the open glance and its container', () => {
       await act(async () => {
         screen!.findByTestId('voice-presence-float-host')!.props.onLayout({ nativeEvent: { layout: { width: 1024, height: 768 } } });
       });
-      const body = screen.tree.find(node =>
-        node.props.testID === 'voice-orb-body' && typeof node.props.onLongPress === 'function');
-      await act(async () => {
-        body.props.onLongPress();
-        body.props.onAccessibilityAction({ nativeEvent: { actionName: 'options' } });
-        body.props.onKeyDown({ key: 'ArrowUp' });
-        body.props.onKeyDown({ key: 'ContextMenu' });
-      });
-      expect(setVoiceGlanceOpen(true)).toBe(false);
+      await act(async () => { expect(setVoiceGlanceOpen(true)).toBe(true); });
+      await vi.waitFor(() => expect(screen!.findByTestId('voice-glance-popover')).not.toBeNull());
+      await act(async () => { expect(setVoiceGlanceOpen(false)).toBe(true); });
+      expect(screen.findByTestId('voice-glance-popover')).toBeNull();
       await act(async () => {
         setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'voice-shell', status: 'connected', mode: 'listening', canStop: true });
       });

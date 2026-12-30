@@ -7,6 +7,7 @@ import { materializeRecipientOperationRequestV1FromOperation, normalizeRecipient
 import { resolveVoiceCredentialOperationAuthorization, type VoiceCredentialAccessPhase, type VoiceCredentialOperationAuthorization, type VoiceCredentialOperationSelectedSource, type VoiceProviderContribution } from '@happier-dev/protocol/plugins/contributions/voice';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
+import { buildQualifiedConnectedAccountLocalSubjectId } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import {
   classifyVoiceProviderHttpFailure,
@@ -650,6 +651,10 @@ export function createAccountVoiceOperationService(input: Readonly<{
       const admission = operationAuthorities.values().next().value;
       if (!admission || admission.resolution.state !== 'resolved' || !admission.lease.isCurrent()) return null;
       const { source, savedSecret } = admission.resolution.authority;
+      if (source.selection.kind === 'connectedAccount') {
+        const { target } = source.selection;
+        return target.kind === 'account' ? buildQualifiedConnectedAccountLocalSubjectId(target.account) : null;
+      }
       if (source.selection.kind !== 'savedSecret' || savedSecret?.status !== 'ready'
         || !savedSecret.fingerprint) return null;
       return savedSecret.fingerprint;

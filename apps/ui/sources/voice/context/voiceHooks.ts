@@ -17,8 +17,7 @@ import { listPendingSessionRequests } from '@/sync/domains/session/pending/listP
 import { SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { resolveVoiceSpokenDecisionRequestKey } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { isFollowDeliveryMutedV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
-import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionInputEnqueueResultV1Schema, SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { SessionMessageSendResultV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { readAccountDeliveryMutedScopes } from '@/activity/source/accountDeliveryMutes';
 import { captureServerCredentialAccountScopeLifetime, readCurrentServerCredentialAccountScopeLifetime, resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -52,7 +51,7 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { t } from '@/text';
 import { registerVoiceAgentRequestHook } from './voiceHooksRegistry';
-import { readDeliveredAnswerSessionAddress } from './spokenActionOutcome';
+import { readDeliveredAnswerSessionAddress, readSessionSendReplyTimeoutAdmission } from './spokenActionOutcome';
 
 /**
  * Centralized voice assistant hooks for multi-session context updates.
@@ -538,12 +537,7 @@ export const voiceHooks = {
     const attemptId = getVoiceSessionAttemptId();
     return (result: unknown) => {
       if (!attemptId || attemptId !== getVoiceSessionAttemptId() || !account.isCurrent()) return;
-      const failure = ActionExecuteFailureSchema.safeParse(result).data;
-      const details = failure?.details;
-      const admission = failure?.errorCode === 'session_reply_timeout'
-        ? SessionInputEnqueueResultV1Schema.safeParse(
-          details && typeof details === 'object' && 'admission' in details ? details.admission : undefined).data
-        : SessionMessageSendResultV1Schema.safeParse(result).data;
+      const admission = readSessionSendReplyTimeoutAdmission(result) ?? SessionMessageSendResultV1Schema.safeParse(result).data;
       if (admission?.status !== 'accepted') return;
       const key = voiceSessionWatchKey(address);
       const watch = voiceAttemptSessionWatches.get(key);

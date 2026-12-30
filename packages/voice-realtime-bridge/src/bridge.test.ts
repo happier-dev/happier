@@ -1634,6 +1634,74 @@ it('completes a silent continuation of a Session reply wait without retrying', a
   client.ws.close();
 });
 
+it.each([
+  { ok: true, output: '{"ok":true,"status":"accepted"}', readout: 'The message was queued.' },
+  { ok: false, output: '{"ok":false,"errorCode":"session_not_found"}', readout: 'The message could not be sent.' },
+])('answers a new question before relaying the pending send result once (ok: $ok)', async ({ output, readout }) => {
+  const requests: bridgeModule.Message[][] = [];
+  const call = {
+    id: 'send', providerId: 'provider-send', type: 'function' as const,
+    function: { name: 'sendSessionMessage', arguments: '{"reply":"none"}' },
+  };
+  const providerParts = [{ functionCall: { id: call.providerId, name: call.function.name, args: { reply: 'none' } } }];
+  const send = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'Send the message.' }] } };
+  const question = { ...user, item: { ...user.item, content: [{ type: 'input_text', text: 'What is the weather like?' }] } };
+  const f = await fixture(10_000, false, {}, false, undefined, undefined, false, {
+    async *mediaModel(messages) {
+      requests.push(structuredClone(messages));
+      if (requests.length === 1) yield { calls: [call], providerParts };
+      else yield { text: 'It is sunny.' };
+      yield { usage: { input: 20, output: 5, cached: 0 } };
+    },
+  });
+  const client = f.connect();
+  try {
+    await client.event('session.created');
+    client.send({ type: 'session.update', session: { tools: [{ type: 'function', name: call.function.name }] } });
+    client.send(send);
+    client.send(create);
+    const sent = await client.event('response.done');
+    expect(sent.response.output).toEqual([expect.objectContaining({ type: 'function_call', call_id: call.id })]);
+
+    client.send(question);
+    client.send(create);
+    const weather = await client.event('response.done', event => event.response.id !== sent.response.id);
+    expect(weather.response.output[0]?.content?.[0]?.transcript).toBe('It is sunny.');
+    expect(f.synthesis).toEqual(['It is sunny.']);
+    const toolResult = { role: 'tool', tool_call_id: call.id, name: call.function.name, providerId: call.providerId };
+    expect(requests[1]?.slice(-4)).toEqual([
+      { role: 'user', content: 'Send the message.' },
+      { role: 'assistant', content: '', tool_calls: [call], providerParts },
+      { ...toolResult, content: 'Still running.' },
+      { role: 'user', content: 'What is the weather like?' },
+    ]);
+
+    client.send({ type: 'conversation.item.create', item: {
+      type: 'function_call_output', call_id: call.id, output,
+    } });
+    client.send({ type: 'conversation.item.create', item: {
+      id: 'receipt', type: 'force_message', role: 'assistant',
+      content: [{ type: 'output_text', text: readout }],
+    } });
+    const receipt = await client.event('response.done', event => ![sent.response.id, weather.response.id].includes(event.response.id));
+    expect(receipt.response.output[0]?.content?.[0]?.transcript).toBe(readout);
+    expect(f.synthesis).toEqual(['It is sunny.', readout]);
+    expect(requests).toHaveLength(2);
+
+    client.send(user);
+    client.send(create);
+    await client.event('response.done', event => ![sent.response.id, weather.response.id, receipt.response.id].includes(event.response.id));
+    expect(requests[2]?.filter(message => message.role === 'tool')).toEqual([{ ...toolResult, content: output }]);
+    expect(requests[2]?.slice(0, 4)).toEqual([
+      ...requests[1]!.slice(0, 2),
+      { ...toolResult, content: output },
+      { role: 'user', content: 'What is the weather like?' },
+    ]);
+  } finally {
+    client.ws.close();
+  }
+});
+
 it('creates exactly one response for each user turn and complete tool-result batch', async () => {
   const f = await fixture();
   f.mode('tools');

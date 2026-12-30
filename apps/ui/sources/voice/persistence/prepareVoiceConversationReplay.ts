@@ -129,9 +129,13 @@ export function prepareVoiceConversationReplay(input: Readonly<{
 
   return {
     prepare,
-    canResumeNative(attemptId: string | undefined) {
-      return transcriptReadable && !memoryOff && prior?.providerId === input.providerId
-        && attemptId !== undefined && prior.attemptIds.includes(attemptId);
+    canResumeNative(attemptId: string | undefined, reconnectMetadata?: Record<string, unknown> | null) {
+      if (attemptId === undefined || memoryOff) return false;
+      if (reconnectMetadata !== undefined) {
+        if (explicitlyOff(reconnectMetadata)) return false;
+        if (attemptId === input.attemptId) return true;
+      }
+      return transcriptReadable && prior?.providerId === input.providerId && prior.attemptIds.includes(attemptId);
     },
     recordUnrecognizedRecipient() {
       if (!recorded && prior && scopeIsCurrent()) {

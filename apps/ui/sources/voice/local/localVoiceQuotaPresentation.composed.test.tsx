@@ -53,9 +53,9 @@ describe('quota presentation from the local Agent controller', () => {
             ...voice, providerId: 'local_conversation', welcome: { ...voice.welcome, enabled: false }, providers: { ...voice.providers,
                 local_conversation: { schemaVersion: 1, config: { ...local, conversationMode: 'agent',
                     agent: { ...local.agent, prewarmOnConnect: false },
-                    tts: { ...local.tts, provider: 'local_neural', autoSpeakReplies: false,
-                        localNeural: { model: 'kokoro', assetId: 'kokoro-82m-v1.0-onnx-q8-wasm',
-                            voiceId: 'af_heart', speed: 1, execution: 'daemon' } } } },
+                    stt: { ...local.stt, provider: 'local_neural',
+                        localNeural: { assetId: 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8',
+                            language: 'en', execution: 'daemon' } } } },
             },
         } } });
         const machine = machineRpcWithServerScope.getMockImplementation();

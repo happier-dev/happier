@@ -8,6 +8,7 @@ import { resolveVoiceToolExecutionFailure } from './voiceToolExecutionFailure';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SpokenActionTurnOrigin } from './executeSpokenAction';
+import { isUnconfirmedVoiceSendResult } from '@/voice/context/spokenActionOutcome';
 
 export class RealtimeToolBarrierError extends Error {
   readonly code: 'duplicate_call_id' | 'response_conflict' | 'disposed';
@@ -84,7 +85,7 @@ type RealtimeToolBarrierDeps = Readonly<{
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
   projectOutputForProvider?: (output: VoiceRealtimeToolResultV1['output'], call: VoiceRealtimeToolCallV1) => VoiceRealtimeToolResultV1['output'];
   summarizeResult?: (redactedValue: unknown, call: VoiceRealtimeToolCallV1) => string | null;
-  readSuccessReadoutDisposition?: (output: unknown) => 'told' | 'end' | undefined;
+  readActionReadoutDisposition?: (output: unknown) => 'told' | 'end' | undefined;
   doesToolSpeakItsOwnAnswer?: (output: unknown, call: VoiceRealtimeToolCallV1) => boolean;
   submitResults: (
     responseId: string,
@@ -126,17 +127,32 @@ function sortCalls(calls: readonly VoiceRealtimeToolCallV1[]): VoiceRealtimeTool
  */
 function readHostText(
   results: readonly RetainedToolResult[],
-  readSuccessReadoutDisposition: RealtimeToolBarrierDeps['readSuccessReadoutDisposition'],
+  readActionReadoutDisposition: RealtimeToolBarrierDeps['readActionReadoutDisposition'],
+  speaksOwnAnswer: readonly boolean[],
 ): [text?: string, continueAfterReadout?: true] {
   const toldTexts: string[] = [];
-  for (const { result, awaitingApproval } of results) {
+  const dispositions = results.map(({ result, redactedFailure }) => readActionReadoutDisposition?.(
+    result.status === 'success' ? result.output : redactedFailure));
+  for (const [index, { result, awaitingApproval }] of results.entries()) {
     if (!result.summary) continue;
     if (awaitingApproval || (result.status !== 'success' && PERSON_NEEDED_CODES.has(result.errorCode))) {
       return [[...toldTexts, result.summary].join('\n')];
     }
-    if (result.status !== 'success') continue;
-    const disposition = readSuccessReadoutDisposition?.(result.output);
-    if (disposition === 'end') return [[...toldTexts, result.summary].join('\n')];
+    const disposition = dispositions[index];
+    if (disposition === 'end') {
+      const text = [...toldTexts, result.summary].join('\n');
+      if (result.status !== 'success' || !isUnconfirmedVoiceSendResult(result.output)) return [text];
+      const hasOtherTerminalResult = results.some((sibling, siblingIndex) => siblingIndex !== index
+        && sibling.result.summary
+        && (sibling.awaitingApproval
+          || (sibling.result.status !== 'success' && PERSON_NEEDED_CODES.has(sibling.result.errorCode))
+          || dispositions[siblingIndex] === 'end'));
+      const hasModelReply = !hasOtherTerminalResult
+        && results.some((sibling, siblingIndex) => siblingIndex !== index
+          && !sibling.awaitingApproval && sibling.result.status === 'success' && dispositions[siblingIndex] === undefined
+          && speaksOwnAnswer[siblingIndex] !== true);
+      return hasModelReply ? [text, true] : [text];
+    }
     if (disposition === 'told') toldTexts.push(result.summary);
   }
   return toldTexts.length > 0 ? [toldTexts.join('\n'), true] : [undefined];
@@ -282,11 +298,12 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         signal,
       );
       if (signal.aborted) return Object.freeze({ status: 'cancelled', results: redactedResults });
-      const answered = redactedResults.length > 0
-        && redactedResults.every(({ result }, index) => result.status === 'success'
-          && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!));
+      const speaksOwnAnswer = redactedResults.map(({ result }, index) => result.status === 'success'
+        && deps.doesToolSpeakItsOwnAnswer?.(result.output, record.calls[index]!) === true);
+      const answered = speaksOwnAnswer.length > 0 && speaksOwnAnswer.every(Boolean);
       if (!record.stopSignal?.aborted && !answered) {
-        const [hostText, continueAfterReadout] = readHostText(redactedResults, deps.readSuccessReadoutDisposition);
+        const [hostText, continueAfterReadout] = readHostText(
+          redactedResults, deps.readActionReadoutDisposition, speaksOwnAnswer);
         await raceWithAbort(
           () => deps.continueResponse(responseId, signal, record.turnOrigin, record.personTurnSeq,
             hostText, continueAfterReadout, record.deferredSessionReply !== undefined),

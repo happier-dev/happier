@@ -52,11 +52,34 @@ describe('current UI route composition', () => {
         const tree = (pathname: string, params: Record<string, string>) =>
             <CurrentRouteLocationProvider value={{ pathname, params }}><Wrapper><ObserveVoice /></Wrapper></CurrentRouteLocationProvider>;
         const screen = await renderScreen(tree('/session/session-a/runs/run-1', { id: 'session-a', runId: 'run-1' }));
-        const handlers = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: server.id, currentUiContext: observed.port! });
+        const port = observed.port!;
+        let switchRouteAfterRead = false;
+        let switched: Promise<unknown> | undefined;
+        const handlers = createVoiceToolHandlers({
+            resolveSessionId: () => null,
+            currentServerId: server.id,
+            currentUiContext: {
+                ...port,
+                readCurrentUiContext: (...args) => {
+                    const snapshot = port.readCurrentUiContext(...args);
+                    if (switchRouteAfterRead) {
+                        switchRouteAfterRead = false;
+                        switched = screen.update(tree('/session/session-b/runs/run-2', { id: 'session-b', runId: 'run-2' }));
+                    }
+                    return snapshot;
+                },
+            },
+        });
         const read = async () => JSON.parse(await handlers.readCurrentUiContext!({}));
-        expect.soft(await read()).toMatchObject({ executionRun: { sessionId: 'session-a', runId: 'run-1' } });
-        await screen.update(tree('/session/session-a/runs/run-2', { id: 'session-a', runId: 'run-2' }));
-        expect.soft(await read()).toMatchObject({ executionRun: { sessionId: 'session-a', runId: 'run-2' } });
+        expect(await read()).toMatchObject({ executionRun: { sessionId: 'session-a', runId: 'run-1' } });
+        switchRouteAfterRead = true;
+        const admitted = await read();
+        await switched;
+        expect(await read()).toMatchObject({ executionRun: { sessionId: 'session-b', runId: 'run-2' } });
+        expect(admitted).toMatchObject({
+            navigation: { screen: 'session/:id/runs/:id' },
+            executionRun: { sessionId: 'session-a', runId: 'run-1' },
+        });
         expect(JSON.stringify(observed.port?.readCurrentUiContext())).not.toContain('run-2');
         await screen.update(tree('/workflows/runs/workflow-run', { runId: 'workflow-run' }));
         expect(await read()).toMatchObject({ navigation: { screen: 'workflows/runs/:id' } });

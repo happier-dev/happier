@@ -14,7 +14,7 @@ import { encodeBase64 } from '@/encryption/base64';
 
 import { useComputerSessionControl } from './useComputerSessionControl';
 import { useComputerTargetPicker } from './useComputerTargetPicker';
-import { computerTargetKeyV1, type ComputerTargetsListResponseV1 } from '@happier-dev/protocol/computer/v1';
+import { computerTargetKeyV1, ComputerTargetRequestV1Schema, type ComputerTargetsListResponseV1 } from '@happier-dev/protocol/computer/v1';
 
 const target = { kind: 'window', displayId: ':77', pid: 123, windowId: 456 } as const;
 const identity = { target, sourceId: 'computer:1' };
@@ -530,7 +530,7 @@ describe('useComputerSessionControl', () => {
         const callbacks = { onSelected: vi.fn(), onClose: vi.fn() };
         const hook = await renderHook(() => ({
             control: useComputerSessionControl({ scope, execute: executor.execute }),
-            picker: useComputerTargetPicker({ scope, execute: executor.execute, currentTargetKey: computerTargetKeyV1(target), access: 'use', ...callbacks }),
+            picker: useComputerTargetPicker({ scope, execute: executor.execute, currentShare: identity, access: 'use', ...callbacks }),
         }));
         await act(async () => { hook.getCurrent().picker.requestSettings('input'); });
         expect(hook.getCurrent().picker.openSettings).toBe('opened');
@@ -560,7 +560,7 @@ describe('useComputerSessionControl', () => {
         const scope = { sessionId: 'lost-picker-target', machineId: 'ordinary-machine' };
         const callbacks = { onSelected: vi.fn(), onClose: vi.fn() };
         const hook = await renderHook(() => useComputerTargetPicker({ scope, execute: executor.execute,
-            currentTargetKey: computerTargetKeyV1(target), ...callbacks }));
+            currentShare: identity, ...callbacks }));
         const previous = hook.getCurrent().state;
         pending = true;
         await act(async () => { hook.getCurrent().retry(); });
@@ -609,7 +609,7 @@ describe('useComputerSessionControl', () => {
         const executor = executorWith(machine);
         const callbacks = { onSelected: vi.fn(), onClose: vi.fn() };
         const hook = await renderHook(() => useComputerTargetPicker({ scope: { sessionId: 'removed-suggestion', machineId: 'machine_1' },
-            execute: executor.execute, currentTargetKey: computerTargetKeyV1(target), requestedTarget: 'Editor', ...callbacks }));
+            execute: executor.execute, currentShare: identity, requestedTarget: 'Editor', ...callbacks }));
         listed = { ...listed, targets: [] };
         await act(async () => { hook.getCurrent().retry(); });
         expect(hook.getCurrent().selectedKey).toBeNull();
@@ -633,7 +633,7 @@ describe('useComputerSessionControl', () => {
         const callbacks = { onSelected: vi.fn(), onClose: vi.fn() };
         let scope = { sessionId: 'picker-retirement', machineId: 'machine_1' };
         const hook = await renderHook(() => useComputerTargetPicker({ scope, execute: executor.execute,
-            currentTargetKey: computerTargetKeyV1(target), ...callbacks }));
+            currentShare: identity, ...callbacks }));
         await act(async () => { hook.getCurrent().share(); hook.getCurrent().requestSettings('input'); });
         if (retirement === 'unmounted') await hook.unmount();
         else { scope = { ...scope, machineId: 'machine_2' }; await hook.rerender(); }
@@ -663,7 +663,7 @@ describe('useComputerSessionControl', () => {
         const executor = executorWith(machine);
         const callbacks = { onSelected: vi.fn(), onClose: vi.fn() };
         const input = { scope: { serverId, sessionId: 'picker-account-session', machineId: 'picker-account-machine' },
-            execute: executor.execute, currentTargetKey: computerTargetKeyV1(target), accountLifetime, ...callbacks };
+            execute: executor.execute, currentShare: identity, accountLifetime, ...callbacks };
         const picker = await renderHook(() => useComputerTargetPicker(input));
         try {
             expect(picker.getCurrent().state.kind).toBe('ready');
@@ -837,7 +837,7 @@ describe('useComputerSessionControl', () => {
         const reader = await renderHook(() => useComputerSessionControl({ scope, execute: executor.execute, accountLifetime }));
         const choices: unknown[] = [];
         const picker = await renderHook(() => useComputerTargetPicker({ scope, execute: executor.execute, accountLifetime,
-            currentTargetKey: computerTargetKeyV1(target), onSelected: value => choices.push(value),
+            currentShare: identity, onSelected: value => choices.push(value),
             onChosen: value => choices.push(value), onClose: () => {} }));
         try {
             expect(reader.getCurrent().selection?.sourceId).toBe(selection.sourceId);
@@ -1004,7 +1004,55 @@ describe('useComputerSessionControl', () => {
         await hook.rerender();
         expect(hook.getCurrent().viewer.presence.kind).toBe('agent');
     });
-    it.each(['handBack', 'takeControl'] as const)('refuses %s after the displayed source has been replaced', async (press) => {
+    it('keeps the replacement share running when Stop is pressed in the old picker', async () => {
+        const { useComputerScreen } = await import('./useComputerScreen');
+        const { computerTargetPickerProps } = await import('./showComputerTargetPicker');
+        const displayed = { ...selection, provider: 'cua' } as const;
+        const replacement = { ...displayed, selectedTarget: { ...target, windowId: 789 }, sourceId: 'computer:2' };
+        let shared: ComputerSelectedTargetResponseV1 = displayed;
+        const executor = executorWith(async ({ actionId, input }) => {
+            if (actionId === 'computer.target.get') return shared;
+            if (actionId === 'computer.control.status') return {
+                ...status('human'), target: shared.selectedTarget, provider: shared.provider, sourceId: shared.sourceId,
+            };
+            if (actionId === 'computer.targets.list') return {
+                ...targetList, targets: [{ target }, { target: replacement.selectedTarget }],
+            };
+            if (actionId === 'computer.target.close') {
+                const expected = ComputerTargetRequestV1Schema.parse(input);
+                if (expected.sourceId && expected.sourceId !== shared.sourceId) {
+                    return { ok: false, errorCode: 'computer_target_selection_changed', error: 'computer_target_selection_changed' };
+                }
+                const closed = { target: shared.selectedTarget, sourceId: shared.sourceId, provider: shared.provider };
+                shared = { consentGranted: false, approvalDisplay: { machineDisplayName: 'Studio', requiresTargetSelection: true } };
+                return { ...closed, status: 'dispatched' };
+            }
+            throw new Error(`Unexpected Computer action: ${actionId}`);
+        });
+        const screen = await renderHook(() => useComputerScreen({
+            scope: { sessionId: 'session_stale_picker', machineId: 'machine_1' }, execute: executor.execute,
+        }));
+        try {
+            expect(screen.getCurrent().sourceId).toBe(displayed.sourceId);
+            const request = screen.getCurrent().resolveChooseWindow();
+            if (!request) throw new Error('Expected the Computer picker to open');
+            const onClose = vi.fn();
+            const picker = await renderHook(useComputerTargetPicker, {
+                initialProps: { ...computerTargetPickerProps(request), execute: executor.execute, onClose },
+            });
+            try {
+                expect(picker.getCurrent().state.kind).toBe('ready');
+                expect(picker.getCurrent().selectedKey).toBe(computerTargetKeyV1(target));
+                shared = replacement;
+                await act(async () => picker.getCurrent().stopSharing());
+                expect(shared.sourceId).toBe(replacement.sourceId);
+                expect(picker.getCurrent().noticeCode).toBe('computer_target_selection_changed');
+                expect(onClose).not.toHaveBeenCalled();
+            } finally { await picker.unmount(); }
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['handBack', 'takeControl', 'stopSharing'] as const)('refuses %s after the displayed source has been replaced', async (press) => {
         const replacement = { ...target, windowId: 789 };
         const displayed = { ...selection, provider: 'cua' } as const;
         const next = { ...displayed, selectedTarget: replacement, sourceId: 'computer:2' };
@@ -1014,7 +1062,7 @@ describe('useComputerSessionControl', () => {
         const machine: ComputerMachineRpc = async ({ actionId, input }) => {
             if (actionId === 'computer.target.get') return selected;
             if (actionId === 'computer.control.status') return { ...status(controller), target: selected.selectedTarget, sourceId: selected.sourceId, provider: selected.provider };
-            if (actionId === 'computer.control.handBack' || actionId === 'computer.control.interrupt') {
+            if (actionId === 'computer.control.handBack' || actionId === 'computer.control.interrupt' || actionId === 'computer.target.close') {
                 // The native route refuses any explicit binding that disagrees with its live selection.
                 if (typeof input === 'object' && input && 'sourceId' in input && input.sourceId !== selected.sourceId) {
                     return { ok: false, errorCode: 'computer_target_selection_changed', error: 'computer_target_selection_changed' };

@@ -105,7 +105,6 @@ import { readVoiceSpokenReplies } from '@/voice/settings/spokenReplies';
 import { prepareVoiceTextTurn, sendVoiceTextTurn as sendVoiceTextTurnImpl, type VoiceDirectInput, type VoiceDirectSubmission } from './sendVoiceTextTurn';
 import {
   bindCurrentUiContextVoiceToolPortToAdmission,
-  describeVoiceCurrentUi,
   type VoiceCurrentUiToolPort,
 } from '@/voice/tools/currentUiContextToolPort';
 import {
@@ -420,7 +419,7 @@ function beginAutomaticCurrentUiContextUpdates(controlSessionId: string): void {
 
   const publishCurrentSnapshot = (): void => {
     if (!isCaptureCurrentUiContextAdmissionCurrent(admission)) return;
-    const snapshot = describeVoiceCurrentUi(port, port.readCurrentUiContext());
+    const snapshot = port.readCurrentUiContext(undefined, undefined, false, 'voice');
     voiceHooks.onCurrentUiContextChanged(controlSessionId, snapshot, automaticUpdateProjector);
   };
   const unsubscribe = port.subscribe(publishCurrentSnapshot);
@@ -2152,6 +2151,8 @@ export async function toggleLocalVoiceTurn(
         sessionId: controlSessionId,
         signal: warmAbortController.signal,
       }).finally(() => {
+        // A failed recognizer request can settle while optional playback is still warming.
+        warmAbortController.abort();
         if (activeDaemonWarmAbortController === warmAbortController) {
           activeDaemonWarmAbortController = null;
         }

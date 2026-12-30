@@ -24,7 +24,6 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import { resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import {
   PluginUiJsonValueV1Schema,
-  type CurrentUiContextReadResultV1,
   type PluginUiJsonValueV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -66,7 +65,7 @@ import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoice
 import { resolveVoiceContextSessionFromState } from '@/voice/context/resolveVoiceContextSession';
 import { resolveVoiceActionSessionReferenceFromAdmittedCorpus } from './actionImpl/resolveVoiceActionSessionReference';
 import { normalizeVoiceSessionLookupTitle } from './actionImpl/sessionReference';
-import { describeVoiceCurrentUi, type VoiceCurrentUiContext, type VoiceCurrentUiToolPort } from './currentUiContextToolPort';
+import type { VoiceCurrentUiContext, VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
@@ -484,7 +483,7 @@ export function createVoiceToolHandlers(
     ),
     uiCurrentContextAction: async request => {
       const port = readInvocationUiContext();
-      return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port ?? null);
+      return executeCurrentUiContextAction(request, { execute: actionExecute, context: request.context }, port ?? null, 'voice');
     },
     // Runtime/privacy only: the executor owns effective profiled Actions settings.
     isActionEnabled: actionId => (deps.readVoiceAgentHandle || hasRequiredVoiceCurrentUiPort(actionId, deps.currentUiContext))
@@ -1311,7 +1310,7 @@ export function createVoiceToolHandlers(
     if (!admitted.result) return unavailable();
     if (context?.signal?.aborted) return cancelled();
     // The provider owns the descriptor. Its private semantic command payload stays there.
-    return { ok: true, result: describeVoiceCurrentUi(currentUiContext, admitted.result as CurrentUiContextReadResultV1) };
+    return { ok: true, result: admitted.result as VoiceCurrentUiContext };
   };
 
   const readCurrentUiContext = async (

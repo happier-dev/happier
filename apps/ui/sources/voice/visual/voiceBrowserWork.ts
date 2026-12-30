@@ -383,17 +383,19 @@ export function createVoiceBrowserWork(host: Readonly<{
             return { ok: false, errorCode: 'invalid_input', error: 'invalid_input',
                 details: { status: 'not_sent', pageMessages: interaction.messages } };
         }
-        if (allowReview && !result.ok && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice' ? 'reply' : 'card');
-        if (allowReview && !result.ok && result.errorCode === 'human_interrupted') return interruptSubmit(next, result);
-        if (!result.ok && (page?.status === 'canceled' && page.resultSummary?.completion === 'stopped'
-            || !allowReview && result.errorCode === 'human_interrupted')) {
-            submit = null;
-            patch({ phase: 'refused', review: null, messages: [] });
-            return { ...result, details: { status: 'not_sent' } };
-        }
-        if (!result.ok && NOT_CLICKED.has(result.errorCode)) {
-            patch({ phase: 'refused', review: null, messages: describeFailure(result) });
-            return { ...result, details: { ...readRecord(result.details), status: 'not_sent' } };
+        if (!result.ok && page?.resultSummary.completion !== 'uncertain') {
+            if (allowReview && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice' ? 'reply' : 'card');
+            if (allowReview && result.errorCode === 'human_interrupted') return interruptSubmit(next, result);
+            if ((page?.status === 'canceled' && page.resultSummary.completion === 'stopped')
+                || result.errorCode === 'human_interrupted') {
+                submit = null;
+                patch({ phase: 'refused', review: null, messages: [] });
+                return { ...result, details: { status: 'not_sent' } };
+            }
+            if (NOT_CLICKED.has(result.errorCode)) {
+                patch({ phase: 'refused', review: null, messages: describeFailure(result) });
+                return { ...result, details: { ...readRecord(result.details), status: 'not_sent' } };
+            }
         }
         const clicked = interaction?.kind === 'submission';
         const pageMessages = clicked ? interaction.messages : [];

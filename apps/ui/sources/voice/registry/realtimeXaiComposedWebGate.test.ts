@@ -74,6 +74,48 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
     }
   });
 
+  it.each([
+    { memoryEnabled: true, expectedConversationId: 'conv-before-disconnect' },
+    { memoryEnabled: false, expectedConversationId: null },
+  ] as const)('uses the carrier memory setting ($memoryEnabled) on a replacement Grok connection', async ({
+    memoryEnabled, expectedConversationId,
+  }) => {
+    await environment.installSettings(true);
+    const composed = await environment.createRuntime();
+    try {
+      await composed.runtime.adapter.start({ sessionId: '', requestedTargetSessionAddress: null });
+      const first = FakeWebSocket.instances[0]!;
+      first.emitConversationId('conv-before-disconnect');
+      await waitForTestEvent(storage.subscribe, () => expect(readVoiceProviderConversationMetadata(
+        environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID), environment.xaiEntry().providerId,
+      )?.conversationId).toBe('conv-before-disconnect'));
+
+      await composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+      await composed.runtime.adapter.start({
+        sessionId: '', requestedTargetSessionAddress: null,
+        conversationSelection: { kind: 'continue', conversationSessionAddress: {
+          serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+        } },
+      });
+      const continued = FakeWebSocket.instances[1]!;
+      expect(new URL(continued.url).searchParams.get('conversation_id')).toBe('conv-before-disconnect');
+
+      await sync.patchSessionMetadataWithRetry(XAI_HISTORY_SESSION_ID, metadata => ({
+        ...metadata, work: { ...(metadata.work as object | undefined), memoryEnabled },
+      }));
+      expect(environment.readProviderConversationOwnerMetadata(XAI_HISTORY_SESSION_ID)?.work).toMatchObject({ memoryEnabled });
+
+      continued.emit('close', { code: 1006, reason: '' });
+      await waitForTestEvent(FakeWebSocket.subscribe, () => expect(FakeWebSocket.instances).toHaveLength(3));
+      await waitForTestEvent(composed.runtime.adapter.subscribe!, () => {
+        expect(composed.runtime.adapter.getSnapshot().status).toBe('connected');
+      });
+      expect(new URL(FakeWebSocket.instances[2]!.url).searchParams.get('conversation_id')).toBe(expectedConversationId);
+    } finally {
+      await composed.dispose();
+    }
+  });
+
   it.each(['first_message_after_open', 'after_reconnect_settles'] as const)(
     'paces repeated successful xAI auth refresh through visible cancellable backoff (%s)', async timing => {
       await environment.installSettings(true);
@@ -965,6 +1007,51 @@ describe('realtime_grok source-composed direct-media persistence gate', () => {
       expect(readSavedId()).toBe('conv-before-memory-off');
     } finally {
       await composed.dispose();
+    }
+  });
+
+  it('starts default Grok with earlier words only for the same credential', async () => {
+    await environment.installSettings(false);
+    const composed = await environment.createRuntime();
+    const start = () => composed.runtime.adapter.start({
+      sessionId: '', requestedTargetSessionAddress: null, initialContext: '',
+      conversationSelection: { kind: 'continue', conversationSessionAddress: {
+        serverId: getActiveServerSnapshot().serverId, sessionId: XAI_HISTORY_SESSION_ID,
+      } },
+    });
+    const stop = () => composed.runtime.adapter.stop({ sessionId: composed.controlSessionId });
+    const words = 'Earlier words in default Grok';
+    try {
+      await start();
+      FakeWebSocket.instances[0]!.emit('message', { data: JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed', item_id: 'prior-grok-turn',
+        event_id: 'prior-grok-turn-done', transcript: words,
+      }) });
+      await waitForTestEvent(storage.subscribe, () => expect(
+        selectVoiceTranscriptEntriesForConversationSession(storage.getState(), XAI_HISTORY_SESSION_ID)
+          .map(entry => entry.text),
+      ).toContain(words));
+      await stop();
+
+      await start();
+      const sameCredentialSocket = FakeWebSocket.instances[1]!;
+      expect(new URL(sameCredentialSocket.url).searchParams.has('conversation_id')).toBe(false);
+      expect(sameCredentialSocket.sent.map(raw => JSON.parse(raw))).toEqual(expect.arrayContaining([
+        expect.objectContaining({ type: 'conversation.item.create', item: expect.objectContaining({
+          role: 'user', content: [expect.objectContaining({ text: words })],
+        }) }),
+      ]));
+      await stop();
+
+      const before = storage.getState().settings;
+      storage.getState().applySettingsLocal({ ...before, secrets: before.secrets.map(secret => ({
+        ...secret, updatedAt: secret.updatedAt + 1,
+      })) });
+      await start();
+      expect(FakeWebSocket.instances[2]!.sent.join('')).not.toContain(words);
+    } finally {
+      await composed.runtime.dispose();
+      composed.hostLease.revoke();
     }
   });
 

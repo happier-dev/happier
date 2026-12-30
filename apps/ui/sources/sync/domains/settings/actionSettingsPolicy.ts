@@ -1,5 +1,5 @@
-import { ACTION_ID_FAMILIES_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
-import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
+import { ACTION_ID_FAMILIES_V1, isCurrentUiContextActionId, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { findVoiceExecutionActionSpecByName, type ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 
 /**
  * Canonical "is this a device-inventory tool" classification, gated by the voice
@@ -19,6 +19,10 @@ const RECENT_MESSAGES_PRIVACY_ACTION_IDS: ReadonlySet<ActionId> = new Set<Action
     'session.messages.recent.get',
     'memory.get_window',
 ]);
+
+export function isCurrentUiContextPrivacyAction(actionId: string, spec: ActionSpec | undefined): boolean {
+    return isCurrentUiContextActionId(actionId) || spec?.bindings?.voiceActionById === 'current_ui';
+}
 
 export function isInventoryPrivacyAction(actionId: ActionId): boolean {
     return INVENTORY_PRIVACY_ACTION_IDS.has(actionId);

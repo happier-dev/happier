@@ -1177,6 +1177,7 @@ describe('a Session watched by speaking', () => {
         storage.getState().applySessions([createSessionFixture({ ...address, active: true, presence: 'online',
             encryptionMode: 'plain', metadata: onMachine })]);
         const accepted = createDeferred<{ localId: string; message: string }>();
+        const sentMessageIds: string[] = [];
         const sameBatch = target === 'current' && reply === 'none';
         const muteReadStarted = createDeferred<void>();
         const releaseMuteRead = createDeferred<void>();
@@ -1192,6 +1193,7 @@ describe('a Session watched by speaking', () => {
                 expect(message).toMatchObject({ sessionId, message: 'What failed?', reply });
                 if (!('message' in message)) throw new Error('Expected the authored question');
                 const localId = message.localId ?? requestId;
+                sentMessageIds.push(localId);
                 accepted.resolve({ localId, message: message.message });
                 const admission = { status: 'accepted', localId };
                 return reply === 'wait'
@@ -1284,8 +1286,11 @@ describe('a Session watched by speaking', () => {
                 await vi.waitFor(() => expect(output()).toBeDefined());
                 return JSON.parse(output());
             };
+            const independentAnswer = target === 'background' && reply === 'wait' && spokenReplies === 'always'
+                ? 'Two plus two is four.' : null;
             const tool = afterApproval ? sendAfterApproval() :
-                call.askFor(reply === 'none' ? 'Ask Harbour what failed, then check whether it is active.' : 'Ask Harbour what failed.',
+                call.askFor(reply === 'none' ? 'Ask Harbour what failed, then check whether it is active.'
+                    : independentAnswer ? 'Ask Harbour what failed, and tell me what two plus two is.' : 'Ask Harbour what failed.',
                     'sendSessionMessage', sendInput);
             if (reply === 'wait') {
                 if (spokenReplies === 'off') {
@@ -1297,10 +1302,29 @@ describe('a Session watched by speaking', () => {
                 }
                 expect(await tool).toMatchObject({ status: 'awaiting_reply' });
                 call.beginReply('waiting');
-                call.endReply('waiting');
-                await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining('session_reply_timeout')));
+                if (independentAnswer) {
+                    const before = call.speaker.sources.length;
+                    call.playReply('waiting');
+                    await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(before));
+                    call.endReply('waiting', [{ type: 'message', role: 'assistant',
+                        content: [{ type: 'audio', transcript: independentAnswer }] }]);
+                    for (const source of call.speaker.sources.slice(before)) source.onended?.();
+                } else {
+                    call.endReply('waiting');
+                }
+                const pending = `${t('session.askRecord.sent')}. ${t('session.askRecord.noAnswerYet')}`;
+                await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining(pending)));
                 call.beginReply('send_returned');
-                call.endReply('send_returned');
+                if (spokenReplies === 'always') {
+                    const before = call.speaker.sources.length;
+                    call.playReply('send_returned');
+                    await vi.waitFor(() => expect(call.speaker.sources.length).toBeGreaterThan(before));
+                    call.endReply('send_returned', [{ type: 'message', role: 'assistant',
+                        content: [{ type: 'audio', transcript: pending }] }]);
+                    for (const source of call.speaker.sources.slice(before)) source.onended?.();
+                } else {
+                    call.endReply('send_returned');
+                }
                 await settled();
                 if (spokenReplies === 'off') return;
             } else {
@@ -1395,6 +1419,7 @@ describe('a Session watched by speaking', () => {
             await settled();
             expect(call.spokenTexts()).toEqual(spokenBefore);
             expect(call.replyRequests()).toBe(before);
+            expect(sentMessageIds).toEqual([localId]);
         });
     });
 

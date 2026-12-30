@@ -18,6 +18,7 @@ import { readMountedInboxSnapshot } from '@/sync/ops/actions/mountedWorkReadActi
 import { resolveVoiceSpokenDecisionRequestKey, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readRetainedSessionAnswer } from '@/sync/ops/sessions';
 import { formatVoiceQuestionForReview } from '@/voice/context/contextFormatters';
+import { resolveVoiceSessionLabel } from '@/voice/context/resolveVoiceSessionLabel';
 import { getVoiceContextFormatterPrefs } from '@/voice/context/voiceContextPrefs';
 
 import { executeSpokenAction } from './executeSpokenAction';
@@ -29,6 +30,8 @@ type Question = Readonly<{
     key: string;
     scope: ServerAccountScope;
     text: string | null;
+    /** The Session's name as far as the person shares it with Voice; empty when they don't. */
+    session: string;
 }>;
 type Review = {
     scope: ServerAccountScope;
@@ -38,6 +41,8 @@ type Review = {
     visited: Set<string>;
     sent: Set<string>;
     waiting: Set<string>;
+    /** Every readable question of this review, so one that was just answered still counts as heard. */
+    asked: Map<string, Question>;
 };
 
 // The conversation ledger survives transport reconnects and is retired when the call ends.
@@ -49,6 +54,12 @@ export function isVoiceQuestionInReview(ledger: VoiceSpokenDecisionLedger, key: 
 
 const ok = (result: unknown): ActionExecuteResult => ({ ok: true, result });
 const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
+
+/** Names the Session only when another one asks in the same words. */
+function whoAsks(review: Review, { text, session, member }: Question): Readonly<{ session?: string }> {
+    return session && [...review.asked.values()].some(other =>
+        other.text === text && !areSessionAddressesEqual(other.member.address, member.address)) ? { session } : {};
+}
 
 function answerTarget(member: QuestionSetMember) {
     return { sessionId: member.address.sessionId, requestId: member.request.id, ...pendingRequestOccurrenceFacts(member.request) };
@@ -113,7 +124,7 @@ export async function reviewVoiceQuestions({
     if (review && !areServerAccountScopesEqual(scope, review.scope)) return fail('action_account_scope_changed');
     if (!review) {
         if (input.operation !== 'start') return fail('action_unavailable');
-        review = { scope, visited: new Set(), sent: new Set(), waiting: new Set() };
+        review = { scope, visited: new Set(), sent: new Set(), waiting: new Set(), asked: new Map() };
         reviews.set(ledger, review);
     }
     if (review.settling) return fail('spoken_decision_required');
@@ -130,10 +141,13 @@ export async function reviewVoiceQuestions({
             ? state.settings
             : areServerAccountScopesEqual(readCurrentServerCredentialAccountScopeLifetime(member.address.serverId)?.scope, admittedScope)
                 ? readHeldAccountSettings(admittedScope) : null;
-        const text = source ? formatVoiceQuestionForReview(member.request.tool, member.request.arguments,
-            getVoiceContextFormatterPrefs({ settings: source, sessionId: member.address.sessionId, sessionAddress: member.address })) : null;
-        return [{ member, key, scope: admittedScope, text }];
+        // The person asked for these, so the Account's sharing switches decide, not the level of unasked Session updates.
+        const prefs = source && getVoiceContextFormatterPrefs({ settings: source });
+        const text = prefs && formatVoiceQuestionForReview(member.request.tool, member.request.arguments, prefs);
+        const session = prefs ? resolveVoiceSessionLabel(member.address, prefs, { fallbackLabel: '' }) : '';
+        return [{ member, key, scope: admittedScope, text, session }];
     });
+    for (const question of questions) if (question.text) review.asked.set(question.key, question);
     const privateCount = questions.filter(question => question.text === null).length;
     const personTurn = turn;
 
@@ -149,7 +163,7 @@ export async function reviewVoiceQuestions({
         if (!next) return ok({ status: 'finished', sent: sent.size, waiting: waiting.size,
             open: questions.filter(question => !sent.has(question.key) && !waiting.has(question.key)).length, privateCount,
             ...(replaced ? { replaced: true } : {}) });
-        return ok({ status: 'question', question: next.text, privateCount, ...(replaced ? { replaced: true } : {}) });
+        return ok({ status: 'question', question: next.text, ...whoAsks(review, next), privateCount, ...(replaced ? { replaced: true } : {}) });
     }
 
     if (input.operation === 'check') {
@@ -167,12 +181,13 @@ export async function reviewVoiceQuestions({
         review.current = undefined;
         review.proposal = undefined;
         openQuestionSet({ view: 'check', results: 'here' });
+        context.stopFurtherEffects?.();
         return ok({ status: 'check', open: firstHome.length, otherHomes: rest.length - firstHome.length });
     }
     const current = review.current;
     if (!current) return input.operation === 'start'
-        ? advance(review) : fail('spoken_decision_required');
-    if (turn <= current.readTurn || (input.operation === 'start' && !review.proposal)) return fail('spoken_decision_required');
+        ? advance(review) : fail('action_unavailable');
+    if (turn <= current.readTurn) return fail('spoken_decision_required');
 
     const question = questions.find(question => question.key === current.question.key);
     if (!question?.text) {
@@ -186,15 +201,16 @@ export async function reviewVoiceQuestions({
         && !ledger.canDecide(question.key, context.turnOrigin, turn)) {
         review.proposal = undefined;
         presentReadout(review, question);
-        return { ...fail('spoken_decision_required'), details: { nextStep: question.text } };
+        return { ...fail('spoken_decision_required'), details: { nextStep: question.text, ...whoAsks(review, question) } };
     }
+    if (input.operation === 'start' && !review.proposal) return advance(review, false, question);
     if (input.operation === 'start' || input.operation === 'propose') {
         if (input.operation === 'propose') {
             holdDraft(question, input.answers);
             review.proposal = input.answers;
         }
         presentReadout(review, question);
-        return ok({ status: 'confirmation' });
+        return ok({ status: 'confirmation', ...whoAsks(review, question) });
     }
     if (input.operation === 'confirm') {
         const answers = review.proposal;

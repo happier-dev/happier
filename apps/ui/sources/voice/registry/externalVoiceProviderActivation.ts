@@ -724,6 +724,7 @@ export function createExternalProtocol(
           let retainedConversationAvailable = false;
           let customCredentialIdentity: string | null = null;
           const carrier = conversationSessionId ? storage.getState().sessions[conversationSessionId] : undefined;
+          const carrierMetadata = carrier ? readSessionOwnerMetadataView(carrier) : null;
           const request = isProviderConfigRecord(prepareInput.request) ? prepareInput.request : {};
           const selection = request.conversationSelection;
           const isNew = isProviderConfigRecord(selection) && selection.kind === 'new';
@@ -731,7 +732,7 @@ export function createExternalProtocol(
             && providerConversationPersistenceAvailable
             ? prepareVoiceConversationReplay({
               providerId, sessionId: carrier.id, sequence: carrier.seq,
-              metadata: readSessionOwnerMetadataView(carrier),
+              metadata: carrierMetadata,
               scope: voiceHomeScope, isNew, attemptId: prepareInput.transcriptAttemptId,
               recentMessagesCount: readLocalConversationVoiceSettings(voiceSettingsParse(readVoiceSettingsInput(host.getSettings())))
                 .agent.replay.recentMessagesCount,
@@ -750,6 +751,7 @@ export function createExternalProtocol(
               onResult: prepareInput.onConversationReplay,
             }) : null;
           if (replay) replayByAttemptId.set(prepareInput.attemptId, replay);
+          const admittedReplay = replay ?? replayByAttemptId.get(prepareInput.attemptId);
           const contribution = parseQualifiedPluginContributionKey(providerId);
           const credential = contribution && deriveVoiceCredentialBindingIdentityV1({ pluginId: contribution.pluginId, contribution: declaration });
           // Mediated operations await resolution at their service admission.
@@ -809,7 +811,9 @@ export function createExternalProtocol(
             && providerConversationPersistenceAvailable
             ? providerConversationFactory.createAttempt(conversationSessionId, {
               readAdmission: readProviderConversationAdmission,
-              ...(replay ? { canResume: replay.canResumeNative } : {}),
+              canResume: attemptId => admittedReplay?.canResumeNative(
+                attemptId, prepareInput.reason === 'initial' ? undefined : carrierMetadata,
+              ) === true,
             })
             : null;
           const prepared = await leaf.prepare(Object.freeze({

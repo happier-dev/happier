@@ -144,6 +144,31 @@ describe('default realtime tool barrier integration', () => {
     } finally { barrier.dispose(); }
   });
 
+  it.each([false, true])('continues to a lookup beside an unconfirmed send (lookup first: %s)', async lookupFirst => {
+    const continueResponse = vi.fn(async () => {});
+    const submitResults = vi.fn(async () => {});
+    const barrier = createRealtimeToolBarrierForVoiceHandlers({
+      handlers: {
+        sendSessionMessage: async () => JSON.stringify({ ok: true, status: 'outcomeUnknown', localId: 'message-1', code: 'outcome_unknown', title: 'Canal' }),
+        listSessions: async () => JSON.stringify({ ok: true, sessions: [{ id: 'canal', title: 'Canal' }] }),
+      },
+      readRedactionPrefs: () => ({ shareFilePaths: false, shareSessionSummary: true, sharePermissionRequests: false }),
+      submitResults, continueResponse,
+    });
+    try {
+      await barrier.run({ responseId: 'response-1', calls: [
+        call({ callId: 'send', order: lookupFirst ? 1 : 0, toolName: 'sendSessionMessage',
+          arguments: { sessionTitle: 'Canal', message: 'Run checks', reply: 'none' } }),
+        call({ callId: 'lookup', order: lookupFirst ? 0 : 1, toolName: 'listSessions', arguments: {} }),
+      ] });
+      expect(submitResults).toHaveBeenCalledWith('response-1', expect.arrayContaining([
+        expect.objectContaining({ callId: 'lookup', status: 'success' }),
+      ]), expect.any(AbortSignal));
+      expect(continueResponse).toHaveBeenCalledWith('response-1', expect.any(AbortSignal),
+        expect.anything(), undefined, expect.stringContaining(t('session.askRecord.unsure')), true, false);
+    } finally { barrier.dispose(); }
+  });
+
   it.each([
     { status: 'accepted', finalText: t('voiceSurface.sessionSendQueued', { title: 'Canal' }), continues: true },
     { status: 'rejected', finalText: t('session.askRecord.notSent'), continues: undefined },

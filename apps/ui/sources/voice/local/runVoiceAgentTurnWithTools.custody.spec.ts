@@ -21,6 +21,10 @@ import { parseVoiceToolResultsFollowUp } from '@happier-dev/protocol/voice/toolR
 import { VOICE_AGENT_GLOBAL_SESSION_ID } from '@/voice/agent/voiceAgentGlobalSessionId';
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
+import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { VoiceRealtimeToolDelivery } from '@happier-dev/protocol/voice/realtime/events';
+import { VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import { t } from '@/text';
 
 const restoreHarness = await warmLocalVoiceEngineHarnessGraph();
@@ -170,6 +174,120 @@ describe('runVoiceAgentTurnWithTools local effect custody', () => {
       });
       expect(followUp).not.toContain('private.ts');
       if (mode === 'off') expect(followUp).not.toContain('"mode":"changes"');
+    } finally { unregister(); }
+  });
+
+  it.each([
+    { transport: 'Local', withdraw: true },
+    { transport: 'Local', withdraw: false },
+    { transport: 'realtime', withdraw: true },
+    { transport: 'realtime', withdraw: false },
+  ] as const)('projects a completed current-view read to $transport with withdrawal=$withdraw', async ({ transport, withdraw }) => {
+    await prepareSession();
+    const storage = await getStorage();
+    const setMode = (currentUiContextMode: 'off' | 'on_demand') => {
+      const settings = storage.getState().settings;
+      storage.__setState({
+        settings: { ...settings, voice: { ...settings.voice, privacy: { ...settings.voice.privacy, currentUiContextMode } } },
+      });
+    };
+    setMode('on_demand');
+    const marker = 'Silver compass view';
+    const navigation = { area: 'workspace', screen: 'workspace', title: marker };
+    const currentUiContext = {
+      readCurrentUiContext: () => ({ navigation, commands: [] }),
+      resolveCurrentUiCommand: () => null,
+      subscribe: () => () => {},
+    };
+    const { registerCurrentUiContextActionPort } = await import('@/components/appShell/currentUiContext/currentUiContextActionRuntime');
+    const unregister = registerCurrentUiContextActionPort(() => currentUiContext);
+    const actionId = CURRENT_UI_CONTEXT_READ_ACTION_ID;
+    const toolName = getActionSpec(actionId).bindings!.voiceClientToolName!;
+    const calls = [
+      { t: toolName, args: {} },
+      { t: VOICE_ACTION_EXECUTE_TOOL_NAME, args: { actionId, input: {} } },
+    ];
+    try {
+      if (transport === 'Local') {
+        turns.push(streamId => [
+          ...calls.map((action, seq): ExecutionRunTurnStreamEvent => ({
+            t: 'voice_output', output: { v: 1, kind: 'side_effect', turnId: streamId, seq, effectId: 'view-' + seq, action },
+          })),
+          finalEvent(streamId, calls.length),
+        ]);
+        queueFinal();
+        await run('What is in this view?', {
+          onToolResults: ({ toolResults }) => {
+            expect(toolResults.map(entry => entry.result)).toMatchObject([
+              { navigation }, { ok: true, result: { navigation } },
+            ]);
+            if (withdraw) setMode('off');
+          },
+        });
+        expect(wireTurns).toHaveLength(2);
+        const wire = wireTurns[1]?.displayMessage ?? wireTurns[1]?.message;
+        const withheld = { ok: false, errorCode: 'privacy_disabled' };
+        expect(parseVoiceToolResultsFollowUp(wire)).toMatchObject({ toolResults: withdraw
+          ? [{ result: withheld }, { result: withheld }]
+          : [{ result: { navigation } }, { result: { ok: true, result: { navigation } } }] });
+        if (withdraw) expect(wire).not.toContain(marker);
+        return;
+      }
+
+      const { createRealtimeToolBarrierForVoiceHandlers } = await import('@/voice/tools/defaultRealtimeToolBarrier');
+      const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+      const handlers = createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: localVoiceHomeId, currentUiContext });
+      const execute = handlers[VOICE_ACTION_EXECUTE_TOOL_NAME]!;
+      const siblingReady = createDeferred<void>();
+      const releaseSibling = createDeferred<void>();
+      const viewProjected = createDeferred<void>();
+      let preferenceReads = 0;
+      const submitResults = vi.fn(async (_id: string, _results: readonly VoiceRealtimeToolDelivery[]) => {});
+      const barrier = createRealtimeToolBarrierForVoiceHandlers({
+        handlers: {
+          ...handlers,
+          [VOICE_ACTION_EXECUTE_TOOL_NAME]: async (args, context) => {
+            const result = await execute(args, context);
+            if (context?.callId === 'sibling') {
+              siblingReady.resolve();
+              await releaseSibling.promise;
+            }
+            return result;
+          },
+        },
+        readRedactionPrefs: () => {
+          // Redaction reads the current preferences after each real handler has settled.
+          // While the sibling is held, only the named current-view result can project.
+          if (++preferenceReads === 1) viewProjected.resolve();
+          return readVoicePrivacySettings(storage.getState().settings);
+        },
+        submitResults,
+        continueResponse: async () => {},
+      });
+      const responseId = 'current-view';
+      const pending = barrier.run({ responseId, calls: calls.map(({ t: name, args }, order) => ({
+        v: 1, responseId, callId: order === 0 ? 'named' : 'sibling', toolName: name, order, arguments: args,
+      })) });
+      try {
+        expect(await Promise.race([
+          Promise.all([viewProjected.promise, siblingReady.promise]).then(() => 'waiting for sibling'),
+          pending.then(result => result.status),
+        ])).toBe('waiting for sibling');
+        expect(submitResults).not.toHaveBeenCalled();
+        if (withdraw) setMode('off');
+        releaseSibling.resolve();
+        expect((await pending).status).toBe('submitted');
+        const delivered = submitResults.mock.calls[0]?.[1];
+        const withheld = { ok: false, errorCode: 'privacy_disabled' };
+        expect(delivered).toMatchObject(withdraw
+          ? [{ output: withheld }, { output: withheld }]
+          : [{ output: { navigation } }, { output: { ok: true, result: { navigation } } }]);
+        if (withdraw) expect(JSON.stringify(delivered)).not.toContain(marker);
+      } finally {
+        releaseSibling.resolve();
+        barrier.dispose();
+        await pending;
+      }
     } finally { unregister(); }
   });
 

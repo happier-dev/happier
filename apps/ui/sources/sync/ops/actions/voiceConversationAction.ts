@@ -364,7 +364,7 @@ export async function executeVoiceConversationAction(
                 presented = true;
             } else {
                 if (value.visible && !areVoiceTurnsShown(voiceSettingsParse(storage.getState().settings.voice), getVoiceSessionAttemptId())) return unavailable('voice_transcript_unavailable');
-                presented = !value.visible || revealVoiceCompanionSection() || setVoiceGlanceOpen(true) || await openCompanion();
+                presented = !value.visible || revealVoiceCompanionSection() || (current.voice.canStop && setVoiceGlanceOpen(true)) || await openCompanion();
             }
             if (presented) setVoiceActivityFeedExpanded(value.visible);
             break;

@@ -66,13 +66,20 @@ export function readVoiceActionNestedFailure(actionId: ActionId, value: unknown)
       return { ok: false, errorCode: settlement.status, error: settlement.status };
     }
     if (settlement.status === 'interrupted') {
-      const errorCode = settlement.completion === 'unknown' ? 'outcome_unknown' : settlement.code ?? 'tool_cancelled';
+      const errorCode = settlement.completion === 'unknown'
+        ? 'outcome_unknown'
+        : settlement.interruptionCause ?? settlement.code ?? 'tool_cancelled';
       const inputResult = 'inputResult' in settlement ? settlement.inputResult : undefined;
       return {
         ok: false,
         errorCode,
         error: errorCode,
-        ...(inputResult === undefined ? {} : { details: { inputResult } }),
+        ...(settlement.code === undefined && inputResult === undefined
+          ? {}
+          : { details: {
+              ...(settlement.code === undefined ? {} : { code: settlement.code }),
+              ...(inputResult === undefined ? {} : { inputResult }),
+            } }),
       };
     }
   }

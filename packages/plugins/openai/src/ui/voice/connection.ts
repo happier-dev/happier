@@ -3,6 +3,7 @@ import { createOpenAiRealtimeWebSocketDriver } from '@happier-dev/plugin-sdk/voi
 import type { OpenAiRealtimeWebSocketDriverInput } from '@happier-dev/plugin-sdk/voice/client';
 
 const MAX_PROVIDER_SDP_RESPONSE_BYTES = 64 * 1024;
+export const OPENAI_REALTIME_CALLS_URL = 'https://api.openai.com/v1/realtime/calls';
 export const OPENAI_CLIENT_AUTH_EXPIRY_SAFETY_WINDOW_MS = 1_000;
 
 function providerError(
@@ -63,7 +64,7 @@ export function createOpenAiWebRtcSignaling(input: Readonly<{
   callsUrl?: string;
 }>) {
   const fetchImpl = input.fetch ?? globalThis.fetch;
-  const callsUrl = input.callsUrl ?? 'https://api.openai.com/v1/realtime/calls';
+  const callsUrl = input.callsUrl ?? OPENAI_REALTIME_CALLS_URL;
 
   return Object.freeze({
     async exchangeOffer(request: Readonly<{
