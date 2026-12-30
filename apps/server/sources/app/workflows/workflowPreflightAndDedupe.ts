@@ -103,6 +103,7 @@ export function resolveWorkflowOverlapAdmissionV1(params: Readonly<{
 export type ScheduleTriggerPolicyV1 = Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1;
     pausedUntil?: number;
+    pausedIntervalAnchor?: number;
 }>;
 
 /**
@@ -113,6 +114,7 @@ export type ScheduleTriggerPolicyV1 = Readonly<{
 export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     overlapPolicy?: AutomationOverlapPolicyV1 | null;
     pausedUntil?: number | null;
+    pausedIntervalAnchor?: number | null;
 }>, existingEnvelope?: string | null): string | null {
     const existing = decodeScheduleTriggerPolicyEnvelopeV1(existingEnvelope);
     const retainsLegacyOverlap = existingEnvelope === null
@@ -120,7 +122,9 @@ export function encodeScheduleTriggerPolicyEnvelopeV1(policy: Readonly<{
     const overlapPolicy = resolveAutomationScheduleOverlapPolicy(policy.overlapPolicy, retainsLegacyOverlap);
     const pausedUntil = policy.pausedUntil === undefined ? existing.pausedUntil : policy.pausedUntil;
     if (pausedUntil == null) return overlapPolicy === undefined ? null : JSON.stringify({ v: 1, overlapPolicy });
-    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null, pausedUntil });
+    const pausedIntervalAnchor = policy.pausedIntervalAnchor === undefined ? existing.pausedIntervalAnchor : policy.pausedIntervalAnchor;
+    return JSON.stringify({ v: 1, overlapPolicy: overlapPolicy ?? null, pausedUntil,
+        ...(pausedIntervalAnchor == null ? {} : { pausedIntervalAnchor }) });
 }
 
 /**
@@ -141,10 +145,17 @@ export function decodeScheduleTriggerPolicyEnvelopeV1(
         if (record.v !== 1) return {};
         const overlap = AutomationOverlapPolicyV1Schema.safeParse(record.overlapPolicy);
         if (Object.keys(record).length === 2) return overlap.success ? { overlapPolicy: overlap.data } : {};
-        if (Object.keys(record).length !== 3 || (!overlap.success && record.overlapPolicy !== null)) return {};
-        const pausedUntil = AutomationOnceScheduleSchema.shape.scheduledAt.safeParse(record.pausedUntil);
-        if (!pausedUntil.success) return {};
-        return { ...(overlap.success ? { overlapPolicy: overlap.data } : {}), pausedUntil: pausedUntil.data };
+        const hasIntervalAnchor = 'pausedIntervalAnchor' in record;
+        if (Object.keys(record).length !== (hasIntervalAnchor ? 4 : 3) || (!overlap.success && record.overlapPolicy !== null)) return {};
+        const timestamp = AutomationOnceScheduleSchema.shape.scheduledAt;
+        const pausedUntil = timestamp.safeParse(record.pausedUntil);
+        const pausedIntervalAnchor = hasIntervalAnchor ? timestamp.safeParse(record.pausedIntervalAnchor) : undefined;
+        if (!pausedUntil.success || pausedIntervalAnchor?.success === false) return {};
+        return {
+            ...(overlap.success ? { overlapPolicy: overlap.data } : {}),
+            pausedUntil: pausedUntil.data,
+            ...(pausedIntervalAnchor ? { pausedIntervalAnchor: pausedIntervalAnchor.data } : {}),
+        };
     } catch {
         return {};
     }

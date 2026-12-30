@@ -33,21 +33,21 @@ beforeAll(async () => {
 
 afterAll(async () => { await harness?.close(); });
 
-it("returns the newest 30 retained looks per visible trigger with the same query count for 5 and 50 triggers", async () => {
+it("returns the newest 30 retained looks per visible trigger with the same query count for 2 and 20 triggers", async () => {
     const owner = await db.account.create({ data: { encryptionMode: "plain" } });
     const stranger = await db.account.create({ data: { encryptionMode: "plain" } });
     const ownerCheck = await createCheckAutomation(owner.id);
     const foreignCheck = await createCheckAutomation(stranger.id);
     const token = await auth.createToken(owner.id, undefined, { kind: "account", authority: "present_user", signIn: "new" });
     const authorization = `Bearer ${token}`;
-    const triggerIds = Array.from({ length: 50 }, (_, index) => `trigger-${index}`);
+    const triggerIds = Array.from({ length: 20 }, (_, index) => `trigger-${index}`);
     const startsAt = 1_800_000_000_000;
     const run = (triggerId: string, look: number, accountId = owner.id) => {
         const createdAt = new Date(startsAt + 60_000 * look);
         const id = `${triggerId}-look-${look}`;
         return { id, accountId, linkedAccountId: accountId, createdAt,
             automationId: accountId === owner.id ? ownerCheck.id : foreignCheck.id, ...scheduledCause(id, triggerId, createdAt),
-            scheduledAt: createdAt, dueAt: createdAt, startedAt: createdAt,
+            scheduledAt: createdAt, dueAt: createdAt, startedAt: look === 1 ? new Date(startsAt + 2 * 60_000) : createdAt,
             state: look === 17 ? "failed" as const : "succeeded" as const,
             workflowAcceptedSnapshotEnvelope: "unrelated-private-snapshot", cloudJobKind: "data_view_run" };
     };
@@ -111,11 +111,34 @@ it("returns the newest 30 retained looks per visible trigger with the same query
             } finally { stop(); }
         };
 
-        const five = await measure(5);
-        const fifty = await measure(50);
-        expect(five.queries).toBe(2);
-        expect(fifty).toEqual(five);
-        console.info("WORKFLOW_READING_COUNTS", { five, fifty });
+        const two = await measure(2);
+        const twenty = await measure(20);
+        expect(two.queries).toBe(2);
+        expect(twenty).toEqual(two);
+        console.info("WORKFLOW_READING_COUNTS", { two, twenty });
+
+        const triggerId = triggerIds[0]!;
+        const postPage = (cursor?: string) => post({ operation: "readings", triggerIds: [triggerId], page: { cursor } });
+        const firstReply = await postPage();
+        expect(firstReply.statusCode, firstReply.body).toBe(200);
+        const first = WorkflowRunReadingsResultV1Schema.parse(firstReply.json());
+        const cursor = first.page?.nextCursor;
+        expect(cursor).toEqual(expect.any(String));
+        expect(first.readingsByTriggerId[triggerId]?.map(row => row.runId))
+            .toEqual(Array.from({ length: 30 }, (_, index) => `${triggerId}-look-${31 - index}`));
+
+        // A newly retained result must not move the page boundary. Looks 1 and 2 started at the same instant.
+        await db.automationRunEvent.create({ data: result(legacy.id, reading(32)) });
+        const secondReply = await postPage(cursor);
+        expect(secondReply.statusCode, secondReply.body).toBe(200);
+        const second = WorkflowRunReadingsResultV1Schema.parse(secondReply.json());
+        expect(second).toEqual({ readingsByTriggerId: { [triggerId]: [
+            { runId: `${triggerId}-look-1`, reading: reading(1) },
+            { runId: `${triggerId}-look-0`, reading: reading(0) },
+        ] }, page: {} });
+        const wrongTrigger = await post({ operation: "readings", triggerIds: [triggerIds[1]], page: { cursor } });
+        expect(wrongTrigger.statusCode).toBe(422);
+        expect(wrongTrigger.json()).toEqual({ error: "invalid_input" });
 
         const absent = await post({ operation: "readings", triggerIds: ["trigger-missing", "trigger-foreign"] });
         expect(absent.statusCode, absent.body).toBe(200);

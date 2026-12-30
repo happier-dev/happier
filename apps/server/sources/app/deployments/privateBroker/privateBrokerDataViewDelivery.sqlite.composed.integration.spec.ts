@@ -21,6 +21,8 @@ import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { BrokerDataViewDeliveryResultV1Schema, createBrokerDataViewDeliveryOperandContextV1 } from '@happier-dev/protocol/dataViews/brokerDataViewDeliveryV1';
 import { HOSTED_DATA_VIEW_PUBLISH_PATH_V1, HOSTED_DATA_VIEW_RESULT_PATH_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionsV1';
+import { WorkflowRunReadingsResultV1Schema } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { HOSTED_DATA_VIEW_DELIVER_ACTION_ID_V1 } from '@happier-dev/protocol/dataViews/hostedDataViewActionIdsV1';
 import { Expo } from 'expo-server-sdk';
 import { Pool } from 'pg';
@@ -29,6 +31,7 @@ import { it, expect, vi } from 'vitest';
 
 import { registerSavedSecretResourceRoutes } from '@/app/api/routes/account/registerSavedSecretResourceRoutes';
 import { registerAutomationV3Routes } from '@/app/api/routes/automations/registerAutomationV3Routes';
+import { registerWorkflowRunStorageRoutes } from '@/app/api/routes/automations/registerWorkflowRunStorageRoutes';
 import { registerHostedDataViewRoutes } from '@/app/api/routes/automations/registerHostedDataViewRoutes';
 import { readArtifactForCaller } from '@/app/artifacts/artifactAccessService';
 import { readArtifactStorageUsageInTx } from '@/app/artifacts/artifactStorageService';
@@ -81,7 +84,8 @@ it.each([
     ['tells an E2EE Account about a crossing and recovery without a chat', 'e2ee', false, true, undefined],
     ['settles a full Inbox without a Channel and retries on a later look', 'plain', false, true, 'inboxOnly'],
     ['settles a full Inbox when the Channel delivered the alert', 'plain', false, false, 'withChannel'],
-] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox) => {
+    ['pauses a private Home check until tomorrow and resumes with the same approval', 'e2ee', false, true, undefined, true],
+] as const)('%s', async (_title, encryptionMode, storageHomeMismatch, inboxOnly, fullInbox, timedPause = false) => {
     const { createConnection } = await vi.importActual<typeof import('node:net')>('node:net');
     const storage = await createBrokerTestDatabase();
     const provider = await createBrokerTestDatabase();
@@ -210,6 +214,7 @@ it.each([
         registerHomeBrokerRoutes(api);
         registerSavedSecretResourceRoutes(api);
         registerAutomationV3Routes(api);
+        registerWorkflowRunStorageRoutes(api);
         registerHostedDataViewRoutes(api, home.envBase);
         await api.ready();
         const retainedJobs = new Map<string, unknown>();
@@ -565,6 +570,55 @@ it.each([
             const armedAnalytics = await armDelivery(analyticsView, analyticsAutomation, analyticsTrigger, analyticsStartsAt, analyticsCadence, {
                 brokerId, permission: approval.ref, input: analyticsInput,
             }, encryptionMode === 'plain' ? viewTitle : 'Automation');
+            if (timedPause) {
+                const expectedRevision = armedAnalytics.triggers[0]!.revision;
+                const changePause = async (pausedUntil: number | null) => {
+                    const reply = await api.inject({
+                        method: 'PATCH', url: `/v3/automations/${analyticsAutomation}/triggers`,
+                        headers: { authorization: `Bearer ${token}` },
+                        payload: { triggerId: analyticsTrigger, expectedRevision, pausedUntil },
+                    });
+                    expect(reply.statusCode, reply.body).toBe(200);
+                    return reply.json<typeof armedAnalytics>().triggers[0]!;
+                };
+                const assertNoLook = async (now: number) => {
+                    vi.setSystemTime(now);
+                    expect(await runAutomationScheduleWorkerPass({ now: new Date(now) }))
+                        .toMatchObject({ progressed: false, failed: false });
+                    expect(await db.automationRun.count({ where: {
+                        automationId: analyticsAutomation, scheduledAt: { lte: new Date(now) },
+                    } })).toBe(0);
+                    expect(analyticsReads).toBe(0);
+                };
+
+                vi.setSystemTime(analyticsStartsAt - hourMs);
+                // The signed schedule starts at noon UTC. The hold ends at 09:00 the following day.
+                const pauseUntil = analyticsStartsAt + 21 * hourMs;
+                const firstLook = pauseUntil + analyticsCadence;
+                expect(await changePause(pauseUntil)).toMatchObject({
+                    enabled: true, revision: expectedRevision, pausedUntil: pauseUntil, nextRunAt: firstLook,
+                });
+                vi.setSystemTime(analyticsStartsAt - hourMs + 60_000);
+                expect(await changePause(null)).toMatchObject({ nextRunAt: analyticsStartsAt });
+                await changePause(pauseUntil);
+                await assertNoLook(analyticsStartsAt);
+                await assertNoLook(pauseUntil - 1);
+                await runDue(analyticsAutomation, firstLook, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { reading: expect.anything() } });
+
+                const nextLook = firstLook + analyticsCadence;
+                const secondPauseUntil = firstLook + 2 * hourMs;
+                expect(await changePause(secondPauseUntil)).toMatchObject({ pausedUntil: secondPauseUntil });
+                vi.setSystemTime(firstLook + 60_000);
+                const resumed = await changePause(null);
+                expect(resumed).toMatchObject({ enabled: true, revision: expectedRevision, nextRunAt: nextLook });
+                expect(resumed).not.toHaveProperty('pausedUntil');
+                retainedJobs.delete(approval.ref.permissionId);
+                await runDue(analyticsAutomation, nextLook, 'succeeded');
+                expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { reading: expect.anything() } });
+                return;
+            }
+
             await runDue(analyticsAutomation, analyticsStartsAt, 'succeeded');
             expect(await inbox()).toHaveLength(0);
             expect(retainedJobs.get(approval.ref.permissionId)).toMatchObject({ ok: true, result: { decision: 'recovery' } });
@@ -616,6 +670,20 @@ it.each([
                 source, type: 'blocked', ...(encryptionMode === 'plain' ? { body: crossingBody } : {}),
             });
             if (inboxOnly) {
+                const historyResponse = await post(WORKFLOW_RUN_STORAGE_HTTP_PATH, {
+                    operation: 'readings', triggerIds: [analyticsTrigger, randomUUID()],
+                });
+                expect(historyResponse.statusCode, historyResponse.body).toBe(200);
+                const history = WorkflowRunReadingsResultV1Schema.parse(historyResponse.json());
+                expect(Object.keys(history.readingsByTriggerId)).toEqual([analyticsTrigger]);
+                const looks = history.readingsByTriggerId[analyticsTrigger]!;
+                expect(looks).toHaveLength(3);
+                expect(looks[0]).toEqual({ runId: analyticsRun.id, reading: {
+                    at: fellAt, period: { from: fellAt - hourMs, to: fellAt }, outcome: 'crossed',
+                    ...(encryptionMode === 'plain' ? { value: observedValue, limits: [limit, severeLimit] } : {}),
+                } });
+                expect(await db.automationRun.count({ where: { accountId, triggerId: analyticsTrigger,
+                    hostedDataViewDeliveryOutcome: 'delivered' } })).toBe(notices.length);
                 expect(fall).toMatchObject({
                     ok: true,
                     result: { decision: 'deliver', observation: { lastObservedPeriodTo: fellAt } },

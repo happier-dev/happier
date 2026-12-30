@@ -6806,8 +6806,15 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
                 data = { ...normalized.data, revision: nextRevision, updatedAt: now };
                 if (intervalStartsAt !== undefined) {
                     const startsAt = new Date(intervalStartsAt);
-                    const { pausedUntil } = decodeScheduleTriggerPolicyEnvelopeV1(trigger.schedulePolicyEnvelope);
+                    const policyEnvelope = normalized.data.schedulePolicyEnvelope;
+                    const policy = decodeScheduleTriggerPolicyEnvelopeV1(policyEnvelope);
+                    const { pausedUntil } = policy;
                     const schedule = item.trigger.kind === 'schedule' ? item.trigger.schedule : null;
+                    if (cloudDataView && pausedUntil !== undefined && pausedUntil > now.getTime()) {
+                        data.schedulePolicyEnvelope = encodeScheduleTriggerPolicyEnvelopeV1(
+                            { ...policy, pausedIntervalAnchor: intervalStartsAt }, policyEnvelope,
+                        );
+                    }
                     data.nextRunAt = pausedUntil !== undefined && pausedUntil >= intervalStartsAt && schedule?.kind === 'interval'
                         ? resolveScheduledRunDueAt({ ...schedule, scheduleKind: schedule.kind, now: startsAt, nextRunAt: null,
                             intervalAnchor: startsAt, pausedUntil })
@@ -7175,17 +7182,25 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
             if ((policy.pausedUntil ?? null) === params.pausedUntil) return automation;
             const pausedUntil = params.pausedUntil ?? undefined;
             const nowMs = now.getTime();
-            const resumesEarly = pausedUntil === undefined && policy.pausedUntil !== undefined && policy.pausedUntil > nowMs;
-            const keptCursor = !resumesEarly && (existing.nextRunAt?.getTime() ?? 0) > Math.max(pausedUntil ?? nowMs, nowMs)
-                ? existing.nextRunAt : null;
-            const retainedGrant = resumesEarly && scheduleKind === 'interval'
+            const hasActivePause = policy.pausedUntil !== undefined && policy.pausedUntil > nowMs;
+            const resumesEarly = pausedUntil === undefined && hasActivePause;
+            const dataViewInterval = scheduleKind === 'interval' && automation.cloudJobKind === 'data_view_run';
+            // Home only holds the cursor for a Broker's Data View permission. Keep its original lower bound
+            // when parking the cursor, so Resume can find the next approved tick without reopening permission.
+            const pausedIntervalAnchor = dataViewInterval
+                ? (hasActivePause && policy.pausedIntervalAnchor !== undefined
+                    ? new Date(policy.pausedIntervalAnchor) : existing.nextRunAt)
+                : null;
+            const keptCursor = pausedIntervalAnchor === null && !resumesEarly
+                && (existing.nextRunAt?.getTime() ?? 0) > Math.max(pausedUntil ?? nowMs, nowMs) ? existing.nextRunAt : null;
+            const retainedGrant = resumesEarly && scheduleKind === 'interval' && !dataViewInterval
                 ? await tx.automation.findUniqueOrThrow({ where: { id: automation.id }, select: { armedWorkflowGrant: true } })
                 : undefined;
             const signedStart = readBrokerSignedIntervalStart(retainedGrant?.armedWorkflowGrant);
-            const intervalAnchor = !resumesEarly ? existing.nextRunAt ?? undefined
+            const intervalAnchor = pausedIntervalAnchor ?? (!resumesEarly ? existing.nextRunAt ?? undefined
                 : signedStart?.triggerId === existing.id
                     && (signedStart.triggerRevision === undefined || signedStart.triggerRevision === existing.revision)
-                    ? new Date(signedStart.startsAt) : undefined;
+                    ? new Date(signedStart.startsAt) : undefined);
             const nextDue = existing.enabled && automation.enabled && (scheduleKind !== 'once' || existing.remainingOccurrences === 1)
                 ? keptCursor ?? resolveScheduledRunDueAt({ ...existing, now, scheduleKind, pausedUntil, intervalAnchor })
                 : null;
@@ -7193,8 +7208,12 @@ export async function updateAutomationTrigger(params: AutomationTriggerUpdate & 
                 where: { id: existing.id, automationId: automation.id, revision: params.expectedRevision,
                     deletedAt: null, nextRunAt: existing.nextRunAt },
                 data: { updatedAt: now, nextRunAt: nextDue !== null && nextDue > now ? nextDue : null,
-                    schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({ ...policy, pausedUntil: params.pausedUntil },
-                        existing.schedulePolicyEnvelope ?? null) },
+                    schedulePolicyEnvelope: encodeScheduleTriggerPolicyEnvelopeV1({
+                        ...policy,
+                        pausedUntil: params.pausedUntil,
+                        pausedIntervalAnchor: pausedUntil !== undefined && pausedUntil > nowMs
+                            ? pausedIntervalAnchor?.getTime() ?? null : null,
+                    }, existing.schedulePolicyEnvelope ?? null) },
             });
             if (saved.count !== 1) throw new AutomationTriggerMutationConflictError();
             const updated = await loadAutomationTx(tx, { accountId: automationAccountId, automationId: automation.id });

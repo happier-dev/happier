@@ -21,7 +21,7 @@ import { expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
-import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, type AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
+import { AutomationDefinitionCreateRequestSchema, AutomationDefinitionDetailSchema, AutomationDefinitionReconcileRequestSchema, AutomationTriggerPatchRequestSchema, type AutomationCloudDataViewTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import {
     BROKER_ENTRIES_PATH_V1, BROKER_JOBS_PATH_V1, BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, BROKER_WITHDRAW_ENTRY_PATH_V1,
 } from '@happier-dev/protocol/broker/brokerJobV1';
@@ -854,6 +854,18 @@ it('retries the committed schedule and preserves report approvals through replac
                         automations.rows.set(id, next);
                         return { body: next };
                     } });
+                    home.answer(serverId, `PATCH ${path}/triggers`, { select: raw => {
+                        const { triggerId, expectedRevision, pausedUntil } = AutomationTriggerPatchRequestSchema.parse(raw);
+                        const current = automations.rows.get(id)!;
+                        const trigger = current.triggers.find(saved => saved.id === triggerId);
+                        if (trigger?.kind !== 'schedule' || trigger.revision !== expectedRevision || pausedUntil === undefined) {
+                            throw new Error('Expected to update a timed pause on the current schedule');
+                        }
+                        const next = AutomationDefinitionDetailSchema.parse({ ...current,
+                            triggers: current.triggers.map(saved => saved === trigger ? { ...saved, pausedUntil: pausedUntil ?? undefined } : saved) });
+                        automations.rows.set(id, next);
+                        return { body: next };
+                    } });
                     home.answer(serverId, `DELETE ${path}`, { select: async (_raw, request) => {
                         const response = await automations.handle(new URL(request.url), request.init);
                         return { status: response!.status, body: await response!.json() };
@@ -902,6 +914,51 @@ it('retries the committed schedule and preserves report approvals through replac
                 await useWindow(await readSaved(checkId), async window => { await toggle(window, true); await approve(window); await closed(window); });
                 expect(automations.rows.get(checkId)?.triggers).toMatchObject([{ enabled: true }]);
                 expect(await withdrawn(permissionOf(checkId))).toBe(false);
+
+                const { pauseMonitoringMetricCheck, projectMonitoringMetricChecks, resumeMonitoringMetricCheck, stopMonitoringMetricCheck } =
+                    await import('@/components/workflows/checks/monitoringMetricChecks');
+                const monitored = await readSaved(checkId);
+                const unavailable = { kind: 'unavailable' } as const;
+                const monitoringRow = {
+                    automationId: checkId, triggerId: monitored.triggerId, key: JSON.stringify([checkId, monitored.triggerId]),
+                    name: monitored.set.name ?? null, projectId: null, sourceKind: 'data_view', lastValue: unavailable,
+                    unit: unavailable, limits: unavailable, lastReadingAt: null, state: unavailable, canChange: true, setUpBy: null,
+                    trigger: monitored.set.triggers[0]!, destination: { kind: 'data_view', artifactId },
+                } satisfies Parameters<typeof pauseMonitoringMetricCheck>[0];
+                const beforeMonitoringPause = permissionOf(checkId);
+                const until = Date.now() + day;
+                await pauseMonitoringMetricCheck(monitoringRow, until, accountLifetime);
+                const paused = (await readSaved(checkId)).set;
+                expect(paused).toMatchObject({ enabled: true, triggers: [{ enabled: true, pausedUntil: until }] });
+                expect(projectMonitoringMetricChecks([paused])).toMatchObject([{ state: { kind: 'paused', until } }]);
+                expect(permissionOf(checkId)).toEqual(beforeMonitoringPause);
+                expect(await withdrawn(beforeMonitoringPause)).toBe(false);
+
+                await resumeMonitoringMetricCheck(monitoringRow, accountLifetime);
+                const resumedEarly = (await readSaved(checkId)).set;
+                expect(resumedEarly.triggers[0]?.kind === 'schedule' && resumedEarly.triggers[0].pausedUntil).toBeUndefined();
+                expect(permissionOf(checkId)).toEqual(beforeMonitoringPause);
+                expect(await withdrawn(beforeMonitoringPause)).toBe(false);
+
+                await stopMonitoringMetricCheck(monitoringRow, accountLifetime);
+                expect(await withdrawn(beforeMonitoringPause)).toBe(true);
+                const approvalWindow = await renderScreen(createElement(ModalProvider, null, null));
+                try {
+                    const declined = resumeMonitoringMetricCheck(monitoringRow, accountLifetime);
+                    const canceled = expect(declined).rejects.toMatchObject({ rawCode: 'approval_canceled' });
+                    await vi.waitFor(() => expect(approvalWindow.findByTestId('hosted-terms-cancel')).not.toBeNull());
+                    await approvalWindow.pressByTestIdAsync('hosted-terms-cancel');
+                    await canceled;
+                    expect(projectMonitoringMetricChecks([(await readSaved(checkId)).set])).toMatchObject([{ state: { kind: 'stopped' } }]);
+                    const resume = resumeMonitoringMetricCheck(monitoringRow, accountLifetime);
+                    const resumed = expect(resume).resolves.toBeUndefined();
+                    await approve(approvalWindow);
+                    await resumed;
+                } finally {
+                    await approvalWindow.unmount();
+                }
+                expect((await readSaved(checkId)).set.triggers).toMatchObject([{ enabled: true }]);
+                expect([await withdrawn(beforeMonitoringPause), await withdrawn(permissionOf(checkId))]).toEqual([true, false]);
 
                 const running = permissionOf(checkId);
                 await useWindow(await readSaved(checkId), async window => {

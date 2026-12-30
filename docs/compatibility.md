@@ -15673,6 +15673,15 @@ older Home refuses the enable write and leaves the schedule paused. Omission
 keeps the existing schedule cursor initialization, and stored formats and
 broker requests keep their shapes.
 
+Home also retains the original Data View interval cursor in the stored policy
+while a check is paused until a date. This lets Resume recover the signed
+cadence and find the next allowed look without reapproval. Current Home reads
+older policies without that cursor and preserves the parked date when clearing
+one of those older pauses. A previous 0.3 development Home with a strict
+reader still uses the parked date for execution. Its pause projection may
+be unavailable, and it may reject pause edits. Use matching Home builds for
+scheduled checks.
+
 In unreleased 0.3, an ACP plugin may set `requireRegisteredMessageLaunch` when
 its child chunk ID needs confirmation against a registered launch. With the
 option omitted, an exact launch tool-call ID can place a chunk on its sidechain

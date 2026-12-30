@@ -295,7 +295,7 @@ export function registerWorkflowRunStorageRoutes(
                 }
                 case "list": return await listStoredWorkflowRuns(request.userId, body, readArtifactAuthentication(), body.retainedHistory);
                 case "summaries": return await readStoredWorkflowRunSummaries(request.userId, body.request, body.pageByteLimit, readArtifactAuthentication());
-                case "readings": return await readWorkflowRunReadings({ accountId: request.userId, triggerIds: body.triggerIds, authentication: readArtifactAuthentication() });
+                case "readings": return await readWorkflowRunReadings({ ...body, accountId: request.userId, authentication: readArtifactAuthentication() });
                 case "delivery.pull": return await pullWorkflowRunOriginDelivery({ accountId: request.userId, originSessionId: body.originSessionId, ...(body.cursor ? { cursor: body.cursor } : {}), ...(body.limit ? { limit: body.limit } : {}), pageByteLimit: body.pageByteLimit });
                 case "delivery.ack": return await ackWorkflowRunOriginDelivery({ accountId: request.userId, runId: body.runId, revision: body.revision });
                 case "read_state.set": return await setWorkflowRunReadState({ accountId: request.userId, runId: body.runId, revision: body.revision, failedAt: body.failedAt, authentication: readArtifactAuthentication() });

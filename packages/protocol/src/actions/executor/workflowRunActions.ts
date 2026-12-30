@@ -1320,6 +1320,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
   waitAutomaticCheck: ActionAutomationWaitV1;
   cancelAutomaticCheck: ActionAutomationCancelV1;
   readCheckHistory: (triggerIds: string[], signal?: AbortSignal) => Promise<ReadonlyMap<string, readonly WorkflowCheckReadingV1[]>>;
+  readCheckHistoryPage: (triggerId: string, cursor?: string, signal?: AbortSignal) =>
+    Promise<{ readings: readonly WorkflowCheckReadingV1[]; nextCursor?: string }>;
   prepareStartApproval: (args: WorkflowActionExecuteArgs<'workflow.run.start'>, presentationDeps: Pick<ActionExecutorDeps, 'homeDomainAction'>,
     ingressContext?: WorkflowIngressContextV1) => Promise<HostReviewedChildrenPreparationV1 | ActionExecuteFailure>;
   startCombined: (request: WorkflowCombinedRunStartV1, ingressContext?: WorkflowIngressContextV1) => ReturnType<WorkflowRunActionOwner['execute']>;
@@ -6273,8 +6275,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       details: { reason: 'ended_before_start', state, ...(errorCode ? { errorCode } : {}) } });
   };
 
-  const readCheckHistory = async (triggerIds: string[], signal?: AbortSignal) => {
-    const request = WorkflowRunReadingsRequestV1Schema.parse({ operation: 'readings', triggerIds });
+  const fetchCheckHistory = async (triggerIds: string[], signal?: AbortSignal, page?: { cursor?: string }) => {
+    const request = WorkflowRunReadingsRequestV1Schema.parse({ operation: 'readings', triggerIds, ...(page && { page }) });
     const result = WorkflowRunReadingsResultV1Schema.parse(await deps.storage.execute(request, signal ? { signal } : {}));
     let accountEncryption: Promise<Awaited<ReturnType<typeof readEncryption>> | undefined> | undefined;
     const history = new Map<string, readonly WorkflowCheckReadingV1[]>();
@@ -6301,10 +6303,19 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     signal?.throwIfAborted();
     deps.assertCurrent?.();
-    return history;
+    return { history, page: result.page };
   };
 
-  return { readCheckHistory, waitAutomaticCheck: async ({ run, context }) => {
+  const readCheckHistory = async (triggerIds: string[], signal?: AbortSignal) =>
+    (await fetchCheckHistory(triggerIds, signal)).history;
+
+  const readCheckHistoryPage = async (triggerId: string, cursor?: string, signal?: AbortSignal) => {
+    const result = await fetchCheckHistory([triggerId], signal, cursor === undefined ? {} : { cursor });
+    const nextCursor = result.page?.nextCursor;
+    return { readings: result.history.get(triggerId) ?? [], ...(nextCursor ? { nextCursor } : {}) };
+  };
+
+  return { readCheckHistory, readCheckHistoryPage, waitAutomaticCheck: async ({ run, context }) => {
     deps.assertCurrent?.();
     try {
       // The pending approval owns these exact recorded refs. Its operand scope

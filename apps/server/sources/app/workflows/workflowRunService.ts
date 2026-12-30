@@ -1,5 +1,5 @@
 import { WorkflowCheckReadingV1Schema, type WorkflowCheckReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
-import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
+import type { WorkflowRunReadingEntryV1, WorkflowRunReadingsRequestV1, WorkflowRunReadingsResultV1 } from '@happier-dev/protocol/workflows/workflowRunReadingsV1';
 import { hostedAlertObservationEvent, hostedAlertReadingEvent } from '@/app/dataViews/hostedDataViewAlertRunEvents';
 import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
@@ -21,7 +21,7 @@ import type { WorkflowRunDestinationWriteV1 } from '@happier-dev/protocol/workfl
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
+import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1, readKeysetCursorTimeV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isRestrictedWorkflowStartBindingV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { WorkflowRunProviderSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -104,7 +104,7 @@ import { getDbProviderFromEnv, isPrismaErrorCode, prismaRuntime } from "@/storag
 import { timeWebLatencyPhase } from '@/utils/webLatencyTrace';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { portableQueryChunks, portableQueryMaxChunkSize } from '@/storage/portableQueryChunks';
-import { sqlTextSetSubquery, storageSql } from '@/storage/storageSql';
+import { sqlTextSetSubquery, sqlTimestampParam, storageSql, storedDateTimestamp } from '@/storage/storageSql';
 import { updateRowsFromValuesInTx } from "@/storage/updateRowsFromValues";
 import { log } from '@/utils/logging/log';
 import { cleanupDeletedWorkflowRunFiles, deleteWorkflowRunsWithFilesInTx } from './workflowRunFileDeletion';
@@ -2578,6 +2578,7 @@ const CHECK_READING_LOOKS_PER_TRIGGER = 30;
 
 type CheckReadingCandidate = Readonly<{
     runId: string;
+    startedAt: Date | bigint | number | string;
     triggerId: string;
     recordId: string | null;
     readingJson: string | null;
@@ -2585,16 +2586,22 @@ type CheckReadingCandidate = Readonly<{
 
 function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
     accountId: string; triggerIds: readonly string[]; visibility: Prisma.Sql;
+    limit: number; before?: { startedAt: Date; runId: string };
 }>) {
     const { sql, identifier: id, dialect } = storageSql();
     const reading = sql.sql`e.${id("payload")}`;
     const readingJson = dialect === "postgres" ? sql.sql`CAST(${reading} -> 'reading' AS TEXT)`
         : dialect === "mysql" ? sql.sql`CAST(JSON_EXTRACT(${reading}, '$.reading') AS CHAR)`
         : sql.sql`json_extract(${reading}, '$.reading')`;
+    const before = input.before && sqlTimestampParam(sql, dialect, input.before.startedAt);
+    const cursorFilter = before && input.before
+        ? sql.sql`AND (r.${id("startedAt")} < ${before}
+            OR (r.${id("startedAt")} = ${before} AND r.${id("id")} < ${input.before.runId}))`
+        : sql.empty;
     return tx.$queryRaw<CheckReadingCandidate[]>(sql.sql`
         WITH ranked AS (
             SELECT r.${id("id")} AS ${id("runId")}, r.${id("triggerId")}, i.${id("id")} AS ${id("recordId")},
-                ${readingJson} AS ${id("readingJson")},
+                r.${id("startedAt")}, ${readingJson} AS ${id("readingJson")},
                 ROW_NUMBER() OVER (PARTITION BY r.${id("triggerId")} ORDER BY r.${id("startedAt")} DESC, r.${id("id")} DESC) AS ${id("ordinal")}
             FROM ${id("AutomationRun")} r
             LEFT JOIN ${id("WorkflowRunInvocation")} i ON i.${id("runId")} = r.${id("id")}
@@ -2612,11 +2619,12 @@ function queryCheckReadingCandidatesInTx(tx: Tx, input: Readonly<{
             WHERE r.${id("originKind")} = ${"automation"} AND r.${id("startedAt")} IS NOT NULL
                 AND r.${id("triggerId")} IN (${sqlTextSetSubquery(dialect, input.triggerIds, "utf8mb4_unicode_ci")})
                 AND ${input.visibility}
+                ${cursorFilter}
                 AND (e.${id("id")} IS NOT NULL OR (i.${id("id")} IS NOT NULL
                     AND r.${id("state")} IN (${workflowRunSqlEnumList("AutomationRunState", AUTOMATION_RUN_TERMINAL_STATES)})))
         )
-        SELECT ${id("runId")}, ${id("triggerId")}, ${id("recordId")}, ${id("readingJson")}
-        FROM ranked WHERE ${id("ordinal")} <= ${CHECK_READING_LOOKS_PER_TRIGGER}
+        SELECT ${id("runId")}, ${id("triggerId")}, ${id("recordId")}, ${id("readingJson")}, ${id("startedAt")}
+        FROM ranked WHERE ${id("ordinal")} <= ${input.limit}
         ORDER BY ${id("triggerId")}, ${id("ordinal")}
     `);
 }
@@ -2651,18 +2659,33 @@ function projectMachineCheckReading(row: InvocationRow, keyCensus: WorkflowRunRe
 
 export async function readWorkflowRunReadings(input: Readonly<{
     accountId: string; triggerIds: readonly string[]; authentication?: SessionAccessAuthentication;
+    page?: WorkflowRunReadingsRequestV1["page"];
 }>): Promise<WorkflowRunReadingsResultV1> {
     const triggerIds = [...new Set(input.triggerIds)];
     if (triggerIds.length === 0) return { readingsByTriggerId: {} };
-    const { accountId, authentication } = input;
+    const { accountId, authentication, page } = input;
+    const queryKey = JSON.stringify({ projection: "check_readings", accountId, triggerId: triggerIds[0] });
+    let before: { startedAt: Date; runId: string } | undefined;
+    if (page?.cursor) {
+        const decoded = decodeKeysetCursorV1(page.cursor, queryKey);
+        const startedAtMs = decoded.status === "ok" ? readKeysetCursorTimeV1(decoded.parts[0]) : null;
+        const runId = decoded.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
+        const startedAt = new Date(startedAtMs ?? NaN);
+        if (!runId || !Number.isFinite(startedAt.getTime())) throw new WorkflowRunServiceError("invalid_input");
+        before = { startedAt, runId };
+    }
     return inReadSnapshot(async tx => {
         const filters = portableQueryChunks({ values: triggerIds, bindingsPerValue: 1, fixedBindings: 6 }).map(ids => ({
             originKind: "automation", triggerId: { in: [...ids] }, workflowCustodyState: { not: null },
         }));
         const scopes = await readWorkflowRunCandidateVisibilityInTx(tx, accountId, filters, undefined, authentication);
-        const candidates = await queryCheckReadingCandidatesInTx(tx, {
+        const rows = await queryCheckReadingCandidatesInTx(tx, {
             accountId, triggerIds, visibility: workflowSummaryVisibilitySql(accountId, scopes),
+            limit: CHECK_READING_LOOKS_PER_TRIGGER + (page ? 1 : 0),
+            ...(before ? { before } : {}),
         });
+        const hasMore = page !== undefined && rows.length > CHECK_READING_LOOKS_PER_TRIGGER;
+        const candidates = hasMore ? rows.slice(0, CHECK_READING_LOOKS_PER_TRIGGER) : rows;
         const machineCandidates = candidates.filter(row => row.readingJson === null && row.recordId !== null);
         const roots = new Map<string, InvocationRow>();
         const facts: Array<Prisma.AutomationRunGetPayload<{ select: typeof workflowRunAccessFactsSelect & { id: true } }>> = [];
@@ -2690,7 +2713,9 @@ export async function readWorkflowRunReadings(input: Readonly<{
             if (group) group.push(entry);
             else grouped.set(triggerId, [entry]);
         }
-        return { readingsByTriggerId: Object.fromEntries(grouped) };
+        const last = hasMore ? candidates.at(-1) : undefined;
+        const nextCursor = last && encodeKeysetCursorV1({ queryKey, parts: [storedDateTimestamp(last.startedAt), last.runId] });
+        return { readingsByTriggerId: Object.fromEntries(grouped), ...(page && { page: nextCursor ? { nextCursor } : {} }) };
     }, { transactionClass: "workflow-read-check-readings" });
 }
 

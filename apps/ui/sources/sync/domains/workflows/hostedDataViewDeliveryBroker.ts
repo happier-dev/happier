@@ -220,7 +220,7 @@ export async function enrollHostedDataViewBrokerDelivery(broker: BoundBroker, pr
 }
 
 async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
-    readStorage: () => Promise<AccountScopedStorageContext>, readAuthority: PlainReviewAuthority) {
+    readStorage: () => Promise<AccountScopedStorageContext>, readAuthority?: PlainReviewAuthority) {
     let candidate: unknown;
     try {
         candidate = JSON.parse(review);
@@ -233,7 +233,7 @@ async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerData
     const storage = await readStorage();
     const value = envelope.data;
     let payload: unknown;
-    if (storage.mode === 'plain' && value.t === 'plain') {
+    if (storage.mode === 'plain' && value.t === 'plain' && readAuthority) {
         const authority = { ...await readAuthority(), encryptionMode: 'plain' as const };
         try {
             payload = await withInstalledBrokerJobSigningSeed(authority, false, async (_homeId, seed) => {
@@ -256,6 +256,16 @@ async function openHostedDataViewBrokerReviewEnvelope(brokerDelivery: BrokerData
     const parsed = reviewSchema.safeParse(payload);
     return parsed.success && sameInstalledBrokerSchedulePermission(parsed.data.permission, brokerDelivery.permission)
         ? parsed.data : null;
+}
+
+/** Opens a listed review with the Account's captured encrypted storage context. */
+export async function openListedHostedDataViewDelivery(
+    brokerDelivery: BrokerDataViewDeliveryPinV1, review: string,
+    storage: Extract<AccountScopedStorageContext, { mode: 'e2ee' }>, address: Omit<ReviewAddress, 'target'>,
+): Promise<HostedDataViewAutomationDelivery | null> {
+    const opened = await openHostedDataViewBrokerReviewEnvelope(brokerDelivery, review, async () => storage);
+    return opened?.automationId === address.automationId && opened.triggerId === address.triggerId
+        && opened.artifactId === address.artifactId ? opened.delivery : null;
 }
 
 async function openHostedDataViewBrokerReview(broker: BoundBroker, brokerDelivery: BrokerDataViewDeliveryPinV1, review: string) {

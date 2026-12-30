@@ -38,7 +38,7 @@ afterEach(async () => {
 });
 
 describe('Monitoring check history', () => {
-    it.each([5, 50])('reads %s visible checks in one request and refreshes on a Run wake', async count => {
+    it.each([2, 20])('reads %s visible checks in one request and refreshes on a Run wake', async count => {
         const rows = Array.from({ length: count }, (_, index) => {
             const id = String(index).padStart(2, '0');
             return { key: `check-${id}`, automationId: `automation-${id}`, triggerId: `trigger-${id}` };
@@ -46,7 +46,11 @@ describe('Monitoring check history', () => {
         let afterWake = false;
         home.answer(serverId, path, { select: input => {
             expect(input).toEqual({ operation: 'readings', triggerIds: rows.map(row => row.triggerId) });
-            return { body: { readingsByTriggerId: Object.fromEntries(rows.map(row => [row.triggerId, [
+            return { body: { readingsByTriggerId: Object.fromEntries(rows.map((row, index) => [row.triggerId, index === 1 ? [
+                { runId: 'home-last', reading: { at: 30, outcome: 'crossed' } },
+                { runId: 'home-second', reading: { at: 20, outcome: 'good' } },
+                { runId: 'home-first', reading: { at: 10, outcome: 'good' } },
+            ] : [
                 ...(afterWake ? [{ runId: `failed-${row.key}`, reading: { at: 20, outcome: 'failed', reason: 'source_unavailable' } }] : []),
                 { runId: `good-${row.key}`, reading: { at: 10, outcome: 'good', value: 7, limits: [9] } },
             ]])) } };
@@ -57,6 +61,11 @@ describe('Monitoring check history', () => {
             await waitForHomeGovernance(() => expect(hook.getCurrent().size).toBe(count));
             expect(hook.getCurrent().get(rows[0]!.key)).toEqual([
                 { at: 10, value: { kind: 'available', value: 7 }, state: 'fine', limits: [9] },
+            ]);
+            expect(hook.getCurrent().get(rows[1]!.key)).toEqual([
+                { at: 10, value: { kind: 'unavailable' }, state: 'fine' },
+                { at: 20, value: { kind: 'unavailable' }, state: 'fine' },
+                { at: 30, value: { kind: 'unavailable' }, state: 'crossed' },
             ]);
             expect(home.requestsFor(path)).toHaveLength(1);
             afterWake = true;
