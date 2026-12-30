@@ -242,37 +242,35 @@ export function useDocumentPublicLinkController(input: Readonly<{
                 readPublication(),
                 visual || workflow ? request('artifact.get', { artifactId }, { readOnly: true }).then(
                     value => ({ status: 'loaded', value }) as const,
-                    (failure: unknown) => {
-                        if (!visual) throw failure;
-                        return { status: 'failed', failure } as const;
-                    },
+                    (failure: unknown) => ({ status: 'failed', failure }) as const,
                 ) : null,
             ]);
             if (!current() || publicationRead === undefined) return;
-            const artifact = content?.status === 'loaded' ? content.value : null;
-            const workflowArtifact = workflow ? ArtifactActionOutputSchemasV1['artifact.get'].parse(artifact).artifact : null;
-            const disclosure = workflowArtifact ? readPublicLinkWorkflowDisclosure(workflowArtifact) : null;
             if (publicationRead) targetArtifact.current = { id: publicationRead.active.subject.id };
             const facts = publicationRead || workflow ? {
                 unsplashPhotoDelivery: publicationRead?.unsplashPhotoDelivery, frozen: publicationRead?.frozen,
                 publishedVersion: publicationRead?.publishedVersion,
                 activeDesignLinks: publicationRead?.activeDesignLinks ?? (subject ? [] : undefined),
-                workflowDisclosure: disclosure,
+                workflowDisclosure: null,
             } : undefined;
+            let disclosure: PublicationFacts['workflowDisclosure'] = null;
             try {
-                if (visual) {
-                    if (content?.status === 'failed') throw content.failure;
-                    const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(artifact).artifact;
+                if (content?.status === 'failed') throw content.failure;
+                if (content?.status === 'loaded') {
+                    const opened = ArtifactActionOutputSchemasV1['artifact.get'].parse(content.value).artifact;
                     if (!opened) throw new HappyError(t('session.collaboration.pane.linkLoadFailed'), false);
-                    const resource = await openNetworkResource(opened);
-                    if (!current()) return;
-                    setNetworkPolicy(resource.policy);
+                    if (workflow) disclosure = readPublicLinkWorkflowDisclosure(opened);
+                    if (visual) {
+                        const resource = await openNetworkResource(opened);
+                        if (!current()) return;
+                        setNetworkPolicy(resource.policy);
+                    }
                 }
             } catch (failure) {
                 if (current() && publicationRead) apply(publicationRead.active, facts);
                 throw failure;
             }
-            apply(publicationRead?.active ?? null, facts);
+            apply(publicationRead?.active ?? null, facts && { ...facts, workflowDisclosure: disclosure });
         } catch (failure) {
             if (isReadCurrent() && reading === revision.current) setState(previous => ({ ...previous, loading: false, error: true, failure }));
         }
@@ -366,8 +364,10 @@ export function useDocumentPublicLinkController(input: Readonly<{
             await reconcileWithdrawnPublication(current.id);
             return;
         }
-        if (isCurrent() && discardSelectedPublication(current.id) && subject) await refreshRef.current();
-    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, subject]);
+        if (isCurrent() && discardSelectedPublication(current.id) && (subject || (workflow && state.error))) {
+            await refreshRef.current();
+        }
+    }, [audience, cloudDestination, discardSelectedPublication, isCurrent, reconcileWithdrawnPublication, request, state.error, subject, workflow]);
     /** Settings change in place: the URL, fragment key and issued bearer stay this sheet's. */
     const updateSettings = React.useCallback(async (settings: PublicShareCommentSettingsV1 | { expiresAt: number | null }) => {
         const active = publication.current;

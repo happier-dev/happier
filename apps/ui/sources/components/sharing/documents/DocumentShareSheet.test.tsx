@@ -191,6 +191,7 @@ const host = vi.hoisted(() => ({
     documentBodyVersion: null as number | null,
     binaryHtml: false,
     blobUnavailable: false,
+    workflowBodyUnavailable: false,
     settings: {} as Record<string, unknown>,
     attachedWorkflows: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerV1[],
     attachedWorkflowPages: [] as import('@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1').WorkflowAttachedTriggerPageV1[],
@@ -259,7 +260,9 @@ function storedArtifact(artifactId: string, document = host.document) {
     const body = host.binaryHtml ? { blobId: binaryBlobId(), mime: ARTIFACT_HTML_BUNDLE_MIME_V1,
         sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) } : document.body;
     return { id: artifactId, header: encodePlainArtifactStoredContent(document.header),
-        body: encodePlainArtifactStoredContent({ body }), dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+        body: artifactId === 'wf-1' && host.workflowBodyUnavailable
+            ? 'unreadable' : encodePlainArtifactStoredContent({ body }),
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
         headerVersion: host.documentVersion, bodyVersion: host.documentBodyVersion ?? host.documentVersion, seq: 1, createdAt: 1, updatedAt: 1,
         ownerAccountId: host.ownerAccountId, access: host.access, encryptionMode: 'plain' as const,
         publicAudience: host.publicShare ? 'retained' as const : 'none' as const };
@@ -1194,6 +1197,7 @@ describe('DocumentShareSheet', () => {
         host.documentBodyVersion = null;
         host.binaryHtml = false;
         host.blobUnavailable = false;
+        host.workflowBodyUnavailable = false;
         host.settings = {};
         host.attachedWorkflows = [];
         host.attachedWorkflowPages = [];
@@ -4579,6 +4583,28 @@ describe('DocumentShareSheet', () => {
         expect(screen.findByTestId('session-public-link-options-create')).toBeNull();
         expect(host.publicRequests.some(request => request.method === 'POST')).toBe(false);
         expect(host.documentUpdates).toEqual([]);
+    });
+
+    it('can turn off the listed Workflow link when the source body cannot be opened', async () => {
+        seedWorkflowPublication({ id: 'existing-share', subject: { kind: 'artifact', id: 'wf-1' },
+            expiresAt: null, maxUses: null, useCount: 0, isConsentRequired: false, networkOff: false,
+            createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' });
+        host.workflowBodyUnavailable = true;
+        const screen = await renderScreen(<DocumentShareSheet artifactId="wf-1" kind="workflow-definition.v1" />);
+        try {
+            await screen.pressByTestIdAsync('document-share-public-link');
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-turn-off')).not.toBeNull();
+            expect(screen.findByTestId('session-public-link-new')).toBeNull();
+            expect(screen.findByTestId('document-share-public-link-refresh-workflow')).toBeNull();
+            await screen.pressByTestIdAsync('session-public-link-turn-off');
+            await answerNativeReview();
+            await vi.waitFor(() => expect(host.publicShare).toBeNull());
+            await vi.waitFor(() => expect(screen.findByTestId('session-public-link-retry')).not.toBeNull());
+            expect(screen.findByTestId('session-public-link-options')).toBeNull();
+        } finally {
+            await screen.unmount();
+        }
     });
 
     it('retries a failed list and can turn off the listed visual link when the preview bytes fail', async () => {

@@ -223,7 +223,17 @@ function ArtifactDocumentView(props: React.ComponentProps<typeof ArtifactView> &
     // Deleting the row retires its toolbar, not this destination's pending operation.
     const addressedScope = props.lifetime?.scope;
     // History, and what may be done, belong to the document as it stands now; the page shows the version that was opened.
-    const operations = useArtifactOperations(earlier?.latest ?? artifact, props.onDeleted, addressedScope);
+    const inventory = props.artifact;
+    const operationsArtifact = !addressedScope && props.bodyVersion === undefined && artifact && inventory
+        && inventory.id === artifact.id && inventory.sourceServerId === artifact.sourceServerId
+        ? {
+            ...artifact,
+            publicAudience: inventory.publicAudience ?? artifact.publicAudience,
+            hasOpenDesignPreviewLink: inventory.hasOpenDesignPreviewLink,
+            hasOpenLinkedPublication: inventory.hasOpenLinkedPublication,
+        }
+        : earlier?.latest ?? artifact;
+    const operations = useArtifactOperations(operationsArtifact, props.onDeleted, addressedScope);
     // Membership is an independent authenticated read: the known Artifact identity starts it
     // beside the body read, while prose-dependent thread placement waits for opened content.
     const collaboration = useDocCollaboration(earlier ? null : artifact, operations.canEdit, addressedScope, body.state === 'loading');

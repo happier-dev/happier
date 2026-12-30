@@ -181,6 +181,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
         commentVisibility: link.publication?.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1,
     };
     const disclosure = link.workflowDisclosure;
+    const workflowContentReady = props.kind !== 'workflow-definition.v1' || (!link.loading && !link.error);
     const commentsIssue = comments?.kind === 'failed' ? link.presentFailure(comments.failure, 'recipient') : null;
     // An encrypted link made before guest comments has no review key; only a new link can carry one.
     const needsNewLink = comments?.kind === 'failed'
@@ -207,12 +208,13 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             publicShare={link.publication} shareUrl={link.shareUrl} serverUrl={null} urlLabel={words.label}
             description={words.description}
             grantsLabel={words.grants}
-            loading={link.loading} loaded={link.loaded} failed={link.error} readFailure={link.issue}
+            loading={link.loading} loaded={link.loaded && workflowContentReady} failed={link.error} readFailure={link.issue}
             presentFailure={link.presentFailure} readOnly={link.readOnly}
             pendingApproval={link.pendingApproval} onRetry={link.reload} onOpenPendingApproval={link.openPendingApproval}
             networkPolicyLabel={networkPolicyLabel} networkConsequenceStatus={networkConsequenceStatus}
             defaultNetworkOff={draftDesignPhotos ? true : undefined}
-            onCreate={link.create} onDelete={link.remove} onRenew={link.renew} canReplace={!link.cloudHosted} canConfigureIsolation={!link.cloudHosted}
+            onCreate={link.create} onDelete={link.remove} onRenew={workflowContentReady ? link.renew : undefined}
+            canReplace={!link.cloudHosted && workflowContentReady} canConfigureIsolation={!link.cloudHosted}
             comments={newLinkComments} unpublishedNote={t('shareSheet.publicLink.nothingSharedYet')}
             notice={<>
                 {link.publicationGone ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-gone`} size="line"
@@ -237,7 +239,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                         {t('shareSheet.publicLink.unsplashGuestSummary')}
                     </Text> : null}
             </>}
-            publishedSettings={link.publication ? <View style={styles.comments}>
+            publishedSettings={link.publication && workflowContentReady ? <View style={styles.comments}>
                 <PublicLinkCommentControls idPrefix={`${idPrefix}document-share-public-link`} settings={link.publication}
                     disabled={link.readOnly || comments?.kind === 'busy'} onChange={change => { void changeComments(change); }} />
                 {needsNewLink ? <SurfaceStateCard testID={`${idPrefix}document-share-public-link-comments-new-link`} size="line" kind="unavailable"
@@ -253,7 +255,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
                 run: networkOff => { void updatePreview(networkOff ? 'embedded' : link.unsplashPhotoDelivery ?? 'embedded'); },
             } : undefined}
             linkControl={<>
-                {link.refreshWorkflow && link.publication && !link.readOnly ? <ToolbarButton
+                {link.refreshWorkflow && link.publication && workflowContentReady && !link.readOnly ? <ToolbarButton
                     testID={`${idPrefix}document-share-public-link-refresh-workflow`} label={t('common.update')}
                     disabled={previewPending} busy={previewPending} onPress={refreshWorkflow} /> : null}
                 {!link.cloudHosted ? <ToolbarButton testID={`${idPrefix}document-share-public-link-audit`}

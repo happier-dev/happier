@@ -134,19 +134,19 @@ function OpenView({ id, edit = false }: Readonly<{ id: string; edit?: boolean }>
 // distinct bytes: each test then starts from a cold preview rather than a cache hit.
 let setupSequence = 0;
 
-async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: Promise<Response>, warm = false,
+async function setup(kind: 'image' | 'html' | 'file' | 'document' | 'design', delayBlob?: Promise<Response>, warm = false,
     override?: (request: ServedHomeRequest) => Response | Promise<Response> | undefined, cold = false, currentAccount = false,
     serverIdentityId?: string, settings?: Readonly<Record<string, unknown>>) {
     Object.defineProperty(Platform, 'OS', { configurable: true, value: 'web' });
     const bytes = new TextEncoder().encode(kind === 'html' ? '<!doctype html><h1>Saved HTML</h1>' : `Private bytes ${++setupSequence}`);
     const reference = { blobId: 'e704b26f-9c31-4728-9590-858378e34ed9', mime: kind === 'html' ? 'text/html' : kind === 'image' ? 'image/png' : 'application/zip',
         sizeBytes: bytes.length, sha256: hashArtifactBinaryContent(bytes) };
-    const row: DecryptedArtifact = { id: 'document', title: 'Saved', header: { kind: kind === 'html' ? 'html' : kind === 'document' ? 'markdown' : 'artifact.legacy', title: 'Saved' },
+    const row: DecryptedArtifact = { id: 'document', title: 'Saved', header: { kind: kind === 'html' ? 'html' : kind === 'document' ? 'markdown' : kind === 'design' ? 'design_work.v1' : 'artifact.legacy', title: 'Saved' },
         isDecrypted: true, body: warm ? reference : undefined, storageMode: 'plain', ownerAccountId: 'owner', access: 'owner',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
     const head: Artifact = { id: row.id, ownerAccountId: 'owner', access: 'owner', publicAudience: 'none', encryptionMode: 'plain',
         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: kind === 'document' ? 'The garden keeps one cedar tree.' : reference }),
+        header: encodePlainArtifactStoredContent(row.header), body: encodePlainArtifactStoredContent({ body: kind === 'document' ? 'The garden keeps one cedar tree.' : kind === 'design' ? '{}' : reference }),
         dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER };
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
     artifacts.replaceStoredRow(head);
@@ -1082,6 +1082,40 @@ describe('Artifact composed view reads', () => {
         }
     });
 
+    it('uses the current public link facts in Delete while the same saved body remains open', async () => {
+        const { served, row } = await setup('document');
+        const inventoryRow = { ...row, sourceServerId: served.homes.owner!.id };
+        getStorage().getState().updateArtifact(inventoryRow);
+        const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
+        const screen = await renderScreen(<OpenView id={row.id} />);
+        const deleteQuestion = async () => {
+            confirm.mockClear();
+            const action = screen.findByType(PageHeaderMenu).props.actions.find(item => item.id === 'delete');
+            expect(action).toBeDefined();
+            await act(async () => { await action!.onSelect(); });
+            expect(confirm).toHaveBeenCalledTimes(1);
+            return confirm.mock.calls[0]?.[1];
+        };
+        try {
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain('The garden keeps one cedar tree.'));
+            expect(await deleteQuestion()).not.toContain('approvals.deletePublicLinkConsequence');
+
+            await act(async () => {
+                const current = getStorage().getState().artifacts[row.id]!;
+                getStorage().getState().updateArtifact({ ...current, hasOpenDesignPreviewLink: true });
+            });
+            expect(await deleteQuestion()).toContain('approvals.deletePublicLinkConsequence');
+
+            await act(async () => {
+                const current = getStorage().getState().artifacts[row.id]!;
+                getStorage().getState().updateArtifact({ ...current, hasOpenDesignPreviewLink: undefined });
+            });
+            expect(await deleteQuestion()).not.toContain('approvals.deletePublicLinkConsequence');
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { access: 'edit', canEdit: true, canManage: false, canShare: false },
         { access: 'view', canEdit: false, canManage: false, canShare: false },
@@ -1504,6 +1538,37 @@ describe('Artifact composed view reads', () => {
             expect(reads).toBe(2);
         } finally {
             first.resolve(Response.json(head));
+            await screen.unmount();
+        }
+    });
+
+    it('warns when a public preview opens after the Artifact detail was already open', async () => {
+        const { head, artifacts, served } = await setup('design', undefined, false, undefined, true, true);
+        const screen = await renderScreen(<OpenView id="document" />);
+        const confirmation = vi.mocked(Modal.confirm);
+        confirmation.mockClear();
+        confirmation.mockResolvedValue(false);
+        const askToDelete = async () => {
+            const action = screen.findByType(PageHeaderMenu).props.actions.find(item => item.id === 'delete');
+            if (!action) throw new Error('Artifact detail did not offer Delete');
+            await act(async () => { await action.onSelect(); });
+        };
+        try {
+            await vi.waitFor(() => expect(screen.findByType(PageHeaderMenu).props.actions.some(item => item.id === 'delete')).toBe(true));
+            await askToDelete();
+            expect(confirmation.mock.calls.at(-1)?.[1]).not.toContain('approvals.deletePublicLinkConsequence');
+            // Publication changes the Home's projection without revising the saved Design body.
+            Object.assign(head, { hasOpenDesignPreviewLink: true });
+            artifacts.replaceStoredRow(head);
+            await act(async () => { await sync.refreshArtifactsByIds(['document']); });
+            expect(getStorage().getState().artifacts.document?.hasOpenDesignPreviewLink).toBe(true);
+            const artifactReads = () => served.requests.filter(request => request.path === '/v1/artifacts/read'
+                || request.path === '/v1/artifacts/document').length;
+            const readsBefore = artifactReads();
+            await askToDelete();
+            expect(confirmation.mock.calls.at(-1)?.[1]).toContain('approvals.deletePublicLinkConsequence');
+            expect(artifactReads()).toBe(readsBefore);
+        } finally {
             await screen.unmount();
         }
     });
