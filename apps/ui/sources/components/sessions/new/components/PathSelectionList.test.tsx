@@ -433,7 +433,9 @@ describe('PathSelectionList', () => {
         }) });
         listMachineFileBrowserDirectoryEntriesMock.mockImplementation(async ({ payload }) => ({
             ok: true,
-            entries: payload.path === parent ? [{ type: 'directory', name: 'repo', path: folder }] : [],
+            entries: DaemonFilesystemListDirectoryRequestSchema.parse(payload).path === parent
+                ? [{ type: 'directory', name: 'repo', path: folder }]
+                : [],
         }));
         const setSelectedPath = vi.fn();
         const setDraftSelectedPath = vi.fn();
