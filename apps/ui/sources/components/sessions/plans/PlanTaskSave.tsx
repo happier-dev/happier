@@ -8,7 +8,6 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 import type { PlanTaskSaveState } from './planTaskSaveState';
-import { PlanVersionChangeView } from './PlanVersionChangeView';
 
 type Line = Readonly<{ icon: IconName; title: string; detail?: string }>;
 
@@ -51,10 +50,8 @@ export function PlanTaskSave(props: Readonly<{
     onCheck?: () => void | Promise<void>;
     onOpen?: () => void;
     onSaveAsNew?: () => void | Promise<void>;
-    /** Compares this plan with the saved job. Changes nothing. */
-    onCompare?: () => void | Promise<void>;
-    onUseNewVersion?: () => void | Promise<void>;
-    onLeaveChange?: () => void;
+    /** Shows what this plan would do to the saved job. Changes nothing. */
+    onCompare?: () => void;
     testID?: string;
 }>) {
     const styles = stylesheet;
@@ -62,16 +59,15 @@ export function PlanTaskSave(props: Readonly<{
     const { state } = props;
     const testID = props.testID ?? 'plan-task-save';
     const line = lineFor(state, props.count, props.titles ?? [], props.of ?? 'plan');
-    const change = state.kind === 'changed' ? state.change : undefined;
     const comparing = state.kind === 'changed' && state.look === 'reading';
     // Starting is the card's one main button, so these stay quieter.
     const check = state.kind === 'unsure' && props.onCheck
         ? <RoundButton testID={`${testID}-check`} size="small" display="secondary" title={t('session.planOutput.checkSave')} action={async () => props.onCheck?.()} /> : null;
-    const compare = state.kind === 'changed' && !change && props.onCompare
-        ? <RoundButton testID={`${testID}-compare`} size="small" display="secondary" loading={comparing} disabled={comparing} title={t('session.planOutput.seeChanges')} action={async () => props.onCompare?.()} /> : null;
-    const saveAsNew = !change && !comparing && (state.kind === 'changed' || state.kind === 'deleted') && props.onSaveAsNew
+    const compare = state.kind === 'changed' && props.onCompare
+        ? <RoundButton testID={`${testID}-compare`} size="small" display="secondary" loading={comparing} disabled={comparing} title={t('session.planOutput.seeChanges')} onPress={props.onCompare} /> : null;
+    const saveAsNew = !comparing && (state.kind === 'changed' || state.kind === 'deleted') && props.onSaveAsNew
         ? <RoundButton testID={`${testID}-new`} size="small" display="secondary" title={t('session.planOutput.saveAsNewTasks')} action={async () => props.onSaveAsNew?.()} /> : null;
-    const open = !change && (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
+    const open = (state.kind === 'saved' || state.kind === 'changed') && props.onOpen
         ? <RoundButton testID={`${testID}-open`} size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={props.onOpen} /> : null;
     const again = (state.kind === 'absent' || state.kind === 'refused') && props.onSave
         ? <RoundButton testID={`${testID}-again`} size="small" display="secondary" title={t('session.planOutput.saveTasks')} action={async () => { await props.onSave?.(); }} /> : null;
@@ -85,7 +81,6 @@ export function PlanTaskSave(props: Readonly<{
                 </View>
             </View>
             {check || again || compare || saveAsNew || open ? <View style={styles.actions}>{check}{again}{compare}{saveAsNew}{open}</View> : null}
-            {change ? <PlanVersionChangeView change={change} onUse={props.onUseNewVersion} onLeave={props.onLeaveChange} testID={`${testID}-change`} /> : null}
         </View>
     );
 }

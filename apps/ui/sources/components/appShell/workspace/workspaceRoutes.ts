@@ -126,6 +126,7 @@ export const workspaceRouteFiles: Readonly<Record<string, string>> = {
     "session/[id]/log": "./(app)/session/[id]/log.tsx",
     "session/[id]/message/[messageId]": "./(app)/session/[id]/message/[messageId].tsx",
     "session/[id]/permissions": "./(app)/session/[id]/permissions.tsx",
+    "session/[id]/plan-change": "./(app)/session/[id]/plan-change.tsx",
     "session/[id]/resources": "./(app)/session/[id]/resources.tsx",
     "session/[id]/runs": "./(app)/session/[id]/runs.tsx",
     "session/[id]/runs/[runId]": "./(app)/session/[id]/runs/[runId].tsx",

@@ -1,15 +1,32 @@
+import type { PiecePictureMark } from '@happier-dev/plugin-ui/presentation';
+
+/** One phase of the job as it would stand. A job without phases has one without a title. */
+export type PlanVersionPhase = Readonly<{
+    key: string;
+    title: string;
+    tasks: readonly Readonly<{ id: string; title: string; state: PiecePictureMark['state'] }>[];
+}>;
+
 /** What using the new version would do to the saved job, in titles this person can read. */
 export type PlanVersionChange = Readonly<{
     added: readonly Readonly<{ id: string; title: string; phase?: string }>[];
     addedPhases: readonly string[];
     /** Nobody had begun these. */
     gone: readonly Readonly<{ id: string; title: string }>[];
-    /** Begun or finished work; it stays as it is. */
+    /** Somebody works on these, and none of them changes. */
     goesOn: readonly Readonly<{ id: string; title: string }>[];
     /** Saved Tasks that get another order or phase. */
     rearranged: number;
+    /** The job's own name, and its phases with the new version laid over them. */
+    job?: string;
+    picture: readonly PlanVersionPhase[];
     /** Somebody changed the job while this person was reading; what stands here is read again. */
-    readAgain?: true;
+    readAgain?: Readonly<{
+        /** Work that would have fallen away and began meanwhile, so it goes on. */
+        began: readonly string[];
+        /** How many Tasks would have fallen away before. */
+        goneBefore: number;
+    }>;
     /** This Task has a discussion, so it stays in the job. */
     keeps?: readonly Readonly<{ id: string; title: string }>[];
 }>;

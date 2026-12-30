@@ -1,0 +1,63 @@
+import * as React from 'react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { act, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createExpoRouterMock } from '@/dev/testkit/mocks/router';
+import { storage } from '@/sync/domains/state/storage';
+
+import { PlanChangePage } from './PlanChangePage';
+import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
+
+const router = vi.hoisted(() => ({ current: null as null | ReturnType<typeof createExpoRouterMock> }));
+vi.mock('expo-router', async () => {
+    router.current = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock();
+    return router.current.module;
+});
+
+installDisconnectedServerSocketBoundary();
+afterEach(standardCleanup);
+
+const SOURCE = { kind: 'native_exit_plan', id: 'plan-request' } as const;
+
+/** A job saved from an Agent's plan, and the same request as the Session now has it: with a changed plan. */
+async function openChange() {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount({ ...home.offer, title: undefined, source: SOURCE });
+    await act(async () => { await card.getCurrent().save(); });
+    const saved = card.getCurrent().saved!;
+    await card.unmount();
+    storage.getState().applySessions([createSessionFixture({
+        id: 'lead', serverId: home.offer.serverId!,
+        agentState: { controlledByUser: false, requests: { [SOURCE.id]: { tool: 'ExitPlanMode', createdAt: 1, arguments: {
+            plan: '# Kontor Pay brings its own payment page\n\nSo we show theirs instead of building one.',
+            tasks: [{ id: 'build', title: 'Build' }, { id: 'pay', title: 'Show their payment page' }],
+        } } } },
+    })]);
+    const screen = await renderScreen(<PlanChangePage sessionId="lead" serverId={home.offer.serverId!} source={SOURCE} />);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-use')).toBeTruthy());
+    return { home, saved, screen, words: () => screen.getTextContent() };
+}
+
+it('reads the changed plan from its address, says what it would do, and goes to the job once it is used', async () => {
+    const { home, saved, screen, words } = await openChange();
+    for (const text of ['Kontor Pay brings its own payment page', 'So we show theirs instead of building one.', 'Show their payment page', 'Review']) {
+        expect(words()).toContain(text);
+    }
+    expect(home.batches).toHaveLength(0);
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(router.current!.spies.replace).toHaveBeenCalledWith(expect.stringContaining(saved.jobTaskId!)));
+    expect(home.batches[0]!.removals.map(({ taskId }) => taskId)).toEqual([saved.tasks[1]!.taskId]);
+});
+
+it('changes nothing and says who began when the job moved on while the person was reading', async () => {
+    const { home, saved, screen, words } = await openChange();
+    home.begin(saved.tasks[1]!.taskId);
+    await pressTestInstanceAsync(screen.findByTestId('plan-change-use')!);
+    await vi.waitFor(() => expect(screen.findByTestId('plan-change-note')).toBeTruthy());
+    expect(words()).toContain('Nothing was changed yet');
+    expect(words()).toContain('“Review” began while you were looking');
+    expect(home.taskIds()).toContain(saved.tasks[1]!.taskId);
+    expect(screen.findByTestId('plan-change-use')).toBeTruthy();
+});

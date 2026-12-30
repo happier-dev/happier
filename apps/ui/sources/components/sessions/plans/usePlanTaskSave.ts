@@ -25,6 +25,8 @@ import { recordSessionWorkEvent } from '@/sync/ops/sessions/sessionWorkEvents';
 
 import { canSavePlanTasks, type PlanTaskSaveState, type PlanVersionChange } from './planTaskSaveState';
 import { takePlanTasks, taskFailure } from './planTaskTakes';
+import { buildPlanChangeRoute } from './planChangeRoute';
+import { projectPlanVersionPicture } from './planVersionPicture';
 
 type PlanInput = ReturnType<typeof InternalTaskPlanCreateInputSchema.parse>['plan'];
 type ListedTasks = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
@@ -39,6 +41,7 @@ type OfferedPlan = Readonly<Omit<PlanInput, 'compare' | 'copy' | 'joins' | 'revi
 }>;
 type SavedPlanTasks = Pick<ReturnType<typeof InternalTaskPlanCreateAppliedSchema.parse>, 'jobTaskId' | 'tasks' | 'alreadySaved'>;
 type ActionReply = ReturnType<typeof InternalTaskCreateOutputSchema.parse> | ReturnType<typeof InternalTaskReadOutputSchema.parse>;
+type JobList = Extract<ReturnType<typeof InternalTaskListOutputSchema.parse>, { status: 'ok' }>;
 type Operation = 'lookup' | 'check' | 'save' | 'copy' | 'compare' | 'revise';
 type Review = Readonly<{ review: string; change: PlanVersionChange }>;
 type Presentation = Readonly<{ state: PlanTaskSaveState; saved?: SavedPlanTasks; openTaskId?: string; review?: string }>;
@@ -85,16 +88,23 @@ function presentReply(reply: ActionReply | null, operation: Operation, prior = U
 function projectReview(
     plan: PlanInput,
     comparison: NonNullable<ReturnType<typeof InternalTaskPlanChangedSchema.parse>['comparison']>,
-    titles: ReadonlyMap<string, string>,
-    readAgain: boolean,
+    list: JobList,
+    job: Readonly<{ ownerAccountId: string; jobTaskId: string }>,
+    jobTitle: string | undefined,
+    before: PlanVersionChange | undefined,
 ): Review {
+    const todos = new Map(list.todos.flatMap(todo =>
+        (todo.ownerAccountId ?? list.scope.accountId) === job.ownerAccountId ? [[todo.id, todo]] : []));
     const milestones = plan.milestones ?? [];
     const phases = new Map(milestones.flatMap(({ id, title }) => id === undefined ? [] : [[id, title]]));
     const added = new Set(comparison.added);
     const named = (ids: readonly string[]) => ids.flatMap(id => {
-        const title = titles.get(id);
+        const title = todos.get(id)?.title;
         return title ? [{ id, title }] : [];
     });
+    // Finished work isn't changed either, but nobody has to be told that it goes on.
+    const goesOn = named(comparison.underWay.filter(id => !todos.get(id)?.done));
+    const underWay = new Set(comparison.underWay);
     return { review: comparison.review, change: {
         added: plan.tasks.flatMap(({ id, title, milestoneId }) => {
             if (!added.has(id)) return [];
@@ -103,10 +113,17 @@ function projectReview(
         }),
         addedPhases: comparison.addedPhases.flatMap(position => milestones[position]?.title ?? []),
         gone: named(comparison.removable),
-        goesOn: named(comparison.underWay),
+        goesOn,
         rearranged: new Set([...comparison.dependenciesChanged, ...comparison.moved]).size,
-        ...(readAgain ? { readAgain: true } : {}),
+        ...(jobTitle ? { job: jobTitle } : {}),
+        picture: projectPlanVersionPicture({ list, ...job, plan, comparison }),
+        ...(before ? { readAgain: { began: before.gone.flatMap(({ id, title }) => underWay.has(id) ? [title] : []), goneBefore: before.gone.length } } : {}),
     } };
+}
+
+/** What another look at the saved job may still replace. */
+function awaitsLookup(state: Presentation['state']): boolean {
+    return state.kind === 'unsaved' || (state.kind === 'changed' && !state.change && !state.look);
 }
 
 type Offer = {
@@ -138,7 +155,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     }, [offer]);
 
     const [published, setPublished] = React.useState<{ offer: Offer; value: Presentation } | null>(null);
-    const { state, saved = null, openTaskId } = published?.offer === offer ? published.value : UNSAVED;
+    const known = published?.offer === offer;
+    const { state, saved = null, openTaskId } = known ? published.value : UNSAVED;
     const publish = React.useCallback((value: Presentation) => {
         offer.presented = value;
         setPublished({ offer, value });
@@ -167,17 +185,20 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
     }, [executeValue]);
 
     const readReview = React.useCallback(async (
-        plan: PlanInput, reply: ActionReply | null, ownerAccountId: string, readAgain: boolean,
+        plan: PlanInput, reply: ActionReply | null, ownerAccountId: string, before: PlanVersionChange | undefined,
     ): Promise<Review | undefined> => {
         if (reply?.status !== 'refused' || reply.reason !== 'task_plan_changed' || !('comparison' in reply) || !reply.comparison) return;
         try {
-            const list = InternalTaskListOutputSchema.parse(await executeValue('tasks.internal.list', {
-                descendantsOf: { ownerAccountId, taskId: reply.jobTaskId },
-            }));
+            const address = { ownerAccountId, taskId: reply.jobTaskId };
+            const [listed, job] = await Promise.all([
+                executeValue('tasks.internal.list', { descendantsOf: address }),
+                // The list holds what is inside the job. Without its name the comparison still stands.
+                executeValue('tasks.internal.read', address).then(value => InternalTaskReadOutputSchema.parse(value)).catch(() => null),
+            ]);
+            const list = InternalTaskListOutputSchema.parse(listed);
             if (list.status !== 'ok') return;
-            const titles = new Map(list.todos.flatMap(todo =>
-                (todo.ownerAccountId ?? list.scope.accountId) === ownerAccountId ? [[todo.id, todo.title]] : []));
-            return projectReview(plan, reply.comparison, titles, readAgain);
+            const jobTitle = job?.status === 'applied' && 'todo' in job ? job.todo.title : undefined;
+            return projectReview(plan, reply.comparison, list, { ownerAccountId, jobTaskId: reply.jobTaskId }, jobTitle, before);
         } catch {
             return undefined;
         }
@@ -185,13 +206,17 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     const readOfferedPlan = React.useEffectEvent(() => ask(makePlan(), true));
     const hasTasks = tasks.length > 0;
+    const waits = awaitsLookup(state);
     React.useEffect(() => {
-        if (!visible || !binding || !ready || !hasPlan || state.kind !== 'unsaved') return;
+        // Its change is used on another page, so a hidden card that says "changed" looks again when the person is back.
+        if (!visible && waits && state.kind === 'changed') offer.lookedUp = undefined;
+        if (!visible || !binding || !ready || !hasPlan || !waits) return;
         const moment = answered ? 'answered' : 'open';
         let disposed = false;
         let queued = false;
         const lookup = (): void => {
-            if (disposed || active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
+            const seen = offer.presented;
+            if (disposed || active.current !== offer || !isCurrent() || !awaitsLookup(seen.state)) return;
             if (offer.lookup) {
                 if (!queued) {
                     queued = true;
@@ -204,9 +229,8 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             }
             offer.lookedUp = moment;
             offer.lookup = readOfferedPlan().then(reply => {
-                if (active.current !== offer || !isCurrent() || offer.presented !== UNSAVED) return;
-                const result = presentReply(reply, 'lookup');
-                if (result) publish(result);
+                if (active.current !== offer || !isCurrent() || offer.presented !== seen) return;
+                publish(presentReply(reply, 'lookup') ?? seen);
             }).finally(() => { offer.lookup = undefined; });
         };
         const watch = !answered && hasTasks && kind !== 'session_work'
@@ -222,7 +246,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             disposed = true;
             watch?.dispose();
         };
-    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, isCurrent, publish]);
+    }, [visible, answered, binding, ready, hasPlan, hasTasks, kind, offer, state.kind, waits, isCurrent, publish]);
 
     const run = React.useCallback((
         operation: Exclude<Operation, 'lookup'>, shownChange?: PlanVersionChange,
@@ -283,7 +307,7 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
             }
             const reply = await ask(plan, reading);
             const review = comparing || operation === 'revise'
-                ? await readReview(plan, reply, binding.scope.accountId, operation === 'revise') : undefined;
+                ? await readReview(plan, reply, binding.scope.accountId, operation === 'revise' ? shownChange : undefined) : undefined;
             return presentReply(reply, operation, prior, review) ?? UNSURE;
         };
         const pending = request().then(async result => {
@@ -350,26 +374,28 @@ export function usePlanTaskSave({ sessionId, serverId, source: { kind, id }, tit
 
     // Task pages show the App's own Account; a plan on another Home has none to open here.
     const appScope = useActiveServerAccountScope();
-    const openHref = openTaskId && accountId && areServerAccountScopesEqual(appScope, scope)
-        ? buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(openTaskId, accountId) }))
-        : null;
+    const inApp = areServerAccountScopesEqual(appScope, scope);
+    const taskHref = React.useCallback((taskId: string) => accountId && inApp
+        ? buildPluginAppPageRoutePath(buildTriageEntryPageV1({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(taskId, accountId) }))
+        : null, [accountId, inApp]);
+    const openHref = openTaskId ? taskHref(openTaskId) : null;
     const shownChange = state.kind === 'changed' ? state.change : undefined;
     return {
         state, saved,
+        /** Somebody has answered whether this plan is saved. */
+        known,
         account: binding ? readServerAccountScopeOwnerLifetime(binding) : null,
         /** The Account is bound, so a save can be sent. */
         ready,
         prepareStart,
         openHref,
+        taskHref,
+        /** Its own page says what a new version does to the saved job. */
+        changeHref: state.kind === 'changed' && kind !== 'session_work' ? buildPlanChangeRoute({ sessionId, serverId: home, source: { kind, id } }) : null,
         save: React.useCallback(() => run('save'), [run]),
         check: React.useCallback(() => run('check'), [run]),
         saveAsNew: React.useCallback(() => run('copy'), [run]),
         compare: React.useCallback(async () => { await run('compare'); }, [run]),
-        leaveChange: React.useCallback(() => {
-            const { state, openTaskId } = offer.presented;
-            if (active.current !== offer || !isCurrent() || state.kind !== 'changed') return;
-            publish({ state: { kind: 'changed' }, openTaskId });
-        }, [isCurrent, offer, publish]),
         useNewVersion: React.useCallback(() => run('revise', shownChange), [run, shownChange]),
     };
 }

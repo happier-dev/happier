@@ -1,182 +1,25 @@
 import { createHash } from 'node:crypto';
 import * as React from 'react';
 import { SESSION_WORK_EVENT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/messages/sessionWorkEventV1';
-import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 
 import { act, createDeferred, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
-import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
 import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import type { KvItem } from '@/sync/api/account/apiKv';
-import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
-import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
 
+import { mountPlanSaveHome } from './planSaveHomeTestHelpers';
 import { usePlanTaskSave } from './usePlanTaskSave';
 
 installDisconnectedServerSocketBoundary();
 afterEach(standardCleanup);
 
-type Offer = Parameters<typeof usePlanTaskSave>[0];
-
-function encodePlain(value: unknown): string {
-    return Buffer.from(JSON.stringify(value)).toString('base64');
-}
-
-function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
-    return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
-}
-
-async function mountHome({ versioned = false, rejectChatWrite = false } = {}) {
-    onTestFinished(await installRealActionExecutorModuleLoader());
-    const rows = new Map<string, KvItem>();
-    const kv = createAccountKvHttpFixture({ rows });
-    const chatWrites: unknown[] = [];
-    const chatLookups: string[] = [];
-    const chatRows = new Map<string, unknown>();
-    let nextWrite: ((response: Response) => Response | Promise<Response>) | undefined;
-    let nextLookup: ((response: Response) => Promise<Response>) | undefined;
-    let lookups = 0;
-    let writes = 0;
-    let titleReads = 0;
-    const batches: ReturnType<typeof TaskPlanBatchRequestV1Schema.parse>[] = [];
-    let discussionTaskId: string | undefined;
-    let unavailableTaskId: string | undefined;
-    const routeWrite = async (response: Response | null) => {
-        if (!response) throw new Error('KV write fixture did not respond');
-        writes++;
-        const deliver = nextWrite;
-        nextWrite = undefined;
-        return deliver ? await deliver(response) : response;
-    };
-    const served = await serveActionHomes({
-        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
-        async route({ url, method, path, body }) {
-            if (url.pathname === '/v2/sessions/lead') {
-                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
-            }
-            const transcriptPath = '/v2/sessions/lead/messages';
-            if (method === 'GET' && url.pathname.startsWith(`${transcriptPath}/by-local-id/`)) {
-                const localId = decodeURIComponent(url.pathname.slice(`${transcriptPath}/by-local-id/`.length));
-                chatLookups.push(localId);
-                const message = chatRows.get(localId);
-                return message ? Response.json({ message }) : Response.json({}, { status: 404 });
-            }
-            if (method === 'POST' && path === transcriptPath) {
-                chatWrites.push(body);
-                if (rejectChatWrite) return Response.json({ error: 'unavailable' }, { status: 503 });
-                if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
-                    return Response.json({ error: 'missing_local_id' }, { status: 400 });
-                }
-                const localId = body.localId;
-                const didWrite = !chatRows.has(localId);
-                if (didWrite) chatRows.set(localId, { ...body, id: localId, seq: chatRows.size + 1, createdAt: 1 });
-                return Response.json({ didWrite, message: { id: localId, localId, seq: 1, createdAt: 1 } });
-            }
-            if (path === '/v1/tasks/batch') {
-                const batch = TaskPlanBatchRequestV1Schema.parse(body);
-                batches.push(batch);
-                const discussing = batch.removals.find(({ taskId }) => taskId === discussionTaskId);
-                if (discussing) return Response.json({ error: 'task_has_discussion', key: `todo.${discussing.taskId}` }, { status: 409 });
-
-                // Reuse the fixture's HTTP CAS for the sealed rows returned by the real Action.
-                const mutations = [
-                    ...batch.writes.map(({ taskId, expectedVersion, content }) => ({
-                        key: `todo.${taskId}`, version: expectedVersion, value: encodePlain(content),
-                    })),
-                    ...batch.removals.map(({ taskId, expectedVersion }) => ({
-                        key: `todo.${taskId}`, version: expectedVersion, value: null,
-                    })),
-                    { key: 'todo.index', version: batch.index.expectedVersion, value: batch.index.value },
-                ];
-                return routeWrite(await kv.handleFetch(new URL('/v1/kv', url), {
-                    method: 'POST', body: JSON.stringify({ mutations }),
-                }));
-            }
-            if (path === '/v1/tasks') {
-                if (versioned) {
-                    const selection = url.searchParams.get('selection');
-                    if (selection === null) titleReads++;
-                    else lookups++;
-                    const ids = selection === null ? null : new Set(
-                        (JSON.parse(selection).tasks as { taskId: string }[]).map(({ taskId }) => taskId),
-                    );
-                    const tasks = [...rows.values()].flatMap(row => {
-                        if (!row.key.startsWith('todo.') || row.key === 'todo.index') return [];
-                        const taskId = row.key.slice('todo.'.length);
-                        if (ids ? !ids.has(taskId) : taskId === unavailableTaskId) return [];
-                        return [{ ownerAccountId: 'owner', taskId, access: 'owner', encryptionMode: 'plain',
-                            encryptedDataKey: null, version: row.version, content: readPlain(row) }];
-                    });
-                    const response = Response.json({ tasks, ...(ids && { selectionApplied: true }) });
-                    if (selection !== null && nextLookup) {
-                        const deliver = nextLookup;
-                        nextLookup = undefined;
-                        return deliver(response);
-                    }
-                    return response;
-                }
-                if (url.searchParams.size > 0) lookups++;
-                if (url.searchParams.has('selection') && unavailableTaskId) {
-                    return Response.json({ selectionApplied: true, tasks: [], unavailableTasks: [{
-                        ownerAccountId: 'owner', taskId: unavailableTaskId,
-                        error: 'task_content_unavailable', reason: 'task_content_invalid',
-                    }] });
-                }
-                // A Home without selected Task reads uses the existing KV transport.
-                return Response.json({ tasks: [] });
-            }
-            const response = await kv.handleFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
-            if (response && method === 'POST' && path === '/v1/kv') {
-                return routeWrite(response);
-            }
-            return response ?? undefined;
-        },
-    });
-    onTestFinished(served.dispose);
-    const offer: Offer = {
-        serverId: served.homes.home!.id, sessionId: 'lead', source: { kind: 'plan_run', id: 'run' },
-        title: 'Move the project', visible: true,
-        tasks: [{ id: 'build', title: 'Build' }, { id: 'review', title: 'Review', blockedBy: ['build'] }],
-    };
-    return {
-        offer,
-        mount: (initialProps = offer) => renderHook(usePlanTaskSave, { initialProps }),
-        get lookups() { return lookups; },
-        get writes() { return writes; },
-        get titleReads() { return titleReads; },
-        batches, chatWrites, chatRows, chatLookups,
-        discuss: (id: string) => { discussionTaskId = id; },
-        editTitle: (id: string, title: string) => {
-            const row = rows.get(`todo.${id}`)!;
-            const envelope = readPlain(row);
-            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, title } }) });
-        },
-        clearVersionBaseline: () => {
-            const row = rows.get('todo.index')!;
-            const envelope = readPlain(row);
-            delete envelope.v.savedPlans;
-            rows.set(row.key, { ...row, value: encodePlain(envelope) });
-        },
-        taskIds: () => [...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index').map(key => key.slice(5)).sort(),
-        deleteTask: (id: string) => rows.delete(`todo.${id}`),
-        hideTaskContent: (taskId: string) => { unavailableTaskId = taskId; },
-        onNextWrite: (deliver: NonNullable<typeof nextWrite>) => { nextWrite = deliver; },
-        onNextLookup: (deliver: NonNullable<typeof nextLookup>) => { nextLookup = deliver; },
-        pushTaskChange: (cursor: number, taskId = 'elsewhere') => {
-            const changes = [{ kind: 'kv' as const, cursor, entityId: 'self', changedAt: cursor,
-                hint: { keys: [`todo.${taskId}`, 'todo.index'] } }];
-            publishActivePluginCollectionChanges(changes, planSyncActionsFromChanges(changes).kv,
-                { serverId: served.homes.home!.id, accountId: 'owner' });
-        },
-    };
-}
-
 it('shows Tasks saved on another open device with one lookup for its change', async () => {
-    const home = await mountHome({ versioned: true });
+    const home = await mountPlanSaveHome({ versioned: true });
     const reader = await home.mount();
     const writer = await home.mount({ ...home.offer, visible: false });
     await vi.waitFor(() => expect(home.lookups).toBe(1));
@@ -195,7 +38,7 @@ it('shows Tasks saved on another open device with one lookup for its change', as
 });
 
 it('folds changes during a lookup into one follow-up read', async () => {
-    const home = await mountHome({ versioned: true });
+    const home = await mountPlanSaveHome({ versioned: true });
     const release = createDeferred<void>();
     onTestFinished(() => release.resolve());
     home.onNextLookup(async response => {
@@ -221,7 +64,7 @@ it('folds changes during a lookup into one follow-up read', async () => {
 });
 
 it('does not re-read answered plans or session work on pushed Task changes', async () => {
-    const home = await mountHome({ versioned: true });
+    const home = await mountPlanSaveHome({ versioned: true });
     const answered = await home.mount({ ...home.offer, answered: true });
     const work = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'work' }, visible: false });
     await vi.waitFor(() => expect(home.lookups).toBe(1));
@@ -233,7 +76,7 @@ it('does not re-read answered plans or session work on pushed Task changes', asy
 });
 
 it('returns the committed job and Task ids to Start', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount();
     await act(async () => {
         const saved = await card.getCurrent().save();
@@ -285,7 +128,7 @@ it('leaves a shared Session proposal unsaved until the colleague saves it to the
 });
 
 it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creating a second job', async reply => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     home.onNextWrite(() => {
         if (reply === 'lost') throw new TypeError('connection lost after commit');
         return new Response('unreadable', { status: 200 });
@@ -304,7 +147,7 @@ it.each(['lost', 'unreadable'] as const)('checks a %s commit reply without creat
 });
 
 it.each(['save', 'check'] as const)('records the Work save once in the lead chat through %s', async operation => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'run' }, visible: false });
     if (operation === 'check') {
         home.onNextWrite(() => { throw new TypeError('connection lost after commit'); });
@@ -340,7 +183,7 @@ it.each(['save', 'check'] as const)('records the Work save once in the lead chat
 });
 
 it('adds no second chat line when another device saves the same Work', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const offer = { ...home.offer, source: { kind: 'session_work' as const, id: 'run' }, visible: false };
     const first = await home.mount(offer);
     await act(async () => { expect(await first.getCurrent().save()).not.toBeNull(); });
@@ -362,7 +205,7 @@ it('adds no second chat line when another device saves the same Work', async () 
 });
 
 it('keeps saved Work saved when the chat rejects its event', async () => {
-    const home = await mountHome({ rejectChatWrite: true });
+    const home = await mountPlanSaveHome({ rejectChatWrite: true });
     const card = await home.mount({ ...home.offer, source: { kind: 'session_work', id: 'run' }, visible: false });
     await act(async () => { expect(await card.getCurrent().save()).not.toBeNull(); });
     await vi.waitFor(() => expect(home.chatWrites).toHaveLength(1));
@@ -372,7 +215,7 @@ it('keeps saved Work saved when the chat rejects its event', async () => {
 });
 
 it('keeps Check save unsure when the committed Task content is unavailable', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount({ ...home.offer, tasks: [{ id: 'build', title: 'Build' }] });
     home.onNextWrite(() => { throw new TypeError('connection lost after commit'); });
     await act(async () => { expect(await card.getCurrent().save()).toBeNull(); });
@@ -388,7 +231,7 @@ it('keeps Check save unsure when the committed Task content is unavailable', asy
 });
 
 it('a fresh card finds the same saved Tasks once when the offer becomes visible', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const first = await home.mount();
     await act(async () => { await first.getCurrent().save(); });
     const saved = first.getCurrent().saved;
@@ -410,7 +253,7 @@ it('a fresh card finds the same saved Tasks once when the offer becomes visible'
 });
 
 it('preserves the original job when a changed offer is saved as a copy and checked after a lost reply', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount();
     await act(async () => { await card.getCurrent().save(); });
     const original = home.taskIds();
@@ -432,7 +275,7 @@ it('preserves the original job when a changed offer is saved as a copy and check
 });
 
 it('reports a deleted job without silently recreating it', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const first = await home.mount();
     await act(async () => { await first.getCurrent().save(); });
     const job = first.getCurrent().saved?.jobTaskId;
@@ -447,7 +290,7 @@ it('reports a deleted job without silently recreating it', async () => {
 });
 
 it('shares the pending save between two presses and writes once', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const committed = createDeferred<void>();
     const reply = createDeferred<void>();
     onTestFinished(() => reply.resolve());
@@ -472,7 +315,7 @@ it('shares the pending save between two presses and writes once', async () => {
 });
 
 it('keeps saved Tasks saved when Start is pressed while the sign-in is being replaced', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount();
     await act(async () => { await card.getCurrent().save(); });
     const pressed = card.getCurrent().save;
@@ -489,7 +332,7 @@ it('keeps saved Tasks saved when Start is pressed while the sign-in is being rep
 });
 
 it('drops a pending answer when the offered tasks change', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const committed = createDeferred<void>();
     const reply = createDeferred<void>();
     onTestFinished(() => reply.resolve());
@@ -513,7 +356,7 @@ it('drops a pending answer when the offered tasks change', async () => {
 });
 
 it('shows the saved mapping when a suspended transcript returns after the commit reply', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const committed = createDeferred<void>();
     const reply = createDeferred<void>();
     onTestFinished(() => reply.resolve());
@@ -549,7 +392,7 @@ it('shows the saved mapping when a suspended transcript returns after the commit
 });
 
 it('compares by request and recovers a revised job after keeping a discussed Task and losing the reply', async () => {
-    const home = await mountHome({ versioned: true });
+    const home = await mountPlanSaveHome({ versioned: true });
     const offer = { ...home.offer, tasks: [...home.offer.tasks, { id: 'hidden', title: 'Private follow-up' }] };
     const card = await home.mount(offer);
     await act(async () => { await card.getCurrent().save(); });
@@ -571,7 +414,13 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
     const change = {
         added: [{ id: 'verify', title: 'Verify', phase: 'Testing' }],
         addedPhases: ['Testing', 'Release'], gone: [{ id: review.taskId, title: 'Review' }],
-        goesOn: [], rearranged: 1,
+        goesOn: [], rearranged: 1, job: 'Move the project',
+        // The job as it stands, with what is added and what falls away laid over it.
+        picture: [
+            { key: '', title: '', tasks: [{ id: original.tasks[0]!.taskId, title: 'Build', state: 'can_start' }, { id: review.taskId, title: 'Review', state: 'gone' }] },
+            { key: 'new-phase:0', title: 'Testing', tasks: [{ id: 'new:verify', title: 'Verify', state: 'new' }] },
+            { key: 'new-phase:1', title: 'Release', tasks: [] },
+        ],
     };
     expect(card.getCurrent().state).toEqual({ kind: 'changed', change });
 
@@ -599,7 +448,7 @@ it('compares by request and recovers a revised job after keeping a discussed Tas
 });
 
 it('counts rearranged Tasks once even when their titles are missing from the job list', async () => {
-    const home = await mountHome({ versioned: true });
+    const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount();
     await act(async () => { await card.getCurrent().save(); });
     const build = card.getCurrent().saved!.tasks[0]!.taskId;
@@ -615,8 +464,8 @@ it('counts rearranged Tasks once even when their titles are missing from the job
     expect(card.getCurrent().state).toMatchObject({ kind: 'changed', change: { rearranged: 2 } });
 });
 
-it('replaces a stale review and discards it when the person leaves the comparison', async () => {
-    const home = await mountHome({ versioned: true });
+it('replaces a stale review and names what began meanwhile', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
     const card = await home.mount();
     await act(async () => { await card.getCurrent().save(); });
     const reviewedTask = card.getCurrent().saved!.tasks[1]!.taskId;
@@ -627,18 +476,14 @@ it('replaces a stale review and discards it when the person leaves the compariso
     const staleConfirm = card.getCurrent().useNewVersion;
     home.editTitle(reviewedTask, 'Personally edited review');
     await act(async () => { expect(await staleConfirm()).toBeNull(); });
-    expect(card.getCurrent().state).toEqual({ kind: 'changed', change: {
-        added: [], addedPhases: ['Release'], gone: [], goesOn: [], rearranged: 0, readAgain: true,
+    expect(card.getCurrent().state).toMatchObject({ kind: 'changed', change: {
+        added: [], addedPhases: ['Release'], gone: [], goesOn: [], rearranged: 0, readAgain: { began: [], goneBefore: 0 },
     } });
     expect(home.batches).toHaveLength(0);
     expect(home.writes).toBe(1);
     await act(async () => { expect(await staleConfirm()).toBeNull(); });
-    await act(async () => { card.getCurrent().leaveChange(); });
-    expect(card.getCurrent().state).toEqual({ kind: 'changed' });
-    await act(async () => { expect(await card.getCurrent().useNewVersion()).toBeNull(); });
     expect(home.batches).toHaveLength(0);
 
-    await act(async () => { await card.getCurrent().compare(); });
     await act(async () => { expect(await card.getCurrent().useNewVersion()).not.toBeNull(); });
     expect(card.getCurrent().state).toEqual({ kind: 'saved', count: 2 });
     expect(home.batches).toHaveLength(1);
@@ -647,8 +492,33 @@ it('replaces a stale review and discards it when the person leaves the compariso
     expect(home.writes).toBe(2);
 });
 
+it('keeps work that began while the person was looking, and tells the card when the job was changed on its page', async () => {
+    const home = await mountPlanSaveHome({ versioned: true });
+    const card = await home.mount();
+    await act(async () => { await card.getCurrent().save(); });
+    const [build, review] = card.getCurrent().saved!.tasks;
+    const next = { ...home.offer, tasks: [{ id: 'pay', title: 'Pay' }] };
+    await card.rerender(next);
+    const page = await home.mount(next);
+    for (const view of [card, page]) await vi.waitFor(() => expect(view.getCurrent().state).toEqual({ kind: 'changed' }));
+    await act(async () => { await page.getCurrent().compare(); });
+    home.begin(build!.taskId);
+    await act(async () => { expect(await page.getCurrent().useNewVersion()).toBeNull(); });
+    expect(page.getCurrent().state).toMatchObject({ kind: 'changed', change: {
+        gone: [{ id: review!.taskId }], goesOn: [{ id: build!.taskId, title: 'Build' }], readAgain: { began: ['Build'], goneBefore: 2 },
+    } });
+    expect(home.writes).toBe(1);
+
+    await card.rerender({ ...next, visible: false });
+    await act(async () => { expect(await page.getCurrent().useNewVersion()).not.toBeNull(); });
+    expect(home.taskIds()).not.toContain(review!.taskId);
+    expect(home.taskIds()).toContain(build!.taskId);
+    await card.rerender(next);
+    await vi.waitFor(() => expect(card.getCurrent().state.kind).toBe('saved'));
+});
+
 it('can save a copy when the Home cannot provide a comparison for its older saved job', async () => {
-    const home = await mountHome();
+    const home = await mountPlanSaveHome();
     const card = await home.mount();
     await act(async () => { await card.getCurrent().save(); });
     home.clearVersionBaseline();

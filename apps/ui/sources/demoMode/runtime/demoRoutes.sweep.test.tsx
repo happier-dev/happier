@@ -212,6 +212,7 @@ function resolveRoute(file: string): { pathname: string; params: Record<string, 
         switch (segments[2]) {
             case 'file': params.path = story.checkout.diff.path; break;
             case 'commit': params.sha = 'HEAD'; break;
+            case 'plan-change': Object.assign(params, { from: 'plan_run', plan: missingRecordId }); break;
             case 'follow-people': params.direction = 'followers'; break;
             case 'follow-source': params.source = story.sessions[1].id; break;
         }
@@ -493,6 +494,9 @@ function rendersRouteControls(route: string, body: Element, content: string): bo
             return has('team-shared-kind-unknown-card');
         case 'settings/teams':
             return has('teams-directory-header');
+        case 'session/[id]/plan-change':
+            // The Demo has no plan to compare: the page says so instead of waiting.
+            return has('plan-change-page') && content.includes(t('session.planOutput.changesUnavailable'));
         case 'session/[id]/commit':
             // The Demo checkout has no commit history: its Machine answers FEATURE_UNSUPPORTED
             // (demoFilesRuntime), which the commit pane presents as its own failed read.

@@ -1,0 +1,174 @@
+import { TaskPlanBatchRequestV1Schema } from '@happier-dev/protocol/todos/taskResourceV1';
+import { onTestFinished } from 'vitest';
+
+import { renderHook } from '@/dev/testkit';
+import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
+import { createPlainSessionByIdResponseFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { installRealActionExecutorModuleLoader, serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import type { KvItem } from '@/sync/api/account/apiKv';
+import { publishActivePluginCollectionChanges } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
+import { planSyncActionsFromChanges } from '@/sync/runtime/orchestration/changesPlanner';
+
+import { usePlanTaskSave } from './usePlanTaskSave';
+
+type Offer = Parameters<typeof usePlanTaskSave>[0];
+
+function encodePlain(value: unknown): string {
+    return Buffer.from(JSON.stringify(value)).toString('base64');
+}
+
+function readPlain(row: KvItem): { t: 'plain'; v: Record<string, unknown> } {
+    return JSON.parse(Buffer.from(row.value!, 'base64').toString('utf8'));
+}
+
+/** A Home that keeps Tasks as the real one does, with the App's real Task Actions in front of it. */
+export async function mountPlanSaveHome({ versioned = false, rejectChatWrite = false } = {}) {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const rows = new Map<string, KvItem>();
+    const kv = createAccountKvHttpFixture({ rows });
+    const chatWrites: unknown[] = [];
+    const chatLookups: string[] = [];
+    const chatRows = new Map<string, unknown>();
+    let nextWrite: ((response: Response) => Response | Promise<Response>) | undefined;
+    let nextLookup: ((response: Response) => Promise<Response>) | undefined;
+    let lookups = 0;
+    let writes = 0;
+    let titleReads = 0;
+    const batches: ReturnType<typeof TaskPlanBatchRequestV1Schema.parse>[] = [];
+    let discussionTaskId: string | undefined;
+    let unavailableTaskId: string | undefined;
+    const taskResource = (row: KvItem) => ({ ownerAccountId: 'owner', taskId: row.key.slice('todo.'.length), access: 'owner',
+        encryptionMode: 'plain', encryptedDataKey: null, version: row.version, content: readPlain(row) });
+    const routeWrite = async (response: Response | null) => {
+        if (!response) throw new Error('KV write fixture did not respond');
+        writes++;
+        const deliver = nextWrite;
+        nextWrite = undefined;
+        return deliver ? await deliver(response) : response;
+    };
+    const served = await serveActionHomes({
+        homes: [{ key: 'home', serverUrl: 'https://plan-save.test', accountId: 'owner', currentAccount: true }],
+        async route({ url, method, path, body }) {
+            if (url.pathname === '/v2/sessions/lead') {
+                return Response.json(createPlainSessionByIdResponseFixture(createSessionFixture({ id: 'lead' })));
+            }
+            const transcriptPath = '/v2/sessions/lead/messages';
+            if (method === 'GET' && url.pathname.startsWith(`${transcriptPath}/by-local-id/`)) {
+                const localId = decodeURIComponent(url.pathname.slice(`${transcriptPath}/by-local-id/`.length));
+                chatLookups.push(localId);
+                const message = chatRows.get(localId);
+                return message ? Response.json({ message }) : Response.json({}, { status: 404 });
+            }
+            if (method === 'POST' && path === transcriptPath) {
+                chatWrites.push(body);
+                if (rejectChatWrite) return Response.json({ error: 'unavailable' }, { status: 503 });
+                if (!body || typeof body !== 'object' || !('localId' in body) || typeof body.localId !== 'string') {
+                    return Response.json({ error: 'missing_local_id' }, { status: 400 });
+                }
+                const localId = body.localId;
+                const didWrite = !chatRows.has(localId);
+                if (didWrite) chatRows.set(localId, { ...body, id: localId, seq: chatRows.size + 1, createdAt: 1 });
+                return Response.json({ didWrite, message: { id: localId, localId, seq: 1, createdAt: 1 } });
+            }
+            if (path === '/v1/tasks/batch') {
+                const batch = TaskPlanBatchRequestV1Schema.parse(body);
+                batches.push(batch);
+                const discussing = batch.removals.find(({ taskId }) => taskId === discussionTaskId);
+                if (discussing) return Response.json({ error: 'task_has_discussion', key: `todo.${discussing.taskId}` }, { status: 409 });
+
+                // Reuse the fixture's HTTP CAS for the sealed rows returned by the real Action.
+                const mutations = [
+                    ...batch.writes.map(({ taskId, expectedVersion, content }) => ({
+                        key: `todo.${taskId}`, version: expectedVersion, value: encodePlain(content),
+                    })),
+                    ...batch.removals.map(({ taskId, expectedVersion }) => ({
+                        key: `todo.${taskId}`, version: expectedVersion, value: null,
+                    })),
+                    { key: 'todo.index', version: batch.index.expectedVersion, value: batch.index.value },
+                ];
+                return routeWrite(await kv.handleFetch(new URL('/v1/kv', url), {
+                    method: 'POST', body: JSON.stringify({ mutations }),
+                }));
+            }
+            const exact = versioned && /^\/v1\/tasks\/owner\/([^/]+)$/.exec(path);
+            const exactRow = exact && rows.get(`todo.${decodeURIComponent(exact[1]!)}`);
+            if (exactRow) return Response.json(taskResource(exactRow));
+            if (path === '/v1/tasks') {
+                if (versioned) {
+                    const selection = url.searchParams.get('selection');
+                    if (selection === null) titleReads++;
+                    else lookups++;
+                    const ids = selection === null ? null : new Set(
+                        (JSON.parse(selection).tasks as { taskId: string }[]).map(({ taskId }) => taskId),
+                    );
+                    const tasks = [...rows.values()].flatMap(row => {
+                        if (!row.key.startsWith('todo.') || row.key === 'todo.index') return [];
+                        const taskId = row.key.slice('todo.'.length);
+                        return (ids ? ids.has(taskId) : taskId !== unavailableTaskId) ? [taskResource(row)] : [];
+                    });
+                    const response = Response.json({ tasks, ...(ids && { selectionApplied: true }) });
+                    const deliver = selection === null ? undefined : nextLookup;
+                    if (deliver) nextLookup = undefined;
+                    return deliver ? deliver(response) : response;
+                }
+                if (url.searchParams.size > 0) lookups++;
+                if (url.searchParams.has('selection') && unavailableTaskId) {
+                    return Response.json({ selectionApplied: true, tasks: [], unavailableTasks: [{
+                        ownerAccountId: 'owner', taskId: unavailableTaskId,
+                        error: 'task_content_unavailable', reason: 'task_content_invalid',
+                    }] });
+                }
+                // A Home without selected Task reads uses the existing KV transport.
+                return Response.json({ tasks: [] });
+            }
+            const response = await kv.handleFetch(url, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+            if (response && method === 'POST' && path === '/v1/kv') {
+                return routeWrite(response);
+            }
+            return response ?? undefined;
+        },
+    });
+    onTestFinished(served.dispose);
+    const offer: Offer = {
+        serverId: served.homes.home!.id, sessionId: 'lead', source: { kind: 'plan_run', id: 'run' },
+        title: 'Move the project', visible: true,
+        tasks: [{ id: 'build', title: 'Build' }, { id: 'review', title: 'Review', blockedBy: ['build'] }],
+    };
+    return {
+        offer,
+        mount: (initialProps = offer) => renderHook(usePlanTaskSave, { initialProps }),
+        get lookups() { return lookups; },
+        get writes() { return writes; },
+        get titleReads() { return titleReads; },
+        batches, chatWrites, chatRows, chatLookups,
+        discuss: (id: string) => { discussionTaskId = id; },
+        /** Somebody starts it somewhere else. */
+        begin: (id: string) => {
+            const row = rows.get(`todo.${id}`)!;
+            const envelope = readPlain(row);
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, state: 'started' } }) });
+        },
+        editTitle: (id: string, title: string) => {
+            const row = rows.get(`todo.${id}`)!;
+            const envelope = readPlain(row);
+            rows.set(row.key, { ...row, version: row.version + 1, value: encodePlain({ ...envelope, v: { ...envelope.v, title } }) });
+        },
+        clearVersionBaseline: () => {
+            const row = rows.get('todo.index')!;
+            const envelope = readPlain(row);
+            delete envelope.v.savedPlans;
+            rows.set(row.key, { ...row, value: encodePlain(envelope) });
+        },
+        taskIds: () => [...rows.keys()].filter(key => key.startsWith('todo.') && key !== 'todo.index').map(key => key.slice(5)).sort(),
+        deleteTask: (id: string) => rows.delete(`todo.${id}`),
+        hideTaskContent: (taskId: string) => { unavailableTaskId = taskId; },
+        onNextWrite: (deliver: NonNullable<typeof nextWrite>) => { nextWrite = deliver; },
+        onNextLookup: (deliver: NonNullable<typeof nextLookup>) => { nextLookup = deliver; },
+        pushTaskChange: (cursor: number, taskId = 'elsewhere') => {
+            const changes = [{ kind: 'kv' as const, cursor, entityId: 'self', changedAt: cursor,
+                hint: { keys: [`todo.${taskId}`, 'todo.index'] } }];
+            publishActivePluginCollectionChanges(changes, planSyncActionsFromChanges(changes).kv,
+                { serverId: served.homes.home!.id, accountId: 'owner' });
+        },
+    };
+}

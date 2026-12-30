@@ -7,16 +7,16 @@ import type { PlanCardProps } from './PlanCard';
 import { PlanTaskSave } from './PlanTaskSave';
 import type { usePlanTaskSave } from './usePlanTaskSave';
 
-function useOpenSavedTasks({ openHref }: Pick<ReturnType<typeof usePlanTaskSave>, 'openHref'>): (() => void) | undefined {
+function useOpenPage(href: string | null): (() => void) | undefined {
     const source = useOptionalSessionTranscriptSource();
     const router = useRouter();
     // A Run's own page has no transcript around it. A transcript without navigation opens nothing.
-    const navigate = source ? source.navigate : (href: string) => router.push(href as never);
-    return openHref && navigate ? () => navigate(openHref) : undefined;
+    const navigate = source ? source.navigate : (page: string) => router.push(page as never);
+    return href && navigate ? () => navigate(href) : undefined;
 }
 
 function OpenSavedTasks({ save }: Readonly<{ save: ReturnType<typeof usePlanTaskSave> }>) {
-    const open = useOpenSavedTasks(save);
+    const open = useOpenPage(save.openHref);
     return open ? <RoundButton testID="plan-task-save-open" size="small" display="secondary" title={t('session.planOutput.openSavedTasks')} onPress={open} /> : null;
 }
 
@@ -31,7 +31,8 @@ export function OfferedPlanTasks({ save, titles, fromEarlierPlan }: Readonly<{
     titles: readonly string[];
     fromEarlierPlan?: boolean;
 }>) {
-    const open = useOpenSavedTasks(save);
+    const open = useOpenPage(save.openHref);
+    const openChange = useOpenPage(save.changeHref);
     return <PlanTaskSave
         state={fromEarlierPlan && save.state.kind === 'saved' ? { ...save.state, fromEarlierPlan } : save.state}
         count={titles.length}
@@ -39,8 +40,6 @@ export function OfferedPlanTasks({ save, titles, fromEarlierPlan }: Readonly<{
         onOpen={open}
         onCheck={async () => { await save.check(); }}
         onSaveAsNew={async () => { await save.saveAsNew(); }}
-        onCompare={save.compare}
-        onUseNewVersion={async () => { await save.useNewVersion(); }}
-        onLeaveChange={save.leaveChange}
+        onCompare={openChange}
     />;
 }
