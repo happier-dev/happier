@@ -13,7 +13,7 @@ import type {
     PluginInvocationSurface,
 } from './invocation.js';
 import type { MessageActionAvailableSnapshotV1 as PublicMessageActionAvailableSnapshotV1 } from './index.js';
-import type { PluginInvocationContributionIdentity } from './identity.js';
+import type { JsonValue, PluginInvocationContributionIdentity } from './identity.js';
 import type { PluginMachineMaterializationRefV1, PluginMachineExecutionOriginV1 } from './executionOrigin.js';
 
 type IsRequired<TValue, TKey extends keyof TValue> = {} extends Pick<TValue, TKey>
@@ -103,7 +103,18 @@ describe('Plugin invocation context', () => {
                     phase?: string;
                     current?: number;
                     total?: number;
+                    review?: Readonly<{ title: string; destination: string }>;
                 }>): void;
+                accept?(result: JsonValue): void;
+                documentListener?: Readonly<{
+                    isRequesterCurrent(signal: AbortSignal): Promise<boolean>;
+                    publish(input: Readonly<{ port: number }>): Promise<Readonly<{
+                        url: string;
+                        expiresAt: number;
+                        signal: AbortSignal;
+                        close(): Promise<void>;
+                    }>>;
+                }>;
             }> | undefined>();
         expectTypeOf<PublicMessageActionAvailableSnapshotV1>()
             .toEqualTypeOf<ExpectedMessageActionAvailableSnapshotV1>();
