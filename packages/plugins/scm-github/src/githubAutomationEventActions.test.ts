@@ -120,8 +120,13 @@ describe('GitHub Automation Event source setup', () => {
   it('names the events whose text anybody can write in a public repository', () => {
     const open = PLUGIN_MANIFEST.contributes.events?.map(event => PluginEventContributionV1Schema.parse(event))
       .flatMap(event => event.kind === 'event' && event.automation?.source.strangersCanWrite ? [event.id] : []);
-    expect(open?.sort()).toEqual([GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
-      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened].sort());
+    expect(open?.sort()).toEqual([
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueAssigned,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
+    ].sort());
   });
 
   it('uses exactly the selected purpose binding when repository-only enrollment omits the account', async () => {

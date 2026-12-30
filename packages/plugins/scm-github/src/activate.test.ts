@@ -13,6 +13,7 @@ import {
 } from '@happier-dev/plugin-sdk/webhooks';
 
 import { activate, activateAccount, collectionMigrations, readManifest } from './daemon.js';
+import { GITHUB_AUTOMATION_EVENT_LOCAL_IDS } from './githubAutomationEvents.js';
 import {
   GITHUB_TRIAGE_ACTION_IDS_V1,
   collectionMigrations as authoredCollectionMigrations,
@@ -252,18 +253,7 @@ describe('activate', () => {
     const semanticEvents = (PLUGIN_MANIFEST.contributes.events ?? []).filter(
       ({ id }) => id.startsWith('automation/'),
     );
-    expect(semanticEvents.map(({ id }) => id).sort()).toEqual([
-      'automation/deployment-review-v1',
-      'automation/issue-labeled-v1',
-      'automation/issue-opened-v1',
-      'automation/pull-request-lifecycle-v1',
-      'automation/pull-request-merged-v1',
-      'automation/pull-request-opened-v1',
-      'automation/repository-pushed-v1',
-      'automation/pull-request-checks-completed-v1',
-      'automation/pull-request-checks-failed-v1',
-      'automation/pull-request-checks-passed-v1',
-    ].sort());
+    expect(semanticEvents.map(({ id }) => id).sort()).toEqual(Object.values(GITHUB_AUTOMATION_EVENT_LOCAL_IDS).sort());
     const deploymentEvent = semanticEvents.find(({ id }) => id === 'automation/deployment-review-v1');
     expect(deploymentEvent).toMatchObject({ automation: { source: { supportedObservationTransports: ['checkpointedPull', 'durablePush'],
       sourceConfigSchema: { required: ['v', 'credentialRef', 'repository', 'deploymentReview'] } } } });
