@@ -200,7 +200,8 @@ it.each(formats.flatMap(format => (['plain', 'e2ee'] as const).map(mode => ({ fo
         : ARTIFACT_PLAIN_DATA_KEY_MARKER;
     const artifactId = `returned-${format}`;
     const originalMachineId = 'original-computer';
-    const title = `Kept result.${format}`;
+    // A person can name a result as they like; the file's own type still says Office.
+    const title = mode === 'plain' ? 'Kept result' : `Kept result.${format}`;
     const fixture = officeFixtures[format];
     const editions = 'files' in fixture ? await Promise.all(fixture.files.map(file =>
         readFile(resolve(import.meta.dirname, '../../../../../packages/plugins/document-previews/test', file)))) : fixture.editions;

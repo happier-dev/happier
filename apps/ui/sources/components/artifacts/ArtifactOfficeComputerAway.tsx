@@ -19,8 +19,10 @@ import { readArtifactMakerSessionId, readArtifactProvenance } from './artifactBr
 function isOfficeFile(artifact: DecryptedArtifact): boolean {
     const { body } = artifact;
     if (!body || typeof body !== 'object') return false;
-    const { extension } = deriveWorkspaceFileOpenableContentKind(artifact.title ?? '', undefined, true, body.mime);
-    return OFFICE_EDITOR_FORMATS.some(format => extension === `.${format}`);
+    const { extension, mimeType } = deriveWorkspaceFileOpenableContentKind(artifact.title ?? '', undefined, true, body.mime);
+    // A result can be named without the file's ending; its kept type still says what it is.
+    return OFFICE_EDITOR_FORMATS.some(format => extension === `.${format}`
+        || mimeType === deriveWorkspaceFileOpenableContentKind(`file.${format}`).mimeType);
 }
 
 /** A kept Word, Excel or PowerPoint file reads without the computer it came from; the line offers another one to change it. */
