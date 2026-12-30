@@ -1637,6 +1637,33 @@ describe('useSessionConnectedServicesAuthSwitch', () => {
         expect(hook.getCurrent().connectedServicesAuthChip?.collapsedContentPopover?.label).toBe('connectedServices.authModal.nativeAuthTitle');
     });
 
+    it('says a guest needs a new Session without sending them to their connected services', async () => {
+        seedNovelProfile();
+        const hook = await renderHook(() =>
+            useSessionConnectedServicesAuthSwitch({
+                applyBinding: async () => ({ ok: false, errorCode: 'session_connected_account_new_session_required' }),
+                guestAccountPicker: true,
+                sessionId: 'session-novel',
+                agentId: 'acme.review/reviewer',
+                machineId: 'machine-1',
+                serverId: 'server-1',
+                connectedAccounts: NOVEL_CONNECTED_ACCOUNTS,
+                sessionMetadata: {
+                    connectedServices: { v: 1, bindingsByServiceId: { [NOVEL_SERVICE_KEY]: { source: 'native' } } },
+                },
+                settings: { connectedServicesDefaultProfileByServiceId: {} },
+                switchingDisabledReason: null,
+            }),
+        );
+        await act(async () => {
+            renderChipPopover(hook).setBindingForService(NOVEL_SERVICE_KEY, { source: 'connected', selection: 'profile', profileId: 'reviewer' });
+            await Promise.resolve();
+        });
+        expect(modalAlertMock.mock.calls).toEqual([
+            ['connectedServices.authChip.popoverTitle', 'connectedServices.authSwitch.errors.newSessionRequired'],
+        ]);
+    });
+
     it('enables Codex native-to-connected session switches when provider state sharing is shared', async () => {
         seedCodexProfile();
 

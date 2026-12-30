@@ -64,6 +64,15 @@ function buildModel(overrides: Partial<Parameters<typeof buildNewSessionConnecte
 }
 
 describe('buildNewSessionConnectedServicesSelectionListModel', () => {
+    it.each([['account rows', undefined], ['the route row', { agentTargetKey: 'agent:happier.agent.claude/claude', active: true, onSelect: vi.fn() }]] as const)(
+        'offers a guest Automatic instead of that computer’s own sign-in in %s', (_place, nativeRoute) => {
+            const automatic = firstStaticSection(buildModel({ accountChoice: 'guest_session', nativeRoute })).options.find(isSelectedRow);
+            expect(automatic).toMatchObject({ label: 'connectedServices.authModal.automaticTitle', selected: true });
+            expect(automatic?.accessibilityLabel).toContain('connectedServices.authModal.automaticTitle');
+            expect(automatic?.accessibilityLabel).not.toContain('nativeAuth');
+            expect(automatic?.subtitle).toBeUndefined();
+        });
+
     it('adds qualified unused allowance to the existing account line without moving the row', () => {
         const now = Date.UTC(2026, 11, 12);
         const day = 86_400_000;

@@ -5314,6 +5314,7 @@ const enConnectedServices = {
         'The session could not save the new authentication selection. Try again after the session finishes syncing.',
       restartFailed:
         'The session could not be restarted with the new authentication selection. Stop the session and try again.',
+      newSessionRequired: 'Start a new Session to change the connected account on this computer.',
       restartDisallowedByExecutionPolicy:
         'This Session runs in your terminal and still uses the previous account. Exit it there, then resume it to use the new one.',
       hotApplyFailed:
@@ -6115,6 +6116,7 @@ const enConnectedServices = {
     nativeAuthTitle: 'Its own sign-in',
     requesterAccountTitle: 'Each person’s own account',
     requesterAccountSubtitle: 'The one they connected, or the agent’s own sign-in',
+    automaticTitle: 'Automatic',
     nativeAuthSubtitle: 'Use the sign-in already on this machine',
     groupSubtitle: 'Use a connected account pool',
     groupReadySubtitle: 'Use the active member, with fallback available',

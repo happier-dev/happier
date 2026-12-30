@@ -1,4 +1,5 @@
 import { CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { formatResetAtTime } from '@/utils/time/formatResetAtTime';
 import { readCodexSpendLimitCode } from '@happier-dev/protocol/agents/codex/spendLimit';
 import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED } from '@happier-dev/protocol/account/encryptionMode';
@@ -114,6 +115,8 @@ export function presentSessionAuthSwitchFailure(errorCode: string | undefined): 
     if (errorCode === CONNECTED_ACCOUNT_OWN_MACHINE_REQUIRED) {
         return t('session.startFailure.cause.connected_account_own_machine_required');
     }
+    // Says what to do next in full, so no code stands behind it.
+    if (errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED) return t('connectedServices.authSwitch.errors.newSessionRequired');
     const messageKey = resolveSessionConnectedServiceAuthSwitchErrorMessageKey(errorCode);
     const message = messageKey === 'connectedServices.authSwitch.switchFailed'
         ? `${t(messageKey)}\n\n${t('connectedServices.diagnostics.body.default')}`

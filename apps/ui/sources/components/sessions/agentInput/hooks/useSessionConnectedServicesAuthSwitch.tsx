@@ -6,7 +6,7 @@ import { runSessionAgentTransitionOnMachine } from '@/sync/ops/sessionAgentTrans
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
-import { SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRoutingSchema, type SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
+import { SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED, SESSION_CONNECTED_SERVICE_AUTH_OPTIONS_SOURCE_ID, SessionConnectedServiceAuthSwitchOptionsResultSchema, SessionConnectedServiceAuthSwitchRoutingSchema, type SessionConnectedServiceAuthSwitchOptionsResult } from '@happier-dev/protocol/connect/sessionConnectedServiceAuthSwitch';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
 import { EMPTY_INPUT_OPTIONS, INPUT_OPTIONS_LOADING, type InputFieldOptionsState } from '@/components/sessions/actions/inputFieldOptionsStore';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -510,6 +510,7 @@ function SessionConnectedServicesSwitchSelection({
             {...props}
             allowDefaultProfileFallback={false}
             includeNativeAuthOption={guestRouting ? true : props.includeNativeAuthOption}
+            accountChoice={guestRouting ? 'guest_session' : props.accountChoice}
             accountOptionsNotice={accountOptionsNotice}
             accountOptionsHeader={pinnedPool && pinned.legs && machineId
                 ? <PinnedPoolLegChoices legs={pinned.legs} pin={pinnedPool.pin} labelsByKey={labelsByKey}
@@ -828,6 +829,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         setOptimisticBindingsByServiceId(nextBindings);
 
         const presentFailure = (errorCode: string | undefined, failureServiceId = serviceId) => {
+            // Their connected services can't change this one; only a new Session can.
+            if (errorCode === SESSION_CONNECTED_ACCOUNT_NEW_SESSION_REQUIRED) {
+                Modal.alert(t('connectedServices.authChip.popoverTitle'), presentSessionAuthSwitchFailure(errorCode));
+                return;
+            }
             Modal.alert(t('common.error'), presentSessionAuthSwitchFailure(errorCode),
                 buildConnectedServiceUxDiagnosticAlertButtons({
                     actions: [{ kind: CONNECTED_SERVICE_UX_DIAGNOSTIC_ACTIONS.openConnectedAccounts, labelKey: 'connectedServices.title' }],
@@ -1145,9 +1151,10 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
     }, [connectedServicesRegistry, localizePluginText]);
 
     /** The own sign-in inside a sentence ("Continue via …", "Next via …"), where it needs its Agent's name. */
-    const ownSignInLabel = params.agentTitle
+    const automaticLabel = params.guestAccountPicker ? t('connectedServices.authModal.automaticTitle') : null;
+    const ownSignInLabel = automaticLabel ?? (params.agentTitle
         ? t('connectedServices.purposeTargets.ownSignIn', { agent: params.agentTitle })
-        : t('connectedServices.authModal.nativeAuthTitle');
+        : t('connectedServices.authModal.nativeAuthTitle'));
     const appliedNativeRoute = React.useMemo(() => {
         const label = resolveConnectedServicesAuthLabel({
             supportedServiceIds: supportedConnectedServiceIds, bindingsByServiceId: metadataBindingsByServiceId,
@@ -1316,7 +1323,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             accountGroupsEnabled: accountGroupsFeatureEnabled,
             defaultProfileIdByServiceId: params.settings.connectedServicesDefaultProfileByServiceId,
             resolveServiceTitle,
-            nativeLabel: t('connectedServices.authModal.nativeAuthTitle'),
+            nativeLabel: automaticLabel ?? t('connectedServices.authModal.nativeAuthTitle'),
             formatConnectedCountLabel: (count) => t('connectedServices.authChip.connectedCountLabel', { count }),
             teamCredentialResources: params.teamCredentialResources, teamCredentialDisplayNames: params.teamCredentialDisplayNames, teamNameById: params.teamNameById,
         });
@@ -1333,10 +1340,11 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         const armedSource = routePresentation
             ? presentArmedSessionRouteSource(routePresentation, routeNative)
             : null;
+        const automatic = routeSource?.kind === 'own_sign_in' ? automaticLabel : null;
         const armedNote = armedSource ? t('connectedServices.authChip.armedNote', { source: armedSource }) : null;
         return createConnectedServicesAuthActionChip({
-            label: routeChip?.label ?? (authSource === 'native' ? label.label : routeNative.label),
-            ...(routeSource && routeSource.kind !== 'armed' ? { fieldValue: routeSource.source } : {}),
+            label: automatic ? t('connectedServices.authChip.runsThrough', { source: automatic }) : routeChip?.label ?? (authSource === 'native' ? label.label : routeNative.label),
+            ...(routeSource && routeSource.kind !== 'armed' ? { fieldValue: automatic ?? routeSource.source } : {}),
             pending: routePresentation?.pending != null || pendingRestart !== null || partialApplicationNotice !== null
                 || actionableState !== null || providerSessionDiagnosticActionState !== null || label.warningCodes.length > 0
                 || supportedConnectedServiceIds.some((serviceId) => !areServiceBindingsEqual(
@@ -1349,6 +1357,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         });
     }, [
         armedTarget,
+        automaticLabel,
         ownSignInLabel,
         params.armedAuthoringTarget,
         params.armedBindings,

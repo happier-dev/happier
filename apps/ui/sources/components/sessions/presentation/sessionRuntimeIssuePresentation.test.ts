@@ -13,7 +13,7 @@ import { resolveTranscriptMessageDisplayText } from '@/components/sessions/trans
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnNewAction';
 import { SUPPORTED_LANGUAGE_CODES, preloadTranslations, setPreferredLanguageFromSettings, t } from '@/text';
 
-import { describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
+import { presentSessionAuthSwitchFailure, describeSessionLastTurnFailure, isSessionNativeConversationUnreachable, presentExecutionRunFailure, presentExecutionRunFailureSummary, presentExecutionRunResultFailure, presentSessionActivationFailure, presentSessionRuntimeIssue, presentSessionStartupFailureCause } from './sessionRuntimeIssuePresentation';
 import { SESSION_MODEL_TRANSITION_FAILURE_STATUSES, formatSessionModelTransitionFailureCode } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { getPendingDeliveryBlockedReasonPresentation, getPendingMessageVisualState, pendingMessageStatesBlockedReason, resolveSessionDeliveryFailure } from '@/components/sessions/pending/pendingMessageVisualState';
 import { resolvePendingActivationBanner } from '@/components/sessions/pending/resolvePendingActivationBanner';
@@ -1404,4 +1404,10 @@ describe('unexplained runtime failure summary', () => {
             expect(refused(other).summary).not.toBe(sentence);
         }
     });
+});
+
+it('tells a guest to start a new Session to change the connected account, without a code', () => {
+    const shown = presentSessionAuthSwitchFailure('session_connected_account_new_session_required');
+    expect(shown).toBe(t('connectedServices.authSwitch.errors.newSessionRequired'));
+    expect(shown).not.toContain('session_connected_account');
 });

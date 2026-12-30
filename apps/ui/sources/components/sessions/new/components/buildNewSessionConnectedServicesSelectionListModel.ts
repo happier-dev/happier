@@ -60,6 +60,7 @@ export type ConnectedServicesSelectionListTranslationKey =
     | TeamCredentialSelectionConsequenceTranslationKey
     | 'connectedServices.authModal.nativeAuthTitle'
     | 'connectedServices.authModal.nativeAuthSubtitle'
+    | 'connectedServices.authModal.automaticTitle'
     | 'connectedServices.authModal.requesterAccountTitle'
     | 'connectedServices.authModal.requesterAccountSubtitle'
     | 'connectedServices.diagnostics.status.provider_session_state_unavailable_for_resume'
@@ -120,7 +121,8 @@ export type BuildNewSessionConnectedServicesSelectionListModelParams = Readonly<
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     /** Connected-account-only consumers can suppress the implicit local CLI auth fallback. */
     includeNativeAuthOption?: boolean;
-    accountChoice?: 'session_setup';
+    /** `guest_session`: on another person's computer no choice means an account lent to this Session, never that computer's own sign-in. */
+    accountChoice?: 'session_setup' | 'guest_session';
     unavailableNativeSignInServiceIds?: readonly string[];
     /** Runs through browses one native model source for the exact selected Agent. */
     nativeRoute?: Readonly<{ agentTargetKey: string; active: boolean; onBrowse?: () => void; onSelect?: () => void }>;
@@ -302,6 +304,11 @@ export function buildNewSessionConnectedServicesSelectionListModel(
         optionAvailabilityById.set(optionId, { availability: 'unavailable', unavailableReason });
     };
     const setupAccounts = params.accountChoice === 'session_setup';
+    const guestSession = params.accountChoice === 'guest_session';
+    const noChoiceLabel = params.translate(setupAccounts ? 'connectedServices.authModal.requesterAccountTitle'
+        : guestSession ? 'connectedServices.authModal.automaticTitle' : 'connectedServices.authModal.nativeAuthTitle');
+    const noChoiceSubtitle = guestSession ? undefined : params.translate(setupAccounts
+        ? 'connectedServices.authModal.requesterAccountSubtitle' : 'connectedServices.authModal.nativeAuthSubtitle');
     const unavailableNativeSignInServiceIdSet = !setupAccounts && params.unavailableNativeSignInServiceIds?.length
         ? new Set(params.unavailableNativeSignInServiceIds)
         : null;
@@ -636,14 +643,11 @@ export function buildNewSessionConnectedServicesSelectionListModel(
                 binding: nativeBinding,
             });
             if (nativeSelected && firstSelectedOptionId === null) firstSelectedOptionId = nativeOptionId;
-            const nativeLabel = params.translate(setupAccounts
-                ? 'connectedServices.authModal.requesterAccountTitle' : 'connectedServices.authModal.nativeAuthTitle');
             options.push({
                 id: nativeOptionId,
-                label: nativeLabel,
-                subtitle: nativeAvailability.subtitle ?? params.translate(setupAccounts
-                    ? 'connectedServices.authModal.requesterAccountSubtitle' : 'connectedServices.authModal.nativeAuthSubtitle'),
-                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(nativeLabel, nativeAvailability.subtitle) }),
+                label: noChoiceLabel,
+                subtitle: nativeAvailability.subtitle ?? noChoiceSubtitle,
+                accessibilityLabel: resolveServiceOptionAccessibilityLabel({ serviceTitle, optionLabel: joinHappierFacts(noChoiceLabel, nativeAvailability.subtitle) }),
                 icon: params.renderRowIcon({ kind: 'native', variant: nativeAvailability.disabled ? 'warning' : 'default' }),
                 selected: nativeSelected,
                 disabled: nativeAvailability.disabled === true,
@@ -700,9 +704,9 @@ export function buildNewSessionConnectedServicesSelectionListModel(
             id: `route-sources:native:${encodeURIComponent(route.agentTargetKey)}`,
             options: [{
                 id,
-                label: params.translate('connectedServices.authModal.nativeAuthTitle'),
-                accessibilityLabel: joinHappierFacts(params.translate('connectedServices.authModal.nativeAuthTitle'), unavailable?.subtitle),
-                subtitle: unavailable?.subtitle ?? params.translate('connectedServices.authModal.nativeAuthSubtitle'),
+                label: noChoiceLabel,
+                accessibilityLabel: joinHappierFacts(noChoiceLabel, unavailable?.subtitle),
+                subtitle: unavailable?.subtitle ?? noChoiceSubtitle,
                 icon: params.renderRowIcon({ kind: 'native' }),
                 selected,
                 ...(route.onBrowse ? { rightAccessory: params.renderBrowseMark() } : {}),

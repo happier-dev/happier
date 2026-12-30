@@ -61,7 +61,7 @@ export type NewSessionConnectedServicesSelectionContentProps = Readonly<{
     setBindingForService: (serviceId: string, binding: ConnectedServicesServiceBinding) => void;
     defaultProfileIdByServiceId?: Readonly<Record<string, string | undefined>>;
     includeNativeAuthOption?: boolean;
-    accountChoice?: 'session_setup';
+    accountChoice?: 'session_setup' | 'guest_session';
     unavailableNativeSignInServiceIds?: readonly string[];
     allowDefaultProfileFallback?: boolean;
     resolveOptionAvailability?: (params: Readonly<{
