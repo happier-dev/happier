@@ -340,10 +340,10 @@ test('reads each large package in a run of its own, before no other run, and all
   assert.deepEqual([...second.checked].sort(), ['apps/cli', 'apps/ui', 'packages/a']);
 });
 
-test('Server, App and CLI each have a turn of their own', async t => {
+test('Server, App, CLI and Protocol each have a turn of their own', async t => {
   const { repo, write, start, entry } = repository(t);
   const apps = ['apps/server', 'apps/ui', 'apps/cli'];
-  for (const folder of apps) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
+  for (const folder of [...apps, 'packages/protocol', 'packages/a']) write(`${folder}/package.json`, JSON.stringify({ name: folder.split('/')[1], scripts: { typecheck: 'true' } }));
   start();
   const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
   const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
@@ -353,7 +353,7 @@ test('Server, App and CLI each have a turn of their own', async t => {
     await check.types({ entry, sha, large, tell: ({ now }) => started.push(...now ?? []) });
     turns.push(started);
   }
-  assert.deepEqual(turns, [...apps.map(folder => [folder]), []]);
+  assert.deepEqual(turns, [...apps.map(folder => [folder]), [], ['packages/protocol']]);
 });
 
 test('names a regular expression that the setup package refuses, with file, line and Lane, until it is escaped', async t => {
