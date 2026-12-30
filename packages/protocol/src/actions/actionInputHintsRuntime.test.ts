@@ -27,6 +27,28 @@ describe('resolveEffectiveActionInputFields', () => {
     expect(readActionSecretInputPaths(spec, {}, { includeInactive: true })).toEqual(['required', 'optional', 'hidden']);
   });
 
+  it('redacts a listed continuation secret without adding it to a direct transport prompt', () => {
+    const path = 'endpointContinuation.registrationSecret';
+    const spec = { secretInputPaths: [path] };
+    const socketInput = { selectedTransport: 'socket' };
+    expect(readActionSecretInputAdmission(spec, socketInput)).toEqual({ paths: [], missingPaths: [] });
+    expect(readActionSecretInputPaths(spec, socketInput, { includeInactive: true })).toEqual([path]);
+
+    const continuedInput = {
+      selectedTransport: 'durablePush',
+      endpointContinuation: { webhookEndpointId: 'endpoint', registrationSecret: 'private-value' },
+    };
+    const admission = readActionSecretInputAdmission(spec, continuedInput);
+    expect(admission).toEqual({ paths: [path], missingPaths: [] });
+    const approval = projectTargetActionApprovalInput(continuedInput, admission.paths);
+    expect(approval?.confidentialPaths).toEqual([path]);
+    expect(approval?.input).toMatchObject({
+      selectedTransport: 'durablePush',
+      endpointContinuation: { webhookEndpointId: 'endpoint' },
+    });
+    expect(JSON.stringify(approval?.input)).not.toContain('private-value');
+  });
+
   const sql = 'SELECT $1 /* private_sql */';
   const statement = { sql, parameters: [{ type: 'text', value: 'private_parameter' }] };
   it.each([
