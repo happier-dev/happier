@@ -12,6 +12,7 @@ import { readSessionCapabilityNoticeV1 } from '@happier-dev/protocol/sessions/me
 import { accountSettingsParse, FeaturesResponseSchema, formatSavedSecretCatalogReferenceV1,
   sealSavedSecretResourceStoredContentV1, type McpServerCatalogEntryV1 } from '@happier-dev/protocol';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { prepareSessionEventMessageViaPort } from '@/api/session/client/transcript/sendMessages';
 import { createInvocationSavedSecretOperationContextV1 } from "@/settings/secrets/savedSecretOperationContext";
@@ -1760,6 +1761,43 @@ describe('resolveRunnerMcpServers catalog admission', () => {
         kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
       }] });
     } finally { await result.happierMcpServer.stop(); }
+  });
+
+  it.each(['rejects', 'stays pending'] as const)('starts with the optional MCP notice journaled when the Home metadata write %s', async metadataWrite => {
+    const captured = { ...snapshot(), settings: accountSettingsParse({ mcpServersStrictMode: false }),
+      mcpServerCatalog: { status: 'unavailable' as const, reason: 'unreachable' as const } };
+    const events: unknown[] = [];
+    const homeWrite = createDeferred();
+    const updateMetadata = vi.fn(async () => {
+      if (metadataWrite === 'rejects') {
+        throw new SavedHttpHomeUnavailableError({ status: 'server_unreachable', errorMessage: 'Home identity probe failed: network' });
+      }
+      await homeWrite.promise;
+    });
+    const preparation = resolveRunnerMcpServers({ session: { ...session(), updateMetadata,
+      enqueueSessionEventCommitted: async event => {
+        events.push(event);
+        return { persisted: true, delivered: false };
+      },
+    }, credentials, accountSettings: captured.settings, accountSettingsSnapshot: captured,
+      machineId: 'machine-1', directory: '/tmp/repo', includeHappierMcpServer: false, env: {},
+    });
+    try {
+      if (metadataWrite === 'stays pending') {
+        let started = false;
+        void preparation.then(() => { started = true; }, () => {});
+        await vi.waitFor(() => expect(started).toBe(true));
+      }
+      const result = await preparation;
+      expect(result.mcpServers).toEqual({});
+      expect(updateMetadata).toHaveBeenCalled();
+      expect(events.map(readSessionCapabilityNoticeV1)).toEqual([{ v: 1, items: [{
+        kind: 'mcp_server', name: 'Saved MCP servers', code: 'mcp_catalog_unavailable', detail: 'unreachable',
+      }] }]);
+    } finally {
+      homeWrite.resolve();
+      await preparation.then(result => result.happierMcpServer.stop(), () => undefined);
+    }
   });
 
   it('keeps built-in tools callable with an unobserved optional catalog and no Account preferences', async () => {

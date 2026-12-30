@@ -901,9 +901,9 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     const notice = SessionCapabilityNoticeV1Schema.parse({ v: 1, items: [...nativeDiscoveryNotices, ...items] });
     items = notice.items;
     const previous = SessionCapabilityNoticeV1Schema.safeParse(
-      persistNoticeTransitions
+      lastSessionNotice ?? (persistNoticeTransitions
         ? (params.session.getMetadataSnapshot?.() ?? params.sessionMetadata)?.mcpCapabilityNoticeV1
-        : lastSessionNotice,
+        : undefined),
     );
     const facts = (value: SessionCapabilityNoticeV1) => JSON.stringify(value.items.map(item =>
       JSON.stringify([item.kind, item.itemId ?? null, item.name, item.code, item.detail ?? null])).sort());
@@ -924,12 +924,13 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
     if (operationContext && !await operationContext.isCurrent()) {
       throw new McpServerCatalogUnavailableError('scope-retired');
     }
-    if (!persistNoticeTransitions) {
-      lastSessionNotice = notice;
-      return;
-    }
-    // An empty set records recovery in private metadata without publishing a notice.
-    await params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice }));
+    lastSessionNotice = notice;
+    if (!persistNoticeTransitions) return;
+    // The local journal already admitted the notice. This projection deduplicates future preparations,
+    // including after silent recovery, and can wait for Home without holding up local startup.
+    void Promise.resolve()
+      .then(() => params.session.updateMetadata(metadata => ({ ...metadata, mcpCapabilityNoticeV1: notice })))
+      .catch(() => logger.debug('[mcp] Could not persist capability notice metadata'));
   };
   let mcpSettings: ReturnType<typeof readMcpServersSettingsFromAccountSettings> | null = null;
   if (accountCredentials && !managedMcpExplicitlyEmpty) {
