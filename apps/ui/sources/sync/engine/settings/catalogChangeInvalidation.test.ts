@@ -45,6 +45,12 @@ import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
 import { observeAcpCatalog, refreshAcpCatalog, resetAcpCatalogEngineForTests } from './acpCatalogEngine';
 import { getAcpCatalogSnapshot, resetAcpCatalogSnapshotsForTests } from '@/sync/store/settings/acpCatalogSnapshot';
+import { observeNotificationChannelCatalog, resetNotificationChannelCatalogEngineForTests } from './notificationChannelCatalogEngine';
+import { getNotificationChannelCatalogSnapshot, resetNotificationChannelCatalogSnapshotsForTests } from '@/sync/store/settings/notificationChannelCatalogSnapshot';
+import { observeMcpServerCatalog, resetMcpServerCatalogEngineForTests } from './mcpServerCatalogEngine';
+import { getMcpServerCatalogSnapshot, resetMcpServerCatalogSnapshotsForTests } from '@/sync/store/settings/mcpServerCatalogSnapshot';
+import { NOTIFICATION_CHANNELS_ROUTE_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
+import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { ACP_CATALOG_ACCOUNT_ROW_KEY_V1, readFreshAcpCatalogSourceV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { createEmptyAccountBootstrapHttpResponse } from '@/dev/testkit/fixtures/accountBootstrapHttpBoundary';
 import type { ApiChangeEntry } from '@/sync/api/types/apiTypes';
@@ -63,6 +69,10 @@ beforeAll(loadSyncSingletonForTests);
 afterEach(async () => {
     resetAcpCatalogEngineForTests();
     resetAcpCatalogSnapshotsForTests();
+    resetNotificationChannelCatalogEngineForTests();
+    resetNotificationChannelCatalogSnapshotsForTests();
+    resetMcpServerCatalogEngineForTests();
+    resetMcpServerCatalogSnapshotsForTests();
     resetProviderCatalogEngineForTests();
     resetConnectedAccountCatalogEngineForTests();
     resetConnectedMetadataCatalogEngineForTests();
@@ -821,4 +831,98 @@ describe('private catalog Account-change admission', () => {
             } finally { release(); }
         },
     );
+
+    it('ignores classified unrelated wakes across all six private catalog engines while preserving unknown, future-domain, and kv wakes', async () => {
+        const accountId = 'catalog-classified-wakes-all-six';
+        const routes = [
+            '/v1/account/entity-rows/connected-accounts/purposes',
+            '/v1/account/entity-rows/provider-connections',
+            '/v1/account/entity-rows/remote-hosts',
+            '/v1/account/entity-rows/acp',
+            NOTIFICATION_CHANNELS_ROUTE_V1,
+            MCP_SERVER_CATALOG_ROWS_ROUTE_V1,
+        ] as const;
+        const catalogReads = new Map<string, number>();
+        const restored = await restoreServerAccountForTest({
+            serverUrl: 'https://catalog-classified-wakes-all-six.example.test',
+            accountId,
+            request: async (input, init) => {
+                const path = new URL(String(input)).pathname;
+                if ((routes as readonly string[]).includes(path)) {
+                    catalogReads.set(path, (catalogReads.get(path) ?? 0) + 1);
+                    if (path === '/v1/account/entity-rows/connected-accounts/purposes') {
+                        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: emptyConnectedAccountCatalogRecordV1('purposes') } });
+                    }
+                    if (path === '/v1/account/entity-rows/provider-connections') {
+                        return Response.json({ status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } });
+                    }
+                    return Response.json({ status: 'absent' });
+                }
+                if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+                if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+                if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture({ settingsVersion: 1 }));
+                if (path === '/v2/account/settings') return Response.json({ version: 1, content: { t: 'plain', v: {} } });
+                if (path === '/v1/account/profile') return Response.json({ ...profileDefaults, id: accountId });
+                if (path === '/v2/cursor') return Response.json({ cursor: 0, changesFloor: 0 });
+                if (path === '/v2/changes') return Response.json({ changes: [], nextCursor: 0 });
+                if (path === '/v1/artifacts') return Response.json([]);
+                return createEmptyAccountBootstrapHttpResponse(path, init);
+            },
+        });
+        const scope = { serverId: restored.serverId, accountId };
+        await getSyncSingleton().awaitBootstrapForegroundAcquisition();
+        const releases = [
+            observeConnectedAccountCatalog(scope, 'purposes'),
+            observeProviderCatalog(scope),
+            observeRemoteHostCatalog(scope),
+            observeAcpCatalog(scope),
+            observeNotificationChannelCatalog(scope),
+            observeMcpServerCatalog(scope),
+        ];
+        try {
+            await vi.waitFor(() => {
+                expect(getConnectedAccountCatalogValue(scope, 'purposes')).toMatchObject({ status: 'ready' });
+                expect(getProviderCatalogSnapshot(scope)?.status).toBe('ready');
+                expect(getRemoteHostCatalogSnapshot(scope)?.stale).toBe(false);
+                expect(getAcpCatalogSnapshot(scope)?.stale).toBe(false);
+                expect(getNotificationChannelCatalogSnapshot(scope)?.catalog.status).toBe('ready');
+                expect(getMcpServerCatalogSnapshot(scope).status).toBe('ready');
+            });
+            await new Promise<void>(resolve => setImmediate(resolve));
+
+            const snapshotCounts = () => Object.fromEntries(routes.map(route => [route, catalogReads.get(route) ?? 0]));
+            const baseline = snapshotCounts();
+
+            // Provably unrelated classified wakes (no entityIds, accountSettingsAffects: false) must trigger 0 reads.
+            for (const changeKinds of [['session'], ['machine'], ['artifact'], ['feed'], ['automation']] as const) {
+                publishHomeAccountChange(restored.serverId, undefined, {
+                    source: 'socket',
+                    changeKinds,
+                    accountSettingsAffects: false,
+                });
+            }
+            await new Promise<void>(resolve => setImmediate(resolve));
+            await new Promise<void>(resolve => setTimeout(resolve, 25));
+            expect(snapshotCounts()).toEqual(baseline);
+
+            // Unknown scope, future-domain, and kv wakes must still wake every catalog engine.
+            for (const details of [
+                { source: 'socket' as const },
+                { source: 'socket' as const, changeKinds: ['future-domain'] as const, accountSettingsAffects: false },
+                { source: 'socket' as const, changeKinds: ['kv'] as const, accountSettingsAffects: false },
+            ]) {
+                const beforeWake = snapshotCounts();
+                publishHomeAccountChange(restored.serverId, undefined, details);
+                await vi.waitFor(() => {
+                    for (const route of routes) {
+                        expect(catalogReads.get(route) ?? 0, `${route} should wake on ${JSON.stringify(details)}`)
+                            .toBeGreaterThan(beforeWake[route]!);
+                    }
+                });
+            }
+        } finally {
+            for (const release of releases.reverse()) release();
+            await restored.dispose();
+        }
+    });
 });
