@@ -1781,6 +1781,19 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('dates a page snapshot by the moment it shows', async () => {
+        const row = workspaceCopy();
+        const at = Date.parse('2026-05-04T10:42:00.000Z');
+        const artifact = Object.assign(row, { header: { ...row.header, returned: { v: 1, at,
+            by: { kind: 'account', id: 'viewer', sessionId: 'lead' }, source: { itemId: 'stock', revision: 'r1' } } } });
+        const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
+        try {
+            const { t } = await import('@/text');
+            const { formatAsOfTime } = await import('@/utils/time/formatAsOfTime');
+            expect(screen.getTextContent()).toContain(t('widgetDefinition.asOf', { time: formatAsOfTime(at) }));
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the source Session on the Home named by a published bundle', async () => {
         const { ARTIFACT_HTML_BUNDLE_MIME_V1 } = await import('@happier-dev/protocol/artifacts/artifactHtmlV1');
         const served = await serveActionHomes({

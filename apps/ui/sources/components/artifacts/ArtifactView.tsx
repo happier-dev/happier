@@ -18,6 +18,7 @@ import { NavigationChromeTitle } from '@/components/ui/layout/navigationTitleChr
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { formatRelativeTime, formatRelativeTimeShort, formatShortRelativeTime } from '@/utils/time/formatShortRelativeTime';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -393,6 +394,10 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
         : versioned && artifact.bodyVersion !== undefined
             ? { key: 'version', text: t('artifacts.browser.facts.version', { n: artifact.bodyVersion }), icon: kind.icon }
             : { key: 'kind', text: kind.label, icon: kind.icon };
+    // A page snapshot is dated by what it shows, not by when it was filed.
+    const header = artifact.rawHeader ?? artifact.header;
+    const returned = header == null ? null : readArtifactReturnedV1(header);
+    const snapshotAt = returned?.by.kind === 'account' && returned.source ? returned.at : null;
     // Open suggestions on the version being read, beside it (lab K1-A "Revision 14 · 1 suggestion"). Pressing it
     // shows the suggestion with Accept and Decline: beside its passage, or on a phone, its thread.
     const suggestions = collaboration?.suggestionCount ?? 0;
@@ -403,7 +408,8 @@ function readFacts(artifact: DecryptedArtifact, collaboration: DocCollaboration 
             accessibilityLabel: suggestionsText,
             ...(openThreadList ? { onPress: () => collaboration.openSuggestions(openThreadList) } : {}) }] : []),
         // Who accepted the edit that made this version is said once, on its thread's receipt (with Undo) and in History.
-        { key: 'edited', text: t('artifacts.browser.facts.edited', { age: formatRelativeTimeShort(artifact.updatedAt, Date.now()) }) },
+        { key: 'edited', text: snapshotAt !== null ? t('widgetDefinition.asOf', { time: formatAsOfTime(snapshotAt) })
+            : t('artifacts.browser.facts.edited', { age: formatRelativeTimeShort(artifact.updatedAt, Date.now()) }) },
         ...(audience?.shared == null ? [] : [audience.shared
             ? { key: 'audience', icon: 'users' as const, text: audience.team
                 ? t('artifacts.browser.facts.sharedWithTeam', { team: audience.team })

@@ -67,7 +67,7 @@ async function mountHostedHtml(page: Page, html: string, id: string, sandbox: st
 it('replays a dated copy of the displayed page with readable pictures and two sized unavailable places', async () => {
     const browser = await chromium.launch({ executablePath: resolveChromiumExecutable() });
     try {
-        const page = await browser.newPage();
+        const page = await browser.newPage({ colorScheme: 'dark' });
         const wrapper = await readFile(new URL('../../../../../public/mcp-app-sandbox.html', import.meta.url), 'utf8');
         await page.route(host + '/**', route => {
             const pathname = new URL(route.request().url()).pathname;
@@ -86,9 +86,12 @@ it('replays a dated copy of the displayed page with readable pictures and two si
             <style id="theme">canvas, img { display: block; }
                 @font-face { font-family: SnapshotFixture; src: url('${assets}/fixture.woff2'); }
                 #display { font-family: SnapshotFixture, sans-serif; }
+                h1 { color: rgb(1, 1, 1); }
+                @media (prefers-color-scheme: dark) { h1 { color: rgb(250, 250, 250); } }
             </style>
             <h1>Chart</h1>
             <p id="display">0</p>
+            <div style="display: flex"><b>4 of 4</b><span>Black clay</span></div>
             <table><tbody><tr><th>Unit</th><td>Workers</td></tr></tbody></table>
             <input id="name" value="before">
             <input id="password" type="password">
@@ -167,6 +170,7 @@ it('replays a dated copy of the displayed page with readable pictures and two si
         for (const word of ['Chart', '47 workers', 'Latest', 'Quarterly', 'Month', 'Workers', 'External chart', 'External picture']) {
             expect(words.text).toContain(word);
         }
+        expect(words.text).toContain('4 of 4 Black clay');
         expect(words.text).not.toContain('private-value');
         expect(words.text).not.toContain('89 workers');
         expect(words.links).toEqual([{ href: 'https://example.test/chart', label: 'Chart link' }]);
@@ -212,9 +216,13 @@ it('replays a dated copy of the displayed page with readable pictures and two si
             visualSnapshot: { unavailablePlaces: 2 },
         });
         expect(projectArtifactVisualSnapshotWordsV1(saved)).toEqual(words);
+        // A reader in the other theme sees the page as it was taken.
+        await page.emulateMedia({ colorScheme: 'light' });
         const reopened = await mountHostedHtml(page, buildArtifactHtmlDocumentV1(saved), 'reopened', '');
         await reopened.locator('#display').filter({ hasText: '47 workers' }).waitFor();
         expect(await reopened.locator('#name').inputValue()).toBe('Latest');
+        expect(await reopened.locator('h1').evaluate(node => getComputedStyle(node).color)).toBe('rgb(250, 250, 250)');
+        expect(await reopened.locator('html').evaluate(node => getComputedStyle(node).colorScheme)).toBe('dark');
         expect(await reopened.locator('#readable').getAttribute('src')).toMatch(/^data:image\/png/);
         expect(await reopened.getByRole('img', { name: 'External picture' }).boundingBox()).toMatchObject({ width: 45, height: 28 });
         expect(await reopened.locator('script').count()).toBe(0);

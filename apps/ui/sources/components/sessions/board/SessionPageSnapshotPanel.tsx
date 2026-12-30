@@ -12,7 +12,7 @@ import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { HtmlDocumentFrame } from '@/components/ui/surfaces/framed/HtmlDocumentFrame';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { WidgetFlowPanel, WidgetPreviewWell } from '@/components/widgets/flow/WidgetFlowPanel';
+import { WidgetFlowPanel } from '@/components/widgets/flow/WidgetFlowPanel';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
@@ -21,6 +21,7 @@ import type { VisualSnapshotCapture, VisualSnapshotPreview } from './visualSnaps
 import { useVisualSnapshot } from './useVisualSnapshot';
 
 type Form = 'page' | 'words';
+/** Both forms take the same room, so switching never moves the panel; a longer one scrolls inside it. */
 const PREVIEW_HEIGHT_PX = 340;
 
 /**
@@ -96,15 +97,16 @@ export function SessionPageSnapshotPanel(props: Readonly<{
                             <Text variant="label" style={styles.title} numberOfLines={1}>{title}</Text>
                             <Text variant="meta" style={styles.quiet}>{formatAsOfTime(Date.parse(preview.asOf))}</Text>
                         </View>
-                        {form === 'page'
-                            ? <WidgetPreviewWell height={PREVIEW_HEIGHT_PX} testID={`${testID}.page`}><SnapshotPage preview={preview} title={title} testID={testID} /></WidgetPreviewWell>
-                            : <VisualSnapshotWords words={preview.words} maxHeight={PREVIEW_HEIGHT_PX} testID={`${testID}.words`} />}
+                        <View style={styles.form}>
+                            {form === 'page'
+                                ? <SnapshotPage preview={preview} title={title} testID={testID} />
+                                : <VisualSnapshotWords words={preview.words} maxHeight={PREVIEW_HEIGHT_PX} testID={`${testID}.words`} />}
+                        </View>
                     </View>
-                    {form === 'page' && preview.unavailablePlaces === 0 ? null : (
-                        <Text testID={`${testID}.note`} variant="meta" style={styles.quiet}>
-                            {t(form === 'words' ? 'keptPages.snapshotWordsHint' : 'keptPages.snapshotMissing')}
-                        </Text>
-                    )}
+                    <Text testID={`${testID}.note`} variant="meta" style={styles.quiet}>
+                        {form === 'words' ? t('keptPages.snapshotWordsHint')
+                            : preview.unavailablePlaces > 0 ? t('keptPages.snapshotMissing') : ' '}
+                    </Text>
                 </View>
             ) : snapshot.failure ? (
                 <SurfaceStateCard testID={`${testID}.failed`} kind="error" size="line" title={t('keptPages.snapshotFailed')}
@@ -117,7 +119,7 @@ export function SessionPageSnapshotPanel(props: Readonly<{
 function SnapshotPage({ preview, title, testID }: Readonly<{ preview: VisualSnapshotPreview; title: string; testID: string }>) {
     const [failed, setFailed] = React.useState(false);
     return <HtmlDocumentFrame
-        testID={`${testID}.frameHost`} frameTestID={`${testID}.frame`} frameKey={preview.asOf} title={title}
+        testID={`${testID}.frameHost`} frameTestID={`${testID}.frame`} frameKey={preview.asOf} title={title} height={PREVIEW_HEIGHT_PX}
         state={failed ? { phase: 'failed' } : { phase: 'ready', bundle: preview.bundle }}
         onError={() => setFailed(true)}
         // A device that can't draw the page shows what such a reader gets.
@@ -135,6 +137,7 @@ const styles = StyleSheet.create(theme => ({
         borderColor: theme.colors.border.default,
         backgroundColor: theme.colors.edge.cardFill,
     },
+    form: { height: PREVIEW_HEIGHT_PX },
     heading: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s12 },
     title: { flex: 1, minWidth: 0, color: theme.colors.text.primary },
     quiet: { color: theme.colors.text.secondary },

@@ -66,6 +66,27 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
         if (source.localName === 'link' && !/^data:text\/css(?:[;,])/i.test(source.getAttribute('href') || '')) copy.remove();
     }
 
+    // The copy keeps the light or dark it was taken in, also for a reader whose own theme is the other one.
+    function snapshotTheme(root) {
+        const preferred = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+        for (const style of root.querySelectorAll('style')) {
+            const keep = (css) => css.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi,
+                (_query, theme) => theme.toLowerCase() === preferred ? '(min-width: 0px)' : '(max-width: 0px)');
+            style.textContent = keep(style.textContent);
+            if (style.media) style.media = keep(style.media);
+        }
+        const shown = getComputedStyle(document.documentElement);
+        const schemes = shown.colorScheme === 'normal'
+            ? document.querySelector('meta[name="color-scheme" i]')?.content || 'light' : shown.colorScheme;
+        root.style.colorScheme = /\bdark\b/.test(schemes) && (preferred === 'dark' || !/\blight\b/.test(schemes)) ? 'dark' : 'light';
+        const transparent = 'rgba(0, 0, 0, 0)';
+        if (shown.backgroundColor === transparent && shown.backgroundImage === 'none' && (!document.body
+            || (getComputedStyle(document.body).backgroundColor === transparent && getComputedStyle(document.body).backgroundImage === 'none'))) {
+            // The page let the App's surface show through.
+            root.style.backgroundColor = shown.getPropertyValue('--happier-plugin-color-surface').trim() || 'Canvas';
+        }
+    }
+
     return function captureVisualSnapshot() {
         // A detached document keeps author-defined elements out of the copy operation.
         const target = document.implementation.createHTMLDocument('');
@@ -85,6 +106,14 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
             }
 
             if (source.namespaceURI === htmlNamespace) {
+                // A box of its own by style alone ("4 of 4" above "Black clay") must not run into its neighbour as words.
+                // Beside such a box a space draws nothing, except where the page shows spaces as written.
+                const style = getComputedStyle(source);
+                if (document.body !== source && document.body?.contains(source) && !/^(?:inline|contents|none)/.test(style.display)
+                    && !/pre|break-spaces/.test(getComputedStyle(source.parentElement).whiteSpace)) {
+                    copy.before(' ');
+                    copy.after(' ');
+                }
                 if (tag === 'input') {
                     // Capture the visible representation of masked fields and leave file controls inert.
                     if (source.type === 'password') copy.setAttribute('value', '•'.repeat(source.value.length));
@@ -171,6 +200,7 @@ export const VISUAL_SNAPSHOT_CAPTURE_GUEST_SCRIPT = String.raw`
             style.textContent = Array.from(sheet.cssRules, rule => rule.cssText).join('\n');
             root.querySelector('head')?.append(style);
         }
+        snapshotTheme(root);
         return { html: '<!doctype html>' + root.outerHTML, unavailablePlaces };
     };
 })()
