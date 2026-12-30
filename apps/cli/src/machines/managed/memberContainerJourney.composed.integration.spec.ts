@@ -7,15 +7,19 @@ import { promisify } from 'node:util';
 import nacl from 'tweetnacl';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import type { ActionExecutorDeps } from '@happier-dev/protocol';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
+import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { resolveMachineRegistrationPath, type MachineRegistration } from '@happier-dev/cli-common/firstPartyRuntime/cliMachineRegistration';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
-import { ManagedAcquireInputV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema, ManagedGetOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedMachineRead } from './readManagedMachine';
-import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ManagedAcquireInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { hydrateManagedOpaquePresetMachineV1 } from '@happier-dev/cli-common/machines/managed';
 import { PresetMutationResultV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -27,6 +31,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { seedCliDataKeyAuthForServer } from '../../../../../packages/tests/src/testkit/cliAuth';
 import { startInterruptibleTcpProxy } from '../../../../../packages/tests/src/testkit/network/interruptibleTcpProxy';
 import { kvRoutes } from '../../../../server/sources/app/api/routes/kv/kvRoutes';
+import { registerAutomationActionIndexRoutes } from '../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { createDeploymentSocketHome } from '../../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../server/sources/testkit/accountEncryption';
 import { prepareCurrentE2eePrivateLabelForAccount } from '../../../../server/sources/testkit/privateLabelFixture';
@@ -102,6 +107,7 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         configureApp: app => {
             if (unprepared) {
                 kvRoutes(app);
+                registerAutomationActionIndexRoutes(app);
                 sessionRoutes(app);
                 accessKeysRoutes(app);
                 app.addHook('onSend', async (request, reply, payload) => {
@@ -296,10 +302,10 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
     }
     async function pressAsMember(actionId: Parameters<typeof dispatchOriginalAccountAction>[0]['actionId'], body: unknown,
         machineId = home.machineId, actor: Pick<typeof home, 'token' | 'encryption' | 'accountId'> = requester,
-        restrictedSpawnBeforeActionSelection?: Parameters<typeof dispatchOriginalAccountAction>[0]['restrictedSpawnBeforeActionSelection']) {
+        restrictedSpawnBeforeActionSelection?: Parameters<typeof dispatchOriginalAccountAction>[0]['restrictedSpawnBeforeActionSelection'],
+        requestId = randomUUID()) {
         const credentials = decodeStoredCredentials(encodeStoredCredentials({ token: actor.token, encryption: actor.encryption }));
         if (!credentials) throw new Error('Expected the member’s Account credentials');
-        const requestId = randomUUID();
         const target = { kind: 'machine' as const, machineId };
         return dispatchOriginalAccountAction({ actionId, input: body, requestId, target, credentials,
             serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, restrictedSpawnBeforeActionSelection,
@@ -390,9 +396,11 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
             ...(unprepared ? {} : {
                 ...(scenario === 'pool' ? {} : { controller }), retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
             }) });
-        if (unprepared) {
-            const webappUrl = 'https://app.team-home.example';
-            const firstMessage = 'Start with the private task in this terminal';
+        let followUpCommand: string | undefined;
+        type FollowUpResult = { ok?: boolean; data?: { kind?: string; artifactId?: string }; error?: { code?: string;
+            failureCause?: { phase?: string } } };
+        let invokeFollowUp: ((newRequestId?: string) => Promise<FollowUpResult>) | undefined;
+        const invokeAcquire = async (requestId: string) => {
             const accountCliHome = await mkdtemp(join(home.baseDir, 'account-cli-'));
             await seedCliDataKeyAuthForServer({
                 cliHome: accountCliHome, serverUrl: home.baseUrl, token: requester.token, ...requester.encryption,
@@ -401,34 +409,40 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
                 directory: { kind: 'path', path: homeDirectory },
                 agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
                 sessionPlacement: { kind: 'preset', homeId: home.serverId, presetId },
-                initialInput: { text: firstMessage },
+                initialInput: { text: "Open the member's `literal` $draft" },
             };
             const sourceRuntime = fileURLToPath(new URL('../../../../../packages/cli-common/registerSourceRuntime.mjs', import.meta.url));
             const entry = fileURLToPath(new URL('../../index.ts', import.meta.url));
-            const beforeStart = await db.managedMachine.count({ where: { presetId } });
-            const invoke = (json: boolean) => promisify(execFile)(process.execPath, [
+            const env = { ...process.env, HAPPIER_HOME_DIR: accountCliHome, HAPPIER_SERVER_URL: home.baseUrl,
+                HAPPIER_CLI_INVOKER_NAME: 'happier', NO_COLOR: '1' };
+            const cli = await promisify(execFile)(process.execPath, [
                 '--conditions=happier-source', '--import', sourceRuntime, entry, 'actions', 'invoke', 'session.spawn_new',
-                '--input-json', JSON.stringify(spawn), '--yes', ...(json ? ['--json'] : []),
-            ], {
-                env: { ...process.env, HAPPIER_HOME_DIR: accountCliHome, HAPPIER_SERVER_URL: home.baseUrl,
-                    HAPPIER_WEBAPP_URL: webappUrl, HAPPIER_CLI_INVOKER_NAME: 'happier', NO_COLOR: '1' },
-            });
-            await expect(invoke(true)).rejects.toMatchObject({
-                code: 1, stdout: expect.stringContaining('team_preset_encrypted_account'),
-            });
-            const refusal = await invoke(false).catch((error: unknown) => error);
-            expect(await db.managedMachine.count({ where: { presetId } })).toBe(beforeStart);
-            expect(refusal).toMatchObject({
-                code: 1,
-                stdout: '',
-                stderr: "Open this preset in the App and start it there with one press. From an encrypted account, the command line can't approve the Team's new computer.\n" + webappUrl + '\n',
-            });
-        }
+                '--input-json', JSON.stringify(spawn), '--request-id', requestId, '--yes', '--json',
+            ], { env }).catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
+            const output = JSON.parse(cli.stdout) as { ok?: boolean; data?: { acquire?: unknown; command?: string }; error?: { code?: string; failureCause?: { phase?: string } } };
+            expect(output.ok, [output.error?.code, output.error?.failureCause?.phase].filter(Boolean).join(' / ')).toBe(true);
+            followUpCommand = output.data?.command;
+            expect(Boolean(followUpCommand?.startsWith('happier actions invoke session.spawn_new '))).toBe(true);
+            invokeFollowUp = async newRequestId => {
+                const child = await promisify(execFile)('sh', ['-c',
+                    'happier() { "$TEAMCLI_NODE" --conditions=happier-source --import "$TEAMCLI_SOURCE_RUNTIME" "$TEAMCLI_ENTRY" "$@"; }\n'
+                        + (newRequestId ? followUpCommand?.replace(/--request-id [^ ]+/u, '--request-id ' + newRequestId) : followUpCommand) + ' --json'],
+                { env: { ...env, TEAMCLI_NODE: process.execPath, TEAMCLI_SOURCE_RUNTIME: sourceRuntime, TEAMCLI_ENTRY: entry } })
+                    .catch(error => ({ stdout: typeof error.stdout === 'string' ? error.stdout : '' }));
+                return JSON.parse(child.stdout) as FollowUpResult;
+            };
+            expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+            return { ok: true as const, result: ManagedAcceptedV1Schema.parse(output.data?.acquire) };
+        };
         const injected = scenario === 'admin' ? fault : scenario;
         let guestStartupError: unknown;
         const journey = acquireEnrollmentJourneyGuest(controllerHome, { requester: owner,
             ...(runRequesterAction ? { runRequesterAction } : {}),
-            acquireInput: input, confirmWholeOperation: true, onSettled: operation => { terminal = operation; },
+            acquireInput: input, confirmWholeOperation: true, ...(unprepared ? { invokeAcquire,
+                beforeSignInAnswer: async () => {
+                    expect(await invokeFollowUp?.()).toMatchObject({ ok: false, error: { code: 'managed_lifecycle_pending' } });
+                },
+            } : {}), onSettled: operation => { terminal = operation; },
             native: { manifest, ...(injected === 'missing-payload-root' ? { payloadRoot: missingPayload } : {}),
                 async execute(role, body, _context, next) {
                     if (role === 'acquire' && scenario === 'missing-native-option') return AcquireResultV1Schema.parse({
@@ -547,26 +561,80 @@ it.skipIf(process.platform !== 'linux').each(memberJourneys)('$name', async ({ u
         });
         if (unprepared) {
             const guest = await journey.catch(error => { throw guestStartupError ?? error; });
+            expect(Boolean(followUpCommand)).toBe(true);
             expect(guest.accountId).toBe(member.id);
             expect(await db.machine.findUniqueOrThrow({ where: { id: guest.machineId } }))
                 .toMatchObject({ accountId: member.id, accessClass: 'restricted' });
             expect(terminal).toMatchObject({ state: 'succeeded', actionId: 'machines.managed.acquire' });
             const managed = await db.managedMachine.findFirstOrThrow({ where: { enrolledMachineId: guest.machineId } });
-            const spawn = projectManagedAgentStartActionInputV1({
-                directory: { kind: 'path', path: homeDirectory },
-                creationKey: 'manual:member-team-preset-journey', connectedServices: { v: 1, bindingsByServiceId: {} },
-                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
-            }, {
-                executionTarget: { serverId: home.serverId, machineId: guest.machineId },
-                managedCreation: { homeId: home.serverId, managedId: managed.id, controller },
+            const open = await invokeFollowUp?.();
+            expect(open?.ok, [open?.error?.code, open?.error?.failureCause?.phase].filter(Boolean).join(' / ')).toBe(true);
+            expect(open?.data).toMatchObject({ kind: 'approval_request_created', artifactId: expect.any(String) });
+            const artifactId = open?.data?.artifactId;
+            if (!artifactId) throw new Error('Expected the Session approval');
+            expect((await invokeFollowUp?.())?.data?.artifactId).toBe(artifactId);
+            const stored = await db.artifact.findUniqueOrThrow({ where: { id: artifactId },
+                select: { accountId: true, header: true, body: true, dataEncryptionKey: true } });
+            expect(stored.accountId).toBe(requester.accountId);
+            expect(readEncryptedDataKeyEnvelopeV1Tag(stored.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_OTHER_TAG);
+            expect(Buffer.from(stored.header).includes("Open the member's")).toBe(false);
+            expect(Buffer.from(stored.body).includes("Open the member's")).toBe(false);
+            expect(Buffer.from(stored.body).includes(guest.machineId)).toBe(false);
+            expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+            const credentials = decodeStoredCredentials(encodeStoredCredentials({ token: requester.token, encryption: requester.encryption }));
+            if (!credentials) throw new Error('Expected the member’s Account credentials');
+            const started = await runWithServerHttpBaseUrl(home.baseUrl, async () => {
+                const artifactStore = createCliApprovalsArtifactStore({ credentials, serverId: home.serverId,
+                    serverIdentityId: home.serverId, serverHttpBaseUrl: home.baseUrl });
+                let currentMachineId = home.machineId;
+                const app = createActionExecutor({
+                    approvalsGet: artifactStore.approvalsGet, approvalsUpdate: artifactStore.approvalsUpdate,
+                    isApprovalExecutionOriginCurrent: async ({ origin }) => origin.machineId === currentMachineId
+                        && origin.target?.kind === 'machine' && origin.target.machineId === currentMachineId,
+                    sessionSpawnNew: async ({ admittedInput, context }) => {
+                        expect(context?.approvedActionReplay?.scopedRequesterSessionStart).toBe(true);
+                        expect(context?.presentUserConfirmation?.requesterDisclosure).toBeDefined();
+                        if (!admittedInput || !context?.actionRequestId) throw new Error('Expected the reviewed Session start');
+                        expect(admittedInput).toMatchObject({
+                            executionTarget: { serverId: home.serverId, machineId: guest.machineId },
+                            directory: { kind: 'path', path: homeDirectory },
+                            initialInput: { text: "Open the member's `literal` $draft" },
+                        });
+                        const result = await pressAsMember('session.spawn_new', admittedInput, guest.machineId, requester, [], context.actionRequestId);
+                        return result.ok ? result.result : result;
+                    },
+                });
+                const press = { surface: 'ui' as const, authority: 'present_user' as const, runtimeAccountId: requester.accountId,
+                    serverId: home.serverId, serverIdentityId: home.serverId };
+                const decide = { artifactId, decision: 'approve' as const };
+                await expect(app.execute('approval.request.decide', decide, { ...press, authority: 'account_automation' }))
+                    .resolves.toMatchObject({ ok: false });
+                await expect(app.execute('approval.request.decide', decide, { ...press, runtimeAccountId: home.accountId }))
+                    .resolves.toMatchObject({ ok: false });
+                const wrongMachine = await invokeFollowUp?.(randomUUID());
+                if (!wrongMachine?.data?.artifactId) throw new Error('Expected an approval for the wrong Machine check');
+                await expect(app.execute('approval.request.decide', { artifactId: wrongMachine.data.artifactId, decision: 'approve' }, press))
+                    .resolves.toMatchObject({ ok: false });
+                currentMachineId = guest.machineId;
+                const declinedRequestId = randomUUID();
+                const other = await invokeFollowUp?.(declinedRequestId);
+                if (!other?.data?.artifactId) throw new Error('Expected another approval to decline');
+                await expect(app.execute('approval.request.decide', { artifactId: other.data.artifactId, decision: 'reject' }, press))
+                    .resolves.toMatchObject({ ok: true });
+                expect(await invokeFollowUp?.(declinedRequestId)).toMatchObject({ ok: false, error: { code: 'approval_rejected' } });
+                expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(0);
+                managedStartRead = undefined;
+                const decision = await app.execute('approval.request.decide', decide, press);
+                expect(decision, decision.ok ? undefined : decision.errorCode).toMatchObject({ ok: true,
+                    result: { status: 'executed', execution: { ok: true } } });
+                return decision.ok && decision.result && typeof decision.result === 'object'
+                    ? Reflect.get(Reflect.get(decision.result, 'execution'), 'result') : undefined;
             });
-            // Like the App, the requester sends its Before selection. This Account has no rules.
-            managedStartRead = undefined;
-            const started = await pressAsMember('session.spawn_new', spawn, guest.machineId, requester, []);
-            expect(managedStartRead, JSON.stringify({ managedStartRead, started })).toEqual({ status: 200 });
+            expect(managedStartRead).toEqual({ status: 200 });
             expect(launchedSessionId, JSON.stringify(started)).toEqual(expect.any(String));
-            expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { type: 'success',
-                sessionId: launchedSessionId, executionTarget: { machineId: guest.machineId } } });
+            expect(started).toMatchObject({ type: 'success', sessionId: launchedSessionId });
+            expect((await invokeFollowUp?.())?.ok).toBe(true);
+            expect(await db.session.count({ where: { accountId: requester.accountId } })).toBe(1);
             expect(await db.session.findUniqueOrThrow({ where: { id: launchedSessionId! } }))
                 .toMatchObject({ accountId: requester.accountId, encryptionMode: 'e2ee', managedCreationId: managed.id });
             expect(await db.accessKey.findFirst({ where: { accountId: requester.accountId, sessionId: launchedSessionId,

@@ -181,7 +181,7 @@ import { createApprovalReplay, detachApprovedWorkFromDecider } from './executor/
 import { createBlockingApprovalDecisionResolver } from './executor/blockingApprovalDecision.js';
 import { approvalReadFailure as approvalContextUnavailable } from './executor/approvalRead.js';
 import { readApprovalReplayResult } from './executor/approvalResults.js';
-import { isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
+import { isRequesterAppCliSessionStartV1, isRequesterAppSessionAccessV1, isRequesterAppSessionStartV1, resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
 import { readLiveCliApprovalOriginScope } from '../approvals/liveCliOrigin.js';
 import { isDeferredSessionBrowserApproval, readPluginPublicationApprovalSubject } from '../approvals/creation.js';
 import { ProjectOrganizationUpdateInputV1Schema, ProjectOrganizationUpdateOutputV1Schema } from '../projects/projectOrganizationV1.js';
@@ -375,7 +375,8 @@ import { isMachineTerminalActionId, MACHINE_TERMINAL_ACTION_INPUT_SCHEMAS } from
 import { MachineAddLocalStartInputSchema } from './specs/machineConnection.js';
 import { MachineManagedInstallationRespondInputSchema } from './specs/machineConnection.js';
 import { MachineAccessActionIdSchema, machineAccessGrantSetRequiresUiConfirmation } from './specs/machine/access.js';
-import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema } from '../machines/machineAccessV1.js';
+import { projectRequesterSessionCredentialDisclosure } from '../sessions/creation/sessionRequesterBootstrapV1.js';
+import { MachineAccessClassV1Schema, MachineAccessGrantSetInputV1Schema, MachineAccessGrantsListResultV1Schema } from '../machines/machineAccessV1.js';
 import { MachineWorkSummaryGetInputV1Schema } from '../machines/machineWorkSummaryV1.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from './specs/machineVitals.js';
 import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
@@ -885,7 +886,7 @@ function projectPresentUserApprovalDecision(context: ActionExecutorContext, deci
   };
 }
 
-function canDecideRequesterAppSessionAccess(request: StoredApprovalRequestV2, context: ActionExecutorContext): boolean {
+function canDecideRequesterAppSessionApproval(request: StoredApprovalRequestV2, context: ActionExecutorContext): boolean {
   return context.surface === 'ui' && isPresentUserHostInvocation(context)
     && context.runtimeAccountId === request.executionOriginV1.accountId
     && context.serverIdentityId === request.executionOriginV1.serverIdentityId;
@@ -944,6 +945,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   prepare: (actionId: ActionId, input: unknown, context?: ActionExecutorContext,
     options?: import('./executor/types.js').ActionPrepareOptions) => Promise<ActionPrepareResult>;
   execute: (actionId: ActionId, input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
+  /** A keyless Account CLI proposes this exact start to its own App. */
+  requestRequesterAppSessionStart: (input: unknown, context: ActionExecutorContext) => Promise<ActionExecuteResult>;
   /** Host-only consent for an effect already admitted by its owning boundary. Never transported. */
   requestApprovalForAdmittedInvocation: (args: Readonly<{
     actionId: ActionId; input: unknown; context: ActionExecutorContext;
@@ -2784,7 +2787,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // terminal rows discovered above remain authoritative and idempotent.
     let request = args.request;
     if (request.v === 2) {
-      if (isRequesterAppSessionAccessV1(request) && !canDecideRequesterAppSessionAccess(request, args.ctx)) {
+      if ((isRequesterAppSessionAccessV1(request) || isRequesterAppCliSessionStartV1(request))
+        && !canDecideRequesterAppSessionApproval(request, args.ctx)) {
         return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
       }
       // A predecessor request whose start selection was never recorded needs another Ask.
@@ -10980,8 +10984,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           narrowedActionArgs = admitted.data;
         }
         const personDeciderRequired = existing.v === 2 && existing.deciderRequirement === 'person';
-        if (decision === 'approve' && existing.v === 2 && isRequesterAppSessionAccessV1(existing)
-          && (triggerConsent || narrowsInput || !canDecideRequesterAppSessionAccess(existing, ctx))) {
+        if (decision === 'approve' && existing.v === 2
+          && (isRequesterAppSessionAccessV1(existing) || isRequesterAppCliSessionStartV1(existing))
+          && (triggerConsent || narrowsInput || !canDecideRequesterAppSessionApproval(existing, ctx))) {
           return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
         }
         if ((!withdrawal && readLiveCliApprovalOriginScope(existing) !== null
@@ -11925,6 +11930,56 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(children.reviewAdmitted ? { reviewAdmitted: true as const } : {}) } : {}) });
   };
 
+  const requestRequesterAppSessionStart: ReturnType<typeof createActionExecutor>['requestRequesterAppSessionStart'] =
+    async (rawInput, context) => {
+      const actionId = SESSION_SPAWN_NEW_ACTION_ID_V1;
+      const { runtimeAccountId: accountId, serverIdentityId, signal } = context;
+      if (context.surface !== 'cli' || !isPresentUserHostInvocation(context) || !accountId || !serverIdentityId) {
+        return { ok: false, errorCode: 'present_user_required', error: 'present_user_required', effectAttempted: false };
+      }
+      const parsed = SessionSpawnNewMachineActionInputV2Schema.safeParse(rawInput);
+      const target = parsed.data?.executionTarget;
+      if (!parsed.success || !target || target.serverId !== serverIdentityId || !parsed.data.agentTarget || !parsed.data.directory
+        || parsed.data.sessionPlacement?.kind !== 'machine' || parsed.data.environmentVariables !== undefined
+        || parsed.data.agentArgs !== undefined || requiresLiveApprovalInput(getActionSpec(actionId), parsed.data)) {
+        return { ok: false, errorCode: 'invalid_parameters', error: 'Use an exact computer, folder and Agent, with references for credentials.', effectAttempted: false };
+      }
+      const input = parsed.data;
+      if (!context.actionRequestId || !deps.machineAccessAction) {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+      }
+      const proposalContext: ActionExecutorContext = {
+        surface: 'cli', authority: 'present_user', runtimeAccountId: accountId, serverId: context.serverId,
+        serverIdentityId, actionRequestId: context.actionRequestId, requesterReviewRequired: true, signal,
+      };
+      const access = await deps.machineAccessAction({ actionId: 'machines.access.grants.list', context: proposalContext,
+        input: { ...target, includeAccessClass: true }, signal });
+      const failure = readActionFailureEnvelope(access);
+      if (failure) return failure;
+      const selected = MachineAccessGrantsListResultV1Schema.safeParse(access);
+      if (!selected.success || 'kind' in selected.data || selected.data.machineId !== target.machineId
+        || selected.data.access.accessState !== 'ready' || selected.data.access.sessionStart !== 'scoped') {
+        return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false };
+      }
+      const { custodian, access: { effectiveAccessClass } } = selected.data;
+      const requesterCredentialDisclosure = { ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester',
+        accountId, machineId: target.machineId, custodian, effectiveAccessClass }), fullSignIn: false, effectiveAccessClass };
+      const prepared = await prepareApprovalRequest({ deps, actionId, input, actionArgs: input, context: proposalContext });
+      if (!prepared) return approvalContextUnavailable();
+      if ('ok' in prepared) return prepared;
+      const created = await createActionApprovalRequest({ actionId, input, actionArgs: prepared.actionArgs,
+        preview: { ...readRecord(prepared.preview), requesterCredentialDisclosure }, context: proposalContext,
+        approval: { flow: 'deferred', result: 'optional' }, sharedRequesterRequest: false, deciderRequirement: 'person' });
+      if (!created.ok) return created;
+      const recorded = buildActionExecuteResultFromRecordedApprovalExecution(created.request);
+      if (recorded) return recorded;
+      if (created.request.status === 'rejected' || created.request.status === 'canceled') {
+        const errorCode = created.request.status === 'rejected' ? 'approval_rejected' : 'approval_canceled';
+        return { ok: false, errorCode, error: errorCode, effectAttempted: false };
+      }
+      return { ok: true, result: { kind: 'approval_request_created', artifactId: created.artifactId, actionId } };
+    };
+
   const requestApprovalForAdmittedInvocation: ReturnType<typeof createActionExecutor>['requestApprovalForAdmittedInvocation'] = async args => {
     const { actionId, input, context } = args;
     const created = await createActionApprovalRequest({ actionId, input, actionArgs: input, preview: null,
@@ -11956,6 +12011,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     execute,
     executeAdmittedClientAction,
     requestApprovalForAdmittedInvocation,
+    requestRequesterAppSessionStart,
     async admitContributedSessionReadSet(declaration, input, context) {
       const failure = credentialScopeFailure(ACTION_INVOKE_ACTION_ID_V1, context, input, true);
       return failure ?? admitContributedSessionReadSet(declaration, input, context);

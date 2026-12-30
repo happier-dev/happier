@@ -61,9 +61,18 @@ export function isRequesterAppWorkflowStartV1(request: Readonly<{ actionId: stri
     && !origin.externalActionExecutionAuthorization && readRecord(request.preview).requesterCredentialDisclosure !== undefined;
 }
 
+type SessionStartApproval = Pick<StoredApprovalRequestV2,
+  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1' | 'deciderRequirement'>;
+
+export function isRequesterAppCliSessionStartV1(request: SessionStartApproval): boolean {
+  const origin = request.executionOriginV1;
+  return origin.caller.kind === 'host' && origin.surface === 'cli'
+    && !origin.externalActionExecutionAuthorization && !origin.externalActionInputSignature
+    && isRequesterAppSessionStartV1(request);
+}
+
 /** Starts reviewed for a guest carry that person's picks from their own App. */
-export function isRequesterAppSessionStartV1(request: Pick<StoredApprovalRequestV2,
-  'actionId' | 'actionArgs' | 'preview' | 'approval' | 'executionOriginV1'>): boolean {
+export function isRequesterAppSessionStartV1(request: SessionStartApproval): boolean {
   const origin = request.executionOriginV1;
   if (!isSessionSpawnNewActionIdV1(request.actionId) || origin.actionId !== request.actionId || request.approval?.flow !== 'deferred'
     || !origin.accountId || !origin.serverIdentityId || origin.target?.kind !== 'machine'
@@ -78,7 +87,9 @@ export function isRequesterAppSessionStartV1(request: Pick<StoredApprovalRequest
   const binding = origin.externalActionExecutionAuthorization?.binding;
   return binding ? 'authentication' in binding && binding.accountId === origin.accountId
     && binding.custodianAccountId !== origin.accountId && binding.machineId === origin.target.machineId
-    : origin.caller.kind === 'session';
+    : origin.caller.kind === 'session' || (origin.caller.kind === 'host' && origin.surface === 'cli'
+        && !origin.externalActionInputSignature && origin.authority === 'present_user'
+        && request.deciderRequirement === 'person' && origin.machineId === origin.target.machineId);
 }
 
 /** The guest's exact, one-call proposal for their own App. */

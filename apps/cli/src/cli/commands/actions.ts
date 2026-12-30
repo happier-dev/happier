@@ -55,6 +55,7 @@ import {
 } from '@/cli/actions/actionServerTarget';
 import { readCliToolName } from '@/cli/runtime/publicReleaseChannel';
 
+const ACTION_CLI_MANAGED_ID_FLAG = '--managed-id' as const;
 const ACTION_CLI_SOURCE_PATH_FLAG = '--source-path' as const;
 const ACTION_CLI_DESTINATION_PATH_FLAG = '--destination-path' as const;
 function invokeUsage(supportsWait = false): string {
@@ -86,6 +87,7 @@ const INVOKE_COMMON_TRANSPORT_VALUE_FLAGS = [
 const INVOKE_TRANSPORT_VALUE_FLAGS = [
   ...INVOKE_COMMON_TRANSPORT_VALUE_FLAGS,
   ...ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS,
+  ACTION_CLI_MANAGED_ID_FLAG,
   ACTION_CLI_SOURCE_PATH_FLAG,
   ACTION_CLI_DESTINATION_PATH_FLAG,
 ] as const;
@@ -511,6 +513,11 @@ async function execute(
     }
   }
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
+  const managedId = readRawFlagValue(args, ACTION_CLI_MANAGED_ID_FLAG);
+  if (managedId !== null && (managedId.length === 0 || !localInvocation || localInvocation.actionId !== 'session.spawn_new'
+    || machineId || readActionCliExecutionTarget(args, machineId))) {
+    invalidInvokeArguments('Use --managed-id with a Session start and no other computer selection.', supportsWait);
+  }
   const isSecretRequest = localInvocation?.actionId === SECRET_REQUEST_ACTION_ID_V1;
   const separateSessionTarget = localInvocation && usesSeparateSessionTarget(localInvocation.spec);
   const executionTarget = readActionCliExecutionTarget(args, machineId);
@@ -618,6 +625,29 @@ async function execute(
   const context = { ...actionContext(signal),
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
+  const selectedHome = fixedServer ?? currentServer;
+  if (localInvocation?.actionId === 'session.spawn_new' && credentials && selectedHome && !executionTarget
+    && !hasInvokeOption(args, ACTION_CLI_SESSION_TARGET_FLAG)) {
+    const { handleTeamPresetSessionStart } = await import('@/cli/actions/adapters/teamPresetSessionStart');
+    const handled = await handleTeamPresetSessionStart({
+      credentials, home: selectedHome, serverIdentityId, signal, requestId, managedId, json,
+      explicitHome: requestedServerId !== null, input: localInput, getServerProfile: deps.getServerProfileFn,
+      executeAcquire: async (actionId, input, homeId) => {
+        const { createCliActionApprovalPresenter } = await import('@/cli/actions/createCliActionApprovalPresenter');
+        const executor = await deps.createExecutorFn({
+          ...selectedHome, credentials, readCredentials, externalActionClient: true, serverIdentityId: homeId,
+          onApprovalRequested: createCliActionApprovalPresenter({
+            actionId, json, envelopeKind: 'actions_invoke', approve,
+            credentialToken: credentials.token, getInput: () => input,
+          }),
+        });
+        return await executor.execute(actionId, input, { ...context, serverId: selectedHome.serverId,
+          serverIdentityId: homeId, actionRequestId: requestId });
+      },
+    });
+    if (handled) return;
+  }
+  if (managedId !== null) invalidInvokeArguments('Use --managed-id with the Session start command printed when requesting the computer.', supportsWait);
   let invocation: Readonly<{ actionId: SignedRootActionId; input: unknown; requestId: string }>;
   if (contributed) {
     const discoveryContext = { ...context, actionRequestId: requestId };

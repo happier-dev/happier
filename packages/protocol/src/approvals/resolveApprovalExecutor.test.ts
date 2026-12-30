@@ -33,6 +33,19 @@ function requestFor(actionId: Parameters<typeof getActionSpec>[0], input: unknow
 }
 
 describe('resolveApprovalExecutor', () => {
+  it('routes an unsigned CLI Session start to the App only with a person and the exact computer', () => {
+    const actionId = 'session.spawn_new';
+    const target = { kind: 'machine', machineId: 'machine' } as const;
+    const draft = requestFor(actionId, { executionTarget: { serverId: 'home', machineId: 'machine' } });
+    const origin = { ...draft.executionOriginV1, authority: 'present_user', sessionId: undefined, serverIdentityId: 'home', target } as const;
+    const request = ApprovalRequestV2Schema.parse({ ...draft, deciderRequirement: 'person', executionOriginV1: origin,
+      preview: { requesterCredentialDisclosure: { disposition: 'ordinary_requester', accountId: 'account', machineId: 'machine' } } });
+    expect(resolveApprovalExecutor(request)).toEqual({ kind: 'app', placement: 'machine' });
+    expect(resolveApprovalExecutor({ ...request, deciderRequirement: undefined })).toMatchObject({ kind: 'daemon' });
+    expect(resolveApprovalExecutor({ ...request, executionOriginV1: { ...origin, surface: 'mcp' } })).toMatchObject({ kind: 'daemon' });
+    expect(resolveApprovalExecutor({ ...request, executionOriginV1: { ...origin, machineId: 'wrong-machine' } })).toMatchObject({ kind: 'daemon' });
+  });
+
   it('lets the deciding app bring the requester\'s own Provider connection to the computer their terminal named', () => {
     const actionId = 'providers.connections.enabled.set';
     const request = requestFor(actionId, { action: 'setEnabled', scope: 'machine', enabled: true, connectionId: 'pc_mine', machineId: 'friend' });

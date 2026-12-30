@@ -1,7 +1,7 @@
 import { APPROVAL_REQUESTER_NOT_ASKABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, isOwnEncryptedSessionApprovalProposalV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
 import { isSharedRequesterActionV1 } from '../actionRequestAttributionV1.js';
 import type { ActionExecuteResult } from '../actionExecutionResult.js';
-import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
+import { ACTION_ID_FAMILIES_V1, EXECUTION_RUN_SEND_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isSessionSpawnNewActionIdV1, isOriginalAccountAskActionIdV1, isSessionMessageApprovalActionV1, type ActionId } from '../actionIds.js';
 import { SESSION_AGENT_TRANSITION_ACTION_ID_V1 } from '../sessionAgentTransitionActionIdsV1.js';
 import { deriveWorkflowSessionInputLocalIdV2 } from '../../sessions/messages/sessionInputAdmission.js';
 import { requiresLiveApprovalInput } from '../specs/definition.js';
@@ -391,7 +391,11 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? normalizeId(params.context.actionCaller.materialization?.machineId) : '');
   // Capture the host's admitted execution Machine now. Other Machine provenance
   // alone does not select a target, and a contextual Session does not replace it.
-  const executionTarget = originalAccountAsk ? undefined : externalTarget
+  const cliSessionStartTarget = isSessionSpawnNewActionIdV1(params.actionId)
+    && surface === 'cli' && caller.kind === 'host' && !externalAuthorization && !externalCredential
+    && params.context.requesterReviewRequired && machineId && machineId === normalizeId(inputExecutionTarget.machineId)
+    ? { kind: 'machine' as const, machineId } : undefined;
+  const executionTarget = originalAccountAsk ? undefined : cliSessionStartTarget ?? externalTarget
     ?? (machineId && normalizeId(params.context.defaultSessionMachineId)
       ? { kind: 'machine' as const, machineId } : undefined);
   const admittedWorkflowLeafDepth = params.context.actionCaller?.kind === 'workflowRun'

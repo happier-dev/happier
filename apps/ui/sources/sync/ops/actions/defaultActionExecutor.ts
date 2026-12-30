@@ -1405,7 +1405,8 @@ function deferActionPort<T>(create: () => T): () => T {
       const machineAccessAction = scopedController ? undefined : readMachineAccessAction();
       if (!scopedController && !machineAccessAction) return { type: 'error' as const, code: 'target_unavailable' as const, retryable: true as const };
       const disposition = scopedController ? null : await readRequesterSessionSpawnDisposition({ accountId: accountContext.accountId,
-        machineId: executionTarget.machineId, publishedAccess: machine?.access,
+        machineId: executionTarget.machineId,
+        publishedAccess: context.approvedActionReplay?.scopedRequesterSessionStart ? undefined : machine?.access,
         readAccess: () => machineAccessAction!({ actionId: 'machines.access.grants.list',
           input: { serverId, machineId: executionTarget.machineId, includeAccessClass: true, includeGrantAccessClass: true },
           context: context ?? {}, ...(signal ? { signal } : {}) }) });
@@ -1419,13 +1420,17 @@ function deferActionPort<T>(create: () => T): () => T {
         && approval.artifactId === context.approvedActionReplay?.artifactId && approval.requestId === actionRequestId
         && context.externalActionTarget?.kind === 'machine';
       const disclosure = context.presentUserConfirmation?.requesterDisclosure;
-      if (approvedAsk && disclosure && (disposition?.kind !== 'requester'
+      const ownScopedApproval = approvedAsk && context.approvedActionReplay?.scopedRequesterSessionStart
+        && disposition?.kind === 'own' && disposition.sessionStart === 'scoped'
+        && disclosure?.custodianAccountId === accountContext.accountId && disclosure.effectiveAccessClass === 'restricted'
+        && disposition.effectiveAccessClass === disclosure.effectiveAccessClass;
+      if (approvedAsk && disclosure && !ownScopedApproval && (disposition?.kind !== 'requester'
         || disclosure.custodianAccountId !== disposition.disclosure.custodian.accountId
         || disclosure.effectiveAccessClass !== disposition.accessClass?.effective)) {
         return { ok: false as const, errorCode: 'approval_stale', error: 'The computer’s access changed. Ask to start the Session again.', effectAttempted: false };
       }
       const scopedAgentApproval = approvedAsk && context.approvedActionReplay?.scopedRequesterSessionStart
-        && disposition?.kind === 'requester';
+        && (disposition?.kind === 'requester' || ownScopedApproval);
       const approvedAccountMode = scopedAgentApproval ? await accountContext.resolveAccountMode(signal) : undefined;
       const sealApprovedAgentStart = approvedAccountMode === 'e2ee';
       if (sealApprovedAgentStart) {

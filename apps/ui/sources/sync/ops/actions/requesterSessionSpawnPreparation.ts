@@ -14,7 +14,7 @@ import { requestOtherComputerSignIn } from '@/sync/api/account/accountSignIns';
 
 import type { LazyActionAccountContext } from './actionAccountContext';
 /** `sessionStart` is Home's decision that a start carries no sign-in: whatever the access class, and on the person's own Restricted computer too. */
-type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own'; sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
+type RequesterSessionSpawnDisposition = Readonly<{ kind: 'own'; effectiveAccessClass?: MachineAccessClassV1; sessionStart?: AccessibleMachineAccessV1['sessionStart'] }>
     | Readonly<{ kind: 'requester'; machineAccess: AccessibleMachineAccessV1; disclosure: ReturnType<typeof projectRequesterSessionCredentialDisclosure> & Readonly<{ custodian: Readonly<{ accountId: string; displayName?: string | null }> }>;
         /**
          * Full lets whoever controls the Machine read the requester's Account; present only when the Home projects it.
@@ -47,7 +47,7 @@ export async function readRequesterSessionSpawnDisposition(params: Readonly<{
     readAccess(): Promise<unknown>;
 }>): Promise<RequesterSessionSpawnDisposition> {
     if (params.publishedAccess?.accessState === 'ready'
-        && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own', sessionStart: params.publishedAccess.sessionStart };
+        && params.publishedAccess.custodian.accountId === params.accountId) return { kind: 'own', effectiveAccessClass: params.publishedAccess.effectiveAccessClass, sessionStart: params.publishedAccess.sessionStart };
     let access: unknown;
     try {
         access = await params.readAccess();
@@ -85,7 +85,7 @@ export function resolveRequesterSessionSpawnDisposition(params: Readonly<{
         type: 'error', code: access.access.accessState === 'key_pending' ? 'session_data_key_unavailable' : 'permission_denied', retryable: false,
     } };
     const effective = access.access.effectiveAccessClass;
-    return access.custodian.accountId === params.accountId ? { kind: 'own', sessionStart: access.access.sessionStart } : { kind: 'requester', machineAccess: access.access, disclosure: {
+    return access.custodian.accountId === params.accountId ? { kind: 'own', effectiveAccessClass: effective, sessionStart: access.access.sessionStart } : { kind: 'requester', machineAccess: access.access, disclosure: {
         ...projectRequesterSessionCredentialDisclosure({ disposition: 'ordinary_requester', accountId: params.accountId, machineId: params.machineId,
             effectiveAccessClass: effective }),
         // The Home can also start Full access without the sign-in.
