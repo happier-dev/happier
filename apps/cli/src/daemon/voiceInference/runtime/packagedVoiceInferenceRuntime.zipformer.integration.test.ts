@@ -28,7 +28,7 @@ describe.runIf(integrationEnabled)('packaged Zipformer runtime integration', () 
       format: DAEMON_VOICE_INFERENCE_STT_STREAM_PCM_FORMAT,
     });
     let seq = 0;
-    async function append(audio: Buffer, bytesPerMs: number) {
+    async function append(audio: Uint8Array, bytesPerMs: number) {
       const endpoints: { transcript: string; atMs: number }[] = [];
       const chunkBytes = 20 * bytesPerMs;
       for (let offset = 0; offset < audio.length; offset += chunkBytes) {
