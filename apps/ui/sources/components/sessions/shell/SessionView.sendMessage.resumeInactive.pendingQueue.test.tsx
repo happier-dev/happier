@@ -4316,11 +4316,12 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         it.each([
             { name: 'a plain Account', encryptionMode: 'plain', online: true, text: `${line}.wakesUnlessStopped` },
             { name: 'an encrypted Account', encryptionMode: 'e2ee', online: true, text: `${line}.wakesUnlessStopped` },
-            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: false, text: `${line}.waitsForComputer` },
+            { name: 'an encrypted Account', encryptionMode: 'e2ee', online: false, text: `${line}.waitsForOwner(owner=Alice Martin)` },
             { name: 'an encrypted Account', encryptionMode: 'e2ee', online: null, text: `${line}.wakesIfComputerOn` },
             { name: 'an encrypted Account', encryptionMode: 'e2ee', online: 'asleep, woken by a message', text: `${line}.wakesUnlessStopped` },
         ] as const)('says the rule where the Home of $name can’t tell why the Session stopped (computer online: $online)', async ({ encryptionMode, online, text }) => {
             updateSession({ ...shared, encryptionMode });
+            await knowAlice();
             answerPeerWake(() => null, { encryptionMode, ...(online === null ? {}
                 : { computerMachineBinding: { homeId: runtime.serverId, machineId: 'm-target' } }) });
             setMachineOnline(online === true, typeof online !== 'string' ? {}

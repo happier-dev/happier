@@ -45,13 +45,15 @@ export function useSessionPeerWake(scope: ServerAccountScope | null, sessionId: 
         // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` is the scope and Session; `loaded` asks again
     }, [key, loaded, presentation]);
     const read = key !== null && answer?.key === key ? answer.read : null;
-    const owner = useProjectDashboardOwner(scope?.serverId ?? '', read?.wake?.kind === 'held_by_person' ? read.ownerAccountId : null);
-    const ownerName = owner?.named ? owner.displayName : null;
     const state = read ? loaded ?? read.state : 'none';
     const byRule = state !== 'none' && state !== 'running' && read?.wake === null;
     const presence = useMachinePresenceSummary(scope?.serverId ?? null, byRule ? read.machineId : null);
     // A cloud computer that sleeps until a message comes is as good as on.
     const computer = presence.nativeState === 'asleep' && presence.asleepWake === 'onSend' ? 'reachable' : presence.reachability;
+    // A colleague's message asks for a start only while the computer answers; later only the owner resumes the Session.
+    const waitsForOwner = read?.wake?.kind === 'held_by_person' || byRule && computer === 'unreachable';
+    const owner = useProjectDashboardOwner(scope?.serverId ?? '', waitsForOwner ? read?.ownerAccountId ?? null : null);
+    const ownerName = owner?.named ? owner.displayName : null;
     return React.useMemo(() => {
         if (!read || state === 'none') return null;
         const { wake } = read;
@@ -65,7 +67,7 @@ export function useSessionPeerWake(scope: ServerAccountScope | null, sessionId: 
             effect: wake?.kind === 'wakes_on_send' ? t('session.pendingActivation.beforeSend.wakes')
                 : wake ? t('session.pendingActivation.beforeSend.held', { owner: ownerName })
                     : computer === 'reachable' ? t('session.pendingActivation.beforeSend.wakesUnlessStopped')
-                        : computer === 'unreachable' ? t('session.pendingActivation.beforeSend.waitsForComputer')
+                        : computer === 'unreachable' ? t('session.pendingActivation.beforeSend.waitsForOwner', { owner: ownerName })
                             : t('session.pendingActivation.beforeSend.wakesIfComputerOn'),
             payer,
         };

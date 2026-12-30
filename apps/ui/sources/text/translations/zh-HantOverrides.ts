@@ -8675,7 +8675,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             waiting: { title: '正在啟動…', body: '就緒後會傳送你的訊息。' },
             failed: { title: '無法恢復工作階段', body: '你的訊息仍安全地保留在佇列中。準備好後請重試。' },
             queued: { title: '訊息已加入佇列', body: "恢復此工作階段後訊息就會傳送。" },
-            beforeSend: { running: '執行中', wakes: '未在執行。你的訊息會喚醒它', wakesUnlessStopped: '未在執行。你的訊息會喚醒它，除非有人停止了它', waitsForComputer: '未在執行。你的訊息會等到它的電腦恢復連線', wakesIfComputerOn: '未在執行。如果它的電腦開著且沒有人停止它，你的訊息會喚醒它', held: ({ owner }: { owner: string | null }) => owner ? `已停止。你的訊息會等到 ${owner} 恢復它` : '已停止。你的訊息會等到擁有者恢復它', paidByTeam: '由團隊連線付費' },
+            beforeSend: { running: '執行中', wakes: '未在執行。你的訊息會喚醒它', wakesUnlessStopped: '未在執行。你的訊息會喚醒它，除非有人停止了它', waitsForOwner: ({ owner }: { owner: string | null }) => owner ? `未在執行。你的訊息會等到 ${owner} 恢復它` : '未在執行。你的訊息會等到擁有者恢復它', wakesIfComputerOn: '未在執行。如果它的電腦開著且沒有人停止它，你的訊息會喚醒它', held: ({ owner }: { owner: string | null }) => owner ? `已停止。你的訊息會等到 ${owner} 恢復它` : '已停止。你的訊息會等到擁有者恢復它', paidByTeam: '由團隊連線付費' },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢復此工作階段` : '等待擁有者恢復此工作階段', body: '你的訊息已在佇列中，恢復後就會傳送。' },
             waking: { title: ({ machine }: { machine: string }) => `正在喚醒 ${machine}…`, body: "就緒後會傳送你的訊息。" },
             queued_offline: { title: ({ machine }: { machine: string }) => `${machine} 已離線`, body: "訊息不會自動傳送。" },
