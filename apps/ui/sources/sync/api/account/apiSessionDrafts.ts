@@ -5,6 +5,7 @@ import type { SessionDraftRepositoryTransport } from '@/sync/ops/sessionDrafts/s
 import { SessionDraftEpochUnavailableError, isSessionDraftEpochUnavailableError } from '@/sync/ops/sessionDrafts/sessionDraftEpochError';
 import { HappyError } from '@/utils/errors/errors';
 import { isTransientConnectivityError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { homeDomainReadError } from '@/sync/api/home/homeDomainHttpFailure';
 import type { ServerFetch } from '@/sync/http/client';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 
@@ -16,6 +17,7 @@ async function postJson(params: Readonly<{
     path: string;
     body: unknown;
     epoch: 'v1' | 'v2';
+    accountCensus?: boolean;
 }>): Promise<unknown> {
     let response: Response;
     try {
@@ -46,13 +48,14 @@ async function postJson(params: Readonly<{
         raw = null;
     }
     if (!response.ok) {
+        const requestId = response.headers?.get?.('x-request-id') ?? undefined;
         const transient = readTransientAvailabilityFailure(raw && typeof raw === 'object' ? Reflect.get(raw, 'error') : undefined);
         if (transient) throw new HappyError(`Session draft request failed (${response.status})`, true,
-            { status: response.status, kind: 'server', code: transient.code });
+            { status: response.status, kind: 'server', code: transient.code, requestId });
         const refusal = SessionDraftRouteErrorResponseV1Schema.safeParse(raw);
         if (refusal.success) {
             throw new HappyError(`Session draft request failed (${response.status})`, false,
-                { status: response.status, kind: 'server', code: refusal.data.error });
+                { status: response.status, kind: 'server', code: refusal.data.error, requestId });
         }
         // An unsupported V2 operation keeps the local draft; it is never retried
         // through V1 or coerced onto another address.
@@ -60,10 +63,11 @@ async function postJson(params: Readonly<{
             || (response.status === 409 && SessionDraftEpochUnavailableResponseV2Schema.safeParse(raw).success)) {
             throw new SessionDraftEpochUnavailableError();
         }
+        if (params.accountCensus) throw homeDomainReadError(response.status, raw, requestId, 'Session draft request failed');
         throw new HappyError(`Session draft request failed (${response.status})`,
             response.status === 408 || response.status === 429 || response.status >= 500,
             { status: response.status, kind: response.status === 401 || response.status === 403 ? 'auth' : 'server',
-                code: 'session_draft_request_failed' });
+                code: 'session_draft_request_failed', requestId });
     }
     return raw;
 }
@@ -72,13 +76,13 @@ async function listDrafts(request: ServerFetch, input: SessionDraftListRequestV2
     const body = SessionDraftListRequestV2Schema.parse(input);
     let raw: unknown;
     try {
-        raw = await postJson({ request, path: SESSION_DRAFT_V2_ROUTE_LIST, body, epoch: 'v2' });
+        raw = await postJson({ request, path: SESSION_DRAFT_V2_ROUTE_LIST, body, epoch: 'v2', accountCensus });
     } catch (error) {
         if (!accountCensus || !isSessionDraftEpochUnavailableError(error)) throw error;
         // A predecessor Home has only V1 addresses. Preserve its cursor even
         // when all rows on a page are Session-bound.
         const v1Body = SessionDraftListRequestV1Schema.parse({ after: body.after, limit: body.limit });
-        raw = await postJson({ request, path: SESSION_DRAFT_ROUTE_LIST, body: v1Body, epoch: 'v1' });
+        raw = await postJson({ request, path: SESSION_DRAFT_ROUTE_LIST, body: v1Body, epoch: 'v1', accountCensus });
     }
     const parsed = SessionDraftListResponseV2StoredContentSchema.safeParse(raw);
     if (!parsed.success) throw new Error('Invalid session draft response');

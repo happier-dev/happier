@@ -248,7 +248,7 @@ describe('fetchAccountEncryptionMigrationSessionInventory', () => {
                 hasNext: false, nextCursor: null });
         });
         await expect(fetchAccountEncryptionMigrationSessionInventory({ token: 'token', scope, request }))
-            .rejects.toMatchObject({ httpStatus: status, body: { code: 'session_inventory_unavailable' } });
+            .rejects.toMatchObject({ status, code: 'session_inventory_unavailable' });
     });
 
     it('fails closed when owner access is revoked between the census and full snapshot', async () => {

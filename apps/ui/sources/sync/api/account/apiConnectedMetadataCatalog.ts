@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -133,7 +134,8 @@ async function rawRead<T>(captured: CapturedRead, route: string, parse: (value: 
                     writeConditionalHttpCache(scope, cacheKey, null);
                 }
                 throw new ConnectedMetadataRowOperationError(response.status === 401 ? 'unauthorized'
-                    : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                    : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+                    await homeDomainReadResponseError(response, 'Connected metadata migration census is unavailable'));
             }
             const parsed = parse(await response.json());
             if (scope && cacheKey && canWriteCache()) {

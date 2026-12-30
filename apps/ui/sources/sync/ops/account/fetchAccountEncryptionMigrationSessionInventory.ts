@@ -1,4 +1,5 @@
 import { StoredSessionOwnerMetadataEnvelopeV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { readSessionReadBatchFailureCodeV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SessionDisplayProjectionV1Schema } from '@happier-dev/protocol/sessions';
 
 import {
@@ -9,7 +10,8 @@ import type {
 } from './buildAccountEncryptionMigrationStorageDirectives';
 import { readSessionMetadataLayoutVersion } from '@/sync/engine/sessions/parsePlainSessionPayload';
 import { normalizeSessionAccessProjection } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
-import { readSessionParts, SessionPartsHttpError, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
+import { homeDomainReadError, withHomeDomainReadRefusal } from '@/sync/api/home/homeDomainHttpFailure';
+import { readSessionParts, SessionPartsInvalidResponseError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import {
     assertAccountEncryptionMigrationScopeCurrent,
     type AccountEncryptionMigrationScope,
@@ -89,7 +91,10 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
         onSession?: (session: Readonly<{ sessionId: string; encryptionMode: 'plain' | 'e2ee' }>) => void;
     }>,
 ): Promise<readonly AccountEncryptionMigrationSessionRow[]> {
-    const request = params.request;
+    const assertCurrent = () => assertAccountEncryptionMigrationScopeCurrent(params.scope);
+    const request = withHomeDomainReadRefusal((path, init) => params.request(path, {
+        ...init, headers: { ...Object.fromEntries(new Headers(init?.headers)), Authorization: `Bearer ${params.token}` },
+    }), 'Session migration snapshot is unavailable', { assertCurrent });
     const rows: AccountEncryptionMigrationSessionRow[] = [];
     const ownedSessions = new Map<string, 'plain' | 'e2ee'>();
     await scanAccountEncryptionSessionInventory(params, (row, encryptionMode) => {
@@ -112,16 +117,18 @@ export async function fetchAccountEncryptionMigrationSessionInventory(
     });
     if (!ownedSessions.size) return rows;
     const parts = await readSessionParts({
-        request: (path, init) => request(path, { ...init, headers: {
-            ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${params.token}`,
-        } }),
+        request,
         sessionIds: [...ownedSessions.keys()], includeSnapshot: true, includeTurns: false, includeMessages: false,
-        assertCurrent: () => assertAccountEncryptionMigrationScopeCurrent(params.scope),
+        assertCurrent,
     });
     for (const [sessionId, encryptionMode] of ownedSessions) {
-        const detail = parts.get(sessionId)?.detail;
+        const part = parts.get(sessionId);
+        const detail = part?.detail;
         if (!detail) throw new SessionPartsInvalidResponseError();
-        if (detail.status !== 200) throw new SessionPartsHttpError(detail.status, detail.body);
+        if (detail.status !== 200) {
+            throw homeDomainReadError(detail.status, detail.body, part?.requestId, 'Session migration snapshot is unavailable',
+                undefined, readSessionReadBatchFailureCodeV1(detail.body));
+        }
         const row = detail.body.session;
         const access = normalizeSessionAccessProjection(row, { allowLegacy: true });
         if (row.id !== sessionId || row.encryptionMode !== encryptionMode

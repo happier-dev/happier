@@ -10,7 +10,7 @@ import type { ServerAccountRequestAuthority } from './createServerRequestWithSer
 import type { CapturedServerReadTransport } from './capturedServerReadTransport';
 import { createScopedBatchResolutionSingleFlight, type ScopedBatchResolutionContext } from './scopedResolutionSingleFlight';
 
-type SessionReadPart = SessionReadBatchResponseV1['results'][number];
+type SessionReadPart = SessionReadBatchResponseV1['results'][number] & Readonly<{ requestId?: string }>;
 const sessionParts = createScopedBatchResolutionSingleFlight<SessionReadPart>({ materializePhysicalChunks: true });
 
 type ActiveSessionPartsDemand = Readonly<{
@@ -200,9 +200,10 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
             const init = { method: 'POST', headers: { 'Content-Type': 'application/json',
                 ...(ownerMetadataOnly && { Accept: SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE }) }, body: JSON.stringify(input), signal };
             const consume = async (response: Response) => {
+                const requestId = response.headers?.get?.('x-request-id') ?? undefined;
                 if (response.ok && ownerMetadataOnly && response.headers.get('content-type') === SESSION_OWNER_METADATA_BATCH_MEDIA_TYPE) {
                     try {
-                        return unpackSessionOwnerMetadataBatchV1(new Uint8Array(await response.arrayBuffer()), sessionIds);
+                        return { body: unpackSessionOwnerMetadataBatchV1(new Uint8Array(await response.arrayBuffer()), sessionIds), requestId };
                     } catch { throw new SessionPartsInvalidResponseError(); }
                 }
                 const payload: unknown = await response.json().catch(() => {
@@ -217,9 +218,9 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                 }
                 const parsed = answerReader(SessionReadBatchResponseV1Schema).safeParse(payload);
                 if (!parsed.success) throw new SessionPartsInvalidResponseError();
-                return parsed.data;
+                return { body: parsed.data, requestId };
             };
-            const body = transport
+            const { body, requestId } = transport
                 ? await transport.read(path, init, { requestOrigin: REQUEST_ORIGIN, retry: params.retry }, consume)
                 : await consume(await params.request(path, init, { requestOrigin: REQUEST_ORIGIN }));
             const expected = new Set(sessionIds);
@@ -233,7 +234,7 @@ export function prepareSessionPartsRead(params: Omit<SessionPartsReadOptions, 's
                     || (params.includeMessages && (!params.includeSnapshot || row.detail?.status === 200) && !row.messages)) {
                     throw new SessionPartsInvalidResponseError();
                 }
-                completed.set(row.sessionId, row);
+                completed.set(row.sessionId, requestId && row.detail && row.detail.status !== 200 ? { ...row, requestId } : row);
             }
             if (expected.size) throw new SessionPartsInvalidResponseError();
             for (const [id, row] of completed) result.set(id, row);

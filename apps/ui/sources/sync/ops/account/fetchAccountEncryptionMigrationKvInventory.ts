@@ -2,6 +2,7 @@ import { ACCOUNT_JSON_KV_MODE_KEYS, classifyAccountJsonKvKey, classifyAccountJso
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvBulkGet, kvList, type KvItem } from '@/sync/api/account/apiKv';
 import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { withHomeDomainReadRefusal } from '@/sync/api/home/homeDomainHttpFailure';
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema, type AccountEncryptionMigrateTodosInventoryResponse } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -54,7 +55,8 @@ export async function fetchAccountEncryptionMigrationKvInventory(params: Readonl
         items.push(item);
     };
     const { exact, prefixes } = ACCOUNT_JSON_KV_MODE_KEYS[params.namespace];
-    const options = { retry: 'none' as const, request: params.request };
+    const options = { retry: 'none' as const, request: withHomeDomainReadRefusal(params.request,
+        'Account KV migration census is unavailable', { assertCurrent: () => assertAccountEncryptionMigrationScopeCurrent(params.scope) }) };
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     const controls = await kvBulkGet(params.credentials, [...exact], options);
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

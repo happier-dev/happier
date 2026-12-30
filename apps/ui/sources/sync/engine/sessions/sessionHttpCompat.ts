@@ -1,5 +1,6 @@
 import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadError } from '@/sync/api/home/homeDomainHttpFailure';
 import { isSessionTeamAuthenticationRefusalCode } from '@/sync/domains/session/sessionRouteHydrationState';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import {
@@ -271,22 +272,25 @@ function readSessionListHttpErrorCode(body: unknown): string | undefined {
     return code?.trim() || undefined;
 }
 
-function throwSessionListHttpError(status: number, routeLabel: string, body?: unknown): never {
-    if (status === 401 || status === 403) {
-        throw createNotAuthenticatedError(status);
-    }
+function throwSessionListHttpError(status: number, routeLabel: string, body: unknown, requestId?: string | null): never {
+    const refusal = homeDomainReadError(status, body, requestId, 'Failed to fetch sessions');
+    if (status === 401) throw createNotAuthenticatedError(status, refusal.requestId);
+    if (refusal.code) throw refusal;
+    if (status === 403) throw createNotAuthenticatedError(status, refusal.requestId);
     const code = readSessionListHttpErrorCode(body);
     if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
         throw new HappyError(`Failed to fetch sessions (${status})`, false, {
             status,
             kind: 'server',
             ...(code ? { code } : {}),
+            requestId: refusal.requestId,
         });
     }
     throw new HappyError(`Failed to fetch ${routeLabel}: ${status}`, true, {
         status,
         kind: status >= 500 ? 'server' : 'network',
         ...(code ? { code } : {}),
+        requestId: refusal.requestId,
     });
 }
 
@@ -552,5 +556,5 @@ export async function fetchSessionListPageCompat(params: Readonly<{
     if (conditionalCacheKey && (v2Response.status === 401 || v2Response.status === 403 || v2Response.status === 404)) {
         deleteConditionalHttpCacheEntry(conditionalCacheKey);
     }
-    throwSessionListHttpError(v2Response.status, requestPath, v2Body);
+    throwSessionListHttpError(v2Response.status, requestPath, v2Body, v2Response.headers?.get?.('x-request-id'));
 }

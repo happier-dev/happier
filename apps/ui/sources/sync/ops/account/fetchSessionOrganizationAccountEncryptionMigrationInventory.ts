@@ -5,6 +5,8 @@ import {
 
 import { SessionFollowRuleErrorResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
+import { homeDomainReadError } from '@/sync/api/home/homeDomainHttpFailure';
 import { serverFetch } from '@/sync/http/client';
 
 export const SESSION_ORGANIZATION_ACCOUNT_ENCRYPTION_MIGRATION_INVENTORY_PATH =
@@ -32,13 +34,13 @@ export async function fetchSessionOrganizationAccountEncryptionMigrationInventor
         { includeAuth: true, retry: 'none' },
     );
     if (!response.ok) {
-        if (params.includeFollowRules) {
-            const failure = SessionFollowRuleErrorResponseV1Schema.safeParse(await response.json().catch(() => null));
-            if (failure.success) throw new Error(failure.data.error);
+        const body: unknown = await response.json().catch(() => null);
+        const requestId = response.headers?.get?.('x-request-id') ?? undefined;
+        if (params.includeFollowRules && SessionFollowRuleErrorResponseV1Schema.safeParse(body).success) {
+            throw homeDomainReadError(response.status, body, requestId, 'Session Follow rule migration census is unavailable',
+                SessionFollowRuleErrorResponseV1Schema);
         }
-        throw new Error(
-            'session_organization_migration_inventory_fetch_failed',
-        );
+        throw accountEncryptionMigrationResponseError(response.status, body, requestId);
     }
     return SessionOrganizationAccountEncryptionMigrationInventorySchema.parse(
         await response.json(),

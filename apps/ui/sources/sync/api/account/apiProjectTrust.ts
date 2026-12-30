@@ -1,6 +1,6 @@
 import {
     PROJECT_TRUST_ACCOUNT_SCOPED_BLOB_KIND_V1, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, PROJECT_TRUST_ROUTE_V1, PROJECT_WORKFLOW_TRUST_PURPOSE_V1,
-    ProjectTrustInventoryResponseV1Schema,
+    ProjectTrustInventoryResponseV1Schema, ProjectTrustStorageUnavailableV1Schema,
     projectTrustRowsForRevocationV1, ProjectTrustMutationRequestV1Schema, ProjectTrustMutationResponseV1Schema, ProjectWorkflowTrustMutationRequestV1Schema,
     ProjectTrustRowReadResponseV1Schema, ProjectTrustValueV1Schema, QualifiedProjectTrustProjectV1Schema,
     StoredProjectTrustValueV1Schema, StoredProjectWorkflowTrustValueV1Schema, assertProjectTrustRowContentForModeV1, assertProjectTrustValueBindingV1,
@@ -11,6 +11,7 @@ import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSch
 import { createAccountScopedBlobHistoryReader, openAccountScopedBlobCiphertextWithHistory, sealAccountScopedBlobCiphertext,
     type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { AccountEncryptionReadUsage } from '@/sync/api/account/apiAccountEncryptionMode';
 import { captureEncryptionGenerationCurrentness } from '@/sync/encryption/encryption';
@@ -133,6 +134,9 @@ export async function fetchProjectTrustMigrationInventory(params: Readonly<{
 }>): Promise<readonly OpenedProjectTrustInventoryRow[]> {
     const { material } = params;
     const response = await readResponse(params.request, PROJECT_TRUST_MIGRATION_LIST_PATH_V1, {});
+    if (!response.ok) throw await homeDomainReadResponseError(
+        response, 'Project Trust migration census is unavailable', ProjectTrustStorageUnavailableV1Schema,
+    );
     const parsed = StoredInventorySchema.safeParse(await responseJson(response));
     if (!parsed.success) return failure('project_trust_storage_unavailable');
     const history = createAccountScopedBlobHistoryReader(params.readPredecessorHistory);

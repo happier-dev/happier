@@ -42,8 +42,6 @@ describe('fetchSessionOrganizationAccountEncryptionMigrationInventory', () => {
             fetchSessionOrganizationAccountEncryptionMigrationInventory({
                 request: async () => new Response('{}', { status: 426 }),
             }),
-        ).rejects.toThrow(
-            'session_organization_migration_inventory_fetch_failed',
-        );
+        ).rejects.toMatchObject({ status: 426 });
     });
 });

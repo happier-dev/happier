@@ -1,5 +1,6 @@
 import { AccountEncryptionMigratePrivateLabelInventoryV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 
+import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiAccountEncryptionMigrate';
 import type { ServerFetch } from '@/sync/http/client';
 import {
     assertAccountEncryptionMigrationScopeCurrent,
@@ -19,7 +20,9 @@ export async function fetchAccountEncryptionMigrationPrivateLabelInventory(
     const response = await params.request('/v1/account/encryption/migrate/private-labels/inventory', { method: 'GET' });
     assertAccountEncryptionMigrationScopeCurrent(params.scope);
     if (!response.ok) {
-        throw new Error('Account private-label migration inventory is unavailable');
+        throw accountEncryptionMigrationResponseError(
+            response.status, await response.json().catch(() => null), response.headers?.get?.('x-request-id') ?? undefined,
+        );
     }
     const payload = await response.json();
     assertAccountEncryptionMigrationScopeCurrent(params.scope);

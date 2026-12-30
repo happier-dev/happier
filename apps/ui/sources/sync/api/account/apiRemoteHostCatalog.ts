@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -94,7 +95,8 @@ export async function readRemoteHostCatalogRow(authority: Readonly<{
         const response = await authority.request(REMOTE_HOST_ROWS_ROUTE_V1, { method: 'GET', signal }, { retry: 'none' });
         assertCurrent();
         if (!response.ok) throw new RemoteHostCatalogOperationError(response.status === 401 ? 'unauthorized'
-            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+            await homeDomainReadResponseError(response, 'Remote host migration census is unavailable'));
         const result = RemoteHostCatalogRowReadResponseV1Schema.parse(await response.json());
         assertCurrent();
         return result;
@@ -125,7 +127,8 @@ export async function readRemoteHostCatalogRow(authority: Readonly<{
                 writeConditionalHttpCache(scope, cacheKey, null);
             }
             throw new RemoteHostCatalogOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+                await homeDomainReadResponseError(response, 'Remote host migration census is unavailable'));
         }
         const parsed = RemoteHostCatalogRowReadResponseV1Schema.parse(await response.json());
         if (isRequestCurrent()) {

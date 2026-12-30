@@ -1,4 +1,5 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -103,7 +104,8 @@ export async function readAcpCatalogRow(input: Readonly<{
         const response = await input.request(ACP_CATALOG_ROWS_ROUTE_V1, { method: 'GET', signal: input.signal }, { retry: 'none' });
         input.assertCurrent();
         if (!response.ok) throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
-            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+            : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+            await homeDomainReadResponseError(response, 'ACP catalog migration census is unavailable'));
         const row = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
         input.assertCurrent();
         return row;
@@ -134,7 +136,8 @@ export async function readAcpCatalogRow(input: Readonly<{
                 writeConditionalHttpCache(scope, cacheKey, null);
             }
             throw new AcpCatalogOperationError(response.status === 401 ? 'unauthorized'
-                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable');
+                : response.status === 403 ? 'forbidden' : response.status === 404 ? 'unsupported' : 'unreachable',
+                await homeDomainReadResponseError(response, 'ACP catalog migration census is unavailable'));
         }
         const parsed = AcpCatalogRowReadResponseV1Schema.parse(await response.json());
         if (isRequestCurrent()) {

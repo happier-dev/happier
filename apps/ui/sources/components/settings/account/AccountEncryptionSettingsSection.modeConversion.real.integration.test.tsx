@@ -764,6 +764,28 @@ it.each([
     });
 });
 
+it('shows the Project census refusal and request ID without writing the conversion', async () => {
+    await withCurrentAccount(async fixture => {
+        await withEncryptionSettings(fixture, async (toggle, alert) => {
+            const requestId = 'conversion-project-census';
+            setRuntimeFetch(async (input, init) => {
+                if (new URL(String(input)).pathname !== `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return homeFetch(input, init);
+                return Response.json({ error: 'invalid-params' }, { status: 400, headers: { 'x-request-id': requestId } });
+            });
+            try {
+                await toggle(false);
+            } finally {
+                setRuntimeFetch(homeFetch);
+            }
+            expect(alert).toHaveBeenCalledWith(t('common.error'),
+                `Project Account row census refused (invalid-params)\n\n${t('browserDiagnostics.host.devtools.fields.requestId')}: ${requestId}`);
+            expect(migrations).toEqual([]);
+            await expect(fetchAccountEncryptionCurrentness(fixture.credentials, { request: fixture.request }))
+                .resolves.toMatchObject({ mode: 'e2ee' });
+        });
+    });
+});
+
 it('turns encryption off from Settings while a Session receives an Agent message', async () => {
     await withCurrentAccount(async fixture => {
         const { scope, credentials, request } = fixture;

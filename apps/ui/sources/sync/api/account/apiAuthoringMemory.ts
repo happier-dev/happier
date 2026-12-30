@@ -1,6 +1,7 @@
 import {
     AUTHORING_MEMORY_ROUTE_V1,
     AuthoringMemoryListResponseV1Schema,
+    AuthoringMemoryStorageUnavailableV1Schema,
     AuthoringMemoryReadResponseV1Schema,
     AuthoringMemoryMutationResponseV1Schema,
     AuthoringMemoryMutationRequestV1Schema,
@@ -14,6 +15,7 @@ import { createAuthoringMemoryCipher } from '@/sync/encryption/authoringMemoryEn
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import type { ServerFetchOptions } from '@/sync/http/client';
 import { createAuthoringMemorySync } from '@/sync/engine/authoringMemory/authoringMemorySync';
+import { homeDomainReadResponseError } from '@/sync/api/home/homeDomainHttpFailure';
 import {
     buildHttpConditionalCacheKey,
     deleteConditionalHttpCacheEntry,
@@ -59,8 +61,9 @@ export function createApiAuthoringMemoryTransport(options: Readonly<{
                     deleteConditionalHttpCacheEntry(cacheKey);
                 }
                 const message = `Authoring memory request failed (${response.status})`;
-                if (response.status === 503) throw new RetryableServerResponseError(response.status, message);
-                throw new Error(message);
+                const cause = await homeDomainReadResponseError(response, 'Authoring memory request failed', AuthoringMemoryStorageUnavailableV1Schema);
+                if (response.status === 503) throw new RetryableServerResponseError(response.status, message, { cause });
+                throw new Error(message, { cause });
             }
             const parsed = parse(await response.json());
             const responseEtag = response.headers?.get?.('etag')?.trim();

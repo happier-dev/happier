@@ -1,10 +1,3 @@
-import {
-    readHomeDomainActionErrorV1,
-    type HomeDomainActionErrorCodeV1,
-} from '@happier-dev/protocol/actions/homeDomainActionFamily';
-import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { parseActionExecuteFailure, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 
 import { withVerifiedHomeCertificateTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
@@ -32,6 +25,23 @@ import { createScopedBatchResolutionSingleFlight } from '@/sync/runtime/orchestr
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { isAbortError } from '@/sync/http/abortError';
 
+import {
+    classifyHomeDomainHttpFailure,
+    homeDomainFailure,
+    type HomeDomainErrorCode,
+    type HomeDomainResult,
+    type StrictDomainSchema,
+} from './homeDomainHttpFailure';
+
+export {
+    classifyHomeDomainHttpFailure,
+    homeDomainFailureKindForHttpStatus,
+    type HomeDomainErrorCode,
+    type HomeDomainFailure,
+    type HomeDomainFailureKind,
+    type HomeDomainResult,
+} from './homeDomainHttpFailure';
+
 /**
  * The Home family's client transport.
  *
@@ -46,87 +56,6 @@ import { isAbortError } from '@/sync/http/abortError';
  * never retarget an in-flight request or publish its result under another Home.
  */
 
-export type HomeDomainFailureKind =
-    /** No answer was obtained: unresolved authority, carrier or network. */
-    | 'unreachable'
-    /** The Home rejected the credential. */
-    | 'unauthorized'
-    /** The Home answered that this actor may not do it. */
-    | 'forbidden'
-    /** This Home has no such operation — an older or feature-disabled Home. */
-    | 'unsupported'
-    /** The request or the answer did not satisfy the strict domain contract. */
-    | 'invalid'
-    /** The Home's state moved under the request; reload and resubmit. */
-    | 'conflict'
-    /** A mutation was dispatched, but its committed outcome could not be read. */
-    | 'outcome_unknown'
-    | 'unknown';
-
-/** The exact codes accepted by the canonical Home domain and HTTP rollback readers. */
-export type HomeDomainErrorCode = HomeDomainActionErrorCodeV1
-    | 'credential_scope_denied'
-    | `broker_${string}`
-    | NonNullable<ReturnType<typeof readHomeDomainConfirmedRollbackV1>>['code'];
-
-export type HomeDomainFailure<TCode extends string = HomeDomainErrorCode> = Readonly<{
-    kind: HomeDomainFailureKind;
-    /** Whether repeating the same request unchanged could plausibly succeed. */
-    retryable: boolean;
-    /** The boundary's exact refusal; Action classifiers also retain pre-dispatch refusals, never inferred. */
-    code: TCode | null;
-    /** The strict, secret-free domain error envelope when the Home supplied one. */
-    details?: unknown;
-    /** The actual HTTP answer, when one was obtained; never inferred from a code. */
-    httpStatus?: number;
-} & Pick<ActionExecuteFailure, 'requestId' | 'effectAttempted' | 'failureCause'>>;
-
-export type HomeDomainResult<TValue, TCode extends string = HomeDomainErrorCode> =
-    | Readonly<{ ok: true; value: TValue }>
-    | Readonly<{ ok: false; failure: HomeDomainFailure<TCode> }>;
-
-/**
- * The strict domain codec. Any protocol schema satisfies it; keeping the
- * transport structural avoids binding it to one domain's schema module.
- */
-type StrictDomainSchema<TValue> = Readonly<{
-    safeParse: (value: unknown) => { success: true; data: TValue } | { success: false };
-}>;
-
-function failure<TCode extends string = HomeDomainErrorCode>(
-    kind: HomeDomainFailureKind,
-    retryable: boolean,
-    code: TCode | null = null,
-    details?: unknown,
-    httpStatus?: number,
-    metadata?: Pick<ActionExecuteFailure, 'requestId' | 'failureCause' | 'effectAttempted'>,
-): Extract<HomeDomainResult<never, TCode>, { ok: false }> {
-    return Object.freeze({
-        ok: false as const,
-        failure: Object.freeze({
-            kind,
-            retryable,
-            code,
-            ...(details === undefined ? {} : { details }),
-            ...(httpStatus === undefined ? {} : { httpStatus }),
-            ...(metadata?.requestId === undefined ? {} : { requestId: metadata.requestId }),
-            ...(metadata?.failureCause === undefined ? {} : { failureCause: metadata.failureCause }),
-            ...(metadata?.effectAttempted === undefined ? {} : { effectAttempted: metadata.effectAttempted }),
-        }),
-    });
-}
-
-/** Reads a bounded code for a non-family adapter. Canonical family errors use the shared parser above. */
-function readAdditionalTypedErrorCode<TCode extends string>(
-    body: unknown,
-    schema?: StrictDomainSchema<TCode>,
-): TCode | null {
-    if (typeof body !== 'object' || body === null) return null;
-    const raw = (body as { error?: unknown }).error;
-    const domain = schema?.safeParse(raw);
-    return domain?.success ? domain.data : null;
-}
-
 async function readJsonBody(response: Response, requireCompleteBody = false): Promise<unknown> {
     const text = requireCompleteBody && response.ok ? await response.text() : await response.text().catch(() => '');
     try {
@@ -134,81 +63,6 @@ async function readJsonBody(response: Response, requireCompleteBody = false): Pr
     } catch {
         return null;
     }
-}
-
-export function homeDomainFailureKindForHttpStatus(status: number, domainCode?: string | null): HomeDomainFailureKind {
-    if (status === 400) return 'invalid';
-    if (status === 401) return 'unauthorized';
-    if (status === 403) return 'forbidden';
-    // Typed resource refusals deliberately conceal existence from unauthorized
-    // viewers. They prove the route answered, not that the Home needs an update.
-    // teams_unavailable explicitly means the feature-gated route is absent.
-    if (status === 404) return domainCode && domainCode !== 'teams_unavailable' ? 'forbidden' : 'unsupported';
-    if (status === 409) return 'conflict';
-    return 'unknown';
-}
-
-export { classifyAnswer as classifyHomeDomainHttpFailure };
-
-function classifyAnswer<TCode extends string>(
-    status: number,
-    payload: unknown,
-    schema?: StrictDomainSchema<TCode>,
-    headerRequestId?: string | null,
-): Extract<HomeDomainResult<never, TCode | HomeDomainErrorCode>, { ok: false }> {
-    const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(status, payload);
-    if (scopeDenial) return failure('forbidden', false, scopeDenial.errorCode, undefined, status, {
-        ...scopeDenial, requestId: headerRequestId || scopeDenial.requestId,
-    });
-
-    // Correlation metadata belongs to the HTTP answer, outside the strict domain payload.
-    const { requestId: bodyRequestId, ...domainBody } = payload !== null && typeof payload === 'object' && !Array.isArray(payload)
-        ? payload as Record<string, unknown> : {};
-    const body = bodyRequestId === undefined ? payload : domainBody;
-    const requestId = headerRequestId || (typeof bodyRequestId === 'string' && bodyRequestId ? bodyRequestId : undefined);
-    const metadata = { requestId };
-    const confirmedRollback = readHomeDomainConfirmedRollbackV1(status, body);
-    if (confirmedRollback) {
-        return failure(
-            homeDomainFailureKindForHttpStatus(status, confirmedRollback.code),
-            true,
-            confirmedRollback.code,
-            confirmedRollback.details,
-            status,
-            metadata,
-        );
-    }
-    const domain = readHomeDomainActionErrorV1(body);
-    if (domain) {
-        // The shared Protocol parser is the sole authority for publishable
-        // recovery details. Provider refusals additionally carry their own
-        // validated retryability (not every retryable response is a 5xx).
-        const retryable = domain.code === 'account_erasure_upload_pending'
-            || domain.code === 'account_erasure_deployment_cleanup_required' || status >= 500 || (
-            typeof domain.details === 'object'
-            && domain.details !== null
-            && 'retryable' in domain.details
-            && domain.details.retryable === true
-        );
-        return failure(
-            homeDomainFailureKindForHttpStatus(status, domain.code),
-            retryable,
-            domain.code,
-            domain.details,
-            status,
-            metadata,
-        );
-    }
-    const broker = parseActionExecuteFailure(body);
-    if (broker && isBrokerErrorCode(broker.errorCode)) {
-        return failure(homeDomainFailureKindForHttpStatus(status, broker.errorCode), status >= 500, broker.errorCode, broker.details, status, { ...broker, requestId });
-    }
-    const code = readAdditionalTypedErrorCode(body, schema);
-    return failure(homeDomainFailureKindForHttpStatus(status, code), status >= 500 || status === 408 || status === 429, code, undefined, status, metadata);
-}
-
-function isBrokerErrorCode(code: string | undefined): code is `broker_${string}` {
-    return code?.startsWith('broker_') === true;
 }
 
 type TeamBatchAnswer = Readonly<{ status: number; body: unknown }>;
@@ -337,7 +191,7 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
     const requestAuthority = params.requestAuthority;
     const connectionRequired = (): HomeDomainResult<TValue, HomeDomainErrorCode> => {
         const answer = params.schema.safeParse({ status: 'unavailable', reason: 'connection_required' });
-        return answer.success ? { ok: true, value: answer.data } : failure('invalid', false);
+        return answer.success ? { ok: true, value: answer.data } : homeDomainFailure('invalid', false);
     };
     const projectResult = (result: HomeDomainResult<TValue, TCode | HomeDomainErrorCode>) => {
         try {
@@ -361,9 +215,9 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     : (await readTeamSummaryBatch(authority.readTransport, teamRead.teamId, params.signal)).get(teamRead.teamId);
                 params.requestAuthority?.assertCurrent();
                 if (answer) {
-                    if (answer.status !== 200) return classifyAnswer<TCode>(answer.status, answer.body, params.errorSchema);
+                    if (answer.status !== 200) return classifyHomeDomainHttpFailure<TCode>(answer.status, answer.body, params.errorSchema);
                     const parsed = params.schema.safeParse(answer.body);
-                    return parsed.success ? { ok: true as const, value: parsed.data } : failure('invalid', false);
+                    return parsed.success ? { ok: true as const, value: parsed.data } : homeDomainFailure('invalid', false);
                 }
             }
             const optionalHeaders = params.authorityCeiling || params.preference ? {
@@ -390,11 +244,11 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     params.requestAuthority?.assertCurrent();
                 }
                 if (!response.ok) {
-                    return classifyAnswer<TCode>(response.status, body, params.errorSchema, response.headers.get('x-request-id'));
+                    return classifyHomeDomainHttpFailure<TCode>(response.status, body, params.errorSchema, response.headers.get('x-request-id'));
                 }
                 const parsed = params.schema.safeParse(body);
                 return parsed.success ? Object.freeze({ ok: true as const, value: parsed.data })
-                    : failure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
+                    : homeDomainFailure<HomeDomainErrorCode>('invalid', false, null, undefined, response.status);
             };
             if (params.certificateEvidence) {
                 if (!requestAuthority?.credentials) return connectionRequired();
@@ -417,8 +271,8 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
                     return await request(params.path, { ...prepared, redirect: 'error' }, { ...options, retry: 'none' }, consume);
                 });
                 if ('ok' in result) return result;
-                if (result.reason === 'connection') return failure<HomeDomainErrorCode>('unreachable', true);
-                return result.gatewayUrl ? failure<HomeDomainErrorCode>('unreachable', false, null, { gatewayUrl: result.gatewayUrl }) : connectionRequired();
+                if (result.reason === 'connection') return homeDomainFailure<HomeDomainErrorCode>('unreachable', true);
+                return result.gatewayUrl ? homeDomainFailure<HomeDomainErrorCode>('unreachable', false, null, { gatewayUrl: result.gatewayUrl }) : connectionRequired();
             }
             return params.requestAuthority?.requestWithResponse
                 ? await params.requestAuthority.requestWithResponse(params.path, init, options, consume)
@@ -449,8 +303,8 @@ export async function requestHomeDomain<TValue, TCode extends string = HomeDomai
         // response was lost; reads remain safe to repeat. The account-match
         // decision itself stays with the request-authority owner.
         return params.effect === 'write' && classifyHttpMutationRequestFailure({ error, issued, signal: params.signal }) === 'outcome_unknown'
-            ? failure('outcome_unknown', false)
-            : failure('unreachable', true);
+            ? homeDomainFailure('outcome_unknown', false)
+            : homeDomainFailure('unreachable', true);
     } finally {
         // A read begun during an issued write cannot serve later demand, even
         // when its acknowledgement was lost. This asserts no committed event.
