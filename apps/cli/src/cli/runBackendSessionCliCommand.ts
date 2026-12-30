@@ -1,7 +1,6 @@
 import type { AgentId } from '@happier-dev/agents';
 import { randomUUID } from 'node:crypto';
 import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
-import { readCurrentAgentDefinition } from '@/agent/catalog/registry';
 import { hasBundledAgentNativeConversationSelector } from '@/plugins/projection/registry/bundledAgentNativeCliOptions';
 import { consumeSessionInitialAccessFile } from '@/daemon/spawn/sessionInitialAccessFile';
 import { errorFrame, warn } from '@happier-dev/cli-common/output';
@@ -385,7 +384,8 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           credentialProvenance: credentials.credentialProvenance,
           hasRequesterSessionCredentialScope: credentials.requesterSessionCredentialScope !== undefined,
           ...(parsed.permissionMode === 'plan' && runtimeAuthorityAgentId ? {
-            descriptor: readCurrentAgentDefinition(runtimeAuthorityAgentId)?.sessionModeDescriptor ?? null,
+            descriptor: (await import('@/agent/catalog/registry'))
+              .readCurrentAgentDefinition(runtimeAuthorityAgentId)?.sessionModeDescriptor ?? null,
             resume: parsed.resume || hasBundledAgentNativeConversationSelector(runtimeAuthorityAgentId, parsed.nativeArgs),
           } : {}),
         }),
