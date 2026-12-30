@@ -79,6 +79,33 @@ it('J7 Notify me removes a failed sender from real option discovery after attemp
   } finally { await ui.close(); }
 });
 
+it('J7 a confirmed Notify me with no external destinations reopens in the Inbox', async () => {
+  if (!fixture) throw new Error('Inbox journey Home did not start');
+  const actor = await fixture.createAccount('notify-inbox-owner');
+  const machine = await fixture.enrollDaemon(actor);
+  const signIn = { serverUrl: fixture.actionServerApiUrl, accountSecret: actor.auth.accountSigningSeed };
+  const title = 'Saved View balance';
+  const message = 'Balance is 41 and the limit is 48';
+  const sender = await connectUiPersonActionClient(signIn);
+  try {
+    await waitFor(() => sender.isMachineActive(machine.target.machineId), { context: 'UI observes the notification daemon' });
+    const delivery = await sender.executeConfirmed('notifications.notify_me', { title, message }, {
+      surface: 'ui', authority: 'present_user', serverId: sender.serverId, serverIdentityId: fixture.serverId,
+      actionRequestId: randomUUID(), externalActionTarget: { kind: 'machine', machineId: machine.target.machineId },
+    });
+    expect(delivery, 'The requester has no phone or channel and can receive the Inbox notice').toMatchObject({ ok: true });
+  } finally { await sender.close(); }
+
+  const receiver = await connectUiPersonActionClient(signIn);
+  let inbox: Awaited<ReturnType<typeof mountUiInboxJourney>> | undefined;
+  try {
+    inbox = await mountUiInboxJourney();
+    const notices = () => inbox?.getCurrent()?.openAccountNotices.filter(entry => entry.header.title === title) ?? [];
+    await waitFor(() => notices().length > 0, { context: 'A new UI connection reads the saved notification from Home' });
+    expect(notices().map(entry => entry.header.body)).toEqual([message]);
+  } finally { try { await inbox?.unmount(); } finally { await receiver.close(); } }
+});
+
 it('J7 a stopped native service produces a mounted Inbox notice with working Restart and Dismiss', async () => {
   if (!fixture) throw new Error('Inbox journey Home did not start');
   const actor = await fixture.createAccount('native-notice-owner');

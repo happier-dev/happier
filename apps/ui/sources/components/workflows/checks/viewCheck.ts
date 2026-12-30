@@ -1,3 +1,4 @@
+import { AnalyticsViewRevisionV1Schema, type AnalyticsViewSeriesInputV1 } from '@happier-dev/database-protocol/v1';
 import { WORKFLOW_METRIC_SERIES_PLUGIN_ACTION_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
@@ -24,7 +25,7 @@ import { TRIGGER_INTERVAL_UNIT_MS } from '../triggers/triggerSchedule';
 export type CheckSide = 'above' | 'below';
 export type CheckSchedule = Extract<TriggerWhenValue, Readonly<{ kind: 'schedule' }>>;
 export type ViewCheckSource = Readonly<{
-    viewRef: WorkflowAnomalyBacktestInputV1['viewRef'];
+    viewRef: AnalyticsViewSeriesInputV1['viewRef'];
     granularity: WorkflowAnomalyBacktestInputV1['granularity'];
 }>;
 export type ViewCheckValue = Readonly<{
@@ -79,6 +80,11 @@ export function defaultCheckSchedule(granularity: ViewCheckSource['granularity']
 
 export type ViewCheckMissing = 'limit' | 'machine' | 'schedule';
 
+function buildCheckOpenBinding(source: ViewCheckSource) {
+    const { artifactId, revision } = source.viewRef;
+    return { kind: 'literal', value: { kind: 'data_view', artifactId, revision: revision.bodyVersion } } as const;
+}
+
 function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: number, cooldownMs?: number) {
     const parsed = normalizeWorkflowIngress({ version: 1, blocks: [
         { kind: 'action', id: SERIES_STEP_ID, actionId: SERIES_ACTION_ID, input: {
@@ -86,7 +92,7 @@ function buildDefinition(source: ViewCheckSource, value: ViewCheckValue, limit: 
             range: { kind: 'metric_series_range', granularity: source.granularity, seasonality: 'none', previewDays: PREVIEW_DAYS },
         } },
         { kind: 'action', id: NOTICE_STEP_ID, actionId: NOTIFICATION_NOTIFY_ME_ACTION_ID, input: {
-            title: { kind: 'literal', value: value.title }, message: value.message,
+            title: { kind: 'literal', value: value.title }, message: value.message, open: buildCheckOpenBinding(source),
             ...Object.fromEntries(Object.entries(writeNotificationSendTo(value.sendTo)).map(([key, entry]) => [key, { kind: 'literal', value: entry }])),
         }, onlyWhen: buildViewCheckCondition(value.side, limit, cooldownMs) },
     ] });
@@ -107,7 +113,7 @@ export function buildViewCheckWrite(source: ViewCheckSource, value: ViewCheckVal
     } } as const;
 }
 
-function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | null {
+function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSource | 'other' | null {
     if (set.target?.kind !== 'inline') return null;
     for (const block of set.target.definition.blocks) {
         if (block.kind !== 'action' || block.actionId !== SERIES_ACTION_ID) continue;
@@ -115,7 +121,9 @@ function readSource(set: WorkflowTriggerSetV1, artifactId: string): ViewCheckSou
         if (viewRef?.kind !== 'literal' || range?.kind !== 'metric_series_range') continue;
         const view = viewRef.value;
         if (view !== null && typeof view === 'object' && 'artifactId' in view && view.artifactId === artifactId) {
-            return { viewRef: view, granularity: range.granularity };
+            const revision = 'revision' in view ? AnalyticsViewRevisionV1Schema.safeParse(view.revision) : null;
+            if (!revision?.success) return 'other';
+            return { viewRef: { ...view, artifactId, revision: revision.data }, granularity: range.granularity };
         }
     }
     return null;
@@ -145,7 +153,7 @@ export function readViewChecks(sets: readonly WorkflowTriggerSetV1[], artifactId
         const other = { kind: 'other' as const, set, triggerId: set.triggers[0]?.id ?? null };
         if (set.hostedDataViewArtifactId === artifactId && set.observationOnly?.hostedDataViewAlert) return [other];
         const source = readSource(set, artifactId);
-        return source === null ? [] : [readWindowRecord(set, source) ?? other];
+        return source === null ? [] : [source === 'other' ? other : readWindowRecord(set, source) ?? other];
     });
 }
 

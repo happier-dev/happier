@@ -1,3 +1,4 @@
+import { NotificationsNotifyMeDataViewV1Schema, type NotificationsNotifyMeOpenV1 } from '../account/notifications/notifyMeV1.js';
 import { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 export { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema, type ConnectedServiceUsageNotificationV1, type MachineVitalsNotificationV1 } from './usageNotificationFactsV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
@@ -307,6 +308,7 @@ const ActivityWebhookOrdinaryPayloadV1Schema = lazyZodSchema(() => z.object({
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     requestId: z.optional(z.string().check(z.trim(), z.minLength(1))),
     runId: z.optional(WorkflowRunIdV1Schema),
+    dataView: z.optional(NotificationsNotifyMeDataViewV1Schema),
   }),
 }));
 
@@ -364,7 +366,7 @@ export function buildActivityWebhookPayload(params: Readonly<{
     review?: WorkflowRunUpdateNotificationV1['review'];
   }> | null;
   metadata?: Readonly<Record<string, unknown>> | undefined;
-  notificationOpen?: Readonly<{ kind: 'session'; sessionId: string }> | Readonly<{ kind: 'workflow_run'; runId: string }>;
+  notificationOpen?: NotificationsNotifyMeOpenV1;
   follow?: SessionFollowUpdateNotificationV1['follow'] | RunFollowUpdateNotificationV1['follow'] | DiscussionFollowUpdateNotificationV1['follow'];
 }>): ActivityWebhookPayloadV1 {
   const common = {
@@ -414,6 +416,8 @@ export function buildActivityWebhookPayload(params: Readonly<{
         ? { sessionId: params.notificationOpen.sessionId } : {}),
       ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'workflow_run'
         ? { runId: params.notificationOpen.runId } : {}),
+      ...(params.topic === 'notify_me' && params.notificationOpen?.kind === 'data_view'
+        ? { dataView: { artifactId: params.notificationOpen.artifactId, revision: params.notificationOpen.revision } } : {}),
     },
   });
 }

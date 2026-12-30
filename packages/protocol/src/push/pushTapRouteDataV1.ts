@@ -1,3 +1,4 @@
+import { NotificationsNotifyMeDataViewV1Schema } from '../account/notifications/notifyMeV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 
@@ -34,6 +35,12 @@ const MachineResourcePushRouteDataV1Schema = lazyZodSchema(() => {
     homeServerIdentityId: z.optional(id), accountId: z.optional(id) });
 });
 
+const NotifyMePushRouteDataV1Schema = lazyZodSchema(() => z.object({
+  topic: z.literal('notify_me'), sessionId: z.optional(id), runId: z.optional(id),
+  dataView: z.optional(NotificationsNotifyMeDataViewV1Schema),
+  serverId: z.optional(id), serverUrl: z.optional(id), homeServerIdentityId: z.optional(id), accountId: z.optional(id),
+}));
+
 /**
  * The push topics a tap routes from their exact data, and that data's schema.
  *
@@ -45,6 +52,7 @@ const MachineResourcePushRouteDataV1Schema = lazyZodSchema(() => {
  */
 const PUSH_TAP_ROUTE_SCHEMAS_V1 = {
   account_notice: AccountNoticePushDataV1Schema,
+  notify_me: NotifyMePushRouteDataV1Schema,
   plugin_session: PluginSessionPushDataV1Schema,
   guard_stop_warning: GuardStopWarningPushDataV1Schema,
   resource_limit: MachineResourcePushRouteDataV1Schema,

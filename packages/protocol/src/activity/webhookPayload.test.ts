@@ -279,6 +279,16 @@ describe('machine vitals Inbox notices', () => {
 });
 
 describe('buildActivityWebhookPayload', () => {
+  it('carries the saved Data View target in a Notify me webhook', () => {
+    const dataView = { artifactId: 'saved-chart', revision: 3 };
+    const open = { kind: 'data_view' as const, ...dataView };
+    const payload = buildActivityWebhookPayload({
+      channelId: 'hook', createdAt: 1, topic: 'notify_me',
+      content: { title: 'Limit passed', body: '41 is below 48' }, notificationOpen: open,
+    });
+    expect(ActivityWebhookPayloadV1Schema.parse(payload)).toMatchObject({ navigation: { dataView } });
+  });
+
   it('keeps Discussion Follow navigation bound to the exact committed C3 message reference', () => {
     const original = { kind: 'discussion' as const, discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'message' };
     const follow = { original, event: { kind: 'person_wrote' as const } };

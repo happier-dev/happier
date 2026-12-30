@@ -22,6 +22,13 @@ const saved = (check: ViewCheckValue): WorkflowTriggerSetV1 => {
 };
 
 describe('a check of a saved Data View', () => {
+    it('saves the checked View as the notification destination', () => {
+        const set = saved(value);
+        expect(set.target).toMatchObject({ definition: { blocks: [expect.anything(), { input: {
+            open: { kind: 'literal', value: { kind: 'data_view', artifactId: 'view-1', revision: 2 } },
+        } }] } });
+    });
+
     it('opens a saved check with the same sentence, message and schedule', () => {
         const [record] = readViewChecks([saved(value)], 'view-1');
         expect(record).toMatchObject({ kind: 'window', triggerId: 'trigger-1', machineId: 'machine-1', value });

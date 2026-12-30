@@ -1,3 +1,4 @@
+import { NotificationsNotifyMeDataViewV1Schema } from '@happier-dev/protocol/account/notifications/notifyMeV1';
 import { isNotificationQuestionAnswerAction, readNotificationQuestionAnswer } from '@happier-dev/protocol/push/notificationQuestionActions';
 import { PUSH_NOTIFICATION_ACTION_IDS } from '@happier-dev/protocol/push/pushNotificationActions';
 import { GuardStopWarningPushDataV1Schema, WorkflowRunUpdateNotificationV1Schema } from '@happier-dev/protocol/activity/webhookPayload';
@@ -11,6 +12,7 @@ import type { ActivityWorkflowRunTarget, ParsedActivityInteraction } from './act
 import { createActivitySurfaceSessionRoute, parseActivitySurfaceSessionTarget } from './activitySurfaceTargets';
 
 import { readActivityQuestionTarget } from './activityQuestionTarget';
+import { createNotifyMeOpenRoute } from './notifyMeOpenRoute';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -66,6 +68,11 @@ function readWorkflowRunTarget(data: unknown): ActivityWorkflowRunTarget | null 
 
 function resolveRoute(data: unknown): string | null {
     if (!isRecord(data)) return null;
+    if (data.topic === 'notify_me' && data.dataView !== undefined) {
+        const view = NotificationsNotifyMeDataViewV1Schema.safeParse(data.dataView);
+        if (!view.success) return null;
+        return createNotifyMeOpenRoute({ kind: 'data_view', ...view.data }, readServerId(data));
+    }
     if (typeof data.url === 'string' && data.url.trim()) {
         return coerceRelativeRoute(data.url);
     }

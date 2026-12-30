@@ -20418,11 +20418,12 @@ The custom Account/device quiet-hours editor writes through existing settings Ac
 
 The 0.3 development Notify me Action adds `notify_me` to the webhook topic union
 without changing existing topics or payload version. Its optional navigation
-uses the existing `sessionId` field or an additive `runId` field. The Activity
-owner applies the same attention-policy privacy projection before push, webhook
-or plugin delivery. No notification persistence migration or Inbox record is
-introduced. Webhook integrations that validate a closed topic enum must accept
-this new topic before opting into Notify me delivery.
+uses `sessionId`, `runId`, or `dataView` with an artifact ID and numeric body
+revision. The Activity owner applies the attention-policy privacy projection
+before push, webhook, or plugin delivery. Requests with no destination selection
+use the existing private Account Notice artifact format with an additive
+`notify_me` source. Existing stored links keep their current shape. Webhook
+integrations with a closed topic enum need to accept `notify_me` before opting in.
 
 The Account endpoint-catalog transition is development-only and still in progress.
 Its source reader accepts the genuine predecessor Expo Push and HTTP(S) webhook shapes,

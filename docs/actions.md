@@ -10152,7 +10152,7 @@ change the captured credential's authority or the Action's approval requirement.
 ## Notify me (0.3 development source)
 
 `notifications.notify_me` is an Account-automation Action with `message`, optional
-`title`, optional `open` (`session` or `workflow_run`), and optional `channels`.
+`title`, optional `open` (`session`, `workflow_run`, or `data_view`), and optional `channels`.
 `notifications.channels.available`, resolved through `action.options.resolve`,
 projects the same configured push, webhook and plugin-channel owners used by
 Activity delivery. Omitted channels select all available channels; an explicit
@@ -10165,8 +10165,13 @@ the Account's attention policy, quiet hours and preview privacy. Webhook and plu
 channels carry the message when the Account has no preview preference. An explicit
 preview choice still applies, and the message-content switch can restrict it further.
 Phone push defaults to status-only. The result reports
-`attemptedChannels` and `deliveredChannels`, and names each channel that took
-nothing with its reason in `notReached`; it does not create an Inbox item.
+`attemptedChannels` and `deliveredChannels`, with channel failure reasons in
+`notReached`. When both destination fields are omitted, Notify me also writes
+a private Inbox entry under the requester's Account. A saved entry counts as
+delivery even when no channel confirms. Replaying a request keeps its original
+entry. If the Inbox write and channel delivery both fail, the Action returns
+`notification_delivery_unavailable` with the Inbox failure cause. Explicit
+destination fields limit delivery to the selected channels.
 
 On somebody else's computer the message goes to the channels of the person it is
 for: their settings, their addresses and their saved secrets, never those of the
@@ -10183,7 +10188,8 @@ The CLI's generated `happier notify` command uses this Action rather than a dire
 push path. UI/Voice relay to the captured Account's daemon. Plugin channels are
 reached through the current plugin runtime owner and activate only when selected
 for delivery. A Workflow caller without an explicit `open` link defaults to its
-own run; explicit links are checked for visibility by the Account host. The Activity
+own run. The Account host checks Session and Workflow Run visibility, and the
+Data View route opens the saved View under the recipient's access. The Activity
 owner's existing request-id replay suppression applies to Notify me delivery.
 The Notify me Action input carries `{cid?, filename, mime, bytesBase64}`. Its
 host decodes those bytes for the channel attachment contract. Email
@@ -10191,8 +10197,8 @@ uses CID images; Slack, Telegram and Discord use their channel file transports.
 A selected channel without attachment support returns its typed refusal instead
 of silently dropping the report image. Email delivery uses the configured
 `channel-email` transport, separate from authentication mail.
-Webhook payloads add the `notify_me` topic and, when supplied, Session or run
-navigation metadata. This describes development source, not a released guarantee.
+Webhook payloads add the `notify_me` topic and, when supplied, Session, run,
+or Data View navigation metadata. This describes development source, not a released guarantee.
 
 ## Computer target consent (0.3 development source)
 

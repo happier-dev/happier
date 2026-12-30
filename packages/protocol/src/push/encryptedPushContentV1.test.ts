@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { readPushTapRouteV1 } from './pushTapRouteDataV1.js';
 import vector from './fixtures/encryptedPushContentV1.json';
 
 import { ACCOUNT_NOTICE_DATA_KEY_PURPOSE, deriveDataKeySelfWrappingKeyV1 } from '../crypto/keyDerivation.js';
@@ -21,6 +22,15 @@ const { routing } = vector;
 const content = { ...vector.content, previewBehavior: 'include_preview' as const };
 
 describe('encrypted push content v1', () => {
+  it('keeps the Notify me Data View target available on tap', () => {
+    const dataView = { artifactId: 'saved-chart', revision: 3 };
+    const scope = { topic: 'notify_me', accountId: 'account-a' };
+    const { clear, sealed } = splitPushDataForEncryptionV1({ ...scope, dataView, html: '<p>Private</p>' });
+    expect(clear).toEqual({ ...scope, dataView });
+    expect(sealed).toEqual({ html: '<p>Private</p>' });
+    expect(readPushTapRouteV1(clear)).toEqual({ topic: 'notify_me', data: clear });
+  });
+
   it('keeps only routing ids in clear and moves every other field into the sealed part', () => {
     expect(splitPushDataForEncryptionV1({ ...routing, tool: 'Bash', machineVitals: { rss: 1 }, url: '/s/s1' })).toEqual({
       clear: { ...routing, url: '/s/s1' },

@@ -22,6 +22,7 @@ import { resolveConnectedServiceProfileActionRoute } from '@/sync/domains/connec
 import { buildServiceCheckHref } from '@/components/projects/deployments/deploymentNavigation';
 import { resolveInboxItemPageRoute, resolveInboxNoticePageRoute } from '@/components/inbox/inboxItemFocus';
 import { createActivitySurfaceSessionRoute } from '@/activity/actions/activitySurfaceTargets';
+import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -125,6 +126,14 @@ export function parseNotificationTap(params: Readonly<{
                 source: notice.data.source, ...(notice.data.page ? { page: notice.data.page } : {}) }, home.id),
             ...(press ? { pluginNotificationPress: press } : {}) },
             dedupeKey, actionIdentifier, accountId: notice.data.accountId };
+    }
+    if (route?.topic === 'notify_me' && route.data.dataView) {
+        if (actionIdentifier !== params.defaultActionIdentifier) return { command: { kind: 'ignore', reason: 'unknown_action' }, dedupeKey };
+        const { dataView, serverId, serverUrl, homeServerIdentityId, accountId } = route.data;
+        const home = resolveNotificationSavedHome({ serverId, serverUrl: serverUrl ?? '', homeServerIdentityId });
+        if (!home || !accountId) return { command: { kind: 'ignore', reason: 'unknown_server' }, dedupeKey };
+        return { command: { kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId,
+            route: createNotifyMeOpenRoute({ kind: 'data_view', ...dataView }, home.id) }, dedupeKey, accountId };
     }
     if (route?.topic === 'workflow_run_update') {
         const { homeServerIdentityId, serverId, serverUrl, accountId } = route.data;

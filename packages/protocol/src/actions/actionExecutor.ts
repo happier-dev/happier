@@ -7171,6 +7171,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ? { ...prepared.notification, open: { kind: 'workflow_run', runId: caller.runId } }
             : prepared.notification,
           ctx,
+          { channelsOnly: true },
         );
         const deliveryFailure = readActionFailureEnvelope(delivery);
         if (deliveryFailure) return deliveryFailure;

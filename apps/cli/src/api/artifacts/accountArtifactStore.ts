@@ -361,6 +361,9 @@ function accountNoticeOccurrence(accountId: string, notice: Pick<AccountNoticeAr
   if (notice.source.kind === 'host' && notice.source.topic === 'service_health') {
     return JSON.stringify(['happier:service-health-notice:v1', accountId, healthAlertIdentityTupleV1(notice.source.subject)]);
   }
+  if (notice.source.kind === 'host' && notice.source.topic === 'notify_me') {
+    return JSON.stringify(['happier:notify-me-notice:v1', accountId, notice.source.actionRequestId]);
+  }
   if (notice.source.kind === 'host' && notice.notice) {
     return usageNoticeOccurrence({ accountId, notice: notice.notice });
   }
@@ -3277,7 +3280,7 @@ export function createAccountArtifactStore(params: Readonly<{
     },
     /** Source identity is supplied only by the admitted host, never SDK input. */
     writeNotice: async (input: Readonly<{
-      accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' }>;
+      accountId: string; source: Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'plugin' } | { topic: 'service_health' | 'notify_me' }>;
       title: string; type: AccountNoticeArtifactHeaderV1['type']; body?: string;
       page?: AccountNoticeArtifactHeaderV1['page']; resolved: boolean;
       healthPhase?: AccountNoticeArtifactHeaderV1['healthPhase'];
@@ -3308,6 +3311,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.body === undefined ? {} : { body: input.body }), ...(input.page === undefined ? {} : { page: input.page }) });
       const occurrence = accountNoticeOccurrence(accountId, baseContent);
       const sourceId = await withSourceIdKey(mode, key => derivePrivateArtifactSourceIdV1(occurrence, key), input);
+      const isNotifyRequest = baseContent.source.kind === 'host' && baseContent.source.topic === 'notify_me';
       let artifactId = sourceId;
       for (;;) {
         input.signal?.throwIfAborted();
@@ -3318,6 +3322,10 @@ export function createAccountArtifactStore(params: Readonly<{
         if (current && (current.ownerAccountId !== accountId || current.access !== 'owner' || current.shared === true
           || current.publicAudience !== 'none' || !notice || accountNoticeOccurrence(accountId, notice) !== occurrence)) {
           throw Object.assign(new Error('notice_owner_mismatch'), { code: 'notice_owner_mismatch' });
+        }
+        // A replay of this request keeps the original title, body, and Inbox state.
+        if (current && isNotifyRequest) {
+          return { artifactId, revision: current.revision, changed: false, opened: false, pushWorthy: false };
         }
         const recoveryChoices = typeof input.recoveryChoices === 'function' ? input.recoveryChoices({ artifactId }) : input.recoveryChoices;
         const content = AccountNoticeArtifactBodyV1Schema.parse({ ...baseContent,

@@ -19,6 +19,7 @@ import { readReviewTriageRouteV1 } from '@happier-dev/triage-protocol';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 import type { DiscussionAnchorV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import { buildUsageSettingsRoutePath } from '@/components/settings/usage/usageRouteParams';
+import { createNotifyMeOpenRoute } from '@/activity/actions/notifyMeOpenRoute';
 
 export function inboxViewHref(view: InboxItemView): `/inbox?view=${InboxItemView}` {
     return `/inbox?view=${view}`;
@@ -123,6 +124,9 @@ export function resolveInboxNoticeOwnPageRoute(notice?: InboxNoticePageSource | 
         return homeAdministrationCommunityReportPath(serverId, notice.communityIndexReportId);
     }
     const source = notice?.kind === 'account_notice.v1' ? notice.source : undefined;
+    if (source?.kind === 'host' && source.topic === 'notify_me' && source.open) {
+        return createNotifyMeOpenRoute(source.open, serverId);
+    }
     if (serverId && source?.kind === 'host' && source.topic === 'managed_computer') {
         if (source.cause === 'spending_limit' || source.cause === 'unmatched_provider_resource') {
             const target = source.target;

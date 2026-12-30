@@ -44,6 +44,18 @@ describe('activity remote alert taps', () => {
     beforeEach(clearProfiles);
     afterEach(clearProfiles);
 
+    it('opens the notified View for the saved Home and Account on a phone tap', async () => {
+        const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://view-home.example.test', name: 'Views' });
+        const active = await serverProfiles.upsertServerProfile({ serverUrl: 'https://active-home.example.test', name: 'Active' });
+        await serverProfiles.setServerProfileIdentityForUrl(home.serverUrl, 'srv_views');
+        await serverProfiles.setActiveServerId(active.id, { scope: 'device' });
+        const data = { topic: 'notify_me', homeServerIdentityId: 'srv_views', serverUrl: home.serverUrl, accountId: 'view-owner',
+            dataView: { artifactId: 'saved-chart', revision: 3 } };
+        expect(parseNotificationTap({ response: tapResponse(data), defaultActionIdentifier: DEFAULT_ACTION_IDENTIFIER })?.command)
+            .toMatchObject({ kind: 'openNotice', serverId: home.id, serverUrl: home.serverUrl, accountId: 'view-owner',
+                route: `/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=${encodeURIComponent(home.id)}` });
+    });
+
     it('retains an external plugin button binding without creating a permission response', async () => {
         const home = await serverProfiles.upsertServerProfile({ serverUrl: 'https://plugin.example.test', name: 'Plugin Home' });
         const pluginNotification = { pluginId: 'acme.tasks', categoryId: 'review', occurrenceId: 'current', clientRequestId: 'send-one' };

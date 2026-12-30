@@ -3102,6 +3102,7 @@ export type ActionExecutorDeps = Readonly<{
   notificationsNotifyMe?: (
     input: NotificationsNotifyMeInputV1,
     context: ActionExecutorContext,
+    options?: Readonly<{ channelsOnly: true }>,
   ) => Promise<NotificationsNotifyMeResultV1 | ActionExecuteFailure>;
   /** Machine-owned capture/render preparation; delivery stays at notificationsNotifyMe. */
   reportsBoardDigest?: ((input: ReportsBoardDigestInputV1, context: ActionExecutorContext) =>

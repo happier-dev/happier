@@ -19,6 +19,18 @@ describe('Home-qualified Inbox focus', () => {
         expect(url.pathname).toBe('/reviews/review%2Fone');
         expect(url.searchParams.get('serverId')).toBe('home');
     });
+    it.each([
+        { open: { kind: 'session', sessionId: 'session-noticed' }, href: '/session/session-noticed?serverId=other-home' },
+        { open: { kind: 'workflow_run', runId: 'run-noticed' }, href: '/workflows/runs/run-noticed?serverId=other-home' },
+        { open: { kind: 'data_view', artifactId: 'saved-chart', revision: 3 },
+            href: '/plugins/happier.analytics-views/saved-view-detail/saved-chart?serverId=other-home' },
+    ] as const)('opens a Notify me $open.kind on the notice Home', ({ open, href }) => {
+        const { header } = createAccountNoticeArtifactFixture({ header: { page: undefined } });
+        const notice = { ...header, source: { kind: 'host', topic: 'notify_me', actionRequestId: 'request-1', open } } as const;
+        const focus = { kind: 'notice', serverId: 'other-home', id: 'notice-1' } as const;
+        expect(resolveInboxItemPageRoute(focus, { notice })).toBe(href);
+    });
+
     it('links the affected Environment from its service-health notice', () => {
         const { header } = createAccountNoticeArtifactFixture({ header: {
             source: { kind: 'host', topic: 'service_health', subject: { kind: 'environment',

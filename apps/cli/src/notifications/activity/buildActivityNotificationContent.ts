@@ -262,6 +262,8 @@ export function buildActivityNotificationContent(
         topic: event.topic,
         ...(event.open?.kind === 'session' ? { sessionId: event.open.sessionId } : {}),
         ...(event.open?.kind === 'workflow_run' ? { runId: event.open.runId } : {}),
+        ...(event.open?.kind === 'data_view'
+          ? { dataView: { artifactId: event.open.artifactId, revision: event.open.revision } } : {}),
       },
     };
   }
