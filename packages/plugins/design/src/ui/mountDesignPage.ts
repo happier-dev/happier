@@ -350,6 +350,7 @@ export async function mountDesignPage(context: RenderContext) {
             storeCopy: basis.storeCopy,
             savedBy: basis.savedBy,
             canEdit: hasResourceAccessLevelV1(basis.artifact.access, 'edit'),
+            canComment: hasResourceAccessLevelV1(basis.artifact.access, 'comment'),
             ...(basis.artifact.access !== 'owner' ? { shared: true as const } : {}),
         };
     }
@@ -842,6 +843,10 @@ export async function mountDesignPage(context: RenderContext) {
             const disposeEditor = mountWorkEditor({
                 element: selected,
                 opened: opening,
+                ...(editorChrome === 'details' && !frozen && !signedInLink ? {
+                    openBuiltFromDetails: (number: number, viewId?: string) =>
+                        openDesignStudio(hostApi, designStudioWorkPath(artifactId), { built: { number, viewId } }, signal),
+                } : {}),
                 initialDiscussions: basis.initialDiscussions,
                 retainSavedRevision: Boolean(originalRevision || input.refinement || input.visitorImprovement),
                 visitorImprovement: input.visitorImprovement,

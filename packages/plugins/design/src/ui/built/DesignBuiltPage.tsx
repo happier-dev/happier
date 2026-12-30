@@ -264,9 +264,12 @@ function BuiltVersion(props: PageProps & Readonly<{
         {children ? <span className="ac">{children}</span> : null}
     </div>;
     const now = pair && today ? props.drawToday(pair) : null;
+    const commentPins = (of: DesignBuiltPair, side: DesignBuiltSide) => opened?.comments?.filter((comment) => comment.viewId === of.id && comment.side === side)
+        .map((pin) => <span key={pin.id} className={`dce-builtpin${pin.cleared ? ' off' : ''}`} role="img"
+            aria-label={pin.cleared ? say('plugins.design.built.clearedCommentPin', 'Cleared comment: {text}', { text: pin.text }) : say('plugins.design.built.commentPin', 'Comment: {text}', { text: pin.text })}
+            style={{ left: `${(pin.place.x + pin.place.width / 2) * 100}%`, top: `${(pin.place.y + pin.place.height / 2) * 100}%` }}><DesignIcon name="said" size={13} /></span>);
     const designSide = (of: DesignBuiltPair): HappierPictureComparisonSide => {
         const { width, height } = of.design ?? of.screen;
-        const pins = opened?.comments?.filter(({ viewId }) => viewId === of.id) ?? [];
         const of_ = today ? props.designVersion : version.designVersion;
         const revision = of_ === undefined ? undefined : say('plugins.design.ui.revision', 'version {revision}', { revision: of_ });
         return {
@@ -278,9 +281,7 @@ function BuiltVersion(props: PageProps & Readonly<{
             size: now?.size ?? { width, height, screen: width * of.screen.height / of.screen.width },
             ...(today ? { picture: { draw: () => now?.picture ?? <div className="dce-builtwait">{say('plugins.design.built.screenGone', 'This screen isn’t in the design any more.')}</div> } } : of.design ? read(pictures.design)
                 : { placeholder: nothing(of.missing?.design) }),
-            ...(pins.length ? { overlay: pins.map((pin) => <span key={pin.id} className={`dce-builtpin${pin.cleared ? ' off' : ''}`} role="img"
-                aria-label={pin.cleared ? say('plugins.design.built.clearedCommentPin', 'Cleared comment: {text}', { text: pin.text }) : say('plugins.design.built.commentPin', 'Comment: {text}', { text: pin.text })}
-                style={{ left: `${(pin.place.x + pin.place.width / 2) * 100}%`, top: `${(pin.place.y + pin.place.height / 2) * 100}%` }}><DesignIcon name="said" size={13} /></span>) } : {}),
+            overlay: today ? undefined : commentPins(of, 'design'),
         };
     };
     const builtSide = (of: DesignBuiltPair): HappierPictureComparisonSide => {
@@ -304,8 +305,10 @@ function BuiltVersion(props: PageProps & Readonly<{
             ...read(pictures.built),
             ...(built.wholePage ? {} : { uncovered: say('plugins.design.built.notSeen', 'Not seen') }),
             ...(drawing ? { ring: DESIGN_COMPARISON_COLORS.mark } : {}),
-            ...(pictures.built && (drawing || drawings.length) ? { overlay: <DrawingLayer drawings={drawings} active={drawing && !busy} width={of.screen.width} height={of.screen.width * built.height / built.width}
-                onStart={() => setDrawn(null)} onLine={(line) => setDrawn([line])} onWhole={() => setDrawn([])} /> } : {}),
+            overlay: <>{commentPins(of, 'built')}
+                {pictures.built && (drawing || drawings.length) ? <DrawingLayer drawings={drawings} active={drawing && !busy} width={of.screen.width} height={of.screen.width * built.height / built.width}
+                    onStart={() => setDrawn(null)} onLine={(line) => setDrawn([line])} onWhole={() => setDrawn([])} /> : null}
+            </>,
         };
     };
     const seen = selected && pair ? designBuiltSeen(selected, pair.id) : undefined;
@@ -314,7 +317,9 @@ function BuiltVersion(props: PageProps & Readonly<{
     const lookShape = Math.max(natural, phone ? 1 : 0.8);
     const look = drawn ? drawn.length && pair?.built ? designDrawingLook(drawn, pair.built) : undefined : seen && pair ? designBuiltLook(seen, pair, lookShape) : undefined;
     const looks = !look ? {} : own ? { before: seen?.designLook, after: look } : { before: look, after: look };
-    const canDraw = Boolean(controls.onSay && pair?.built && !own && !missed);
+    const audiences: readonly DesignBuiltAudience[] = controls.audiences ?? ['agent', 'design'];
+    const drawingAudiences = own || missed ? audiences.filter((audience) => audience === 'design') : audiences;
+    const canDraw = Boolean(controls.onSay && pair?.built && drawingAudiences.length);
     // Under the pictures stays room for the first difference and its answers, and above them for a note.
     const tall = Math.min(640, Math.max(340, room - (missed || drawn && older ? 244 : 164)));
     const comments = opened?.comments?.filter(({ viewId }) => viewId === pair?.id) ?? [];
@@ -378,7 +383,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                 {phone && shown !== 'slider' && !drawing && !missing ? <button type="button" className="dce-flt dce-builtflip" onClick={() => setView(shown === 'before' ? 'after' : 'before')}>
                     <DesignIcon name="split" size={15} />{shown === 'before' ? designBuiltName(number) : say('plugins.design.built.design', 'Design')}</button> : null}
             </div> : !unread ? <div className="dce-builtwait" role="status">{say('plugins.design.built.opening', 'Opening {built}…', { built: designBuiltName(number) })}</div> : null}
-            {drawn && pair ? <SayIt part={drawn.length ? controls.partAt?.(pair, designDrawingPlace(drawn)) : undefined} audiences={controls.audiences ?? ['agent', 'design']} busy={busy === 'say'} failure={failure}
+            {drawn && pair ? <SayIt part={drawn.length ? controls.partAt?.(pair, designDrawingPlace(drawn)) : undefined} audiences={drawingAudiences} busy={busy === 'say'} failure={failure}
                 older={older ? { number, next: newest + 1, newest } : undefined} onClose={() => setDrawn(null)}
                 onSend={(text, to) => run('say', () => controls.onSay!(number, { viewId: pair.id, drawing: drawn, place: designDrawingPlace(drawn), text, to })).then((sent) => {
                     if (!sent) return;
@@ -414,7 +419,7 @@ function BuiltVersion(props: PageProps & Readonly<{
                     {comments.map((comment) => <li key={comment.id} className={comment.cleared ? 'said off' : 'said'}>
                         <span className="chg"><span className="num cm"><DesignIcon name="said" size={11} /></span><span><b>{comment.text}</b>
                             <em>{comment.cleared ? say('plugins.design.built.commentCleared', 'Cleared. Its place on the design stays.') : comment.mine ? say('plugins.design.built.yourComment', 'Your comment on the design') : say('plugins.design.built.aComment', 'A comment on the design')}</em></span></span>
-                        {controls.onClearComment ? <span className="ac"><button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run(`clear:${comment.id}`, () => controls.onClearComment!(comment.id, !comment.cleared))}>
+                        {controls.onClearComment && comment.canClear ? <span className="ac"><button type="button" className="dce-btn ghost" disabled={Boolean(busy)} onClick={() => void run(`clear:${comment.id}`, () => controls.onClearComment!(comment.id, !comment.cleared))}>
                             {comment.cleared ? say('plugins.design.built.bringItBack', 'Bring it back') : say('plugins.design.ui.clear', 'Clear')}</button></span> : null}
                     </li>)}
                 </ul> : null}

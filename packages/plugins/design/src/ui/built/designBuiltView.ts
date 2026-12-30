@@ -78,7 +78,7 @@ export type DesignBuiltObservation = Readonly<{
     rightSince?: number;
 }>;
 
-export type DesignBuiltComment = Readonly<{ id: string; viewId: string; text: string; place: DesignBuiltPlace; mine: boolean; cleared: boolean }>;
+export type DesignBuiltComment = Readonly<{ id: string; viewId: string; side: DesignBuiltSide; text: string; place: DesignBuiltPlace; mine: boolean; cleared: boolean; canClear?: boolean }>;
 
 export type DesignBuiltOpened = Readonly<{
     pairs: readonly DesignBuiltPair[];

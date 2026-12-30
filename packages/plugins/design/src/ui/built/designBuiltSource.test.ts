@@ -76,21 +76,18 @@ it('shows what was answered, asks again when it looks different, and keeps marks
 it('carries an answer again when somebody else answered in between, and keeps a comment with the picture it was drawn on', async () => {
     const calls: [string, unknown][] = [];
     let taken = true;
-    const posted = vi.fn(async () => {}), cleared = vi.fn();
+    const posted = vi.fn(async () => {});
     const actions = designBuiltActions(async (id, input) => {
         calls.push([id, input]);
         if (id === 'built/accept' && taken) { taken = false; throw Object.assign(new Error('taken'), { code: 'artifact_design_build_decisions_conflict' }); }
         return {};
-    }, { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: true, comment: { revision: () => ({ headerVersion: 1, bodyVersion: 4 }), posted, cleared } });
+    }, { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: true, comment: { revision: () => ({ headerVersion: 1, bodyVersion: 4 }), posted } });
     await actions.accept!(3, 'one', false);
     expect(calls.map(([id]) => id)).toEqual(['built/accept', 'built/accept']);
     expect(calls[1]![1]).toMatchObject({ number: 3, observationId: 'one', accepted: false });
     await actions.comment!(3, 'a', [[{ x: .1, y: .2 }]], 'Here');
     expect(calls[2]).toEqual(['comments/reply', expect.objectContaining({ build: { number: 3, viewId: 'a', picture: 'built', strokes: [[{ x: .1, y: .2 }]] }, content: { v: 1, parts: [{ t: 'text', text: 'Here' }] } })]);
     expect(posted).toHaveBeenCalledOnce();
-    await actions.clear!('thread', true);
-    expect(calls[3]).toEqual(['discussion.archive', { discussionId: 'thread' }]);
-    expect(cleared).toHaveBeenCalledWith('thread', true);
     expect(designBuiltActions(async () => ({}), { serverId: 'home', artifactId: 'design' }, { mayDelete: false, mayAnswer: false })).not.toHaveProperty('accept');
 });
 

@@ -389,7 +389,7 @@ export type DesignCanvasEditorProps = Readonly<{
   /** The built version a link opens. */
   initialBuilt?: number;
   /** The side that is on another page, as a repository Design and its saved builds are: a press goes there. */
-  elsewhere?: Readonly<{ design?: () => void; built?: (number?: number) => void }>;
+  elsewhere?: Readonly<{ design?: () => void; built?: (number?: number, viewId?: string) => void }>;
   /** The size it opens at. */
   initialBuiltView?: string;
   /** True while the host shell has a docked Side Chat column beside the Design page (folds Inspector to icon strip). */
@@ -668,14 +668,15 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const built = chrome === 'studio' || chrome === 'touch' ? props.built : undefined;
   const [surface, setSurface] = useState<'fill' | 'design' | 'built'>(props.initialBuilt === undefined && !props.elsewhere?.design ? 'design' : 'built');
   const [builtNumber, setBuiltNumber] = useState(props.initialBuilt);
+  const [builtView, setBuiltView] = useState(props.initialBuiltView);
   const [deletingBuilt, setDeletingBuilt] = useState(false);
   const [builtList, setBuiltList] = useState(false);
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
   const openBuilt = builtNumber ?? built?.versions[0]?.number;
-  const showBuilt = (number: number) => {
-    if (props.elsewhere?.built) { props.elsewhere.built(number); return; }
-    setDeletingBuilt(false); setBuiltNumber(number); setSurface('built');
+  const showBuilt = (number: number, viewId?: string) => {
+    if (props.elsewhere?.built) { props.elsewhere.built(number, viewId); return; }
+    setDeletingBuilt(false); setBuiltNumber(number); setBuiltView(viewId); setSurface('built');
   };
   const pickSurface = (next: 'fill' | 'design' | 'built') => {
     if (next === 'built' && props.elsewhere?.built) { props.elsewhere.built(openBuilt); return; }
@@ -1615,7 +1616,8 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   };
   const openListedThread = (threadId: string) => {
     const found = comments.find((candidate) => candidate.id === threadId);
-    if (found) openCommentThread(found);
+    if (found?.built) showBuilt(found.built.number, found.built.viewId);
+    else if (found) openCommentThread(found);
   };
   const layersBody = (
     <LayersBody
@@ -1998,7 +2000,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   }
   // The change comes to the canvas, as a proposal.
   const builtControls = built?.onChangeDesign && { ...built, onChangeDesign: async (number: number, observationId: string) => { await built.onChangeDesign!(number, observationId); pickSurface('design'); } };
-  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={props.initialBuiltView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
+  const builtPage = built && builtOpen && !mainPageOpen ? <DesignBuiltPage key="built" controls={builtControls ?? built} number={openBuilt} viewId={builtView} onNumber={showBuilt} placement={chrome === 'touch' ? 'phone' : 'page'}
     designVersion={typeof exportRevision === 'number' ? exportRevision : 0} deleting={deletingBuilt} onDeletingChange={setDeletingBuilt} onNotice={props.onNotice}
     drawToday={pair => {
       if (!work.frames[pair.frameId]) return null;

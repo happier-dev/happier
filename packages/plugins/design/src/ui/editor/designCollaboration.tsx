@@ -217,6 +217,8 @@ export type DesignCommentThread = Readonly<{
     people?: DesignReactionPeople;
     /** Home Discussion admitted by the owner review read. */
     reactionDiscussionId?: string;
+    /** A link to the saved picture from Details, with no pin on the current canvas. */
+    built?: Readonly<{ number: number; viewId: string }>;
     /** No pin on the current canvas: its layer is gone (`earlier`) or its content could not be read. */
     unpinned?: boolean;
     earlier?: boolean;
@@ -263,7 +265,7 @@ function DesignCommentRow(props: { thread: DesignCommentThread; index: number | 
     if (!first) return null;
     const replies = Math.max(thread.messageCount ?? 0, thread.messages.length) - 1;
     return (
-        <button type="button" role="listitem" className={`dce-cm${first.hidden ? ' hid' : ''}${props.open ? ' on' : ''}`} aria-current={props.open || undefined} onClick={() => props.onOpen(thread.id)}>
+        <button type="button" role={thread.built ? 'link' : 'listitem'} className={`dce-cm${first.hidden ? ' hid' : ''}${props.open ? ' on' : ''}`} aria-current={props.open || undefined} onClick={() => props.onOpen(thread.id)}>
             {props.index === null ? <span className="n dot" /> : <span className="n">{props.index}</span>}
             <span className="x">
                 <span className="h"><span className="dce-av sm" style={{ background: first.author.color }}><DesignFace avatarUrl={first.author.avatarUrl} initials={first.author.initials} /></span><b>{first.author.name}</b>

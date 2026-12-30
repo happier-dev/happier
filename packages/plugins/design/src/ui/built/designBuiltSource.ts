@@ -4,7 +4,6 @@ import type { ArtifactRevisionV1, CanvasNodeRefV1 } from '@happier-dev/plugin-sd
 import { z } from 'zod/v4';
 
 import { DESIGN_ACTION_IDS } from '../../actions/designActionIds.js';
-import { projectDesignDiscussionMessage, type readDesignCanvasDiscussions } from '../../actions/designCommentActions.js';
 import { DesignBuildManifestV1Schema } from '../../artifacts/designBuildManifestV1.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
 import { say } from '../designText.js';
@@ -67,7 +66,7 @@ export type SavedDesignBuild = Readonly<{
 type Strokes = readonly (readonly Readonly<{ x: number; y: number }>[])[];
 
 /** A discussion about one picture of a saved build. */
-export type DesignBuiltThread = Readonly<{ id: string; number: number; viewId: string; side: DesignBuiltSide; strokes: Strokes; text: string; mine: boolean; cleared: boolean }>;
+export type DesignBuiltThread = Readonly<{ id: string; number: number; viewId: string; side: DesignBuiltSide; strokes: Strokes; text: string; mine: boolean; cleared: boolean; canClear?: boolean }>;
 
 type WithoutDesign<T> = T extends unknown ? Omit<T, 'designArtifactRef'> : never;
 /** What the agent that built it is asked: to repair, to look or build again, or what a person drew and said. */
@@ -88,13 +87,12 @@ export type DesignBuiltActions = Readonly<{
 
 type Execute = (id: string, input: JsonValue, options: { signal: AbortSignal }) => Promise<unknown>;
 
-type BuiltDiscussion = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['builtThreads'][number];
-
 export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref'], may: Readonly<{
     mayDelete: boolean; mayAnswer: boolean;
     readList?: (signal: AbortSignal) => Promise<unknown>;
     ask?: (request: SavedDesignBuildRequest) => Promise<string | undefined>;
-    comment?: Readonly<{ revision: () => ArtifactRevisionV1; posted: () => Promise<void>; cleared: (id: string, cleared: boolean) => void }>;
+    comment?: Readonly<{ revision: () => ArtifactRevisionV1; posted: () => Promise<void> }>;
+    clear?: DesignBuiltActions['clear'];
 }>): DesignBuiltActions {
     const { comment } = may;
     // What a person decided is carried out, also when the page closes.
@@ -128,24 +126,12 @@ export function designBuiltActions(execute: Execute, ref: CanvasNodeRefV1['ref']
                 }, say('plugins.design.ui.approveTheRequestToPost', 'Approve the request to post this comment.'));
                 await comment.posted();
             },
-            clear: async (discussionId, cleared) => {
-                await carry(cleared ? 'discussion.archive' : 'discussion.restore', { discussionId }, cleared
-                    ? say('plugins.design.ui.approveTheRequestToResolve', 'Approve the request to resolve this discussion.')
-                    : say('plugins.design.ui.approveTheRequestToReopen', 'Approve the request to reopen this discussion.'));
-                comment.cleared(discussionId, cleared);
-            },
         } : {}),
+        ...(may.clear ? { clear: may.clear } : {}),
     };
 }
 
 const isConflict = (error: unknown) => typeof error === 'object' && error !== null && 'code' in error && error.code === 'artifact_design_build_decisions_conflict';
-
-export function projectDesignBuiltThread({ build, first, archived }: BuiltDiscussion, selfAccountId: string | null | undefined): DesignBuiltThread {
-    return {
-        id: first.discussionId, number: build.number, viewId: build.viewId, side: build.picture === 'reference' ? 'design' : 'built', strokes: build.strokes,
-        text: projectDesignDiscussionMessage(first, selfAccountId).comment?.text ?? '', mine: Boolean(selfAccountId) && first.authorAccountId === selfAccountId, cleared: archived,
-    };
-}
 
 type SourceInput = Readonly<{
     actions: DesignBuiltActions;
@@ -334,7 +320,11 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             if (asking && listed[0] && listed[0].number !== controls?.versions[0]?.number) asking = undefined;
             publish(listed.map(({ number, createdAt, bytes }) => ({ number, createdAt, bytes })));
         },
-        commented: again,
+        commented() {
+            // Retiring a build leaves its Discussion as evidence that the number was assigned.
+            for (const { number } of input.threads?.() ?? []) highest = Math.max(highest, number);
+            again();
+        },
         takenOver(number, observationId, version) {
             own = { version, at: Date.now() };
             // Unsaved, it stands there as open and can be answered again.
@@ -390,8 +380,8 @@ function projectSavedDesignBuild(build: SavedDesignBuild, threads?: readonly Des
                 state: sent(sessionId, rightSinceBuild), ...(rightSinceBuild === undefined ? {} : { rightSince: rightSinceBuild }),
             }] : [])),
         ...(build.decisionsIncomplete || build.rightSinceIncomplete ? { answersMissing: true as const } : {}),
-        ...(threads?.length ? { comments: threads.map(({ id, viewId, strokes, text, mine, cleared }) => ({
-            id, viewId, text, mine, cleared, place: designDrawingPlace(strokes.map(linePoints)),
+        ...(threads?.length ? { comments: threads.map(({ id, viewId, side, strokes, text, mine, cleared, canClear }) => ({
+            id, viewId, side, text, mine, cleared, canClear, place: designDrawingPlace(strokes.map(linePoints)),
         })) } : {}),
     };
 }

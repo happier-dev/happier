@@ -27,7 +27,7 @@ import { DiscussionMessageRefV1Schema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@
 import type { DesignHistoryActions } from './editor/DesignWorkHistory.js';
 import { createSavedDesignBuildHandoff, type SavedDesignBuildRequest } from './built/savedDesignBuildHandoff.js';
 import { designBuiltName } from './built/DesignBuiltSwitch.js';
-import { createDesignBuiltSource, designBuiltActions, projectDesignBuiltThread, type DesignBuiltSource, type DesignBuiltThread } from './built/designBuiltSource.js';
+import { createDesignBuiltSource, designBuiltActions, type DesignBuiltSource } from './built/designBuiltSource.js';
 import { listDesignProjects, type DesignProjectChoice } from './designProjects.js';
 import { DESIGN_ACTION_IDS, DESIGN_BLOCK_ACTION_IDS, DESIGN_PLUGIN_ID, designActionName } from '../actions/designActionIds.js';
 import { DesignPreviewListResultSchema } from '../actions/designPreviewContracts.js';
@@ -176,6 +176,7 @@ export type DesignArtifactEditorOpened = Readonly<{
   media?: ReturnType<typeof decodeDesignPackageV1>;
   breakpointProjection?: DesignBreakpointProjection;
   canEdit?: boolean;
+  canComment?: boolean;
   /** Somebody else owns this Work, so a person may ask before changing it. */
   shared?: true;
 }>;
@@ -199,6 +200,7 @@ export type DesignEditorMountInput = Readonly<{
   element: HTMLElement;
   executeAction: ExecuteAction;
   initialDiscussions?: ReturnType<typeof readDesignCanvasDiscussions>;
+  openBuiltFromDetails?(number: number, viewId?: string): Promise<void>;
   hostApi?: Pick<PluginUiHostApi, 'openSideChat' | 'publishCurrentUiContext' | 'watchCurrentUiAction' | 'readComposer' | 'applyComposer'>
     & Partial<Pick<PluginUiHostApi, 'readSession' | 'watchSession' | 'watchResource' | 'readResource' | 'openSurface' | 'openResource' | 'browseMedia' | 'version' | 'presentActionFailure' | 'selectActionInput' | 'executeAction' | 'watchContext' | 'deviceState' | 'openNewSession' | 'openPageMachinePicker' | 'pageBack'>>;
   waitForMarkupApproval?: WaitForDesignMarkupApproval;
@@ -535,7 +537,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
   let builtSource: DesignBuiltSource | undefined;
   const { repoBuildHistory: builtHistory } = input;
-  const builtThreads = new Map<string, DesignBuiltThread>();
   /** The answer to a built version that the next accepted proposal on this frame settles. */
   let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; askedAfter: number }> | undefined;
   function listenOnEditorWindow(event: 'online' | 'focus', callback: () => void) {
@@ -546,7 +547,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
   let actionResults: Awaited<ReturnType<NonNullable<PluginUiHostApi['watchCurrentUiAction']>>> | undefined;
   type ResolutionCapabilities = Pick<ReturnType<typeof DiscussionDetailsResultV1Schema.parse>['discussion']['capabilities'], 'archive' | 'restore'>;
+  type DiscussionPage = NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>;
   type Discussion = {
+    build?: DiscussionPage['builtThreads'][number]['build'];
     first: DiscussionOpenedMessageV1;
     canvas?: Parameters<typeof projectDesignDiscussionRead>[5];
     messages: Map<string, ReturnType<typeof projectDesignDiscussionMessage> & { order: number; reactionWriteStart?: number }>;
@@ -657,7 +660,17 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         && !visibleMessages.some(({ row }) => row.id === adjustment.messageId)) {
       continuation = undefined;
     }
-    discussion.projection = projectDesignDiscussionRead(discussion.first, visibleMessages, ref, work, proposalRevision, discussion.canvas);
+    if (discussion.build) {
+      const { first, build } = discussion;
+      const comments = messages.flatMap(({ comment }) => comment ? [comment] : []);
+      discussion.projection = { proposals: [], ...(comments.length ? { thread: {
+        id: first.discussionId, frameId: '', nodeId: '', where: say('plugins.design.built.onBuilt', 'on {built}', { built: designBuiltName(build.number) }),
+        built: { number: build.number, viewId: build.viewId }, unpinned: true, resolved: discussion.resolved,
+        messages: comments, startedAt: first.createdAt, parent: first.messageRef,
+      } } : {}) };
+    } else {
+      discussion.projection = projectDesignDiscussionRead(discussion.first, visibleMessages, ref, work, proposalRevision, discussion.canvas);
+    }
     projected = undefined;
     reportInitialProposalDisposition(discussion);
   }
@@ -672,14 +685,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   }
 
   function addDiscussion(first: DiscussionOpenedMessageV1, resolved: boolean, capabilities: ResolutionCapabilities,
-    encryptionMode: Discussion['encryptionMode'], canvas?: Discussion['canvas']) {
+    encryptionMode: Discussion['encryptionMode'], canvas?: Discussion['canvas'], build?: Discussion['build']) {
     const existing = discussions.get(first.discussionId);
     if (existing) {
       existing.resolved = resolved;
       existing.capabilities = capabilities;
       existing.encryptionMode = encryptionMode;
-      const hasNewAnchor = canvas !== undefined && existing.canvas === undefined;
-      if (hasNewAnchor) existing.canvas = canvas;
+      const hasNewAnchor = (canvas !== undefined && existing.canvas === undefined) || (build !== undefined && existing.build === undefined);
+      existing.canvas ??= canvas;
+      existing.build ??= build;
       const previous = existing.messages.get(first.id);
       const incoming = first.docEditProposalDispositionV1;
       // A decision replaces the root in place, without changing the thread's sequence.
@@ -691,12 +705,13 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       } else {
         projected = undefined;
       }
-      return;
+      return existing;
     }
-    const discussion: Discussion = { first, canvas, resolved, capabilities, encryptionMode, messages: new Map(), projection: { proposals: [] } };
+    const discussion: Discussion = { first, canvas, build, resolved, capabilities, encryptionMode, messages: new Map(), projection: { proposals: [] } };
     storeMessage(discussion, first);
     discussions.set(first.discussionId, discussion);
     projectDiscussion(discussion);
+    return discussion;
   }
 
   async function loadDiscussions(initial?: DesignEditorMountInput['initialDiscussions'], refreshActive = false) {
@@ -732,7 +747,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (state === 'active') activePages = firstPage ? pages.length : activePages + pages.length;
       // A missing active thread may still be beyond the range read, or hidden on an incomplete page.
       if (refreshActive && !cursor && !pages.some(page => page.locked || page.incomplete)) {
-        const listed = new Set(threads.map(thread => thread.first.discussionId));
+        const listed = new Set(pages.flatMap(page => [...page.threads, ...page.builtThreads].map(thread => thread.first.discussionId)));
         for (const discussion of before) {
           const id = discussion.first.discussionId;
           if (!discussion.resolved && discussions.get(id) === discussion && !listed.has(id)) {
@@ -776,8 +791,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     }, () => undefined);
   }
 
-  function adoptBuiltThreads(threads: NonNullable<Awaited<ReturnType<typeof readDesignCanvasDiscussions>>>['builtThreads']) {
-    for (const thread of threads) builtThreads.set(thread.first.discussionId, projectDesignBuiltThread(thread, input.selfAccountId));
+  function adoptBuiltThreads(threads: DiscussionPage['builtThreads']) {
+    for (const thread of threads) {
+      const discussion = addDiscussion(thread.first, thread.archived, thread.capabilities, thread.encryptionMode, undefined, thread.build);
+      discussion.listedSeq = Math.max(discussion.listedSeq ?? 0, thread.messageSeq);
+    }
     if (threads.length) builtSource?.commented();
   }
 
@@ -3210,7 +3228,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           } } : {})}
           built={builtSource?.controls(input.onImplement && editable() && canWrite() ? implementFrame : undefined, !input.repoHistoryOnly && !editable())}
           {...(builtHistory ? { elsewhere: { built: (number?: number) => reportOperation(() => builtHistory.open(number), say('plugins.design.built.couldNotOpenIt', '{built} couldn’t be opened', { built: number === undefined ? say('plugins.design.built.built', 'Built') : designBuiltName(number) }))() } }
-            : input.openEditableRepo ? { elsewhere: { design: reportOperation(input.openEditableRepo, say('plugins.design.ui.couldNotOpenThisCheckout', 'Could not open this checkout file.')) } } : {})}
+            : input.openEditableRepo ? { elsewhere: { design: reportOperation(input.openEditableRepo, say('plugins.design.ui.couldNotOpenThisCheckout', 'Could not open this checkout file.')) } }
+            : input.openBuiltFromDetails ? { elsewhere: { built: (number?: number, viewId?: string) => {
+              if (number !== undefined) reportOperation(() => input.openBuiltFromDetails!(number, viewId),
+                say('plugins.design.built.couldNotOpenIt', '{built} couldn’t be opened', { built: designBuiltName(number) }))();
+            } } } : {})}
           onNotice={input.onStatus}
           chrome={appearance?.phone && !(input.chrome === 'details' && appearance.pane) ? 'touch' : input.chrome}
           {...(appearance?.headerEndInsetPx ? { headerEndInsetPx: appearance.headerEndInsetPx } : {})}
@@ -5050,7 +5072,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const builtHost = input.hostApi;
     const buildHistory = { hostRead: 'artifact.get', input: { artifactId: builtRef.artifactId, includeDesignBuilds: true } } as const;
     const watchBuildHistory = builtHost?.watchResource && builtHost.readResource ? builtHost : undefined;
-    const answered = canEdit && (!input.readOnly || input.repoHistoryOnly) ? artifact : undefined;
+    const interactive = !input.readOnly || input.repoHistoryOnly;
+    const answered = canEdit && interactive ? artifact : undefined;
+    const commentable = interactive && 'artifactId' in opened && (opened.canComment ?? canEdit) ? artifact : undefined;
     const source = builtSource = createDesignBuiltSource({
       actions: designBuiltActions(input.executeAction, builtRef, {
         mayDelete: input.mayDeleteBuilt === true, mayAnswer: answered !== undefined,
@@ -5059,11 +5083,23 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
           return JSON.parse(new TextDecoder().decode(bytes));
         } } : {}),
         ...(answered && canWrite() ? { ask: askBuilder } : {}),
-        ...(answered ? { comment: {
-          revision: () => answered.revision, posted: readChangedDiscussions,
-          cleared(id, cleared) { const thread = builtThreads.get(id); if (thread) builtThreads.set(id, { ...thread, cleared }); },
-        } } : {}),
-      }), work: () => work, designVersion: () => artifact?.revision.bodyVersion, threads: () => [...builtThreads.values()],
+        ...(commentable ? { comment: { revision: () => commentable.revision, posted: readChangedDiscussions },
+          async clear(id, cleared) {
+            const discussion = discussions.get(id);
+            if (!discussion) return;
+            if (cleared) await resolveThread(id);
+            else await restoreDiscussion(id, discussion);
+          },
+        } : {}),
+      }), work: () => work, designVersion: () => artifact?.revision.bodyVersion, threads: () => [...discussions.values()].flatMap(discussion => {
+        const { build, first, resolved, capabilities } = discussion;
+        if (!build) return [];
+        const text = discussion.messages.get(first.id)?.comment?.text ?? '';
+        return [{ id: first.discussionId, number: build.number, viewId: build.viewId,
+          side: build.picture === 'reference' ? 'design' : 'built', strokes: build.strokes, text,
+          mine: Boolean(input.selfAccountId) && first.authorAccountId === input.selfAccountId,
+          cleared: resolved, canClear: resolved ? capabilities.restore : capabilities.archive }];
+      }),
       ...(answered && canWrite() ? {
         // A repository Design is changed on its own page, where the button leads.
         ...(builtHost ? { changeDesign: input.repoHistoryOnly ? async () => {} : changeDesignAsBuilt } : {}),

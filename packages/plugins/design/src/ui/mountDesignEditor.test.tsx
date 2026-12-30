@@ -32,7 +32,7 @@ import { resolveDesignRenderScene } from '../render/resolveDesignRenderScene.js'
 import { createInMemoryAccountCollection, PLUGIN_COLLECTION_ROW_RECENCY_INDEX_V1 } from '@happier-dev/plugin-sdk/collections';
 import { SOCIAL_ACTIONS } from '../../../social/src/actionIds.js';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1 } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiActionExecutionOptions, PluginUiContextEnrichmentV1, PluginUiDeviceStateRequestV1, PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { CanvasEditProposeInputV1Schema, DiscussionCreateInputV1Schema, DiscussionReplyInputV1Schema, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, type DiscussionOpenedMessageV1, type PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { DESIGN_SYSTEM_ARTIFACT_KIND_V1, RegistryAssetPackPayloadV1Schema } from '@happier-dev/plugin-sdk/resources';
@@ -43,6 +43,8 @@ import { DESIGN_MIX_ATTACHMENT } from '../actions/designMixActions.js';
 import { DESIGN_BLOCK_ACTION_IDS, designBlockActions } from '../actions/designBlockActions.js';
 import { runDesignRenderAction, type DesignRenderEffects } from '../actions/designRenderActions.js';
 import { designActions } from '../actions/designActions.js';
+import { designCommentActions } from '../actions/designCommentActions.js';
+import { publishedDiscussions } from '../testkit/publishedDiscussions.js';
 import { designExportActions } from '../actions/designExportActions.js';
 import { designMediaActions } from '../actions/designMediaActions.js';
 import { designBackgroundRemovalActions } from '../actions/designBackgroundRemoval.js';
@@ -54,6 +56,8 @@ import { createDesignPackageAssetV1, decodeDesignPackageV1, DESIGN_PACKAGE_MIME_
 import { connectMountedDesignRender } from '../render/mountedDesignRender.js';
 import { insertChoice, openInsertPanel } from '../testkit/insertPanel.js';
 import { createPricingWork, layerIdByName } from '../testkit/pricingWork.js';
+import { mountDesignPageFixture } from '../testkit/mountDesignPageFixture.js';
+import { DESIGN_DETAILS_ID, DESIGN_STUDIO_ID } from './designPage.js';
 import { createDesignMixFixture, selection } from '../../testkit/designMixFixture.js';
 import { mountDesignEditor as mountHostedDesignEditor, type DesignArtifactEditorOpened, type DesignEditorMountInput } from './mountDesignEditor.js';
 import { readDesignSocialDraft } from './designStudioRoutes.js';
@@ -4756,6 +4760,150 @@ describe('Studio tools on a brand-new Work', () => {
         expectScreen(2, 1200 / 600);
         await press('The one it was built from', page(2));
         expectScreen(2, 1440 / 900);
+    });
+
+    it('lets a comment-only reader draw on an older Built and reopen its exact picture from Details', async () => {
+        vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+        const lifetime = new AbortController();
+        const ref = { serverId: 'home', artifactId: 'work' };
+        const revision = { headerVersion: 1, bodyVersion: 1 };
+        const work = createPricingWork();
+        const frameId = Object.keys(work.frames)[0]!;
+        const stored = { blobId: crypto.randomUUID(), mime: 'image/png', sizeBytes: 32, sha256: 'a'.repeat(64), width: 1440, height: 900 };
+        const manifest = { v: 1, design: ref, author: { kind: 'person', accountId: 'owner' },
+            selection: { kind: 'revision', revision },
+            views: ['desktop', 'mobile'].map(viewportId => ({ id: viewportId, frameId, viewportId, modeId: 'light', label: viewportId,
+                reference: stored, built: { ...stored, capture: { kind: 'browser' } } })),
+        };
+        let versions = [2, 1];
+        const summaries = () => ({ builds: versions.map(number => ({ number, createdAt: number, bytes: 32 })) });
+        const discussions = publishedDiscussions(ref.serverId, 'reviewer');
+        const discussionService = async (id: string, value: unknown) => {
+            if (id === 'discussion.list') return DiscussionListQueryV1Schema.parse(value).state === 'archived' ? emptyDiscussions : discussions.list(ref.artifactId);
+            if (id !== 'discussion.create') throw new Error(id);
+            const { replayOnly, ...input } = DiscussionCreateInputV1Schema.parse(value);
+            if (replayOnly) throw new PluginError({ code: 'discussion_creation_required' });
+            return discussions.create(input, null);
+        };
+        // The Home services are replaced in memory. The mounted editor runs the public comment Action and its real anchor validation.
+        const context = { signal: lifetime.signal, accountScope: { serverId: ref.serverId, accountId: 'reviewer' },
+            services: { actions: { execute: discussionService }, designBuilds: {
+                async read(_ref: unknown, number: number) { return { number, createdAt: number, bytes: 32, manifest }; },
+            } } } as unknown as PluginAccountActionContext;
+        const executeAction = async (id: string, input: JsonValue) => {
+            if (id === DESIGN_ACTION_IDS.builtList) return summaries();
+            if (id === DESIGN_ACTION_IDS.builtRead) return input && typeof input === 'object' && 'picture' in input
+                ? { picture: { data: 'AA==', mime: 'image/png' } } : { manifest };
+            if (id === DESIGN_ACTION_IDS.commentsReply) return designCommentActions[DESIGN_ACTION_IDS.commentsReply].run(input, context);
+            return discussionService(id, input);
+        };
+        let page: HTMLElement | undefined;
+        let pageLifetime: AbortController | undefined;
+        let studioRoute: { launchInput?: JsonValue; subPath?: string } | undefined;
+        const openSurface: PluginUiHostApi['openSurface'] = async (target, launchInput, options) => {
+            if (target !== DESIGN_STUDIO_ID) throw new Error('Expected to open the saved Work in Studio');
+            studioRoute = { launchInput, subPath: options?.subPath };
+        };
+        onTestFinished(async () => {
+            await act(async () => { pageLifetime?.abort(); lifetime.abort(); });
+            page?.remove();
+            vi.unstubAllGlobals();
+        });
+        const settle = () => act(async () => { for (let turn = 0; turn < 8; turn++) await new Promise(resolve => setTimeout(resolve, 0)); });
+        const mount = async (accountId: string, access: 'comment' | 'view', route: { launchInput?: JsonValue; subPath?: string }, details = false) => {
+            await act(async () => pageLifetime?.abort());
+            page?.remove();
+            const host = document.createElement('main');
+            host.innerHTML = '<p id="status"></p><button id="retry"></button><button id="more"></button><ul id="works"></ul><section id="work"></section>';
+            document.body.append(host);
+            page = host;
+            pageLifetime = new AbortController();
+            const artifact = { artifactId: ref.artifactId, header: { kind: work.kind, title: 'Pricing' },
+                body: JSON.stringify(work), revision, access, ownerAccountId: 'owner', seq: 1, createdAt: 1, updatedAt: 1 };
+            await act(() => mountDesignPageFixture({
+                surface: createSurfaceContextFixture({
+                    accountScope: { serverId: ref.serverId, accountId },
+                    target: details ? { kind: 'session', sessionId: 'session' } : { kind: 'app' },
+                    mount: details ? { kind: 'destination', destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_DETAILS_ID }, container: 'detailsTab' } : { kind: 'page' },
+                }),
+                ...route,
+                signal: pageLifetime!.signal,
+                hostApi: {
+                    openSurface,
+                    async readResource(resource: Parameters<PluginUiHostApi['readResource']>[0]) {
+                        expect(resource).toEqual({ hostRead: 'artifact.get', input: { artifactId: ref.artifactId, includeDesignBuilds: true } });
+                        return { contentType: 'application/json', digest: 'sha256:example',
+                            bytes: new TextEncoder().encode(JSON.stringify(summaries())) };
+                    },
+                    async executeAction(id: string, input: JsonValue) {
+                        if (id === 'artifact.get') return { artifact };
+                        if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                        return executeAction(id, input);
+                    },
+                },
+            }));
+            await settle();
+            return host;
+        };
+        const button = (scope: ParentNode, name: string) => [...scope.querySelectorAll('button')]
+            .find(item => (item.getAttribute('aria-label') ?? item.textContent?.trim()) === name);
+        const press = async (scope: ParentNode, name: string) => {
+            const control = button(scope, name);
+            expect(control, name).toBeDefined();
+            await act(async () => control!.click());
+            await settle();
+        };
+        const editor = await mount('reviewer', 'comment', { subPath: `work/${ref.artifactId}` });
+        await press(editor, 'Built 2');
+        await press(editor, 'Built 2');
+        const older = [...editor.querySelectorAll<HTMLButtonElement>('[role=menuitemradio]')]
+            .find(item => item.querySelector('b')?.textContent === 'Built 1')!;
+        await act(async () => older.click());
+        await settle();
+        const built = editor.querySelector('section[aria-label="Built 1"]')!;
+        await press(built, 'mobile');
+        await press(built, 'Draw on it');
+        expect(button(built, 'Repair')).toBeUndefined();
+        const ink = built.querySelector<SVGSVGElement>('.dce-builtink.on')!;
+        vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 900));
+        const pointer = (kind: string, x: number, y: number) => act(async () => {
+            ink.dispatchEvent(new MouseEvent(kind, { bubbles: true, clientX: x, clientY: y }));
+        });
+        await pointer('pointerdown', 720, 90);
+        await pointer('pointermove', 864, 180);
+        await pointer('pointerup', 864, 180);
+        await act(async () => type(built.querySelector('textarea'), 'The basket covers the price'));
+        await press(built, 'Comment');
+        expect(discussions.list(ref.artifactId).discussions).toMatchObject([{ firstMessage: { content: { canvasBuildPicture: {
+            number: 1, viewId: 'mobile', picture: 'built', strokes: [[{ x: 0.5, y: 0.1 }, { x: 0.6, y: 0.2 }]],
+        } } } }]);
+
+        const openSaved = async () => {
+            studioRoute = undefined;
+            const details = await mount('reader', 'view', { launchInput: { artifactId: ref.artifactId } }, true);
+            expect(details.querySelector('.dce-pin')).toBeNull();
+            await press(details, 'Layers');
+            const commentsTab = [...details.querySelectorAll<HTMLButtonElement>('[role=tab]')].find(item => item.textContent?.startsWith('Comments'))!;
+            await act(async () => commentsTab.click());
+            await settle();
+            const link = [...details.querySelectorAll<HTMLButtonElement>('.dce-cms [role=link]')]
+                .find(item => item.textContent?.includes('on Built 1'));
+            expect(link?.textContent).toContain('The basket covers the price');
+            await act(async () => link!.click());
+            expect(studioRoute).toBeDefined();
+            return mount('reader', 'view', studioRoute!);
+        };
+        const reopened = await openSaved();
+        const restored = reopened.querySelector('section[aria-label="Built 1"]')!;
+        expect(restored.querySelector('.said')?.textContent).toContain('The basket covers the price');
+        expect(restored.querySelector('[aria-label="Comment: The basket covers the price"]')).toBeTruthy();
+        expect(button(restored, 'Draw on it')).toBeUndefined();
+        await press(reopened, 'Design');
+        expect(reopened.querySelector('.dce-pin')).toBeNull();
+
+        versions = [];
+        const afterDelete = await openSaved();
+        expect(afterDelete.querySelector('section[aria-label="Built 1"]')?.textContent).toContain('Built 1 was deleted');
     });
 
     it('repairs in the Session that built it, and offers a new one when that Session is gone', async () => {
