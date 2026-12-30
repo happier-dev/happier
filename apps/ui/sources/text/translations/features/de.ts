@@ -17079,6 +17079,7 @@ const de: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Nicht fertig geworden · noch keine Befunde",
+        glanceChecksBlocked: ({ count }) => count === 1 ? '1 Prüfung war nicht möglich' : `${count} Prüfungen waren nicht möglich`,
         doubleCheck: 'Gegenprüfung',
         suggestionGuidance: 'Das sind Vorschläge. Du entscheidest.',
         unnamedVerifier: 'Eine prüfende Person',

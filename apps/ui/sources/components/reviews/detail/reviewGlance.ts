@@ -6,6 +6,7 @@ import { projectHappierReviewGlance } from '@happier-dev/plugin-ui/components';
 import { presentSessionStartupFailureCause } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { t } from '@/text';
 import { REVIEW_CREW_WORDS, reviewRoundCrew, type ReviewRoundCrew } from '../reviewRoundReviewers';
+import { countBlockedTryIt } from '../tryIt/tryItReport';
 import type { ReviewDetailGlance } from './ReviewDetailView';
 
 /**
@@ -26,6 +27,7 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
   const progress = options?.reviewersDone && options.reviewersDone.total > 1 ? options.reviewersDone : null;
   if (round?.state === 'running' && options?.waiting) return { sentence: options.waiting, tone: 'attention', facts: [] };
   const crew = options?.crew ?? (round ? reviewRoundCrew(round) : 'reviewers');
+  const blocked = countBlockedTryIt(round?.reviewerOutcomes ?? []);
   const glance = projectHappierReviewGlance(round, review ? { ...review, needsYou: options?.needsYou } : null, {
     running: progress ? t(REVIEW_CREW_WORDS.runningProgress[crew], progress) : t(REVIEW_CREW_WORDS.running[crew]),
     // The sentence says what happened to the review; its one cause follows on the facts line (J5 N2, lab detail-failed).
@@ -38,8 +40,10 @@ export function projectReviewGlance(round: ReviewArtifactV1['rounds'][number] | 
     failedCause: options?.failureReason ?? null,
     requestedFromYou: t('reviewWalkthrough.detail.requestedFromYou'),
     waitingForRequiredPerson: t('reviewWalkthrough.detail.glanceWaitingForRequired'),
-    noFindings: t('reviewWalkthrough.detail.glanceNoFindings'),
-    partialNoFindings: t('reviewWalkthrough.detail.glancePartialNoFindings'), allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
+    // A check nobody could do found nothing because it never ran: that is not "Nothing to fix".
+    noFindings: blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked }) : t('reviewWalkthrough.detail.glanceNoFindings'),
+    partialNoFindings: blocked > 0 ? t('reviewWalkthrough.detail.glanceChecksBlocked', { count: blocked })
+      : t('reviewWalkthrough.detail.glancePartialNoFindings'), allDecided: t('reviewWalkthrough.detail.glanceAllDecided'),
     toDecide: count => t('reviewWalkthrough.detail.glanceToDecide', { count }),
     ...(options?.countsOnChips ? {} : { findingsCount: (count: number) => t('reviewWalkthrough.detail.findingsCount', { count }) }),
   });

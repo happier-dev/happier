@@ -337,6 +337,7 @@ export type ReviewWalkthroughTranslations = {
         glanceAllDecided: string;
         glanceNoFindings: string;
         glancePartialNoFindings: string;
+        glanceChecksBlocked: (params: Readonly<{ count: number }>) => string;
         findingsEmpty: string;
         findingNoDetails: string;
         findingNoDetailsAt: (params: Readonly<{ location: string }>) => string;
@@ -834,6 +835,7 @@ export const en: ReviewWalkthroughTranslations = {
         glanceAllDecided: 'Every finding is decided',
         glanceNoFindings: 'Nothing to fix',
         glancePartialNoFindings: 'Didn’t finish · no findings yet',
+        glanceChecksBlocked: ({ count }) => count === 1 ? 'One check couldn’t be done' : `${count} checks couldn’t be done`,
         findingsEmpty: 'No findings in this round',
         findingNoDetails: 'A finding has no details',
         findingNoDetailsAt: ({ location }) => `The finding at ${location} has no details`,

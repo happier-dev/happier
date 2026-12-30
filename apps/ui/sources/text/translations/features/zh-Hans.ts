@@ -16971,6 +16971,7 @@ const zhHans: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "未完成 · 暂无发现",
+        glanceChecksBlocked: ({ count }) => `有 ${count} 项检查无法完成`,
         doubleCheck: '复核',
         suggestionGuidance: '这些是建议，由你决定。',
         unnamedVerifier: '一位审查者',

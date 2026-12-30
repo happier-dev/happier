@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { buildReviewTryItReportFixture } from '@/dev/testkit/fixtures/reviewTryIt';
 import type { ReviewHumanStateV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
+import type { ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
 vi.mock('@/text', async () => {
   const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
@@ -112,6 +113,17 @@ describe('Review page people', () => {
       reviewerDisplayNames: { [a!]: 'OpenCode', [b!]: 'OpenCode' },
       reviewerOutcomes: [{ reviewerId: a!, outcome: 'completed' }, { reviewerId: b!, outcome: 'completed' }] });
     expect(round.groups.map(group => group.participants.map(person => person.label))).toEqual([['OpenCode'], ['OpenCode']]);
+  });
+
+  it('never says there is nothing to fix while a check could not be done', () => {
+    const round = (story: 'blocked' | 'passed') => ({ ordinal: 1, state: 'completed' as const, startedAt: 1, finishedAt: 2, runs: [], reviewerIds: ['qa'],
+      reviewerOutcomes: [{ reviewerId: 'qa', outcome: 'completed' as const, tryIt: buildReviewTryItReportFixture({ story }) }] });
+    const nothingFound = { state: 'completed', counts: { total: 0, needsDecision: 0 } } as ReviewListItemV1;
+    expect(projectReviewGlance(round('blocked'), nothingFound)?.sentence).toBe('reviewWalkthrough.detail.glanceChecksBlocked(count=1)');
+    expect(projectReviewGlance(round('passed'), nothingFound)?.sentence).toBe('reviewWalkthrough.detail.glanceNoFindings');
+    // What a person has to decide still leads.
+    expect(projectReviewGlance(round('blocked'), { ...nothingFound, counts: { total: 1, needsDecision: 1 } } as ReviewListItemV1)?.sentence)
+      .toBe('reviewWalkthrough.detail.glanceToDecide(count=1)');
   });
 
   it('says testers, not reviewers, for the step and the round that try the app', () => {

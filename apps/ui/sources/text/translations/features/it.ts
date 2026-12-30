@@ -17086,6 +17086,7 @@ const it: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Non completata · ancora nessun rilievo",
+        glanceChecksBlocked: ({ count }) => count === 1 ? 'Non è stato possibile fare 1 verifica' : `Non è stato possibile fare ${count} verifiche`,
         doubleCheck: 'Seconda verifica',
         suggestionGuidance: 'Sono suggerimenti. La decisione spetta a te.',
         unnamedVerifier: 'Un revisore',

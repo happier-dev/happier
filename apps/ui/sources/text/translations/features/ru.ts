@@ -17121,6 +17121,7 @@ const ru: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Не завершено · замечаний пока нет",
+        glanceChecksBlocked: ({ count }) => count === 1 ? 'Не удалось выполнить 1 проверку' : `Не удалось выполнить проверок: ${count}`,
         doubleCheck: 'Повторная проверка',
         suggestionGuidance: 'Это рекомендации. Решение за вами.',
         unnamedVerifier: 'Рецензент',

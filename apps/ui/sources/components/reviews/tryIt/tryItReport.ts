@@ -7,6 +7,7 @@ import {
   type ReviewTryItStepResultV1,
   type ReviewTryItVerdictV1,
 } from '@happier-dev/protocol/reviews/reviewTryItV1';
+import type { ReviewRoundReviewerOutcomeV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
 import type { AgentId } from '@/agents/catalog/catalog';
 
 import type { ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
@@ -98,6 +99,12 @@ export function countTryIt(expectations: readonly TryItExpectation[]): Readonly<
   const counts = { failed: 0, could_not_do: 0, not_run: 0, passed: 0, total: byExpectation.size };
   for (const verdicts of byExpectation.values()) counts[worst(verdicts)] += 1;
   return counts;
+}
+
+/** How many of a round's expectations nobody could check, over all its testers. */
+export function countBlockedTryIt(outcomes: readonly Pick<ReviewRoundReviewerOutcomeV1, 'reviewerId' | 'tryIt'>[]): number {
+  return countTryIt(projectTryItExpectations(outcomes.flatMap(({ reviewerId, tryIt }): TryItTester[] =>
+    tryIt ? [{ rowId: reviewerId, name: reviewerId, agentId: null, model: null, finishedAt: null, report: tryIt }] : []))).could_not_do;
 }
 
 /** Only the tester says how this step ended; nothing checked it. A step that wasn't carried out has nothing to check. */

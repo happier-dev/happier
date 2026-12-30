@@ -17111,6 +17111,7 @@ const pl: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Nie dokończono · na razie bez uwag",
+        glanceChecksBlocked: ({ count }) => count === 1 ? 'Nie udało się wykonać 1 sprawdzenia' : `Nie udało się wykonać ${count} sprawdzeń`,
         doubleCheck: 'Ponowne sprawdzenie',
         suggestionGuidance: 'To tylko sugestie. Ty decydujesz.',
         unnamedVerifier: 'Recenzent',

@@ -17114,6 +17114,7 @@ const fr: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Pas terminé · aucun constat pour l’instant",
+        glanceChecksBlocked: ({ count }) => count === 1 ? '1 vérification n’a pas pu être faite' : `${count} vérifications n’ont pas pu être faites`,
         doubleCheck: 'Contre-vérification',
         suggestionGuidance: 'Ce sont des suggestions. À vous de décider.',
         unnamedVerifier: 'Un relecteur',

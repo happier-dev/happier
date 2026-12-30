@@ -17031,6 +17031,7 @@ const ja: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "未完了 · 指摘はまだありません",
+        glanceChecksBlocked: ({ count }) => `${count} 件の確認ができませんでした`,
         doubleCheck: '再確認',
         suggestionGuidance: '提案です。最終判断はあなたが行います。',
         unnamedVerifier: 'レビュー担当者',

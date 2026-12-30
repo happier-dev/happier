@@ -17078,6 +17078,7 @@ const ca: ReviewWalkthroughTranslations = {
     },
     detail: {
         glancePartialNoFindings: "Sense acabar · encara no hi ha troballes",
+        glanceChecksBlocked: ({ count }) => count === 1 ? '1 comprovació no s’ha pogut fer' : `${count} comprovacions no s’han pogut fer`,
         doubleCheck: 'Segona revisió',
         suggestionGuidance: 'Són suggeriments. Tu decideixes.',
         unnamedVerifier: 'Un revisor',
