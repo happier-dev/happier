@@ -21,9 +21,11 @@ async function admitAuthenticationReturn(href: string, providerPath: string, par
     const { TokenStorage } = await import('@/auth/storage/tokenStorage');
     const provider = decodeURIComponent(providerPath).toLowerCase();
     const attempt = params.get('desktopAttemptId') ?? undefined;
-    if (provider !== 'mtls' && params.get('purpose') === 'account_directory') {
-        const endpoint = params.get('endpointUrl');
-        const serverIdentityId = params.get('endpointServerIdentityId');
+    const isDirectoryCertificateReturn = provider === 'mtls' && params.get('credentialKind') === 'account_directory';
+    const isDirectoryOAuthReturn = provider !== 'mtls' && params.get('purpose') === 'account_directory';
+    if (isDirectoryCertificateReturn || isDirectoryOAuthReturn) {
+        const endpoint = params.get(isDirectoryCertificateReturn ? 'accountServiceEndpoint' : 'endpointUrl');
+        const serverIdentityId = params.get(isDirectoryCertificateReturn ? 'accountServiceIdentity' : 'endpointServerIdentityId');
         if (!endpoint || !serverIdentityId) return attempt === undefined ? href : null;
         const pending = await TokenStorage.getPendingAccountDirectoryAuth({ endpoint, serverIdentityId });
         if (attempt === undefined && pending?.desktopAttemptId === undefined) return href;

@@ -42,6 +42,7 @@ vi.mock('@/text', async () => {
 });
 
 const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+const { completeAccountDirectoryCertificateReturn } = await import('@/auth/accountDirectory/accountDirectoryCertificateSignIn');
 const { installDesktopDeepLinks } = await import('@/desktop/deepLinks/installDesktopDeepLinks');
 const { AccountServiceAuthenticationFlow } = await import('./AccountServiceAuthenticationFlow');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
@@ -56,7 +57,7 @@ const capability = {
 function directoryActions(actions: Extract<AuthEntryActionV1, { kind: 'authenticate' }>[]): AccountServiceAuthenticationFlowProps['service']['authenticationActions'] {
     const projected = projectAuthEntryMethodCapabilities({ v: 1, state: 'ready', scope: { kind: 'home' }, autoRedirect: null, actions });
     return projected.authenticationActions.map(({ method, action, execution }) => {
-        if (execution.kind === 'mtls' || execution.kind === 'email_password') throw new Error('Unexpected authentication method in the Directory fixture');
+        if (execution.kind === 'email_password') throw new Error('Unexpected authentication method in the Directory fixture');
         return { method, action, execution };
     });
 }
@@ -209,6 +210,55 @@ describe('AccountServiceAuthenticationFlow', () => {
             await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith(
                 `/oauth/github?${returnQuery}&desktopAttemptId=desktop-attempt-two`,
             ));
+        } finally {
+            stop();
+        }
+    });
+
+    it('routes the current desktop Account Service certificate return after Back and retry', async () => {
+        desktop.invoke.mockReset().mockResolvedValue(null);
+        vi.stubGlobal('__TAURI_INTERNALS__', { invoke: desktop.invoke });
+        vi.stubGlobal('window', { location: { assign: host.sameTab } });
+        const authenticationActions = directoryActions([
+            { kind: 'authenticate', methodId: 'mtls', action: 'login', mode: 'keyless', origin: 'home' },
+        ]);
+        const navigate = vi.fn<(href: string) => void>();
+        const stop = installDesktopDeepLinks(navigate);
+        try {
+            const screen = await renderScreen(<AccountServiceAuthenticationFlow service={{ ...service, authenticationActions }} intent={intent}
+                onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+                onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+
+            const method = 'account-service-auth-mtls-login-keyless';
+            const startBrowserSignIn = async () => {
+                await screen.pressByTestIdAsync(method);
+                expect(screen.findByTestId('oauth-browser-wait-title')).toBeTruthy();
+                const opened = desktop.invoke.mock.calls.filter(([command]) => command === 'plugin:opener|open_url').at(-1);
+                const start = new URL(String(opened?.[1]?.url));
+                const callback = new URL(start.searchParams.get('returnTo') ?? '');
+                callback.searchParams.set('error', 'mtls-required');
+                return callback.href;
+            };
+
+            const cancelled = await startBrowserSignIn();
+            await screen.pressByTestIdAsync('oauth-browser-wait-back');
+            expect(screen.findByTestId(method)).toBeTruthy();
+            const current = await startBrowserSignIn();
+
+            await act(async () => {
+                desktop.receive?.([cancelled, 'happier://terminal?key=next']);
+                await new Promise(resolve => setTimeout(resolve, 0));
+            });
+            expect(navigate).toHaveBeenCalledExactlyOnceWith('/terminal/connect#key=next');
+            navigate.mockClear();
+
+            desktop.receive?.([current]);
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledOnce());
+            const returnRoute = new URL(navigate.mock.lastCall![0], 'https://app.example.test');
+            expect(returnRoute.pathname).toBe('/mtls');
+            await expect(completeAccountDirectoryCertificateReturn(Object.fromEntries(returnRoute.searchParams)))
+                .rejects.toMatchObject({ code: 'mtls-required' });
+            expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
         } finally {
             stop();
         }
