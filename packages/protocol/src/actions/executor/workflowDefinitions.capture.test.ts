@@ -32,7 +32,7 @@ const review = message('review', 3, 'A review result', 'reviewer', 'answer');
 function harness(messages = [question, answer, review], responseHome = discussion.serverId,
   currentMessageSeq = (_readNumber: number) => Math.max(20, ...messages.map(message => message.seq)),
   featureEnabled = true, reviewRecords?: ActionExecutorDeps['reviewRecords'], homeDomainAction?: ActionExecutorDeps['homeDomainAction'],
-  sessionReads?: Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionTranscriptGet'>) {
+  sessionReads?: Pick<ActionExecutorDeps, 'sessionStatusGet' | 'sessionTranscriptGet' | 'readSessionWorkflowCaptureSources'>) {
   const unused = (): never => { throw new Error('capture_must_not_write_or_run'); };
   const definitions = createWorkflowDefinitionActions({ artifactStore: { read: unused, list: unused,
     create: unused, update: unused, delete: unused }, encodeListCursor: unused, assertDefinitionWriteAllowed: unused });
@@ -451,5 +451,72 @@ describe('workflow.definition.capture through the public Action owner', () => {
   it('refuses a selected unreadable source before returning any draft', async () => {
     expect(await harness([question, { ...answer, content: null }])({ discussion, messageIds: ['question', 'answer'] }))
       .toMatchObject({ ok: false, errorCode: 'content_unavailable' });
+  });
+});
+
+
+describe('capturing a Session through the Action owner', () => {
+  const session = { serverId: 'home', sessionId: 'source' };
+  const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+  const sessionAction = harness(undefined, undefined, undefined, true, undefined, undefined, {
+    // The host opens these facts from the exact authorized Session and its retained helper evidence.
+    readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [
+      { id: 'todo', kind: 'plan_item', title: 'Review', requestText: 'Review the response', outcome: 'pending', order: 0, dependsOnIds: [] },
+      { id: 'run', kind: 'helper_run', title: 'Answer', requestText: 'Answer the question', actor: { kind: 'agent', agentTarget },
+        outcome: 'succeeded', order: 1, dependsOnIds: [] },
+      { id: 'config', kind: 'plan_item', title: 'Question', requestText: 'Original request to review', outcome: 'completed', order: 2, dependsOnIds: [] },
+    ] }),
+  });
+
+  it('carries edited dependencies and only the recorded portable Agent into the shared draft graph', async () => {
+    const result = await sessionAction({ kind: 'session', session, itemIds: ['todo', 'run', 'config'], name: 'Answer and review', choices: [
+      { id: 'todo', role: 'step', instruction: 'Review the supplied response', dependsOnIds: ['run', 'config'] },
+      { id: 'config', role: 'input' },
+    ] });
+    expect(result).toMatchObject({ ok: true, result: {
+      status: 'needs_review', name: 'Answer and review', unresolved: [{ id: 'todo', reason: 'agent_required', inputName: 'participant_2' }],
+      provenance: { session, items: [{ id: 'todo', kind: 'plan_item' }, { id: 'run', kind: 'helper_run' }, { id: 'config', kind: 'plan_item' }] },
+      inputs: { input_1: 'Original request to review' },
+      definition: { inputs: [
+        { name: 'input_1', required: true },
+        { name: 'participant_2', required: true, inputType: { hostType: 'agentParticipant' } },
+      ], blocks: [
+        { kind: 'step', execution: { agentTarget }, document: { text: 'Answer the question' }, input: [] },
+        { kind: 'step', execution: { participant: { kind: 'input', name: 'participant_2' } }, document: { text: 'Review the supplied response' },
+          input: [{ kind: 'result', producer: { blockId: 'step_1' } }, { kind: 'input', name: 'input_1' }] },
+      ] },
+    } });
+  });
+
+  it('leaves protected operands as named inputs and does not fabricate a missing request', async () => {
+    const capture = harness(undefined, undefined, undefined, true, undefined, undefined, {
+      readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [{
+        id: 'run', kind: 'helper_run', title: 'Release checklist', requestText: '', outcome: 'succeeded',
+        actor: { kind: 'agent', agentTarget }, order: 0, dependsOnIds: [],
+        requiredInputs: [{ name: 'release_token', kind: 'saved_secret' }],
+      }] }),
+    });
+    const request = { kind: 'session', session, itemIds: ['run'], name: 'Release checklist' };
+    await expect(capture(request)).resolves.toMatchObject({ ok: true, result: {
+      status: 'needs_review', definition: null, unresolved: expect.arrayContaining([{ id: 'run', reason: 'instruction_required' }]),
+    } });
+    await expect(capture({ ...request, choices: [{ id: 'run', role: 'step', instruction: 'Review the checklist' }] }))
+      .resolves.toMatchObject({ ok: true, result: {
+        status: 'needs_review', inputs: {},
+        unresolved: [{ id: 'run', reason: 'saved_secret', inputName: 'release_token' }],
+        definition: { inputs: [{ name: 'release_token', required: true, inputType: { hostType: 'savedSecretReference' } }] },
+    } });
+  });
+
+  it('keeps excluded or cyclic dependencies open instead of inventing a replacement dependency', async () => {
+    const request = { kind: 'session', session, itemIds: ['todo', 'run'], name: 'Review the answer' } as const;
+    expect(await sessionAction({ ...request, choices: [
+      { id: 'todo', role: 'step', dependsOnIds: ['run'] }, { id: 'run', role: 'exclude' },
+    ] })).toMatchObject({ ok: true, result: { status: 'needs_review', definition: null,
+      unresolved: expect.arrayContaining([{ id: 'todo', reason: 'missing_dependency', dependencyId: 'run' }]) } });
+    expect(await sessionAction({ ...request, choices: [
+      { id: 'todo', role: 'step', dependsOnIds: ['run'] }, { id: 'run', role: 'step', dependsOnIds: ['todo'] },
+    ] })).toMatchObject({ ok: true, result: { status: 'needs_review', definition: null,
+      unresolved: expect.arrayContaining([expect.objectContaining({ reason: 'dependency_cycle' })]) } });
   });
 });

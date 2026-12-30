@@ -1888,7 +1888,7 @@ export type WorkflowActionExecuteArgs<TWorkflowActionId extends WorkflowActionId
 /** One host port for the complete canonical Workflow Action family. */
 export type WorkflowActionExecute = ((args: WorkflowActionExecuteArgs) => Promise<
   | { [TActionId in WorkflowActionIdV1]: ReturnType<(typeof WorkflowActionOutputSchemasV1)[TActionId]['parse']> }[WorkflowActionIdV1]
-  | WorkflowActionFailureV1
+  | ActionExecuteFailure
 >) & Readonly<{
   prepareTriggerMutation?: (args: WorkflowActionExecuteArgs<import('../workflowTriggerActionIds.js').WorkflowTriggerMutationActionId>)
     => Promise<Pick<ActionExecutorContext, 'workflowTriggerMutationAdmission'> | WorkflowActionFailureV1 | null>;
@@ -2140,6 +2140,8 @@ export type ActionExecutorDeps = Readonly<{
     context: ActionExecutorContext;
     executeCanonicalAction?: RuntimeActionExecuteArgs['executeCanonicalAction'];
   }>) => Promise<LocalServiceStartApprovalReviewV1 | ActionExecuteFailure>;
+  /** The authorized exact-Session reader returns portable evidence, never opened raw launch state. */
+  readSessionWorkflowCaptureSources?: (args: Readonly<{ session: ActionSessionAddress; context: ActionExecutorContext }>) => Promise<unknown>;
   /** Existing host profile bindings; unresolved identifiers never authorize another Home. */
   resolveServerProfileScopeId?: import('../../features/payload/capabilities/serverIdentityCapabilities.js').ServerProfileScopeResolver;
   /** Authenticated source ownership, independent of the Machine executing a persisted read. */

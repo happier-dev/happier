@@ -318,6 +318,10 @@ export type ExecutionRunState = Readonly<{
   backendTarget: BackendTargetRefV1;
   backendId: string;
   instructions: string;
+  /** Original instruction before the runtime composes retained prompt material. */
+  authoredInstructions?: string;
+  authoredWorkingFolder?: true;
+  authoredConnectedServiceIds?: readonly string[];
   intentInput?: unknown;
   display?: ExecutionRunDisplay;
   permissionMode: string;

@@ -11,6 +11,7 @@ import { PluginContributionIdentityV1Schema } from '../plugins/contributionIdent
 import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js';
 import { workflowDefinitionDisplayTitleV1 } from './workflowStepLabel.js';
 import { WorkflowDefinitionTitleV1Schema } from './workflowDefinitionTitleV1.js';
+import { WorkflowSessionCaptureProvenanceV1Schema } from './workflowSessionCaptureSourcesV1.js';
 import { ReviewScopeSchema } from '../reviews/scope.js';
 import { ArtifactOwnerV1Schema } from '../artifacts/artifactOwnerV1.js';
 
@@ -117,6 +118,7 @@ export const WorkflowDefinitionMetadataV1Schema = lazyZodSchema(() => z.strictOb
   title: WorkflowDefinitionTitleV1Schema,
   description: z.optional(z.string()),
   captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+  sessionCaptureProvenance: z.optional(WorkflowSessionCaptureProvenanceV1Schema),
   /** Recipient-owned provenance and recipes. These are never scheduler registrations. */
   storeCopy: z.optional(z.strictObject({
     lineage: RegistryCopyLineageV1Schema,

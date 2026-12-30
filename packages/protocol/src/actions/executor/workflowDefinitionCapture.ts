@@ -5,6 +5,8 @@ import { areServerProfileIdentifiersEquivalent } from '../../features/payload/ca
 import { captureWorkflowDiscussionV1, WorkflowCaptureActionRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema, WorkflowReviewCaptureResultV1Schema } from '../../workflows/workflowDiscussionCaptureV1.js';
 import { captureWorkflowReviewV1, readReviewReplayOperand, reviewCaptureScenarioKey, type ReviewCapturedRequest, type ReviewCapturedRequests } from '../../workflows/workflowReviewCaptureV1.js';
 import { WorkflowRunGetResultV1Schema } from '../../workflows/actionsV1.js';
+import { captureWorkflowSessionV1 } from '../../workflows/workflowSessionCaptureV1.js';
+import { WorkflowSessionCaptureSourcesV1Schema } from '../../workflows/workflowSessionCaptureSourcesV1.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
 import { readDiscussionAttachmentPayloadsV1 } from '../../discussions/content.js';
 import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
@@ -104,11 +106,31 @@ async function readReviewOperands(request: WorkflowReviewCaptureRequestV1, repor
 
 /** Definition capture composes the existing authorized source readers. */
 export async function captureWorkflowDefinitionV1(input: unknown, context: ActionExecutorContext,
-  deps: Pick<ActionExecutorDeps, 'discussionAction' | 'workflowAction' | 'resolveServerProfileScopeId' | 'reviewRecords'>,
+  deps: Pick<ActionExecutorDeps, 'discussionAction' | 'workflowAction' | 'resolveServerProfileScopeId' | 'reviewRecords' | 'readSessionWorkflowCaptureSources'>,
   readReview: (reviewId: string, context: ActionExecutorContext) => Promise<ActionExecuteResult>,
   readSession?: ReadSessionAction): Promise<unknown> {
   const request = WorkflowCaptureActionRequestV1Schema.parse(input);
   const unavailable = () => ({ ok: false, errorCode: 'content_unavailable', error: 'capture_source_unavailable' } as const);
+  const sameHome = (left: string, right: string) => areServerProfileIdentifiersEquivalent(left, right,
+    id => id === context.serverId && context.serverIdentityId ? context.serverIdentityId : deps.resolveServerProfileScopeId?.(id));
+  if ('kind' in request && request.kind === 'session') {
+    if (!deps.readSessionWorkflowCaptureSources) return unavailable();
+    context.signal?.throwIfAborted();
+    const raw = await deps.readSessionWorkflowCaptureSources({ session: request.session, context });
+    const failure = readActionFailureEnvelope(raw);
+    if (failure) return failure;
+    const sources = WorkflowSessionCaptureSourcesV1Schema.safeParse(raw);
+    if (!sources.success) return unavailable();
+    context.signal?.throwIfAborted();
+    if (!('itemIds' in request)) return sources.data;
+    const ids = new Set(request.itemIds);
+    const selected = sources.data.items.filter(item => ids.has(item.id)).sort((left, right) => left.order - right.order);
+    if (selected.length !== ids.size || request.choices?.some(choice => !ids.has(choice.id))) {
+      return { ok: false, errorCode: 'invalid_input', error: 'invalid_capture_selection' } as const;
+    }
+    const draft = captureWorkflowSessionV1(request, selected);
+    return draft.definition && !validateWorkflowDefinition(draft.definition).valid ? unavailable() : draft;
+  }
   if ('kind' in request) {
     // A borrowed requester keeps the same Session restriction as review.get.
     if (readAccountChangeRefusalV1(context)) {
@@ -126,8 +148,6 @@ export async function captureWorkflowDefinitionV1(input: unknown, context: Actio
     return WorkflowReviewCaptureResultV1Schema.parse(captured);
   }
   if (!deps.discussionAction || !deps.workflowAction) return unavailable();
-  const sameHome = (left: string, right: string) => areServerProfileIdentifiersEquivalent(left, right,
-    id => id === context.serverId && context.serverIdentityId ? context.serverIdentityId : deps.resolveServerProfileScopeId?.(id));
   if (!context.serverId || !sameHome(context.serverId, request.discussion.serverId)) return unavailable();
   const messages = new Map<string, DiscussionOpenedMessageV1>();
   let throughSeq: number | undefined;

@@ -339,6 +339,10 @@ type StartExecutionRunArgs = Readonly<{
   broughtStartContent?: ExecutionRunState['broughtStartContent'];
   startContentOmissions?: ExecutionRunState['startContentOmissions'];
   startEnvironment?: NonNullable<ExecutionRunState['launch']>['startEnvironment'];
+  /** Original start request, before the profile prepares prompts and account routes. */
+  authoredInstructions?: string;
+  authoredWorkingFolder?: true;
+  authoredConnectedServiceIds?: readonly string[];
   /** Account of this Run host's captured Session or Machine settings reader. */
   runtimeAccountId?: string;
   /** The Account's owner asked for this start themselves, so they picked its Agent; an Agent's or token's start never sets it. */
@@ -1090,6 +1094,9 @@ async function startAdmittedExecutionRunInWorkspace(
       backendTarget: args.params.backendTarget,
       backendId,
       instructions: args.params.instructions ?? '',
+      ...(args.authoredInstructions !== undefined ? { authoredInstructions: args.authoredInstructions } : {}),
+      ...(args.authoredWorkingFolder ? { authoredWorkingFolder: args.authoredWorkingFolder } : {}),
+      ...(args.authoredConnectedServiceIds?.length ? { authoredConnectedServiceIds: args.authoredConnectedServiceIds } : {}),
       ...(typeof args.params.intentInput !== 'undefined' ? { intentInput: args.params.intentInput } : {}),
       ...(args.params.display ? { display: args.params.display } : args.params.startedCrewRow ? { display: { title: args.params.startedCrewRow.title } } : {}),
       permissionMode: args.params.permissionMode,

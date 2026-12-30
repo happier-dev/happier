@@ -1,4 +1,4 @@
-import type { WorkflowActionIdV1 } from '../actionIds.js';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, type WorkflowActionIdV1 } from '../actionIds.js';
 import type { PreNormalizedActionSpec } from './definition.js';
 import { ARTIFACT_OWNER_INPUT_HINT } from './artifactOwnerInputHint.js';
 
@@ -110,11 +110,15 @@ const administrativeFields: Readonly<Partial<Record<WorkflowActionIdV1, readonly
     { path: 'description', title: 'Draft description', widget: 'textarea', description: 'Optional description to carry with an unsaved draft.' },
     { path: 'format', title: 'Additional export format', widget: 'select', options: [{ value: 'yaml', label: 'YAML' }],
       description: 'Include YAML for a repository copy. The response includes JSON by default.' }],
-  'workflow.definition.capture': [
+  [WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1]: [
     { path: 'discussion', title: 'Source Discussion address', widget: 'json', description: 'For Discussion capture, supply the qualified Home and Discussion containing the selected messages.' },
     { path: 'messageIds', title: 'Selected message ids', widget: 'json', description: 'For Discussion capture, select exact messages from this Discussion.' },
-    { path: 'choices', title: 'Reviewed capture choices', widget: 'json', description: 'Resolve needs_review using the existing per-message input, step or exclude choices, dependencies, instructions and fixed/per-run participants.' },
-    { path: 'kind', title: 'Review source', widget: 'select', options: [{ value: 'review', label: 'Review evidence' }] },
+    { path: 'choices', title: 'Reviewed capture choices', widget: 'json',
+      description: 'Choose input, step, or exclude for an exact message or item. A choice can replace dependencies and the instruction. Discussion choices also support fixed or per-run participants.' },
+    { path: 'kind', title: 'Capture source', widget: 'select', options: [{ value: 'session', label: 'Session' }, { value: 'review', label: 'Review evidence' }] },
+    { path: 'session', title: 'Source Session address', widget: 'json', description: 'For Session capture, supply the qualified Home and Session.' },
+    { path: 'itemIds', title: 'Selected Session work ids', widget: 'json', description: 'Use the ids returned by the source read. Omit itemIds and name to list the Session work.' },
+    { path: 'name', title: 'Draft name', widget: 'text', description: 'Name the unsaved draft when selecting Session items.' },
     { path: 'reviewId', title: 'Review id', widget: 'text', description: 'For Review capture, select the authorized Review in this Home.' },
     { path: 'roundOrdinal', title: 'Review round', widget: 'number' },
     { path: 'reviewerId', title: 'Reviewer id', widget: 'text' },

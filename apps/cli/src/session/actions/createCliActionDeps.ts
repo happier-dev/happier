@@ -1036,7 +1036,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       prepareArtifactRecipients: (artifactIds, prepareContext) =>
         withProjectHome(() => roleArtifactStore.prepareRecipients(artifactIds, prepareContext.signal, shares)) };
   };
-  const transcriptDeps = createCliTranscriptActionDeps(params, { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome });
+  const transcriptDeps = createCliTranscriptActionDeps(params, {
+    resolveServerRequestHeaders, projectHomeAdmission, withProjectHome, resolveProjectHomeIdentity, dispatchOriginalAccountMachineAction,
+    resolveCaptureMachineId: async () => localMachineId ?? await readActiveMachineId(),
+  });
   const filesystemDeps = createCliFilesystemActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, readRecord });
   const awarenessDeps = createCliAwarenessActionDeps(params, { resolveServerRequestHeaders, readServerFeaturesSnapshot, isSameActionHomeId });
   const { actionDeps: executionRunActionDeps, callDetachedExecutionRunRpc, readExecutionRunTransportMachineId, reopenRunForTerminalMessage } = createCliExecutionRunActionDeps(params, {
@@ -2932,6 +2935,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
     sessionHistoryGet: transcriptDeps.sessionHistoryGet,
     sessionInputResultGet: transcriptDeps.sessionInputResultGet,
     sessionTranscriptGet: transcriptDeps.sessionTranscriptGet,
+    readSessionWorkflowCaptureSources: transcriptDeps.readSessionWorkflowCaptureSources,
     sessionEventsGet: transcriptDeps.sessionEventsGet,
     sessionWaitIdle,
     ...permissionActionDeps,

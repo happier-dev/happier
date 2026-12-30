@@ -507,9 +507,11 @@ async function claimLockedStepSession(params: Parameters<typeof maintainAuthoriz
 /** Ordinary reads publish immediately; explicit maintenance keeps its containing work budget. */
 async function completeAuthorizedFullRead(input: Omit<Parameters<typeof maintainAuthorizedFullRead>[0], 'result'> & Readonly<{
     awaitDisplayProjectionMaintenance?: true;
+    claimUnopenedStepSession?: false;
 }>): Promise<CapturedTupleRead> {
     let { readParams } = input;
-    let result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
+    const unclaimedStepSession = input.claimUnopenedStepSession === false ? {} : { returnUnclaimedStepSession: true as const };
+    let result = await fetchAndApplySessionById({ ...readParams, ...unclaimedStepSession });
     if (!result.ok && result.errorCode === 'not_found' && !readParams.prefetched
         && readParams.accessProjectionVersion === undefined && readParams.serverId
         && (readParams.contentDemand === undefined || readParams.contentDemand === 'session')
@@ -518,7 +520,7 @@ async function completeAuthorizedFullRead(input: Omit<Parameters<typeof maintain
         const version = await resolveSessionDetailAccessProjectionVersion(readParams.serverId, readParams.signal);
         if (version === 1) {
             readParams = { ...readParams, accessProjectionVersion: version };
-            result = await fetchAndApplySessionById({ ...readParams, returnUnclaimedStepSession: true });
+            result = await fetchAndApplySessionById({ ...readParams, ...unclaimedStepSession });
         }
     }
 
@@ -625,6 +627,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     initialTranscript?: 'main';
     fresh?: boolean;
     scheduleSessionOpening?: Parameters<typeof fetchAndApplySessionById>[0]['scheduleSessionOpening'];
+    claimUnopenedStepSession?: false;
     /** Explicit list maintenance awaits its CAS inside the containing concurrency budget. */
     awaitDisplayProjectionMaintenance?: true;
     authority?: ServerAccountRequestAuthority;
@@ -753,6 +756,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
         return await completeAuthorizedFullRead({
             readParams,
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
+            claimUnopenedStepSession: params.claimUnopenedStepSession,
             requestedTuple: params.includeMetadataTupleMutationSnapshot === true,
             credentials: params.activeCredentials,
             accountCurrentnessSource,
@@ -839,6 +843,7 @@ export async function fetchSessionByIdWithServerScope(params: Readonly<{
     return await completeAuthorizedFullRead({
         readParams,
         awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
+        claimUnopenedStepSession: params.claimUnopenedStepSession,
         requestedTuple: params.includeMetadataTupleMutationSnapshot === true,
         credentials: context.credentials,
         accountCurrentnessSource,

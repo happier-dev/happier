@@ -7,6 +7,7 @@ import { Modal } from '@/modal';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeDisplayBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useServerMachineRemoved } from '@/sync/domains/machines/useServerMachineRemoved';
 import { useActiveMachineFacts, useActiveServerAccountScopeLifetime, useMachineListForServer } from '@/sync/domains/state/storage';
+import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { buildWorkflowEditorDraftFromDefinition, firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
@@ -185,7 +186,7 @@ function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1
     /** The saved Workflow with what the person changes in this review; nothing of it is saved. */
     const [savedDraft] = React.useState(() => buildWorkflowEditorDraftFromDefinition({
         draftId: definitionId, name: saved.metadata.title, definition: saved.definition, editability: saved.editability,
-        captureProvenance: saved.metadata.captureProvenance }));
+        ...projectWorkflowCaptureMetadata(saved.metadata) }));
     const [draft, setDraft] = React.useState(savedDraft);
     const [chosenProject, setChosenProject] = React.useState<WorkflowTriggerProjectV1 | null>(null);
 
@@ -226,7 +227,7 @@ function SavedStartReview(props: Readonly<{ saved: WorkflowDefinitionGetResultV1
             source: issue !== null || definition === undefined ? null
                 : { kind: 'inline' as const, sourceArtifactId: definitionId, definition: toWorkflowRunDefinition(definition) },
             metadata: { title, ...(description?.trim() ? { description: description.trim() } : {}),
-                ...(saved.metadata.captureProvenance === undefined ? {} : { captureProvenance: saved.metadata.captureProvenance }) },
+                ...projectWorkflowCaptureMetadata(saved.metadata) },
             inputs: draft.inputs, definition, draftIssue: issue === null ? null : { issue, draft },
             preview: description?.trim() || draft.blocks.map(block => workflowBlockReferenceLabel(block)).join('\n'),
             includesUnsavedEdits: draft !== savedDraft,

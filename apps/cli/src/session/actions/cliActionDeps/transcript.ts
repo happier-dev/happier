@@ -1,4 +1,9 @@
 import type { CliActionDepsParams } from './types';
+import type { CliOriginalAccountMachineActionDispatch } from './machineTransport';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { canUseLocalRuntimeAccount } from '@/daemon/lifecycle/requesterWorkAttribution';
+import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorDeps, ActionExecutorContext } from '@happier-dev/protocol';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -20,10 +25,14 @@ function homeRefusalResult(error: unknown): Readonly<{ ok: false; errorCode: str
 
 export function createCliTranscriptActionDeps(
   params: Pick<CliActionDepsParams, 'credentials' | 'resolveServerFeaturesSnapshot' | 'includeInheritedHistory' | 'openRequesterSessionHere'>,
-  { resolveServerRequestHeaders, projectHomeAdmission, withProjectHome }: Readonly<{
+  { resolveServerRequestHeaders, dispatchOriginalAccountMachineAction, resolveCaptureMachineId,
+    resolveProjectHomeIdentity, projectHomeAdmission, withProjectHome }: Readonly<{
+    dispatchOriginalAccountMachineAction: CliOriginalAccountMachineActionDispatch;
+    resolveCaptureMachineId: () => Promise<string | null>;
+    resolveProjectHomeIdentity: () => Promise<string>;
     resolveServerRequestHeaders: (context: ActionExecutorContext | undefined, effectActionId: string, request: Readonly<{ method: string; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
   }> & Pick<CliProjectAdmission, 'projectHomeAdmission' | 'withProjectHome'>,
-): Pick<ActionExecutorDeps, 'sessionHistoryGet' | 'sessionInputResultGet' | 'sessionTranscriptGet' | 'sessionEventsGet'> {
+): Pick<ActionExecutorDeps, 'sessionHistoryGet' | 'sessionInputResultGet' | 'sessionTranscriptGet' | 'sessionEventsGet' | 'readSessionWorkflowCaptureSources'> {
   const { credentials } = params;
   const readFromHome = async <T>(serverId: string | null | undefined, context: ActionExecutorContext | undefined,
     read: () => Promise<T>): Promise<T> => {
@@ -47,6 +56,34 @@ export function createCliTranscriptActionDeps(
     }
   };
   return {
+    readSessionWorkflowCaptureSources: ({ session, context }) => readFromHome(session.serverId, context, async () => {
+      if (!credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      const authorization = context.externalActionExecutionAuthorization;
+      const localAccountId = readAccountIdFromToken(credentials.token);
+      const requesterAccountId = authorization?.binding.accountId ?? localAccountId;
+      if (!requesterAccountId || !authorization && (context.actionCaller?.kind === 'session'
+        || !await canUseLocalRuntimeAccount(context, localAccountId, session.serverId))) {
+        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      }
+      const { readSessionWorkflowCaptureSources } = await import('@/session/services/readSessionWorkflowCaptureSources');
+      const resolveAuthorizationHeaders = (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) =>
+        resolveServerRequestHeaders(context, WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, request);
+      const [homeId, localMachineId, serverFeaturesSnapshot] = await Promise.all([
+        resolveProjectHomeIdentity(), resolveCaptureMachineId(), params.resolveServerFeaturesSnapshot?.(),
+      ]);
+      return await withRequesterSessionMaterial(session.sessionId, exactSessionMaterial => readSessionWorkflowCaptureSources({
+        credentials, requesterAccountId, homeId, localMachineId, sessionId: session.sessionId, serverFeaturesSnapshot,
+        resolveAuthorizationHeaders, exactSessionMaterial, signal: context.signal,
+        readOnSessionMachine: async (machineId) => {
+          const relayed = await dispatchOriginalAccountMachineAction({ actionId: WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1,
+            machineId, context, signal: context.signal, input: { kind: 'session', session } });
+          return relayed === null ? actionTargetUnavailable('session_transport_absent') : relayed.ok ? relayed.result : relayed;
+        },
+      }), context, context.signal).catch(error => {
+        const refusal = homeRefusalResult(error);
+        return { ok: false, errorCode: refusal.errorCode, error: refusal.errorMessage };
+      });
+    }),
 
     sessionHistoryGet: async ({ sessionId, serverId, limit, format, includeStructuredPayload }) => readFromHome(serverId, undefined, async () => {
 	      if (!credentials) {

@@ -137,6 +137,7 @@ import {
 import { useDeviceType } from '@/utils/platform/responsive';
 import { environmentTriggerKind, readEnvironmentScheduleAuthoring } from '../triggers/environmentScheduleAuthoring';
 import { Text } from '@/components/ui/text/Text';
+import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { resolveDefaultWorkflowEditorView, WorkflowEditorBody, type WorkflowEditorBodyProps, type WorkflowEditorCommands, type WorkflowEditorView } from './WorkflowEditorBody';
 import { WorkflowDefaultEngineControls } from '../editor/WorkflowDefaultEngineControls';
 import { useWorkflowAuthoringFacts, useWorkflowAuthoringHost } from './useWorkflowAuthoringHost';
@@ -587,7 +588,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 draftId: randomUUID(),
                 name: seed.name,
                 definition: seed.definition,
-                captureProvenance: seed.captureProvenance,
+                ...projectWorkflowCaptureMetadata(seed),
             })
             : definitionDraftSeed !== null
                 ? definitionDraftSeed.draft ?? (definitionDraftSeed.definition === undefined
@@ -1387,7 +1388,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         // admitted title is `min(1)` at its Protocol owner, so an unnamed draft
         // admits with no metadata rather than an empty title the schema refuses.
         const title = draft.name.trim();
-        const captureProvenance = draft.captureProvenance;
         // The review's text travels with the request, so the review keeps reading it while the start settles.
         const reviewedDescription = (snapshotRef.current?.description ?? '').trim();
         const start = () => runNow.runNow({
@@ -1398,7 +1398,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             } : {
                 ...(title.length === 0 ? {} : { metadata: { title,
                     ...(reviewedDescription.length === 0 ? {} : { description: reviewedDescription }),
-                    ...(captureProvenance === undefined ? {} : { captureProvenance }),
+                    ...projectWorkflowCaptureMetadata(draft),
                 } }),
                 executionTarget: admittedTarget,
                 source,
@@ -1592,6 +1592,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             || candidate.blocks.length !== baseline.blocks.length
             || candidate.inputs.length !== baseline.inputs.length
             || (candidate.captureProvenance !== undefined) !== (baseline.captureProvenance !== undefined)
+            || (candidate.sessionCaptureProvenance !== undefined) !== (baseline.sessionCaptureProvenance !== undefined)
             || (candidate.roles !== undefined) !== (baseline.roles !== undefined)
             || (candidate.finalOutput !== undefined) !== (baseline.finalOutput !== undefined)) {
             dirtyEvalCacheRef.current = { candidate, baseline, dirty: true };
@@ -2049,7 +2050,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                                 name: current.metadata.title,
                                 definition: current.definition,
                                 editability: current.editability,
-                                captureProvenance: current.metadata.captureProvenance,
+                                ...projectWorkflowCaptureMetadata(current.metadata),
                             }),
                             currentDescription: current.metadata.description ?? '',
                             currentRevision: current.revision,
@@ -2331,7 +2332,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             name: revision.metadata.title,
             definition: revision.definition,
             editability: revision.editability,
-            captureProvenance: revision.metadata.captureProvenance,
+            ...projectWorkflowCaptureMetadata(revision.metadata),
         });
         if (accepted && canEditDefinition && draft !== null
             && (saveConflict !== null || definitionHasChanges(draft) || description !== savedDescriptionRef.current || pendingUpdate !== null)) {
@@ -2442,7 +2443,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 } else {
                     const incoming = buildWorkflowEditorDraftFromDefinition({
                         draftId: before.draft.draftId, name: setup.title, definition: setup.definition,
-                        editability: before.draft.editability, captureProvenance: before.draft.captureProvenance,
+                        editability: before.draft.editability, ...projectWorkflowCaptureMetadata(before.draft),
                         storeCopy, storeBundle,
                     });
                     const after = { ...before, draft: incoming, description: setup.description ?? '' };
@@ -2607,7 +2608,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         if (isSaved || hasDescription) return false;
         if (value.purpose === 'suite') return workflowEditorSnapshotsEqual(value, createWorkflowSuiteDraft(value.draftId));
         if (value.name.length > 0 || value.inputs.length > 0 || value.blocks.length !== 1
-            || value.captureProvenance !== undefined || value.observationFingerprint !== undefined) {
+            || value.captureProvenance !== undefined || value.sessionCaptureProvenance !== undefined || value.observationFingerprint !== undefined) {
             return false;
         }
         const first = value.blocks[0]!;

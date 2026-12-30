@@ -4745,6 +4745,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           if (runId !== recoveredRunId) await this.recoverRetainedRun(runId);
         },
         params: preparedParams,
+        authoredInstructions: ingress.instructions,
+        ...(ingress.cwd ? { authoredWorkingFolder: true as const } : {}),
+        authoredConnectedServiceIds: Object.entries(ingress.connectedServices?.bindingsByServiceId ?? {})
+          .filter(([, binding]) => binding.source === 'connected')
+          .map(([serviceId]) => serviceId),
         resolveAttachedQuietInterval: this.sessionInteractionHost?.session.getProjectKey
           ? (current, operation, snapshot, nearer, isLeadAccount) => resolveAttachedRunQuietInterval({
               current, operation, snapshot, nearer, projectKey: isLeadAccount ? this.sessionInteractionHost?.session.getProjectKey?.() : undefined,

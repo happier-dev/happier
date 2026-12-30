@@ -59,7 +59,7 @@ import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { captureWorkflowDiscussionV1 } from '@happier-dev/protocol/workflows';
 import { DiscussionOpenedMessageV1Schema } from '@happier-dev/protocol/discussions/actions';
-import { prepareWorkflowCaptureEditorEntry } from '../authoring/useWorkflowMakeRepeatable';
+import { prepareWorkflowCaptureEditorEntry } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { createWeeklyStorageReviewWorkflowSeed } from '@/components/automations/storage/weeklyStorageReviewTemplate';
 import type { Machine } from '@/sync/domains/state/storageTypes';

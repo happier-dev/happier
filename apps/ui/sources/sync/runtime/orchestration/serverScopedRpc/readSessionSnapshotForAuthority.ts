@@ -33,6 +33,8 @@ type SnapshotHydrationContext = Pick<Parameters<typeof fetchSessionByIdWithServe
     isHistoricalSessionDemandCurrent?: (sessionId: string) => boolean;
     /** Read-only full snapshots can omit tuple writer inputs and maintenance. */
     includeMetadataTupleMutationSnapshot?: false;
+    /** A passive reader never claims a locked Workflow Step Session. */
+    claimUnopenedStepSession?: false;
 }>;
 
 /**
@@ -91,6 +93,7 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
             prefetched: params.prefetched,
             awaitDisplayProjectionMaintenance: params.awaitDisplayProjectionMaintenance,
             includeMetadataTupleMutationSnapshot: params.includeMetadataTupleMutationSnapshot,
+            claimUnopenedStepSession: params.claimUnopenedStepSession,
             includeTurnsProjection: params.requireTurns ? 'required' : params.includeTurns,
             activeCredentials: credentials,
             activeRequest: params.authority.request,

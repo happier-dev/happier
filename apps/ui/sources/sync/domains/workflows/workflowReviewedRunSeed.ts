@@ -9,7 +9,8 @@ import type {
 import type {
     JsonValue,
 } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowProjectTargetV1, WorkflowDefinitionMetadataV1 } from '@happier-dev/protocol/workflows';
+import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows';
+import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 
 import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
 import { readWorkflowEditorDraftSeed, storeWorkflowEditorDraftSeed } from './workflowEditorDraftSeed';
@@ -34,10 +35,9 @@ import { prepareWorkflowRunStartV1 } from '@happier-dev/protocol/workflows';
  * accepted input value.
  */
 
-export type WorkflowReviewedRunSeed = Readonly<{
+export type WorkflowReviewedRunSeed = Readonly<WorkflowCaptureMetadata & {
     name: string;
     description?: string;
-    captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
     /** The accepted host placement, so the new Run starts where the old one ran. */
     project: WorkflowProjectTargetV1;
     /** The accepted definition with root Agent-step runtime choices pinned for a fresh admission. */
@@ -77,8 +77,7 @@ export function buildWorkflowReviewedRunSeed(params: Readonly<{
         name: params.acceptedContext.metadata?.title ?? workflowDefinitionPromptTitle(params.definition) ?? '',
         ...(params.acceptedContext.metadata?.description === undefined
             ? {} : { description: params.acceptedContext.metadata.description }),
-        ...(params.acceptedContext.metadata?.captureProvenance === undefined
-            ? {} : { captureProvenance: params.acceptedContext.metadata.captureProvenance }),
+        ...projectWorkflowCaptureMetadata(params.acceptedContext.metadata ?? undefined),
         project: projectAcceptedWorkflowRunTarget(workspaceTarget.project),
         definition: prepared.definition,
         executionTarget,

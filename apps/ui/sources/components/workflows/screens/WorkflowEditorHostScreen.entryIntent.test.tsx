@@ -773,6 +773,42 @@ async function answerCaptureDiscussion(runId?: string, extraAnswer = false, post
 }
 
 describe('WorkflowEditorHostScreen saved-entry intents', () => {
+    it('opens a Session capture for review, then saves and reopens it with source attribution', async () => {
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const { prepareWorkflowCaptureEditorEntry } = await import('@/sync/domains/workflows/workflowDefinitionDraftSeed');
+        const { listWorkflowDefinitions, getWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('missing_account_scope');
+        const definition = savedDefinition().definition;
+        const provenance = { session: { serverId, sessionId: 'original-session' },
+            items: [{ id: 'item-1', kind: 'plan_item' as const }] };
+        const { WorkflowSessionCaptureResultV1Schema } = await import('@happier-dev/protocol/workflows/actionsV1');
+        const captured = WorkflowSessionCaptureResultV1Schema.parse({
+            kind: 'session', name: 'Captured Session', status: 'needs_review', definition, provenance,
+            steps: [{ id: 'item-1', kind: 'plan_item', role: 'step', text: 'Capture the result', dependsOnIds: [] }],
+            inputs: {}, unresolved: [{ id: 'item-1', reason: 'agent_required' }],
+        });
+        const entry = prepareWorkflowCaptureEditorEntry(captured, lifetime);
+        expect(entry?.params.id).toBe('new');
+        if (!entry) throw new Error('missing_capture_editor_entry');
+        const editor = await renderScreen(<WorkflowEditorHostScreen source={{ kind: 'new', definitionDraftSeedId: entry.params.definitionDraftSeedId }} />,
+            { wrapper: EditorPaneWrapper });
+        expect(editor.findByTestId('workflow-editor-name')?.props.value).toBe('Captured Session');
+        expectNoWorkflowWrites();
+        await editor.pressByTestIdAsync('workflow-editor-save');
+        const saved = (await listWorkflowDefinitions()).definitions.find(row => row.metadata?.title === 'Captured Session');
+        if (!saved) throw new Error('missing_saved_capture');
+        expect(await getWorkflowDefinition({ definitionId: saved.definitionId })).toMatchObject({
+            definition, metadata: { title: 'Captured Session', sessionCaptureProvenance: provenance },
+        });
+        await editor.update(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: saved.definitionId }} />);
+        expect(editor.findByTestId('workflow-editor-name')?.props.value).toBe('Captured Session');
+        await act(async () => { editor.changeTextByTestId('workflow-editor-name', 'Reused Session'); });
+        await editor.pressByTestIdAsync('workflow-editor-save');
+        expect(await getWorkflowDefinition({ definitionId: saved.definitionId })).toMatchObject({
+            definition, metadata: { title: 'Reused Session', sessionCaptureProvenance: provenance },
+        });
+    });
     it.each(['builtin', 'external-plugin'] as const)('reviews, seeds and saves the identical authored %s run definition', async sourceKind => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         const { useDiscussionWorkflowCapture } = await import('@/components/discussions/useDiscussionWorkflowCapture');

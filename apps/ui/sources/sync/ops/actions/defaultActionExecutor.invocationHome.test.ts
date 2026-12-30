@@ -12,6 +12,7 @@ import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/fe
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
 import { createSessionFixture, createExistingSessionDirectoryPreflightResult } from '@/dev/testkit';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
 import { bindApiSessionSpawnNewInput } from '@happier-dev/protocol/actions/specs/session/lifecycle';
 import { installApprovalCommonModuleMocks } from '@/components/approvals/approvalsTestHelpers';
@@ -171,6 +172,16 @@ describe('default Action original Home selection', () => {
             intent: { kind: 'attach', entry: { id: 'instructions', ref: { kind: 'doc', artifactId: 'doc' }, placement: 'system_append' } } } },
     ] as const)('preserves the domain Home operand for $actionId', ({ actionId, input }) => {
         expect(resolveDefaultActionInvocationServerId(actionId, input, { surface: 'voice' })).toBe('operand-home');
+    });
+
+    it.each([
+        { kind: 'session', session: { sessionId: 'session', serverId: 'session-home' } },
+        { kind: 'session', session: { sessionId: 'session', serverId: 'session-home' }, itemIds: ['item-1'], name: 'Captured Session' },
+    ])('uses the exact Session capture Home without resolving a bare Session ID', input => {
+        const resolveCachedHome = vi.fn(() => 'wrong-cached-home');
+        expect(resolveDefaultActionInvocationServerId(WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, input, { surface: 'ui' }, resolveCachedHome))
+            .toBe('session-home');
+        expect(resolveCachedHome).not.toHaveBeenCalled();
     });
 
     it('does not treat reviewed source evidence or malformed input as an invocation Home', () => {

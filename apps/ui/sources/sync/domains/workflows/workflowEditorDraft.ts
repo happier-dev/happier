@@ -9,18 +9,18 @@ import type { RegistryItemPointerV1 } from '@happier-dev/protocol/registries';
 import type { z } from '@happier-dev/protocol/zodRuntimePolicy';
 import type { WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1 } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import { findLast } from '@/utils/findLast';
+import type { WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 
 /** An unfinished default belongs to the editor buffer until it parses into its declared type. */
 export type WorkflowEditorInput = WorkflowInputDefinition & Readonly<{ unresolvedDefaultText?: string }>;
 
 export type WorkflowStoreUpdateDraftIntent = Omit<z.infer<typeof WorkflowStoreApplyInputV1Schema>, 'setup'>;
 
-export type WorkflowEditorDraft = Omit<WorkflowDefinitionV1, 'version' | 'inputs'> & Readonly<{
+export type WorkflowEditorDraft = Omit<WorkflowDefinitionV1, 'version' | 'inputs'> & Readonly<WorkflowCaptureMetadata & {
   draftId: string;
   name: string;
   inputs: readonly WorkflowEditorInput[];
   editability?: WorkflowDefinitionEditabilityV1;
-  captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
   /** Where an unsaved Store copy came from; its first Save writes it, later ones leave the saved record alone. */
   storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
   /** The pinned publication and private member IDs the editor will use at first Save. */

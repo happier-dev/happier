@@ -11,6 +11,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { callWorkflowAction, type WorkflowActionCallerContext, type WorkflowActionOperation } from '@/sync/domains/workflows/callWorkflowAction';
 import { allocateWorkflowDefinitionId, createWorkflowDefinition, getWorkflowDefinition, updateWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
+import { projectWorkflowCaptureMetadata } from '@/sync/domains/workflows/workflowCaptureMetadata';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
 import { updateRepositoryWorkflow } from '@/sync/domains/workflows/workflowRepositoryActions';
@@ -73,7 +74,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
     const trimmedDescription = description.trim();
     const metadata = { title: draft.name.trim(),
         ...(trimmedDescription.length === 0 ? {} : { description: trimmedDescription }),
-        ...(draft.captureProvenance === undefined ? {} : { captureProvenance: draft.captureProvenance }) };
+        ...projectWorkflowCaptureMetadata(draft) };
     const intended = params.intendedTriggers === undefined ? {} : { intendedTriggers: params.intendedTriggers };
     const options = { accountLifetime, ...(caller === undefined ? {} : { context: caller, signal: caller.signal }), ...params.operation };
     let saved = params.saved;
@@ -137,7 +138,7 @@ export async function saveWorkflowEditorDefinition(params: Readonly<{
                 accepted = {
                     draft: buildWorkflowEditorDraftFromDefinition({
                         draftId: draft.draftId, definition: current.definition, name: current.metadata.title,
-                        editability: current.editability, captureProvenance: current.metadata.captureProvenance,
+                        editability: current.editability, ...projectWorkflowCaptureMetadata(current.metadata),
                         storeCopy: current.metadata.storeCopy, storeBundle,
                     }),
                     description: current.metadata.description ?? '',

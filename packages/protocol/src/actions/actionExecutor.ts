@@ -10,7 +10,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActions
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1, REGISTRY_UPDATES_CHECK_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { readStoreArtifactCopyLineageV1 } from '../registries/registryCopyLineageV1.js';
 import { isRegistryVersionUpdateV1 } from '../registries/registryUpstreamV1.js';
-import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
+import { ACTION_ID_FAMILIES_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, SCM_CHANGE_DISCARD_ACTION_ID_V1, STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, MANAGED_SESSION_HOOKS_ACTION_ID_V1, PLUGIN_SESSION_HOOK_INSTALL_ACTION_ID_V1, SERVERS_LIST_ACTION_ID_V1, isCrewRowRunActionV1, isScopedDetachedRunActionIdV1 } from './actionIds.js';
 import { ACCOUNT_DELETE_ACTION_ID_V1 } from './accountLifecycleActionIdsV1.js';
 import { USAGE_SOURCE_DISMISS_ACTION_ID, USAGE_SOURCE_DISCOVER_ACTION_ID } from '../usage/usageSourcesActionIdsV1.js';
@@ -1433,8 +1433,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         scopeSideEffectClass: definition.sideEffectClass ?? (definition.safety === 'safe' ? 'read' : 'external') } : undefined;
     }
     const hostId = ActionIdSchema.safeParse(id);
-    return hostId.success ? getActionSpec(hostId.data).sessionTarget
-      : getContributedActionDefinition(id, ctx)?.sessionTarget;
+    if (!hostId.success) return getContributedActionDefinition(id, ctx)?.sessionTarget;
+    const spec = getActionSpec(hostId.data);
+    if (hostId.data !== WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1) return spec.sessionTarget;
+    return readRecord(input).kind === 'session' && spec.sessionTarget
+      ? { ...spec.sessionTarget, scopeSideEffectClass: spec.sideEffectClass } : undefined;
   };
 
   // A press in content someone else can change names the plugin Action it runs: that Action's own "HTML others can
@@ -4926,7 +4929,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // A declared operand has the same Session scope regardless of its path
       // within a native input or a dispatch wrapper's input. Selection never
       // upgrades the wrapper's effect authority.
-      const delegatedTarget = delegatesApprovalClassificationToResolvedAction(actionId) ? sessionTarget : undefined;
+      const delegatedTarget = delegatesApprovalClassificationToResolvedAction(actionId) || actionId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1
+        ? sessionTarget : undefined;
       const scopeInputs = delegatedTarget
         ? readActionSessionTargetOperands(readRecord(admittedInput), delegatedTarget.field).map(operand => ({ sessionId: operand.value }))
         : [admittedInput];
@@ -7971,7 +7975,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               }
             }
 
-            case 'workflow.definition.capture':
+            case WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1:
               return workflowAction({ actionId: workflowId,
                 input: (parsed.data as z.infer<(typeof WorkflowActionInputSchemasV1)[typeof workflowId]>), ...common,
                 captureDefinition: resolvedContext => captureWorkflowDefinitionV1(parsed.data, resolvedContext, deps,
@@ -8057,6 +8061,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (failure.errorCode === 'action_interactive_review_required') return failure;
         // A manual start may refuse a Preset using the requesting Account's catalog.
         if (workflowId === WORKFLOW_RUN_START_ACTION_ID_V1 && failure.errorCode === 'profile_launch_unavailable') return failure;
+        if (workflowId === WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1 && readRecord(parsed.data).kind === 'session') return failure;
         const workflowFailure = WorkflowActionFailureV1Schema.safeParse(failure);
         if (workflowFailure.success) return workflowFailure.data;
         return readProjectedExternalActionHttpFailureV1(failure) ?? {

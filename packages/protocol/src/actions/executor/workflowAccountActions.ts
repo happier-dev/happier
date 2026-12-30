@@ -343,6 +343,7 @@ export function createWorkflowActionExecutor(deps: Readonly<{
         const failure = readActionFailureEnvelope(captured);
         if (failure) {
           if ('kind' in rawArgs.input) {
+            if (rawArgs.input.kind === 'session') return failure;
             // Review capture carries the source owner's refusal through the closed Workflow contract.
             const reviewFailure = WorkflowActionFailureV1Schema.safeParse(failure);
             if (reviewFailure.success) return reviewFailure.data;

@@ -36,6 +36,7 @@ export { bindWorkflowSessionConversation, resolveWorkflowSessionBinding } from '
 import { parseWorkflowInputTextDraft } from './workflowInputText';
 
 import type { WorkflowEditorDraft } from './workflowEditorDraft';
+import { projectWorkflowCaptureMetadata, type WorkflowCaptureMetadata } from './workflowCaptureMetadata';
 import { findWorkflowBlock, getWorkflowBlockList, getWorkflowDraftBlockIndex, walkWorkflowBlocks } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
 
 /**
@@ -202,11 +203,10 @@ export function workflowIssuesForBlock(
   ));
 }
 
-export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
+export function buildWorkflowEditorDraftFromDefinition(params: Readonly<WorkflowCaptureMetadata & {
   draftId: string;
   name: string;
   definition: WorkflowDefinitionV1;
-  captureProvenance?: WorkflowDefinitionMetadataV1['captureProvenance'];
   storeCopy?: WorkflowDefinitionMetadataV1['storeCopy'];
   storeBundle?: WorkflowEditorDraft['storeBundle'];
   editability?: WorkflowEditorDraft['editability'];
@@ -217,7 +217,7 @@ export function buildWorkflowEditorDraftFromDefinition(params: Readonly<{
     draftId: params.draftId,
     name: params.name,
     ...(params.editability === undefined ? {} : { editability: params.editability }),
-    ...(params.captureProvenance === undefined ? {} : { captureProvenance: params.captureProvenance }),
+    ...projectWorkflowCaptureMetadata(params),
     ...(params.storeCopy === undefined ? {} : { storeCopy: params.storeCopy }),
     ...(params.storeBundle === undefined ? {} : { storeBundle: params.storeBundle }),
   };

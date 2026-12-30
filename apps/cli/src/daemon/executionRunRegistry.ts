@@ -831,6 +831,30 @@ function retainedRecordMatchesScope(record: RetainedExecutionRunRecord, scope: R
     && isExecutionRunInRequesterAccountScope(record, scope.requesterAccountId, record.state.admittedAccountId ?? record.state.personStarterAccountId));
 }
 
+/** Capture reads only existing state and never reconciles or takes over a Run. */
+export async function readRetainedSessionWorkflowCaptureRuns(scope: Readonly<{
+  sessionId: string;
+  requesterAccountId: string;
+  homeId: string;
+}>): Promise<readonly ExecutionRunState[] | null> {
+  let complete = true;
+  let storage: Promise<DeviceLocalSecretStorage> | undefined;
+  const records = await readRetainedExecutionRunProjections({
+    getStorage: () => (storage ??= readExistingDeviceLocalSecretStorage(configuration.deviceLocalSecretKeyFile).catch(error => {
+      complete = false;
+      throw error;
+    })),
+    onUnavailable: () => { complete = false; },
+    project: record => {
+      if (!retainedRecordMatchesScope(record, scope)) return null;
+      const homeId = record.sessionHomeId ?? record.requesterWorkAttributionV1?.serverId;
+      if (!homeId) complete = false;
+      return homeId && areServerProfileIdentifiersEquivalent(homeId, scope.homeId) ? record.state : null;
+    },
+  });
+  return complete ? records.filter(record => record !== null) : null;
+}
+
 function retainedRecordNeedsReconciliation(record: RetainedExecutionRunRecord): boolean {
   return record.state.status === 'running' || Boolean(record.terminalEventId);
 }

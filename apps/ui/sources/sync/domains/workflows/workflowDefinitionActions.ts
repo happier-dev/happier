@@ -15,6 +15,8 @@ import { WorkflowDefinitionExportResultV1Schema, type WorkflowDefinitionExportRe
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
     WorkflowReviewCaptureRequestV1Schema, WorkflowReviewCaptureResultV1Schema,
+    WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Schema, WorkflowSessionCaptureSourcesV1Schema,
+    type WorkflowSessionCaptureRequestV1,
     type WorkflowDefinitionCaptureRequestV1, type WorkflowDefinitionCaptureResultV1,
     type WorkflowReviewCaptureRequestV1, type WorkflowReviewCaptureResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 
@@ -32,6 +34,25 @@ export async function captureReviewWorkflowDefinitions(input: WorkflowReviewCapt
     accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<WorkflowReviewCaptureResultV1> {
     return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowReviewCaptureRequestV1Schema.parse(input),
         parseResult: value => WorkflowReviewCaptureResultV1Schema.parse(value), accountLifetime, ...signalOption(signal) });
+}
+
+export type WorkflowSessionCaptureSelection = Extract<WorkflowSessionCaptureRequestV1, { itemIds: readonly string[] }>;
+
+export function listWorkflowSessionCaptureSources(session: WorkflowSessionCaptureRequestV1['session'],
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    return callSessionCaptureAction({ kind: 'session', session }, value => WorkflowSessionCaptureSourcesV1Schema.parse(value),
+        accountLifetime, signal);
+}
+
+export function captureWorkflowSessionDefinition(input: WorkflowSessionCaptureSelection,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal) {
+    return callSessionCaptureAction(input, value => WorkflowSessionCaptureResultV1Schema.parse(value), accountLifetime, signal);
+}
+
+function callSessionCaptureAction<TResult>(input: WorkflowSessionCaptureRequestV1, parseResult: (value: unknown) => TResult,
+    accountLifetime: ServerAccountScopeLifetime, signal?: AbortSignal): Promise<TResult> {
+    return callDefinitionAction({ actionId: 'workflow.definition.capture', input: WorkflowSessionCaptureRequestV1Schema.parse(input),
+        parseResult, context: { serverId: input.session.serverId }, accountLifetime, ...signalOption(signal) });
 }
 
 /** Export reads the saved Artifact once at the canonical document owner. The platform owns delivery. */

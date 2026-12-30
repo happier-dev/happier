@@ -6,6 +6,9 @@ import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_AC
 export { WorkflowValidationIssueV1Schema } from './workflowValidationIssueV1.js';
 export { WorkflowDefinitionCaptureRequestV1Schema, WorkflowDefinitionCaptureResultV1Schema,
   WorkflowReviewCaptureRequestV1Schema, WorkflowReviewCaptureResultV1Schema } from './workflowDiscussionCaptureV1.js';
+export { WorkflowSessionCaptureRequestV1Schema, WorkflowSessionCaptureResultV1Schema,
+  type WorkflowSessionCaptureRequestV1, type WorkflowSessionCaptureResultV1 } from './workflowSessionCaptureV1.js';
+export { WorkflowSessionCaptureSourcesV1Schema, type WorkflowSessionCaptureSourcesV1 } from './workflowSessionCaptureSourcesV1.js';
 export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 export { WorkflowRunLastStartedSummaryV1Schema, type WorkflowRunLastStartedSummaryV1 } from './workflowProgressV1.js';
 import { WorkflowAcceptedTestSelectionV1Schema, WorkflowTestSelectionRequestV1Schema } from './workflowTestSelectionV1.js';

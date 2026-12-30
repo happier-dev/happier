@@ -11,7 +11,7 @@ import { WorkflowRunsOnTargetV1Schema } from '@happier-dev/protocol/workflows/wo
 import { WorkflowDraftSettingsV1Schema } from '@happier-dev/protocol/actions/workflowAuthoringAction';
 import { findActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { matchesConfidentialInputPath, readActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
-import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionCaptureProvenanceV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowArtifactRevisionV1Schema, WorkflowDefinitionMetadataV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowDefinitionEditabilityV1Schema } from '@happier-dev/protocol/workflows/workflowValidationIssueV1';
 import { WorkflowStoreAdoptInputV1Schema, WorkflowStoreApplyInputV1Schema, WorkflowStoreSetupV1Schema } from '@happier-dev/protocol/workflows/workflowStoreActionsV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, WorkflowDraftBlockSchema, WorkflowDefinitionBaseSchema } from '@happier-dev/protocol/workflows/workflowV1';
@@ -41,7 +41,8 @@ const draftSchema = z.extend(z.omit(WorkflowDefinitionBaseSchema, { version: tru
     onRunFailure: z.optional(z.array(WorkflowDraftBlockSchema)),
     alwaysAtEnd: z.optional(z.array(WorkflowDraftBlockSchema)),
     editability: z.optional(WorkflowDefinitionEditabilityV1Schema),
-    captureProvenance: z.optional(WorkflowDefinitionCaptureProvenanceV1Schema),
+    captureProvenance: WorkflowDefinitionMetadataV1Schema.shape.captureProvenance,
+    sessionCaptureProvenance: WorkflowDefinitionMetadataV1Schema.shape.sessionCaptureProvenance,
     storeCopy: WorkflowDefinitionMetadataV1Schema.shape.storeCopy,
     storeBundle: z.optional(z.object({
         source: WorkflowStoreAdoptInputV1Schema.shape.source,

@@ -159,6 +159,7 @@ import { hasRuntimeSessionGoalControls } from '@/sync/domains/session/control/se
 import { readCrewRunRowSelectorV1, startsRunsFromOwnDeviceV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectSessionReferenceFailure, resolveServerIdForSession, resolveSessionIdFromInput } from '@happier-dev/protocol/actions/executor/sessionScope';
 import { resolveAppApprovalResultPublicationRouteV1 } from '@happier-dev/protocol/actions/executor/approvalOrigins';
+import { actionTargetUnavailable } from '@happier-dev/protocol/actions/actionRefusalDiagnostic';
 import { readActionFailureEnvelope, readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { carriedAskForeignCustodyInput, createUiTargetActionApprovalReplay } from './targetActionApprovalReplay';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -219,7 +220,7 @@ import { readSkillUsageCatalogV1 } from '@happier-dev/protocol/prompts/library/s
 import { readPromptLibraryCatalogProjectionInContext, mutatePromptLibraryRoleOverrideInContext, PromptLibraryRowOperationError } from '@/sync/api/account/apiPromptLibraryCatalog';
 import { doesExternalActionConsumeRequesterAccountContentV1, getActionContextualDefaults, getActionSpec, hasDeclaredActionDaemonIngress, SessionSendMessageInputSchema, resolveActionExecutionPlacementForInput, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1, AGENT_BACKENDS_LIST_ACTION_ID_V1, ActionIdSchema, isWorkspaceSyncRelationshipWriteActionId,
-  WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
+  WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_LIST_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
@@ -6875,6 +6876,42 @@ function deferActionPort<T>(create: () => T): () => T {
     sessionWorkStateGet: ({ sessionId, serverId }) => actionSessionRpc({
       sessionId, serverId, method: SESSION_RPC_METHODS.SESSION_WORK_STATE_GET, payload: {},
     }, accountContext?.accountLifetime.scope),
+    readSessionWorkflowCaptureSources: async ({ session: address, context }) => {
+      if (!accountContext) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      if (address.serverId !== accountContext.serverIdentityId
+          && !areServerProfileIdentifiersEquivalent(address.serverId, accountContext.serverId)) {
+        return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+      }
+      assertExpectedActionAccount(accountContext, context);
+      try {
+        const target = await runWithServerRequestAuthorityForServerAccountScope({ scope: accountContext.accountLifetime.scope,
+          activeRequest: accountContext.request, signal: context.signal }, async authority => {
+          const { session } = await readSessionSnapshotForAuthority({ authority, sessionId: address.sessionId,
+            isCurrent: accountContext.accountLifetime.isCurrent, signal: context.signal, includeTurns: false,
+            includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false });
+          accountContext.assertCurrent();
+          if (session.access?.capabilities.readTranscript !== true) {
+            return { kind: 'result' as const, value: { ok: false, errorCode: 'session_access_denied', error: 'session_access_denied' } };
+          }
+          if (session.access.role === 'recipient') {
+            const { readOwnSessionCaptureRequestsForAuthority } = await import('@/sync/api/session/sessionTranscriptActions');
+            const value = await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId: accountContext.accountId,
+              assertCurrent: accountContext.assertCurrent, signal: context.signal });
+            return { kind: 'result' as const, value };
+          }
+          return { kind: 'machine' as const, machineId: readSessionOwnerMetadataView(session)?.machineId };
+        });
+        if (target.kind === 'result') return target.value;
+        if (!target.machineId) return actionTargetUnavailable('session_machine_absent');
+        return createUiAccountAction({ account: accountContext })({ actionId: WORKFLOW_DEFINITION_CAPTURE_ACTION_ID_V1,
+          input: { kind: 'session', session: { ...address, serverId: accountContext.serverIdentityId ?? address.serverId } },
+          context: { ...context, serverId: accountContext.serverId,
+            runtimeAccountId: accountContext.accountId, externalActionTarget: { kind: 'machine', machineId: target.machineId } } });
+      } catch (error) {
+        if (!(error instanceof SessionSnapshotReadError)) throw error;
+        return readActionFailureEnvelope(error.cause) ?? { ok: false, errorCode: error.errorCode, error: error.errorCode };
+      }
+    },
     readSessionManager: async ({ address, signal }) => {
       if (!accountContext || !areServerProfileIdentifiersEquivalent(address.serverId, accountContext.serverId)) return { kind: 'unavailable' };
       try {
