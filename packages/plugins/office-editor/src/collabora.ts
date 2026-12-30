@@ -1,6 +1,6 @@
 import { createPublicKey, timingSafeEqual } from 'node:crypto';
 import type { DocumentHead, EditorDocument } from './admittedDocument.js';
-import type { CollaboraProof } from './discovery.js';
+import { hasCollaboraEditorOrigin, type CollaboraProof } from './discovery.js';
 import type { TerminalDocument } from './documentHolder.js';
 import { verifyWopiProof } from './wopiProof.js';
 
@@ -29,7 +29,7 @@ export function collaboraLaunch(input: Pick<CollaboraOptions, 'wopiSource' | 'ac
     expiresAt: number;
 }>) {
     const url = new URL(input.editorUrl);
-    if (url.origin !== input.serverOrigin || url.username || url.password) return undefined;
+    if (!hasCollaboraEditorOrigin(url, input.serverOrigin)) return undefined;
     url.searchParams.set('WOPISrc', input.wopiSource);
     return {
         editorUrl: url.href,

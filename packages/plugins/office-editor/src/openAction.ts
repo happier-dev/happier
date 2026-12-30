@@ -2,7 +2,7 @@ import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 
 import { startCollaboraHolder } from './collaboraHolder.js';
-import { OFFICE_EDITOR_CONNECTION_UNAVAILABLE, OFFICE_EDITOR_FORMATS, OFFICE_EDITOR_PURPOSE, OFFICE_EDITOR_WORKSPACE_SERVICE, readOfficeEditorDestination, readOfficeService, readServerBase } from './connection.js';
+import { OFFICE_EDITOR_FORMATS, OFFICE_EDITOR_PURPOSE, OFFICE_EDITOR_WORKSPACE_SERVICE, readOfficeEditorDestination, readOfficeService, readServerBase } from './connection.js';
 import {
     OFFICE_EDITOR_AWAITING_READ_PHASE, OFFICE_EDITOR_HOLDER_READ_PHASE, OFFICE_EDITOR_REVIEW_PHASE,
     type OfficeEditorOpenInput, type OfficeEditorOutcome,
@@ -25,10 +25,10 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
         throw new PluginError({ code: 'office_editor_present_user_required' });
     }
     const listener = operation.documentListener;
-    const destination = readOfficeEditorDestination(input.destination);
     const parentOrigin = readParentOrigin(input.parentOrigin);
-    if ('code' in destination || !parentOrigin || destination.server.origin === parentOrigin) {
-        return { kind: 'refused', code: 'code' in destination ? destination.code : OFFICE_EDITOR_CONNECTION_UNAVAILABLE,
+    const destination = readOfficeEditorDestination(input.destination, parentOrigin);
+    if ('code' in destination || !parentOrigin) {
+        return { kind: 'refused', code: 'code' in destination ? destination.code : 'office_editor_parent_origin_invalid',
             edition: input.edition, review: { title: input.title, destination: 'Unavailable' } };
     }
     const reviewedServer = destination.server;
@@ -37,11 +37,22 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
     const refused = (code: string): OfficeEditorOutcome => ({ kind: 'refused', code, edition: input.edition, review });
     const reportPhase = (phase: string) => operation.update({ phase, label: 'Office editor', review });
     reportPhase(OFFICE_EDITOR_REVIEW_PHASE);
-    const accounts = await context.services.connectedAccounts.listAccounts({ purpose: OFFICE_EDITOR_PURPOSE }, { signal: context.signal })
-        .catch(error => { if (!isPluginError(error)) throw error; return null; });
-    const selected = accounts?.accounts.filter(account => account.state === 'connected'
-        && account.connectedAccountBases.some(base => readServerBase(base)?.href === reviewedServer.href));
-    if (!selected || selected.length !== 1) return refused(OFFICE_EDITOR_CONNECTION_UNAVAILABLE);
+    let accounts;
+    try {
+        accounts = await context.services.connectedAccounts.listAccounts({ purpose: OFFICE_EDITOR_PURPOSE }, { signal: context.signal });
+    } catch (error) {
+        context.signal.throwIfAborted();
+        if (isPluginError(error)) return refused(error.code);
+        throw error;
+    }
+    const matches = accounts.accounts.filter(account =>
+        account.connectedAccountBases.some(base => readServerBase(base)?.href === reviewedServer.href));
+    const selected = matches.filter(account => account.state === 'connected');
+    if (selected.length > 1) return refused('office_editor_account_ambiguous');
+    if (selected.length === 0) {
+        return refused(matches.some(account => account.state === 'reconnectRequired' || account.state === 'expired')
+            ? 'office_editor_account_reconnect_required' : 'office_editor_account_not_connected');
+    }
     const service = readOfficeService(selected[0].account);
     if (service !== OFFICE_EDITOR_WORKSPACE_SERVICE.localId) return refused(providerUnavailable);
     if (input.source.kind !== 'workspaceFile') return refused('office_editor_artifact_source_unavailable');
@@ -75,10 +86,10 @@ export async function openOfficeDocument(input: OfficeEditorOpenInput, context: 
             requester: { id: requester.accountId, name: requester.accountId }, ownerId: requester.accountId },
     }).catch(error => {
         context.signal.throwIfAborted();
-        if (isPluginError(error) && error.code === OFFICE_EDITOR_CONNECTION_UNAVAILABLE) return null;
+        if (isPluginError(error)) return refused(error.code);
         throw new PluginError({ code: 'office_editor_document_route_unavailable' });
     });
-    if (!holder) return refused(OFFICE_EDITOR_CONNECTION_UNAVAILABLE);
+    if ('kind' in holder) return holder;
     try {
         operation.accept(holder.launch);
         return { ...await holder.settled, review };

@@ -31,13 +31,13 @@ export function readServerBase(value: string): URL | undefined {
 }
 
 export const OFFICE_EDITOR_HTTPS_REQUIRED = 'office_editor_https_required';
-export const OFFICE_EDITOR_CONNECTION_UNAVAILABLE = 'office_editor_connection_unavailable';
 
-export function readOfficeEditorDestination(value: unknown):
+export function readOfficeEditorDestination(value: unknown, parentOrigin?: string):
     | Readonly<{ server: URL }>
-    | Readonly<{ code: typeof OFFICE_EDITOR_HTTPS_REQUIRED | typeof OFFICE_EDITOR_CONNECTION_UNAVAILABLE }> {
+    | Readonly<{ code: typeof OFFICE_EDITOR_HTTPS_REQUIRED | 'office_editor_destination_invalid' | 'office_editor_same_origin_refused' }> {
     const server = typeof value === 'string' ? readServerBase(value) : undefined;
-    if (!server) return { code: OFFICE_EDITOR_CONNECTION_UNAVAILABLE };
+    if (!server) return { code: 'office_editor_destination_invalid' };
     if (server.protocol !== 'https:') return { code: OFFICE_EDITOR_HTTPS_REQUIRED };
+    if (server.origin === parentOrigin) return { code: 'office_editor_same_origin_refused' };
     return { server };
 }
