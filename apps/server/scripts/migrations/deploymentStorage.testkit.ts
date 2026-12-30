@@ -314,6 +314,20 @@ async function assertChosenDeployers(provider: DeploymentStorageProvider, db: De
 /** The relational contract of every Deployment table, on an empty database with the final schema. */
 export async function assertDeploymentStorage(provider: DeploymentStorageProvider, db: DeploymentStorageDatabase) {
     await seedDeployment(provider, db);
+    const quote = (name: string) => provider === 'mysql' ? `\`${name}\`` : `"${name}"`;
+    const createVersion = (id: string, key: string) => db.execute(
+        `INSERT INTO ${quote('DeploymentVersion')} (${['id', 'environmentId', 'key', 'updatedAt'].map(quote).join(',')})
+            VALUES ('${id}', 'environment', '${key}', CURRENT_TIMESTAMP)`);
+    await createVersion('lower-case-key', 'checkout');
+    await createVersion('upper-case-key', 'Checkout');
+    await expect(createVersion('same-key', 'checkout')).rejects.toThrow();
+    const createGroup = (id: string, name: string) => db.execute(
+        `INSERT INTO ${quote('DeploymentVersionAudienceGroup')} (${['environmentId', 'id', 'name'].map(quote).join(',')})
+            VALUES ('environment', '${id}', '${name}')`);
+    await createGroup('Pro', 'Professional');
+    await createGroup('pro', 'Lowercase plan');
+    await expect(createGroup('Pro', 'Duplicate')).rejects.toThrow();
+
     await assertPendingContent(provider, db);
     await assertTargetIdentity(provider, db);
     await assertChosenDeployers(provider, db);

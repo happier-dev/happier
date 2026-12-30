@@ -1,3 +1,5 @@
+import { registerDeploymentVersionRoutes } from './deploymentVersionRoutes';
+import { registerDeploymentVersionAnswerRoutes } from './deploymentVersionAnswerRoutes';
 import { listDeploymentDomainPageInTx, listDeploymentDataPageInTx } from '@/app/deployments/deploymentAccountPageReadService';
 import { createRequestAbortSignal } from '@/app/api/utils/createRequestAbortSignal';
 import { registerDeploymentAppEnrollmentRoute } from './deploymentAppEnrollmentRoute';
@@ -112,6 +114,8 @@ export function registerDeploymentRoutes(app: Fastify, hostedAnalytics?: Pick<Re
     'admitInsightsPageInTx' | 'readInsightsPage'>): void {
     registerDeploymentAppEnrollmentRoute(app);
     registerDeploymentDomainRoutes(app);
+    registerDeploymentVersionRoutes(app, status);
+    registerDeploymentVersionAnswerRoutes(app);
     app.post(DEPLOYMENT_TARGET_HOSTED_CHECK_HTTP_PATH_V1, {
         preHandler: app.authenticate, attachValidation: true,
         schema: { body: z.union([DeploymentHostedTargetReadV1Schema,

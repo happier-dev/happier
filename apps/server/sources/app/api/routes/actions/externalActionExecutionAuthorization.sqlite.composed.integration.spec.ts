@@ -14679,6 +14679,171 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
+    it('asks a real Session before starting a Production visitor test and a stale approval writes nothing', async () => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+        const credentials = { token, encryption: null };
+        const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials, accountEncryptionMode: 'plain',
+            storedContentMode: 'plain', metadata: createTestMetadata({ machineId: fixture.machine.id }), agentState: null });
+        const session = await db.session.create({ data: { accountId: fixture.account.id,
+            tag: crypto.randomUUID(), active: true, encryptionMode: 'plain', metadataLayoutVersion: fields.metadataLayoutVersion,
+            metadata: fields.sharedMetadata.ciphertext, ownerMetadata: JSON.stringify(fields.ownerMetadata), agentState: fields.agentState } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: fixture.machine.id,
+            sessionId: session.id, data: 'opaque-source-key' } });
+        const publisher = fixture.machine.id;
+        const { sessionPendingRoutes } = await import('@/app/api/routes/session/pendingRoutes');
+        const { app } = await createApp(fixture.team.id, false, async () => publisher, undefined, false, routes => {
+            registerDeploymentRoutes(routes);
+            artifactsRoutes(routes);
+            sessionPendingRoutes(routes);
+            registerAccountApiTokenManagementRoutes(routes);
+            registerAutomationActionIndexRoutes(routes);
+        });
+        const homeId = await getOrCreateServerIdentityId();
+        const serverId = homeId;
+        const target = { kind: 'machine' as const, machineId: fixture.machine.id };
+        try {
+            const serverHttpBaseUrl = await app.listen({ port: 0, host: '127.0.0.1' });
+            await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
+                await bootstrapAccountSettingsContext({ credentials, mode: 'blocking' });
+                const artifacts = createCliApprovalsArtifactStore({ credentials, serverId });
+                const signedTransport = { externalActionMachineRequestPrivateKey: fixture.keyPair.secretKey,
+                    externalActionMachineInstallationId: fixture.machine.installationId! };
+                const accountDeps = createAccountServerActionDeps({ token, credentials, serverId, serverHttpBaseUrl,
+                    serverIdentityId: homeId, ...signedTransport });
+                const current = createDaemonApprovalExecutionOriginCurrentness({ accountId: fixture.account.id,
+                    machineId: fixture.machine.id, serverId,
+                    isAccountCurrent: async signal => (await fetchAccountProfile({ token, signal })).id === fixture.account.id,
+                    resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: fixture.machine.id, serverIdentityId: homeId }),
+                    resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl: serverHttpBaseUrl }),
+                    listAccountApiTokens: async () => {
+                        const result = await accountDeps.accountApiTokensListAction!({ input: {},
+                            context: { surface: 'ui', authority: 'present_user', serverId } });
+                        if ('ok' in result) throw new Error(result.errorCode);
+                        return result;
+                    },
+                    externalActionMachinePublicKey: fixture.keyPair.publicKey,
+                    verifyExternalExecutionAuthorization: args => verifyExternalActionExecutionAuthorizationCurrent({ ...args,
+                        privateKey: fixture.keyPair.secretKey, installationId: fixture.machine.installationId!, serverHttpBaseUrl }),
+                    isSessionCallerCurrent: async () => publisher === fixture.machine.id,
+                    resolveCurrentPermissionMode: async () => 'default',
+                    resolveCurrentSessionAgentSpawnPolicyV1: async () =>
+                        (await resolveAvailableAccountSettings({ credentials }))?.sessionAgentSpawnPolicyV1 ?? null,
+                });
+                // Compose the production Session result publisher beside Home and Artifact ports.
+                const executor = createActionExecutor({ ...createCliActionDeps({ token, credentials, serverId,
+                    serverIdentityId: homeId, serverHttpBaseUrl, sessionId: session.id, mode: 'plain', ctx: null,
+                    ...signedTransport }),
+                    ...accountDeps, ...artifacts,
+                    isApprovalExecutionOriginCurrent: ({ origin, request, signal }) => current({ origin, request, signal }),
+                } as ActionExecutorDeps);
+                const execute = createDaemonSessionAccountActionExecutor({ serverId, serverHttpBaseUrl, token,
+                    machineId: fixture.machine.id,
+                    prepareExternalActionAuthorization: async ({ operation, sessionActionOrigin, isCallerCurrent }) => {
+                        const authorization = await prepareExternalActionRequesterAccountAuthorization({
+                            actionId: operation.actionId, input: operation.input, requestId: operation.requestId,
+                            target, machineId: fixture.machine.id, sourceMachineId: fixture.machine.id,
+                            accountId: fixture.account.id, accountEncryptionMode: 'plain', tokenEpochHint: fixture.account.tokenEpoch,
+                            token, serverId, serverIdentityId: homeId, serverHttpBaseUrl,
+                            installationId: fixture.machine.installationId!, privateKey: fixture.keyPair.secretKey,
+                            sessionActionOrigin, isCurrent: isCallerCurrent,
+                        });
+                        return authorization ? { authorization, target } : null;
+                    },
+                    createExecutor: () => ({ execute: (actionId, input, context) => executor.execute(actionId, input, {
+                        ...context, serverIdentityId: homeId, runtimeAccountId: fixture.account.id,
+                        signExternalActionApprovalInput: args => signExternalActionApprovalInputV1({
+                            authorizationToken: args.authorization.token, actionId: args.actionId, input: args.input,
+                            target: args.target, privateKey: fixture.keyPair.secretKey,
+                        }),
+                    }) }),
+                });
+
+                const source = await inTx(tx => createProjectSourceInTx(tx, fixture.account.id, {
+                    serverId, requestKey: crypto.randomUUID(), name: 'Production visitor test', audience: [],
+                }));
+                if (!source.ok) throw new Error(source.error);
+                const production = await db.deploymentEnvironment.create({ data: {
+                    projectSourceId: source.source.id, createdByAccountId: fixture.account.id,
+                    protection: 'production', purpose: 'standard', deployerMode: 'managers',
+                    contentHeaderVersion: 0, contentBodyVersion: 0,
+                } });
+                const key = 'signup-page';
+                const ownerContext = { surface: 'ui' as const, authority: 'present_user' as const, serverId, serverIdentityId: homeId,
+                    runtimeAccountId: fixture.account.id, actionCaller: { kind: 'host' as const } };
+                const input = { serverId, environmentId: production.id, key };
+                const actions = await import('@happier-dev/protocol/deployments/deploymentActionIdsV1');
+                const sessionAction = (actionId: Parameters<typeof bindHomeDomainActionHttpRequestV1>[0], args: object) =>
+                    execute({ kind: 'action.execute', actionId, input: args, requestId: crypto.randomUUID(),
+                        witness: { turnId: 'visitors-turn', inputId: crypto.randomUUID(), callerPermissionMode: 'default',
+                            userMessageSeq: 1, userMessageSeqs: [1], workDepth: 0,
+                            agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
+                        { sessionId: session.id, isCurrent: async () => true });
+                const serving = {
+                    versions: [{ id: 'a', value: { kind: 'text', text: 'Sign up' } }, { id: 'b', value: { kind: 'text', text: 'Join now' } }],
+                    originalVersionId: 'a', rules: [{ id: 'everyone', kind: 'everyone', off: false, versionId: 'a' }],
+                    allowedOrigins: [],
+                };
+                const write = async (id: Parameters<typeof bindHomeDomainActionHttpRequestV1>[0], args: object) => {
+                    const request = bindHomeDomainActionHttpRequestV1(id, { ...input, ...args });
+                    const response = await app.inject({ method: request.method, url: request.path,
+                        headers: { authorization: `Bearer ${token}` }, payload: request.body });
+                    expect(response.statusCode, response.body).toBe(200);
+                };
+                await write(actions.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving });
+                const row = () => db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: {
+                    environmentId: production.id, key,
+                } } });
+                const requestStart = async (expectedRevision: number) => {
+                    const start = { ...input, expectedRevision, ruleId: 'everyone',
+                        shares: [{ versionId: 'a', percent: 30 }, { versionId: 'b', percent: 70 }],
+                        newVisitorsUntilMs: null, resultOnMs: null };
+                    const before = await row();
+                    const pending = await sessionAction(actions.DEPLOYMENT_VERSION_START_ACTION_ID_V1, start);
+                    expect(pending, JSON.stringify(pending)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+                    if (!pending.ok || !pending.result || typeof pending.result !== 'object' || !('artifactId' in pending.result)
+                        || typeof pending.result.artifactId !== 'string') throw new Error('Expected durable approval reference');
+                    const artifactId = pending.result.artifactId;
+                    const request = ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId }));
+                    expect(request.actionArgs).toEqual(start);
+                    expect(await row()).toEqual(before);
+                    return {
+                        approve: () => executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, ownerContext),
+                        readApproval: async () => ApprovalRequestV2Schema.parse(await artifacts.approvalsGet({ artifactId, serverId })),
+                    };
+                };
+                const ownedRead = await sessionAction(actions.DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                    { serverId, projectSourceId: source.source.id });
+                expect.soft(ownedRead, JSON.stringify(ownedRead)).toMatchObject({ ok: true,
+                    result: { items: [{ environmentId: production.id, key, mayChange: true }] } });
+                const other = await createFixture({ qualifiedPat: false });
+                const otherSource = await inTx(tx => createProjectSourceInTx(tx, other.account.id, {
+                    serverId, requestKey: crypto.randomUUID(), name: 'Another Account private source', audience: [],
+                }));
+                if (!otherSource.ok) throw new Error(otherSource.error);
+                const refusedRead = await sessionAction(actions.DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                    { serverId, projectSourceId: otherSource.source.id });
+                expect.soft(refusedRead, JSON.stringify(refusedRead)).toMatchObject({ ok: false, errorCode: 'deployment_unavailable' });
+                const first = await requestStart(1);
+                expect(await first.approve()).toMatchObject({ ok: true, result: { status: 'executed' } });
+                expect((await first.readApproval()).execution?.errorCode).toBeUndefined();
+                expect(await row()).toMatchObject({ revision: 2, serving: { test: { state: 'running' } } });
+                await write(actions.DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 2 });
+                expect(await row()).toMatchObject({ revision: 3, serving: { test: { state: 'stopped' } } });
+                const stale = await requestStart(3);
+                await write(actions.DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, { expectedRevision: 3 });
+                const off = await row();
+                const publicationsBefore = await db.deploymentVersionHistory.count({ where: { versionId: off.id } });
+                await stale.approve();
+                expect((await stale.readApproval()).execution?.errorCode).toBe('deployment_conflict');
+                expect(await row()).toEqual(off);
+                expect(await db.deploymentVersionHistory.count({ where: { versionId: off.id } })).toBe(publicationsBefore);
+            });
+        } finally {
+            await app.close();
+        }
+    }, 60_000);
+
     it('admits connected Session name set and clear, persists approval custody, and executes each decision once', async () => {
         const fixture = await createFixture({ qualifiedPat: false });
         const token = await auth.createToken(fixture.account.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });

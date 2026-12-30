@@ -1,0 +1,118 @@
+import * as React from 'react';
+import type { DeploymentReadDemandV1 } from '@happier-dev/deployments';
+
+import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
+import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { Modal } from '@/modal';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
+
+import { deploymentInsightsPath } from '../deploymentInsightsNavigation';
+import { useDeploymentProject } from '../useDeploymentProject';
+import { useDeploymentEnvironmentRecord } from '../useDeploymentReads';
+import { ClosedEnvironment } from './ClosedEnvironment';
+import { DeploymentDraftView } from './DeploymentDraftView';
+import { DeploymentFlagsView } from './DeploymentFlagsView';
+import { DeploymentFlagPage } from './DeploymentFlagPage';
+import { DeploymentTestsView, deploymentTestEntries } from './DeploymentTestsView';
+import { DeploymentTestView } from './DeploymentTestView';
+import type { DeploymentVersionActions, DeploymentVersionEffectResult } from './deploymentVersionViews';
+import { loadFlagCodeLines } from './loadFlagCodeLines';
+import { openFlagAgentSession } from './openFlagAgentSession';
+import { openFlagsRemoval } from './openFlagsRemoval';
+import { openTestStart } from './openTestStart';
+import { versionNow } from './testNow';
+import { useDeploymentChanges, useDeploymentVersionActions } from './useDeploymentVersions';
+import { changeTitle } from './versionWords';
+
+type Props = Readonly<{
+    lifetime: ServerAccountScopeLifetime;
+    demand: DeploymentReadDemandV1;
+    projectSourceId: string;
+    environmentId: string;
+    lens: 'tests' | 'flags';
+    /** The one change that is open. */
+    changeKey: string | undefined;
+    open: (subPath: string) => void;
+}>;
+
+/** Every press reads the Home again once it settled, so the page shows what visitors get now and never a guess. */
+function useSettledActions(actions: DeploymentVersionActions, refresh: () => Promise<void>, requestApproval: (id: string) => void): DeploymentVersionActions {
+    return React.useMemo(() => {
+        const settled = <Input,>(effect: (input: Input) => Promise<DeploymentVersionEffectResult>) => async (input: Input) => {
+            const result = await effect(input);
+            if (result.status === 'approval') requestApproval(result.approvalId);
+            else if (result.status !== 'changedMeanwhile') await refresh();
+            return result;
+        };
+        return { save: settled(actions.save), saveDraft: settled(actions.saveDraft), start: settled(actions.start), stop: settled(actions.stop), keep: settled(actions.keep),
+            turnOff: settled(actions.turnOff), setAudience: settled(actions.setAudience), keepOnPurpose: settled(actions.keepOnPurpose) };
+    }, [actions, refresh, requestApproval]);
+}
+
+/** Tests and flags of one Environment, with or without Analytics. */
+export function DeploymentVersionsPage({ lifetime, demand, projectSourceId, environmentId, lens, changeKey, open }: Props) {
+    const { serverId, accountId } = lifetime.scope;
+    const router = useRouter();
+    const project = useDeploymentProject(lifetime, projectSourceId, demand);
+    const environment = useDeploymentEnvironmentRecord(project.controller, environmentId, demand);
+    const read = useDeploymentChanges(lifetime, { projectSourceId }, demand);
+    const { refresh, drafts, items: changes } = read;
+    const approval = useActionApprovalContinuation({ scopeKey: `${serverId}:${accountId}:versions:${environmentId}`, serverId, onExecuted: () => { void refresh(); } });
+    const { requestApproval } = approval;
+    const actions = useSettledActions(useDeploymentVersionActions(lifetime, projectSourceId), refresh, requestApproval);
+    const openApproval = React.useCallback((id: string) => { router.pushRetainingCurrent(buildApprovalHref(id, serverId)); }, [router, serverId]);
+    const address = React.useMemo(() => ({ id: environmentId, projectSourceId }), [environmentId, projectSourceId]);
+    const openKey = React.useCallback((key: string) => open(deploymentInsightsPath(address, lens, key)), [address, lens, open]);
+    const back = React.useCallback(() => open(deploymentInsightsPath(address, lens)), [address, lens, open]);
+    const nowMs = React.useMemo(() => Date.now(), [changes]);
+    const items = React.useMemo(() => changes.map((change) => ({ ...change, environments: change.environments.map((version) => versionNow(version, nowMs)) })), [changes, nowMs]);
+    const entries = React.useMemo(() => deploymentTestEntries(items, environmentId), [environmentId, items]);
+    const counted = Boolean(environment.snapshot.value?.environment.telemetryPlacement);
+
+    const askAgent = async (kind: 'removePrompt' | 'askPrompt', keys: readonly string[]) => {
+        const flags = items.filter((change) => keys.includes(change.key)).map((change) => `${changeTitle(change)} (${change.key})`).join(', ');
+        const opened = await openFlagAgentSession(lifetime, { projectSourceId, prompt: t(`visitorVersions.${kind}`, { flags }) });
+        if (opened.status === 'refused') Modal.alert(t('visitorVersions.removeFromCode'), t('visitorVersions.codeAway'));
+    };
+    const removeFlags = (keys: readonly string[]) => openFlagsRemoval({ nowMs,
+        flags: items.filter((change) => keys.includes(change.key)).map((change) => ({ change, version: change.environments.find((candidate) => candidate.production) ?? change.environments.at(-1)! })),
+        loadLines: (wanted) => loadFlagCodeLines(lifetime, { projectSourceId, keys: wanted }), onRemove: (wanted) => askAgent('removePrompt', wanted) });
+
+    if (items.length === 0 && drafts.length === 0 && read.status !== 'ready') {
+        const loading = read.status === 'loading';
+        return <SurfaceStateCard kind={loading ? 'loading' : read.status === 'denied' ? 'denied' : 'unavailable'}
+            title={loading ? t('common.loading') : t('projects.deployments.allLoadErrorTitle')} diagnosticCode={read.code ?? undefined}
+            action={read.failure?.retryable ? { label: t('common.retry'), onPress: read.retry } : undefined} />;
+    }
+    const complete = read.closedEnvironments.length === 0 && read.failure === null;
+    const closed = read.closedEnvironments.find((candidate) => candidate.environmentId === environmentId);
+    if (changeKey === undefined) {
+        if (closed && (lens === 'tests' || items.length + drafts.length === 0)) return <ClosedEnvironment environment={closed} />;
+        return lens === 'tests'
+            ? <DeploymentTestsView entries={entries} nowMs={nowMs} visible={demand.visible} onOpen={openKey} />
+            : <DeploymentFlagsView changes={items} drafts={drafts} nowMs={nowMs} closedEnvironments={read.closedEnvironments} complete={complete} visible={demand.visible} onOpen={openKey}
+                onOpenDraft={(key, id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', key))}
+                onRemoveFromCode={removeFlags} onAskAgent={(keys) => void askAgent('askPrompt', keys)} />;
+    }
+    const change = items.find((candidate) => candidate.key === changeKey);
+    const version = change?.environments.find((candidate) => candidate.environmentId === environmentId);
+    if (closed) return <ClosedEnvironment environment={closed} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
+    const draft = lens === 'flags' && !version ? drafts.find((candidate) => candidate.key === changeKey && candidate.environmentId === environmentId) : undefined;
+    if (draft) return <DeploymentDraftView key={`${environmentId}:${changeKey}`} draft={draft} actions={actions} onBack={back} onOpenApproval={openApproval} />;
+    if (!change || !version) {
+        return <SurfaceStateCard kind="empty" title={t('visitorVersions.missing')} action={{ label: t(lens === 'tests' ? 'visitorVersions.tests' : 'visitorVersions.flags'), onPress: back }} />;
+    }
+    if (lens === 'flags') {
+        return <DeploymentFlagPage key={changeKey} lifetime={lifetime} projectSourceId={projectSourceId} change={change} closedEnvironments={read.closedEnvironments} complete={complete} environmentId={environmentId} actions={actions} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+            onSelectEnvironment={(id) => open(deploymentInsightsPath({ id, projectSourceId }, 'flags', changeKey))}
+            onTryWithVisitors={() => void openTestStart({ change, version, actions, counted, fromFlag: change.environments.filter((candidate) => candidate !== version), onOpenApproval: openApproval })}
+            onRemoveFromCode={() => removeFlags([changeKey])}
+            onOpenTest={() => open(deploymentInsightsPath(address, 'tests', changeKey))} />;
+    }
+    return <DeploymentTestView key={changeKey} change={change} version={version} actions={actions} counted={counted} nowMs={nowMs} onBack={back} onOpenApproval={openApproval}
+        onStart={() => void openTestStart({ change, version, actions, counted, onOpenApproval: openApproval })}
+        onTurnOnInsights={() => open(deploymentInsightsPath(address, 'enable'))} />;
+}

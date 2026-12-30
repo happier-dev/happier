@@ -117,8 +117,8 @@ export function isDeploymentControllerSetActionIdV1(value: string): value is 'de
 
 /** These finite roots need only the admitted Environment's approval relationship. */
 export function isDeploymentApprovalMetadataPreparationActionIdV1(value: string): value is
-  'deployments.environments.controller.set' | 'deployments.restart' | 'deployments.cancel' | DeploymentDomainDnsActionIdV1 {
-  return isDeploymentControllerSetActionIdV1(value) || value === 'deployments.restart'
+  'deployments.environments.controller.set' | 'deployments.restart' | 'deployments.cancel' | DeploymentDomainDnsActionIdV1 | DeploymentVersionWriteActionIdV1 {
+  return isDeploymentVersionWriteActionIdV1(value) || isDeploymentControllerSetActionIdV1(value) || value === 'deployments.restart'
     || value === DEPLOYMENT_CANCEL_ACTION_ID_V1 || isDeploymentDomainDnsActionIdV1(value);
 }
 
@@ -381,3 +381,24 @@ export function isDeploymentRootActionRoleAdmittedV1(rootActionId: string, role:
 }
 /** Read-only teardown preview role for a contributed data project removal. */
 export const DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 = 'projects.teardownPreview';
+
+export const DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 = 'deployment.version.save';
+export const DEPLOYMENT_VERSION_START_ACTION_ID_V1 = 'deployment.version.start';
+export const DEPLOYMENT_VERSION_STOP_ACTION_ID_V1 = 'deployment.version.stop';
+export const DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1 = 'deployment.version.keep';
+export const DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1 = 'deployment.version.turnOff';
+export const DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1 = 'deployment.version.setAudience';
+export const DEPLOYMENT_VERSION_LIST_ACTION_ID_V1 = 'deployment.version.list';
+
+export const DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1 = [
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+] as const;
+export type DeploymentVersionWriteActionIdV1 = typeof DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1[number];
+
+export function isDeploymentVersionWriteActionIdV1(value: string): value is DeploymentVersionWriteActionIdV1 {
+    return DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1.some(id => value === id);
+}
+
+export const DEPLOYMENT_VERSION_ACTION_IDS_V1 = [...DEPLOYMENT_VERSION_WRITE_ACTION_IDS_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1] as const;

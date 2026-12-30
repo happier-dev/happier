@@ -10,6 +10,10 @@ import {
     createPasswordEnvelopeAadV1, createPasswordEnvelopeAadV2,
     type PasswordWrappedRecoverySecret, type PasswordWrappedRecoverySecretV2,
 } from '@happier-dev/protocol/auth/accountPasswordCredential';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
 import { TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { TaskResourceV1Schema } from '@happier-dev/protocol/actions/internalTaskActions';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -575,6 +579,8 @@ describe('Account recovery key rotation', () => {
             registerKeyChallengeAuthRoute(app);
             taskRoutes(app);
             registerDiscussionRoutes(app);
+            artifactsRoutes(app);
+            registerDeploymentRoutes(app);
         }, async app => {
             const enrolled = await app.inject({ method: 'PATCH', url: '/v1/account/encryption', headers, payload: enrollment });
             expect(enrolled.statusCode, enrolled.body).toBe(200);
@@ -584,6 +590,34 @@ describe('Account recovery key rotation', () => {
                 if (result.status !== 'authenticated') throw new Error('Expected authenticated fixture content');
                 return result.value;
             };
+            const source = await inTx(tx => createProjectSourceInTx(tx, accountId, {
+                serverId: homeId, requestKey: randomUUID(), name: 'Private draft recovery', audience: [],
+            }));
+            if (!source.ok) throw new Error('Expected the draft Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: accountId, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const draft = { title: 'Private signup draft', sentence: 'Only after opening the draft', choices: [] };
+            const artifactId = randomUUID();
+            const dataKey = randomBytes(32);
+            try {
+                const recipient = (await inTx(tx => readCurrentAccountResourceRecipientsInTx(tx, [accountId]))).get(accountId);
+                if (!recipient) throw new Error('Expected an enrolled draft owner');
+                const keyEnvelope = await sealAccountRecipientDataKey({
+                    purpose: 'artifact', randomBytes, dataKey, recipient: { kind: 'other', recipient: recipient.recipient },
+                });
+                expect(await createArtifact({
+                    actorUserId: accountId, artifactId, kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+                    header: decodeBase64(await seal({ kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 }, dataKey)),
+                    body: decodeBase64(await seal({ body: JSON.stringify(draft) }, dataKey)),
+                    dataEncryptionKey: decodeBase64(keyEnvelope.encryptedDataKey),
+                    expectedOwnerContentPublicKeyFingerprint: keyEnvelope.recipientContentPublicKeyFingerprint,
+                })).toMatchObject({ ok: true });
+            } finally { dataKey.fill(0); }
+            const savedDraft = await app.inject({ method: 'POST', url: '/v1/deployments/environments/' + environment.id + '/versions/save',
+                headers, payload: { serverId: homeId, environmentId: environment.id, key: 'signup', expectedRevision: null, content: { artifactId, headerVersion: 1, bodyVersion: 1 } } });
+            expect(savedDraft.statusCode, savedDraft.body).toBe(200);
             const taskClient: TaskResourceClientOptionsV1 = {
                 accountId, readHomeId: () => homeId, requireCurrent: () => {},
                 request: async ({ method, path, body }) => {
@@ -872,6 +906,21 @@ describe('Account recovery key rotation', () => {
             if (!previousRoot) throw new Error('Expected the predecessor content root from recovery history');
             const earlierRecipient = await createXWingDraft11Recipient(deriveAccountXWingSeedV1(previousRoot));
             const kem = await loadXWingDraft11();
+            const listedDraft = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                headers: reopenedHeaders, payload: { serverId: homeId, projectSourceId: source.source.id } });
+            expect(listedDraft.statusCode, listedDraft.body).toBe(200);
+            const draftRef = listedDraft.json().items[0];
+            expect(draftRef).toMatchObject({ key: 'signup', revision: 1, serving: null, content: { artifactId, headerVersion: 1, bodyVersion: 1 } });
+            const retainedDraft = await app.inject({ method: 'GET', url: '/v1/artifacts/' + draftRef.content.artifactId,
+                headers: reopenedHeaders });
+            expect(retainedDraft.statusCode, retainedDraft.body).toBe(200);
+            const draftWire = retainedDraft.json();
+            const draftKey = openEncryptedDataKeyEnvelopeV1({
+                envelope: decodeBase64(draftWire.dataEncryptionKey), purpose: 'artifact', recipient: earlierRecipient, kem,
+            });
+            if (!draftKey) throw new Error('Expected the retained deployment draft key to open');
+            try { expect(await open(draftWire.body, draftKey)).toEqual({ body: JSON.stringify(draft) }); }
+            finally { draftKey.fill(0); }
             const openTaskKey = (encryptedDataKey: string | null) => {
                 const key = encryptedDataKey && openEncryptedDataKeyEnvelopeV1({
                     envelope: decodeBase64(encryptedDataKey), purpose: 'task', recipient: earlierRecipient, kem });

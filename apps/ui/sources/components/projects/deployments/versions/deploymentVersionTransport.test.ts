@@ -1,0 +1,238 @@
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
+import {
+    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
+    DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
+    type DeploymentVersionServingV1,
+} from '@happier-dev/protocol';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { addSealingAccountHomeForTests } from '@/dev/testkit/harness/accountResourceRecipient';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { act, renderHook } from '@/dev/testkit/hooks/renderHook';
+import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { encodeBase64 } from '@/encryption/base64';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+
+const homes = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(homes);
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({
+    renderCustomModals: true, confirmResult: true,
+}).module);
+const { createDeploymentReadTransport } = await import('../deploymentReadTransport');
+const { useDeploymentChanges, useDeploymentVersionActions } = await import('./useDeploymentVersions');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+
+describe('the Deployment Changes Home read', () => {
+    beforeEach(() => homes.reset());
+    afterEach(() => standardCleanup());
+
+    it('retries the same explanation after a failed Home read', async () => {
+        const { useDeploymentVersionExplanation } = await import('./useDeploymentVersionPrivateReads');
+        const accountId = 'explanation-reader';
+        const serverId = await homes.addHome({ name: 'Versions', serverUrl: 'https://explanation-retry.test',
+            serverIdentityId: `srv_${'6'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        const path = '/v1/deployments/environments/prod/versions/explanation';
+        let available = false;
+        homes.answer(serverId, path, { select: () => available
+            ? { body: { versionId: 'new', reason: 'team', groupName: null, ruleRevision: 4, ranAtMs: 100 } }
+            : { status: 404, body: { ok: false, error: 'deployment_unavailable', errorCode: 'deployment_unavailable' } } });
+        const read = await renderHook(() => useDeploymentVersionExplanation(lifetime,
+            { environmentId: 'prod', key: 'price', path: '/', team: true }));
+        await vi.waitFor(() => expect(read.getCurrent()).toMatchObject({ status: 'unavailable', code: 'deployment_unavailable' }));
+        available = true;
+        await act(async () => read.getCurrent().retry());
+        await vi.waitFor(() => expect(read.getCurrent()).toMatchObject({
+            status: 'ready', data: { versionId: 'new', reason: 'team' },
+        }));
+    });
+
+    it('retains the last history and group results across revision refresh and failure', async () => {
+        const { useDeploymentAudienceChoices, useDeploymentVersionHistory } = await import('./useDeploymentVersionPrivateReads');
+        const accountId = 'revision-reader';
+        const serverId = await homes.addHome({ name: 'Versions', serverUrl: 'https://version-refresh.test',
+            serverIdentityId: `srv_${'7'.repeat(32)}`, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        const items = [{ id: 'h1', atMs: 1, byName: null, kind: 'created', audience: null }];
+        const groups = [{ id: 'beta', name: 'Beta' }];
+        const refresh = createDeferred<void>();
+        let fail = false;
+        homes.answer(serverId, '/v1/deployments/environments/prod/versions/history', { select: async () => {
+            if (!fail) return { body: { items } };
+            await refresh.promise;
+            return { status: 404, body: { ok: false, error: 'deployment_unavailable', errorCode: 'deployment_unavailable' } };
+        } });
+        homes.answer(serverId, '/v1/deployments/environments/prod/versions/audience-choices', { select: async () => {
+            if (!fail) return { body: { groups } };
+            await refresh.promise;
+            return { status: 403, body: { ok: false, error: 'deployment_access_denied', errorCode: 'deployment_access_denied' } };
+        } });
+        const read = await renderHook(({ revision }: { revision: number }) => ({
+            history: useDeploymentVersionHistory(lifetime, { environmentId: 'prod', key: 'price', revision }),
+            choices: useDeploymentAudienceChoices(lifetime, { environmentId: 'prod', revision }),
+        }), { initialProps: { revision: 1 } });
+        await vi.waitFor(() => expect(read.getCurrent()).toMatchObject({
+            history: { status: 'ready', items }, choices: { status: 'ready', groups },
+        }));
+        fail = true;
+        await read.rerender({ revision: 2 });
+        expect(read.getCurrent()).toMatchObject({ history: { status: 'loading', items }, choices: { status: 'loading', groups } });
+        await act(async () => refresh.resolve());
+        await vi.waitFor(() => expect(read.getCurrent()).toMatchObject({
+            history: { status: 'unavailable', items }, choices: { status: 'denied', groups },
+        }));
+    });
+
+    it.each(['plain', 'e2ee'] as const)('opens published versions and private drafts through a single %s Artifact batch', async mode => {
+        const accountId = 'account-owner';
+        const home = { name: 'Versions', serverUrl: 'https://deployment-versions.test', serverIdentityId: 'srv_deployment_versions', accountId };
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const serverId = mode === 'e2ee'
+            ? (await addSealingAccountHomeForTests(homes, {
+                ...home, credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+            })).serverId
+            : await homes.addHome({ ...home, accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId, projectSourceId: 'project-source' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const writer = await captureLazyActionAccountContext(serverId);
+        const versions = [{ id: 'old', value: { kind: 'text', text: 'unchanged' } },
+            { id: 'new', value: { kind: 'text', text: 'improved' } }];
+        const items = [];
+        try {
+            for (const [environmentId, title] of [['preview', 'Preview draft'], ['production', 'Production draft'], ['draft-only', 'Private draft']]) {
+                const { artifactId, revision } = await writer.createArtifactDocument({
+                    header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title },
+                    body: JSON.stringify({ title, sentence: 'Only in the Artifact', choices: [{ id: 'new', name: title, sentence: null }] }),
+                });
+                items.push({ environmentId, environmentName: environmentId, production: environmentId === 'production',
+                    key: 'offers/été', revision: 1, serving: environmentId === 'draft-only' ? null : { allowedOrigins: [], originalVersionId: 'old',
+                        versions, rules: [{ id: 'r', versionId: 'new', kind: 'share', off: false, percent: 40 }], test: null },
+                    content: { artifactId, ...revision }, changedAtMs: 1, lastAskedOnDay: null, mayChange: true,
+                    latestPublication: environmentId === 'draft-only' ? null : { revision: 1, accountId, publishedAtMs: 5 },
+                });
+            }
+        } finally { writer.dispose(); }
+        homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, { body: { items } });
+
+        const controller = createDeploymentReadControllerV1({ scope, transport: createDeploymentReadTransport(lifetime) });
+        const lease = controller.acquireChanges({ mounted: true, visible: true, focused: true });
+        try {
+            await lease.refresh();
+            expect(lease.getSnapshot()).toMatchObject({ status: 'ready', value: { coverage: 'complete',
+                drafts: [{ key: 'offers/été', environmentId: 'draft-only', title: 'Private draft', choices: [{ id: 'new', name: 'Private draft' }] }],
+                items: [{
+                key: 'offers/été', title: 'Preview draft', sentence: 'Only in the Artifact',
+                environments: [
+                    { environmentId: 'preview', choices: [{ name: null }, { name: 'Preview draft' }], audience: { share: 40 }, publishedAtMs: 5, serving: items[0].serving },
+                    { environmentId: 'production', choices: [{ name: null }, { name: 'Production draft' }], audience: { share: 40 } },
+                ],
+            }] } });
+            expect(homes.requests.filter(request => request.path === DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toHaveLength(1);
+            expect(homes.requests.filter(request => request.path === '/v1/artifacts/read')).toHaveLength(1);
+        } finally {
+            lease.release();
+            controller.retire();
+        }
+    });
+
+    it('starts, reopens, stops, and retains Home refusals through the App Action front door', async () => {
+        const accountId = 'effect-owner';
+        const projectSourceId = 'effect-project';
+        const serverIdentityId = `srv_${'5'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Effect Home', serverUrl: 'https://deployment-effects.test',
+            serverIdentityId, accountId, currentAccount: true, accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const environmentId = 'effect-environment';
+        const key = 'offers/été';
+        const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId,
+            owner: { kind: 'account', accountId } });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        await homes.setActionPolicy(serverId, [DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1], 'ui', 'allowed');
+        const writer = await captureLazyActionAccountContext(serverId);
+        let content;
+        try {
+            const { artifactId, revision } = await writer.createArtifactDocument({
+                header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: 'Reopen this draft' },
+                body: JSON.stringify({ title: 'Reopen this draft', sentence: null, choices: [{ id: 'new', name: 'Challenger', sentence: null }] }),
+            });
+            content = { artifactId, ...revision };
+        } finally { writer.dispose(); }
+        const shares = [{ versionId: 'old', percent: 50 }, { versionId: 'new', percent: 50 }];
+        let revision = 1;
+        const serving: DeploymentVersionServingV1 = { originalVersionId: 'old', versions: [
+            { id: 'old', value: { kind: 'text', text: 'unchanged' } },
+            { id: 'new', value: { kind: 'text', text: 'improved' } },
+        ], rules: [{ id: 'rollout', versionId: 'old', kind: 'everyone', off: false }], allowedOrigins: [], test: null };
+        let test: DeploymentVersionServingV1['test'] = null;
+        let off = false;
+        let denied = false;
+        homes.answer(serverId, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, {
+            select: () => ({ body: { items: [{ environmentId, environmentName: 'Preview', production: false, key, revision,
+                serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off })), test }, content, changedAtMs: revision, lastAskedOnDay: null, mayChange: true }] } }),
+        });
+        const startPath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1).replace(':environmentId', environmentId);
+        const stopPath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1).replace(':environmentId', environmentId);
+        const success = () => ({ body: { environmentId, key, revision: ++revision } });
+        homes.answer(serverId, startPath, {
+            select: input => {
+                if (denied) return { status: 403, body: { ok: false, error: 'deployment_access_denied' } };
+                expect(input).toMatchObject({ environmentId, key, expectedRevision: 1, shares, ruleId: 'rollout' });
+                expect(input).not.toHaveProperty('plan');
+                test = { id: 'experiment', ruleId: 'rollout', shares, allocationRevision: 2, round: 1,
+                    startedAtMs: 2, newVisitorsUntilMs: null, resultOnMs: null, state: 'running', endedAtMs: null, keptVersionId: null };
+                return success();
+            },
+        });
+        homes.answer(serverId, stopPath, {
+            select: input => {
+                if (!test || input === null || typeof input !== 'object' || !('expectedRevision' in input)
+                    || input.expectedRevision !== revision) return { status: 409, body: { ok: false, error: 'deployment_conflict' } };
+                expect(input).toMatchObject({ environmentId, key, expectedRevision: 2 });
+                test = { ...test, state: 'stopped', endedAtMs: 3 };
+                off = true;
+                return success();
+            },
+        });
+
+        const demand = { mounted: true, visible: true, focused: true };
+        const open = () => renderHook(() => ({
+            read: useDeploymentChanges(lifetime, { projectSourceId }, demand),
+            actions: useDeploymentVersionActions(lifetime, projectSourceId),
+        }));
+        const start = { environmentId, key, expectedRevision: 1, shares, newVisitorsUntilMs: null, resultOnMs: null, ruleId: 'rollout', plan: null };
+        const page = await open();
+        try {
+            await vi.waitFor(() => expect(page.getCurrent().read.items[0]?.environments[0]?.revision).toBe(1));
+            await act(async () => expect(await page.getCurrent().actions.start(start)).toMatchObject({ status: 'done' }));
+            await vi.waitFor(() => expect(page.getCurrent().read.items[0]?.environments[0])
+                .toMatchObject({ revision: 2, test: { state: 'running', shares } }));
+        } finally { await page.unmount(); }
+
+        const reopened = await open();
+        try {
+            await vi.waitFor(() => expect(reopened.getCurrent().read.items[0]).toMatchObject({
+                title: 'Reopen this draft', environments: [{ revision: 2, test: { state: 'running', shares } }],
+            }));
+            await act(async () => expect(await reopened.getCurrent().actions.stop({ environmentId, key, expectedRevision: 2 }))
+                .toMatchObject({ status: 'done' }));
+            await vi.waitFor(() => expect(reopened.getCurrent().read.items[0]?.environments[0])
+                .toMatchObject({ revision: 3, off: true, test: { state: 'stopped' } }));
+            await act(async () => expect(await reopened.getCurrent().actions.stop({ environmentId, key, expectedRevision: 2 }))
+                .toMatchObject({ status: 'changedMeanwhile', code: 'deployment_conflict', failure: { errorCode: 'deployment_conflict' } }));
+            denied = true;
+            await act(async () => expect(await reopened.getCurrent().actions.start({ ...start, expectedRevision: 3 }))
+                .toMatchObject({ status: 'refused', reason: 'noRight', code: 'deployment_access_denied',
+                    failure: { errorCode: 'deployment_access_denied' } }));
+            expect(reopened.getCurrent().read.items[0]?.environments[0]).toMatchObject({ revision: 3, test: { state: 'stopped' } });
+        } finally { await reopened.unmount(); }
+    });
+});

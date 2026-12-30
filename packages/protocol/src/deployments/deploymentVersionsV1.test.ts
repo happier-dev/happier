@@ -1,0 +1,32 @@
+import { expect, it } from 'vitest';
+import { decideDeploymentVersionV1, type DeploymentVersionServingV1 } from './deploymentVersionsV1.js';
+
+it('keeps admitted visitors until the result date, then serves the original if no version was kept', () => {
+    const serving: DeploymentVersionServingV1 = {
+        versions: [
+            { id: 'a', value: { kind: 'text', text: 'Original' } },
+            { id: 'b', value: { kind: 'text', text: 'Changed' } },
+        ],
+        originalVersionId: 'a', allowedOrigins: [],
+        rules: [{ id: 'landing', kind: 'everyone', off: false, versionId: 'b' }],
+        test: {
+            id: 'test-1', ruleId: 'landing', round: 1, allocationRevision: 2, startedAtMs: 1,
+            shares: [{ versionId: 'b', percent: 100 }], newVisitorsUntilMs: 10, resultOnMs: 20,
+            state: 'running', endedAtMs: null, keptVersionId: null,
+        },
+    };
+    const row = { serving, key: 'signup-page', revision: 2 };
+    const admitted = { path: '/', consent: 'allowed' as const, visitorId: 'returning', pins: [] };
+    const first = decideDeploymentVersionV1(row, admitted, 5);
+    expect(first?.assignment).toMatchObject({ round: 1, allocationRevision: 2 });
+    if (!first?.assignment) throw new Error('Expected the visitor to receive a pin');
+    const returning = { ...admitted, pins: [first.assignment] };
+    expect(decideDeploymentVersionV1(row, returning, 10)).toMatchObject({ versionId: 'b', assignment: first.assignment });
+    expect(decideDeploymentVersionV1(row, { ...admitted, visitorId: 'new' }, 10)).toMatchObject({ versionId: 'a' });
+    const afterResult = decideDeploymentVersionV1(row, returning, 20);
+    expect(afterResult).toMatchObject({ versionId: 'a' });
+    expect(afterResult).not.toHaveProperty('assignment');
+    const stopped = { ...row, serving: { ...serving, rules: serving.rules.map(rule => ({ ...rule, off: true })),
+        test: { ...serving.test!, state: 'stopped' as const, endedAtMs: 8 } } };
+    expect(decideDeploymentVersionV1(stopped, returning, 9)).toMatchObject({ key: row.key, revision: row.revision, versionId: 'a', reason: 'off' });
+});

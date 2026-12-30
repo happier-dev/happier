@@ -1,6 +1,7 @@
 export * from './controller/createDeploymentReadControllerV1.js';
 export * from './telemetry/export.js';
 export type * from './controller/deploymentReadControllerTypes.js';
+export type * from './projection/deploymentVersionViews.js';
 export * from './controller/deploymentObservationDemand.js';
 export * from './targets/deploymentTargetCatalog.js';
 export * from './configuration/resolveDeploymentCreationDefaultsV1.js';

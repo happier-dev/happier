@@ -1,0 +1,144 @@
+import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { versionLetter } from './versionWords';
+
+type Range = Readonly<{ lower: number; upper: number }>;
+type Measured = Readonly<{
+    id: string;
+    unit: string;
+    direction: 'higher' | 'lower';
+    versions: readonly Readonly<{ version: string; n: number; value: number | null; range: Range | null }>[];
+}>;
+
+/** What this page reads of the one finished result (`VersionComparisonResultV1`). */
+export type TestComparison = Readonly<{
+    readAt: number;
+    case: 'collecting' | 'last-visitors' | 'one-winner' | 'several-winners' | 'too-close' | 'too-few' | 'limit-uncertain' | 'limit-exceeded'
+        | 'stopped' | 'uneven' | 'display-gap' | 'missing-evidence' | 'in-order';
+    keepVersion: string | null;
+    qualifyingVersions: readonly string[];
+    gaps: readonly Readonly<{ reason: 'retention' | 'monthly-allowance' | 'collector-away' | 'rollback' | 'move' | 'answer-refused'; since: number; until?: number }>[];
+    versions: readonly Readonly<{ version: string; assigned: number; displayed: number; couldntShow: number }>[];
+    goals: readonly (Measured & Readonly<{ purpose: 'main' | 'exploratory'; contrasts: readonly Readonly<{ version: string; difference: number | null; range: Range | null }>[] }>)[];
+    limits: readonly (Measured & Readonly<{ contrasts: readonly Readonly<{ version: string; judgment: 'within' | 'worse' | 'uncertain' }>[] }>)[];
+    cohorts: readonly Readonly<{ at: number; evidence: 'known' | 'unavailable'; versions: readonly Readonly<{ version: string; assigned: number; waiting: number }>[] }>[];
+}>;
+
+export type TestMeasure = Readonly<{ title: string; kind: 'rate' | 'frequency' | 'amount' | 'latency' }>;
+
+/** One reading of a test, with what each of its measures is called. */
+export type DeploymentTestReading = Readonly<{ comparison: TestComparison; measures: Readonly<Record<string, TestMeasure>> }>;
+
+export function measureOf(reading: DeploymentTestReading, id: string): TestMeasure {
+    return reading.measures[id] ?? { title: id, kind: 'rate' };
+}
+
+/** "5.0", "€1.24" or "340 ms". */
+export function measureFigure(kind: TestMeasure['kind'], unit: string, value: number): string {
+    const digits = { minimumFractionDigits: 1, maximumFractionDigits: 1 } as const;
+    if (kind === 'rate') return formatWithCachedNumberFormatter(value * 100, undefined, digits);
+    if (kind === 'frequency') return formatWithCachedNumberFormatter(value, undefined, digits);
+    if (kind === 'latency' && unit === 'ms') {
+        return value < 1000 ? formatWithCachedNumberFormatter(value, undefined, { style: 'unit', unit: 'millisecond', maximumFractionDigits: 0 })
+            : formatWithCachedNumberFormatter(value / 1000, undefined, { style: 'unit', unit: 'second', ...digits });
+    }
+    if (kind === 'amount' && /^[A-Z]{3}$/.test(unit)) return formatWithCachedNumberFormatter(value, undefined, { style: 'currency', currency: unit });
+    return `${formatWithCachedNumberFormatter(value, undefined, { maximumFractionDigits: 2 })} ${unit}`;
+}
+
+/** What stands behind the figure: "of 100", "per visitor", or nothing. */
+export function measureSuffix(kind: TestMeasure['kind'], soFar: boolean): string {
+    if (kind === 'rate') return t(soFar ? 'visitorVersions.ofHundredSoFar' : 'visitorVersions.ofHundredPlain');
+    if (kind === 'latency') return soFar ? t('visitorVersions.soFar') : '';
+    return t(soFar ? 'visitorVersions.perVisitorSoFar' : 'visitorVersions.perVisitor');
+}
+
+const spokenFigure = (kind: TestMeasure['kind'], unit: string, value: number) => [measureFigure(kind, unit, value), measureSuffix(kind, false)].filter(Boolean).join(' ');
+
+/** What speaks against the numbers while the test still runs. */
+export function readingTrouble(comparison: TestComparison): boolean {
+    return comparison.case === 'uneven' || comparison.case === 'display-gap' || comparison.case === 'missing-evidence';
+}
+
+export type TestAnswer = Readonly<{
+    title: string;
+    description: string;
+    /** The version this answer is about, beside today's. */
+    versionId: string | null;
+    /** It may be named as better. */
+    winner: boolean;
+    keep: 'keep' | 'anyway' | null;
+    next: 'round' | 'again' | null;
+}>;
+
+function better(goal: Measured, a: number, b: number): boolean {
+    return goal.direction === 'higher' ? a > b : a < b;
+}
+
+/** The version with the best value beside today's; every sentence and the wide lane speak about this one. */
+function bestVersion(comparison: TestComparison, among: readonly string[]): string | null {
+    const goal = comparison.goals.find((candidate) => candidate.purpose === 'main');
+    let best: { id: string; value: number } | null = null;
+    for (const { version, value } of goal?.versions ?? []) {
+        if (value === null || !among.includes(version)) continue;
+        if (!best || better(goal!, value, best.value)) best = { id: version, value };
+    }
+    return best?.id ?? null;
+}
+
+const GAP_WORDS = {
+    'monthly-allowance': 'visitorVersions.gapAllowance',
+    retention: 'visitorVersions.gapRetention',
+    'collector-away': 'visitorVersions.gapAway',
+    rollback: 'visitorVersions.gapRollback',
+    move: 'visitorVersions.gapMove',
+    'answer-refused': 'visitorVersions.gapRefused',
+} as const;
+
+/** What the test brought back, in one sentence and what it stands on. Null while it is still collecting. */
+export function testAnswer(reading: DeploymentTestReading, choices: readonly DeploymentVersionChoiceView[], day: (atMs: number) => string): TestAnswer | null {
+    const { comparison } = reading;
+    const letter = (id: string) => versionLetter(choices.findIndex((choice) => choice.id === id));
+    const originalId = choices.find((choice) => choice.original)?.id;
+    const challengers = choices.filter((choice) => !choice.original).map((choice) => choice.id);
+    const best = comparison.keepVersion ?? bestVersion(comparison, comparison.qualifyingVersions.length > 0 ? comparison.qualifyingVersions : challengers);
+    const name = best === null ? '' : letter(best);
+    const goal = comparison.goals.find((candidate) => candidate.purpose === 'main');
+    const kind = goal ? measureOf(reading, goal.id).kind : 'rate';
+    const at = (id: string | null | undefined) => goal?.versions.find((version) => version.version === id);
+    const now = at(best);
+    const before = at(originalId);
+    const people = formatWithCachedNumberFormatter(Math.min(now?.n ?? 0, before?.n ?? 0));
+    const measured = goal && now?.value != null && before?.value != null
+        ? { goal: measureOf(reading, goal.id).title, now: spokenFigure(kind, goal.unit, now.value), before: spokenFigure(kind, goal.unit, before.value), people } : null;
+    const answer = (title: string, description: string, rest: Partial<TestAnswer> = {}): TestAnswer =>
+        ({ title, description, versionId: best, winner: false, keep: null, next: 'again', ...rest });
+    const limit = (judgment: 'worse' | 'uncertain') => {
+        const found = comparison.limits.find((candidate) => candidate.contrasts.some((contrast) => contrast.version === best && contrast.judgment === judgment))
+            ?? comparison.limits.find((candidate) => candidate.contrasts.some((contrast) => contrast.judgment === judgment));
+        return found ? measureOf(reading, found.id).title : '';
+    };
+    switch (comparison.case) {
+        case 'one-winner': return answer(t('visitorVersions.resWinner', { version: name }), measured ? t('visitorVersions.descBetter', measured) : '', { winner: true, keep: 'keep', next: 'round' });
+        case 'several-winners': return answer(t('visitorVersions.resWinners', { versions: comparison.qualifyingVersions.map(letter).sort().join(', ') }),
+            [measured ? t('visitorVersions.descBetter', measured) : '', t('visitorVersions.descWinners', { version: name })].filter(Boolean).join(' '), { winner: true, keep: 'keep', next: 'round' });
+        case 'too-close': return answer(t('visitorVersions.resClose'), measured ? t('visitorVersions.descClose', measured) : '');
+        case 'too-few': return answer(t('visitorVersions.resFew'), t('visitorVersions.descFew', { people }));
+        case 'limit-uncertain': return answer(t('visitorVersions.resLimitOpen', { version: name }), t('visitorVersions.descLimitOpen', { limit: limit('uncertain') }), { keep: 'anyway' });
+        case 'limit-exceeded': return answer(t('visitorVersions.resLimitBroken', { version: name }), t('visitorVersions.descLimitBroken', { limit: limit('worse') }), { keep: 'anyway' });
+        case 'uneven': return answer(t('visitorVersions.resUneven'), t('visitorVersions.descUneven'));
+        case 'display-gap': {
+            const hidden = [...comparison.versions].sort((a, b) => b.couldntShow / Math.max(1, b.assigned) - a.couldntShow / Math.max(1, a.assigned))[0]?.version ?? best;
+            return answer(t('visitorVersions.resDisplay', { version: hidden === null || hidden === originalId ? t('visitorVersions.today') : letter(hidden) }), t('visitorVersions.descDisplay'), { versionId: hidden });
+        }
+        case 'missing-evidence': {
+            const gap = comparison.gaps[0];
+            return answer(t('visitorVersions.resMissing'), gap ? t(GAP_WORDS[gap.reason], { since: day(gap.since) }) : t('visitorVersions.descMissing'));
+        }
+        case 'in-order': return answer(t('visitorVersions.resOrder'), t('visitorVersions.descOrder'), { keep: best === null ? null : 'anyway' });
+        case 'stopped': return { title: t('visitorVersions.stoppedTitle'), description: '', versionId: null, winner: false, keep: null, next: 'again' };
+        default: return null;
+    }
+}

@@ -1,3 +1,4 @@
+import { deploymentVersionActionSpecsV1 } from './deploymentVersions.js';
 import { deploymentActionChangesAccount } from './deploymentAccountChanges.js';
 import { joinApprovalSentences, phrase } from './approvalPhrase.js';
 import { isPreparedHostedDeploymentActionV1 } from '../../deployments/deploymentDeployIntentV1.js';
@@ -620,6 +621,7 @@ const deploymentBrokerCredentialApproval = {
 // factory's entire inferred array of spread Action metadata and schemas.
 export type DeploymentActionSpecsV1 = ReadonlyArray<
   { [TId in DeploymentActionIdV1]: DeploymentActionSpec<TId> }[DeploymentActionIdV1]
+  | ReturnType<typeof deploymentVersionActionSpecsV1>[number]
   | DeploymentTargetCheckActionSpec
   | DeploymentHostedAnalyticsQueryActionSpec
   | HomeDomainActionRow<
@@ -638,6 +640,7 @@ export type DeploymentActionSpecsV1 = ReadonlyArray<
 /** Storage declarations and real daemon effects share this single Action front door. */
 function createDeploymentActionSpecsV1(): DeploymentActionSpecsV1 {
   return [
+  ...deploymentVersionActionSpecsV1(),
   ...deploymentBrokerCredentialSpecs.map(spec => ({ ...spec, ...deploymentBrokerCredentialApproval })),
   {
     ...deploymentSpec(deploymentActionIds.DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1, 'Turn on or off the maintenance page',

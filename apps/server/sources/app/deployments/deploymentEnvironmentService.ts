@@ -39,7 +39,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { Tx } from '@/storage/inTx';
 import { publishAutomationAssignmentResidencyChangesInTx } from '@/app/automations/automationChangePublisher';
 import type { Prisma } from '@prisma/client';
-import { resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
+import { canDeployDeploymentEnvironment, resolveDeploymentEnvironmentAdmissionInTx, admitDeploymentMachineInTx, admitDeploymentMachinesInTx, deploymentFailure, refuseDeploymentEnvironmentChange, projectDeploymentEnvironmentIssueAccess, canEditDeploymentEnvironmentData,
     admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, admitDeploymentCopyRestoreRecipientInTx,
     isHostedDeploymentOwner, projectDeploymentSourceAdmissionRead, type DeploymentAuthentication, type DeploymentSourceAdmission } from './deploymentAdmission';
 import { artifactSavedByFromActionContextV1, createArtifactBodyEnvelopeV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
@@ -55,6 +55,7 @@ import { hasCurrentManagedDataTargetLinkInTx, linkDeploymentTargetForAdmittedEnv
 import { admitDeploymentEnvironmentPrincipalsInTx, createDeploymentEnvironmentPrincipalRows, deploymentEnvironmentPrincipalSelect,
     readDeploymentEnvironmentPrincipals, replaceDeploymentEnvironmentPrincipalsInTx, sameDeploymentEnvironmentPrincipals,
     type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
+import { copyDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { admitPreviewEnvironmentRelationInTx } from './previewEnvironmentRelation';
 import { readDeploymentDomainInventoryInTx } from './deploymentDomainService';
 import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
@@ -730,6 +731,12 @@ async function createDeploymentEnvironmentForSourceInTx(tx: Tx, actorAccountId: 
             throw new DeploymentEnvironmentCreationError(deploymentFailure('deployment_conflict'));
         }
         throw error;
+    });
+    const flagSourceId = row.purpose === 'preview' ? row.previewTemplateEnvironmentId
+        : copied?.ok && copied.row.projectSourceId === row.projectSourceId
+            && canDeployDeploymentEnvironment(copied.admission, copied.row) ? copied.row.id : undefined;
+    if (flagSourceId) await copyDeploymentVersionsInTx(tx, {
+        sourceEnvironmentId: flagSourceId, environmentId: row.id, actorAccountId, preview: row.purpose === 'preview', now,
     });
     let revision = row.revision;
     let runtimeTargetLinkId: string | undefined;

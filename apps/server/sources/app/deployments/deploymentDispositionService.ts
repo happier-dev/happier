@@ -1,3 +1,4 @@
+import { endDeploymentVersionsInTx } from './deploymentVersionLifecycle';
 import { z } from 'zod/mini';
 import { afterTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
@@ -409,6 +410,7 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     const environment = await tx.deploymentEnvironment.updateMany({ where: { id: loaded.row.id, revision: loaded.row.revision },
         data: { ...(selected ? { runtimeTargetLinkId: null, ...clearedDeploymentTelemetryPendingAssignment } : {}), revision: { increment: 1 } } });
     if (environment.count !== 1) throw new Error('Locked deployment Environment changed during disposition');
+    if (selected) await endDeploymentVersionsInTx(tx, loaded.row.id, actorAccountId, now);
     const revision = loaded.row.revision + 1, targetLinkRevision = link.revision + 1;
     await saveRepeatKey(tx, key, writeAcknowledgement(digest, revision, targetLinkRevision, input.detachKeepRunning === true,
         closes), defaultRepeatKeyExpiresAt(now));
@@ -576,6 +578,8 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
             telemetryEventsEnabled: false, analyticsPublicKeyHash: null, ...clearedDeploymentTelemetryPendingAssignment,
             revision: { increment: 1 } } });
     if (changed.count !== 1) throw new TransactionReplayRequiredError('deployment-environment-revision-changed');
+    await tx.deploymentVersion.deleteMany({ where: { environmentId: environment.id } });
+    await tx.deploymentVersionAudienceGroup.deleteMany({ where: { environmentId: environment.id } });
     await recordHostedAnalyticsEnvironmentErasureInTx(tx, environment, process.env);
     await publishSavedSecretUsageChangesInTx(tx,
         (readDeploymentBindingSavedSecretRevisionsV1(environment.referencedSavedSecretRevisions) ?? []).map(capture => capture.resourceId));

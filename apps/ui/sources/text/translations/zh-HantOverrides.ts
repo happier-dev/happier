@@ -48,6 +48,7 @@ import { deploymentRecovery } from './features/deploymentRecovery.zh-Hant';
 import { approvalProfilePage } from './features/approvalProfilePage.zh-Hant';
 import { apiTokenRecord } from './features/apiTokenRecord.zh-Hant';
 import { apiTokenActions } from './features/apiTokenActions.zh-Hant';
+import { visitorVersions } from './features/visitorVersions.zh-Hant';
 import { publicIdentity } from './features/publicIdentity.zh-Hant';
 import { connectAssistant } from './features/connectAssistant.zh-Hant';
 import { themeSurfaces } from './features/themeSurfaces.zh-Hant';
@@ -18043,6 +18044,7 @@ settingsSession: {
   ...approvalProfilePage,
   ...apiTokenRecord,
   ...apiTokenActions,
+  ...visitorVersions,
   ...publicIdentity,
   ...connectAssistant,
   ...themeSurfaces,

@@ -9917,3 +9917,11 @@ export * from './account/settings/themeProfiles.js';
 export * from './bots/templates/botTemplateV1.js';
 export * from './bots/templates/botTemplateArtifactSharingV1.js';
 export * from './mcp/servers/portableMcpDefinitionV1.js';
+
+export * from './deployments/deploymentVersionsV1.js';
+export {
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+} from './deployments/deploymentActionIdsV1.js';
+export { deploymentVersionWriteHttpPathV1 } from './actions/specs/deploymentVersions.js';

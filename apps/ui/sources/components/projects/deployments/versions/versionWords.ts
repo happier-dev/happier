@@ -1,0 +1,90 @@
+import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+
+import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import type { DeploymentChangeView, DeploymentVersionChoiceView, DeploymentVersionView } from './deploymentVersionViews';
+
+/** A, B, C for everything beside today's version. */
+export function versionLetter(index: number): string {
+    return String.fromCharCode(64 + index);
+}
+
+export function versionValueWords(value: DeploymentVersionChoiceView['value']): string {
+    switch (value.kind) {
+        case 'text': return value.text;
+        case 'number': return formatWithCachedNumberFormatter(value.number);
+        case 'branch': return value.name;
+        case 'page': return value.address;
+    }
+}
+
+/** What a version is called: its own name, or its words where no picture already shows them. */
+export function versionName(version: DeploymentVersionChoiceView): string {
+    if (version.name) return version.name;
+    if (!version.picture) return '';
+    if (version.original) return t('visitorVersions.original');
+    return versionValueWords(version.value);
+}
+
+export function versionSpokenName(version: DeploymentVersionChoiceView, index: number): string {
+    const words = versionName(version) || versionValueWords(version.value);
+    return `${version.original ? t('visitorVersions.today') : versionLetter(index)}. ${words}`;
+}
+
+export function changeTitle(change: Pick<DeploymentChangeView, 'title' | 'key'>): string {
+    return change.title?.trim() || change.key;
+}
+
+export function versionTestRuns(version: DeploymentVersionView): boolean {
+    const state = version.test?.state;
+    return state === 'running' || state === 'lastVisitors';
+}
+
+/** A test still holds the rule: it runs, or its result waits for somebody to choose. */
+export function versionTestHolds(version: DeploymentVersionView): boolean {
+    return versionTestRuns(version) || version.test?.state === 'decide';
+}
+
+/** Off, while a test still decides for the people it runs on. */
+export function offInTest(version: DeploymentVersionView): boolean {
+    return version.off && versionTestRuns(version);
+}
+
+/** Who a rule reaches, in the fewest words. */
+export function whoWords(audience: DeploymentVersionView['audience']): string {
+    const named = audience.people.length + audience.groups.length;
+    if (audience.share >= 100) return t('visitorVersions.everybody');
+    if (audience.share > 0) return t('visitorVersions.ofHundred', { count: audience.share });
+    if (audience.us && named === 0) return t('visitorVersions.onlyUs');
+    if (!audience.us && audience.people.length === 0 && named > 0) return audience.groups.map((group) => group.name).join(', ');
+    return t(named > 0 ? 'visitorVersions.byName' : 'visitorVersions.nobody');
+}
+
+/** Who gets the changed version, in the fewest words. */
+export function audienceWords(version: DeploymentVersionView): string {
+    if (versionTestHolds(version)) return t(version.off ? 'visitorVersions.offInTest' : 'visitorVersions.inTest');
+    return version.off ? t('visitorVersions.nobody') : whoWords(version.audience);
+}
+
+/** Who one rule is for, inside a sentence. */
+export function ruleWords(rule: DeploymentVersionRuleV1, version: Pick<DeploymentVersionView, 'audience' | 'offFor' | 'serving'>): string {
+    const known = [version.audience, ...(version.offFor ? [version.offFor] : [])];
+    const nameOf = (kind: 'people' | 'groups', id: string) => known.flatMap((audience) => audience[kind]).find((entry) => entry.id === id)?.name ?? id;
+    switch (rule.kind) {
+        case 'team': return t('visitorVersions.us');
+        case 'person': return rule.personIds.map((id) => nameOf('people', id)).join(', ');
+        case 'group': return rule.groupIds.map((id) => nameOf('groups', id)).join(', ');
+        case 'share': return t('visitorVersions.ofHundred', { count: rule.percent });
+        case 'everyone': return t(version.serving.rules.length > 1 ? 'visitorVersions.everybodyElse' : 'visitorVersions.everybody');
+    }
+}
+
+/** For whom it is off while others have it. */
+export function offForWords(version: DeploymentVersionView): string | null {
+    if (version.off || !version.offFor) return null;
+    const { us, people, groups, share } = version.offFor;
+    const names = [...(us ? [t('visitorVersions.us')] : []), ...people.map((person) => person.name ?? person.id), ...groups.map((group) => group.name),
+        ...(share >= 100 ? [t('visitorVersions.everybodyElse')] : share > 0 ? [t('visitorVersions.ofHundred', { count: share })] : [])];
+    return names.length > 0 ? names.join(', ') : null;
+}

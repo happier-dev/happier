@@ -93,6 +93,24 @@ async function fixture(teamOwned = false) {
     return { owner, reader, foreign, team, source: source.source, environment, link, input, base, receipt, content, machine, keys };
 }
 
+async function seedVersionRows(environmentId: string, actorAccountId: string) {
+    const version = await db.deploymentVersion.create({ data: {
+        environmentId, key: 'checkout', createdByAccountId: actorAccountId,
+        history: { create: { revision: 1, actorAccountId, kind: 'save' } },
+    } });
+    await db.deploymentVersionAudienceGroup.create({ data: { environmentId, id: 'members', name: 'Members' } });
+    return version.id;
+}
+
+async function remainingVersionRows(environmentId: string, versionId: string) {
+    const [versions, history, groups] = await Promise.all([
+        db.deploymentVersion.count({ where: { environmentId } }),
+        db.deploymentVersionHistory.count({ where: { versionId } }),
+        db.deploymentVersionAudienceGroup.count({ where: { environmentId } }),
+    ]);
+    return { versions, history, groups };
+}
+
 it.each([false, true])('allows the current %s Source manager to unlink a resource-free association with quiet replay', async team => {
     const f = await fixture(team);
     const result = await inTx(tx => unlinkDeploymentTargetInTx(tx, f.owner.id, f.input));
@@ -519,6 +537,7 @@ it.each(['unlink', 'delete'] as const)('checks live Domains for normal %s and sk
 
 it('deletes a resource-free Environment once and replays without writes or publication', async () => {
     const f = await fixture();
+    const versionId = await seedVersionRows(f.environment.id, f.owner.id);
     let audienceReads = 0;
     const stopAudience = observeSqliteRequests({ before: request => {
         const args = request.args as { where?: { status?: string } } | undefined;
@@ -528,6 +547,9 @@ it('deletes a resource-free Environment once and replays without writes or publi
     console.info('DEPLOYMENT_DELETE_COST', { audienceReads });
     expect.soft(audienceReads).toBe(1);
     expect(result).toMatchObject({ ok: true, revision: 2, detached: false });
+    expect(await db.deploymentEnvironment.findUniqueOrThrow({ where: { id: f.environment.id } }))
+        .toMatchObject({ deletedAt: expect.any(Date) });
+    expect(await remainingVersionRows(f.environment.id, versionId)).toEqual({ versions: 0, history: 0, groups: 0 });
     const seq = (await db.account.findUniqueOrThrow({ where: { id: f.owner.id } })).seq;
     let writes = 0;
     const stop = observeSqliteRequests({ before: request => {
@@ -764,6 +786,9 @@ it.each([false, true])('erases after the joined target is removed and reports a 
         expect(await deleteAccountForErasure({ accountId: f.owner.id })).toEqual({ status: 'deleted', unconfirmedExternalSteps: [] });
         return;
     }
+    const ownedVersionId = await seedVersionRows(platformEnvironment.id, f.owner.id);
+    const retained = await fixture(true);
+    const retainedVersionId = await seedVersionRows(retained.environment.id, f.owner.id);
     await db.deploymentEnvironment.update({ where: { id: platformEnvironment.id }, data: { telemetryEventsEnabled: true } });
     await db.uploadedFile.create({ data: { accountId: f.owner.id, path: 'deployment-erasure-file' } });
     const removeFile = vi.spyOn(blobFiles, 'deletePublicFile').mockRejectedValue(new Error('Storage unavailable'));
@@ -771,6 +796,11 @@ it.each([false, true])('erases after the joined target is removed and reports a 
         expect(await deleteAccountForErasure({ accountId: f.owner.id }))
             .toEqual({ status: 'disabled_pending_completion', deploymentsMayRemain: true });
         expect(await db.deploymentEnvironment.findUnique({ where: { id: platformEnvironment.id } })).toBeNull();
+        expect(await remainingVersionRows(platformEnvironment.id, ownedVersionId)).toEqual({ versions: 0, history: 0, groups: 0 });
+        expect(await remainingVersionRows(retained.environment.id, retainedVersionId)).toEqual({ versions: 1, history: 1, groups: 1 });
+        expect(await db.deploymentVersion.findUniqueOrThrow({
+            where: { id: retainedVersionId }, include: { history: true },
+        })).toMatchObject({ createdByAccountId: null, history: [expect.objectContaining({ actorAccountId: null })] });
         expect(await deleteAccountForErasure({ accountId: f.owner.id }))
             .toEqual({ status: 'disabled_pending_completion', deploymentsMayRemain: true });
         removeFile.mockResolvedValue(undefined);

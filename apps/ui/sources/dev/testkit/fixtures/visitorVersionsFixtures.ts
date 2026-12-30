@@ -1,0 +1,201 @@
+import type { DeploymentVersionRuleV1 } from '@happier-dev/protocol';
+
+import type { DeploymentChangeView, DeploymentVersionActions, DeploymentVersionChoiceView, DeploymentVersionDraftView, DeploymentVersionTestView, DeploymentVersionView } from '@/components/projects/deployments/versions/deploymentVersionViews';
+import { LONG_TEST_WEEKS, type TestStartNumbers } from '@/components/projects/deployments/versions/testPlan';
+import type { DeploymentTestReading, TestComparison } from '@/components/projects/deployments/versions/testReading';
+
+/** Little Kiln, a small pottery shop: 14 May 2026, 10:00 UTC. */
+export const VISITOR_VERSIONS_NOW = Date.UTC(2026, 4, 14, 10);
+const HOUR = 3_600_000;
+
+const words = (id: string, text: string, original = false): DeploymentVersionChoiceView =>
+    ({ id, original, name: null, sentence: null, value: { kind: 'text', text }, picture: null });
+const branch = (id: string, name: string, title: string, original = false): DeploymentVersionChoiceView =>
+    ({ id, original, name: title, sentence: null, value: { kind: 'branch', name }, picture: null });
+
+export const BASKET_WORDS = [words('original', 'Add to basket', true), words('a', 'Take it home')] as const;
+
+/** The rules behind an audience, as the Home keeps them. */
+function rulesOf({ audience, choices, off }: Pick<DeploymentVersionView, 'audience' | 'choices' | 'off'>): readonly DeploymentVersionRuleV1[] {
+    const original = choices[0]?.id ?? 'original', versionId = choices[1]?.id ?? original;
+    return [
+        ...(audience.us ? [{ id: 'team', kind: 'team' as const, versionId, off }] : []),
+        ...(audience.people.length > 0 ? [{ id: 'person', kind: 'person' as const, versionId, off, personIds: audience.people.map((person) => person.id) }] : []),
+        ...(audience.groups.length > 0 ? [{ id: 'group', kind: 'group' as const, versionId, off, groupIds: audience.groups.map((group) => group.id) }] : []),
+        ...(audience.share > 0 ? [{ id: 'share', kind: 'share' as const, versionId, off, percent: audience.share }] : []),
+        { id: original, kind: 'everyone' as const, versionId: original, off: false },
+    ];
+}
+
+export function createVisitorVersion(input: Partial<DeploymentVersionView> = {}): DeploymentVersionView {
+    const version = createBareVersion(input);
+    const { choices } = version;
+    return { ...version, serving: input.serving ?? { originalVersionId: choices[0]?.id ?? 'original', versions: choices.map(({ id, value }) => ({ id, value })), rules: [...rulesOf(version)], allowedOrigins: [], test: null } };
+}
+
+function createBareVersion(input: Partial<DeploymentVersionView>): Omit<DeploymentVersionView, 'serving'> {
+    return { key: 'basket-button', environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, off: false,
+        choices: BASKET_WORDS, audience: { us: false, people: [], groups: [], share: 0 }, offFor: null, changedByName: null, oneVersionId: null, keptOnPurpose: false, test: null, changedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR, publishedAtMs: VISITOR_VERSIONS_NOW - 2 * HOUR,
+        lastAskedOnDay: '2026-05-14', mayChange: true, ...input };
+}
+
+export function createVisitorTest(state: DeploymentVersionTestView['state'], versions: readonly DeploymentVersionChoiceView[] = BASKET_WORDS): DeploymentVersionTestView {
+    const draft = state === 'draft';
+    const percent = Math.floor(100 / versions.length);
+    return { id: 'test-1', state, startedAtMs: draft ? null : VISITOR_VERSIONS_NOW - 26 * HOUR, newVisitorsUntilMs: null, resultOnMs: null,
+        endedAtMs: state === 'stopped' ? VISITOR_VERSIONS_NOW - HOUR : null, keptVersionId: null,
+        shares: versions.map((version, index) => ({ versionId: version.id, percent: index === 0 ? 100 - percent * (versions.length - 1) : percent })) };
+}
+
+export function createVisitorChange(input: Partial<DeploymentChangeView> = {}): DeploymentChangeView {
+    return { key: 'basket-button', projectSourceId: 'project-little-kiln', title: 'What should the button say?', sentence: null,
+        environments: [createVisitorVersion({ test: createVisitorTest('draft') })], ...input };
+}
+
+const FOUR = [branch('original', 'signup-form', 'Your page', true), branch('a', 'signup-address', 'Only the address'), branch('b', 'signup-pieces', 'See the new pieces'), branch('c', 'signup-letter', 'The last letter')];
+
+export function createVisitorChanges(): readonly DeploymentChangeView[] {
+    const one = (key: string, title: string, version: Partial<DeploymentVersionView>, sentence: string | null = null) => createVisitorChange({ key, title, sentence,
+        environments: [createVisitorVersion({ key, ...version })] });
+    return [
+        one('basket-button', 'What should the button say?', { test: createVisitorTest('running') }),
+        one('signup-page', 'Which sign-up page gets more readers?', { choices: FOUR, test: createVisitorTest('running', FOUR) }),
+        one('delivery-words', 'Say what sending costs, or wait?', { choices: [words('original', 'Free from €60', true), words('a', 'Sending costs €4.90')], test: createVisitorTest('draft') }),
+        one('hello', 'A warmer hello', { choices: [words('original', 'Welcome', true), words('a', 'Good to see you')], test: createVisitorTest('stopped') }),
+    ];
+}
+
+export function createVisitorFlags(): readonly DeploymentChangeView[] {
+    const pair = (key: string, title: string, sentence: string, choices: DeploymentVersionView['choices'], test: Partial<DeploymentVersionView>, production: Partial<DeploymentVersionView>): DeploymentChangeView =>
+        ({ key, title, sentence, projectSourceId: 'project-little-kiln', environments: [
+            createVisitorVersion({ key, choices, environmentId: 'env-test', environmentName: 'Test', production: false, ...test }),
+            createVisitorVersion({ key, choices, ...production }),
+        ] });
+    const all = { audience: { us: false, people: [], groups: [], share: 100 } };
+    return [
+        pair('new-checkout', 'New checkout', 'Address, delivery and payment on one page.', [branch('original', 'checkout', 'The old checkout', true), branch('new', 'new-checkout', 'The new checkout')], all,
+            { audience: { us: true, people: [], groups: [], share: 0 } }),
+        pair('customer-photos', 'Photos from customers', 'Pictures people sent in, below the piece.', [branch('original', 'photos-off', 'Without photos', true), branch('new', 'photos-on', 'With photos')], all,
+            { audience: { us: false, people: [], groups: [], share: 50 } }),
+        pair('free-shipping-from', 'Free shipping from', 'What a basket has to cost.', [{ ...words('original', '', true), value: { kind: 'number', number: 60 } }, { ...words('new', ''), value: { kind: 'number', number: 40 } }], all,
+            { off: true }),
+        pair('search-words', 'Search knows other words', 'Finds a mug when somebody types cup.', [branch('original', 'search-plain', 'Search as before', true), branch('new', 'search-words', 'Search with other words')], all, { ...all, lastAskedOnDay: null }),
+    ];
+}
+
+/** Words an agent saved for two changes that visitors don't get yet. */
+export function createVisitorDrafts(): readonly DeploymentVersionDraftView[] {
+    const place = { environmentId: 'env-production', environmentName: 'Production', production: true, revision: 1, changedAtMs: VISITOR_VERSIONS_NOW - HOUR };
+    return [
+        { ...place, key: 'gift-note', title: 'A note with a gift', sentence: 'Somebody writes a few words, and we put them in the box.',
+            choices: [{ id: 'original', name: 'No note', sentence: null }, { id: 'a', name: 'A small card', sentence: 'Up to 120 letters, printed.' }] },
+        { ...place, key: 'opening-line', title: 'Which first line?', sentence: null,
+            choices: [{ id: 'original', name: 'Made by hand', sentence: null }, { id: 'a', name: 'Fired this week', sentence: null }, { id: 'b', name: 'Forty pieces a month', sentence: null }] },
+    ];
+}
+
+/** Presses that answer like the Home does, without one. */
+export function createVisitorVersionActions(answer: Awaited<ReturnType<DeploymentVersionActions['stop']>> = { status: 'done' }): DeploymentVersionActions {
+    const settle = () => new Promise<typeof answer>((resolve) => { setTimeout(() => resolve(answer), 400); });
+    return { save: settle, saveDraft: settle, start: settle, stop: settle, keep: settle, turnOff: settle, setAudience: settle, keepOnPurpose: settle };
+}
+
+const DAY = 24 * HOUR;
+
+/** The four sign-up pages with their numbers: nine of 28 days in, or over. */
+export function createVisitorReading(found: TestComparison['case'], ids: readonly string[] = FOUR.map((choice) => choice.id)): DeploymentTestReading {
+    const over = found !== 'collecting' && found !== 'last-visitors';
+    const n = over ? [7403, 7397, 7397, 7403] : [2369, 2369, 2367, 2369];
+    const close = found === 'too-close' || found === 'too-few';
+    const rates = over ? close ? [0.03, 0.031, 0.033, 0.0295] : [0.03, 0.036, 0.05, 0.031] : [0.033, 0.038, 0.045, 0.027];
+    const spread = over ? 0.0045 : 0.008;
+    const measured = (id: string, values: readonly number[], range: number) => ({ id, unit: 'share', direction: 'higher' as const,
+        versions: ids.map((version, index) => ({ version, n: n[index]!, value: values[index]!, range: { lower: values[index]! - range, upper: values[index]! + range } })) });
+    const contrast = (values: readonly number[], range: number) => ids.slice(1).map((version, index) => {
+        const difference = values[index + 1]! - values[0]!;
+        return { version, difference, range: { lower: difference - range, upper: difference + range } };
+    });
+    const basket = [0.07, 0.071, 0.078, 0.069], orders = [0.024, 0.024, 0.025, 0.023];
+    const winner = found === 'one-winner' || found === 'several-winners' || found.startsWith('limit') ? ids[Math.min(2, ids.length - 1)]! : null;
+    const start = VISITOR_VERSIONS_NOW - (over ? 35 : 9) * DAY;
+    return {
+        measures: { signup: { title: 'Sign-ups', kind: 'rate' }, basket: { title: 'Put it in the basket', kind: 'rate' }, orders: { title: 'Orders', kind: 'rate' } },
+        comparison: {
+            readAt: VISITOR_VERSIONS_NOW, case: found, keepVersion: found === 'one-winner' || found === 'several-winners' ? winner : null,
+            qualifyingVersions: found === 'several-winners' ? ids.slice(1, 3) : winner ? [winner] : [],
+            gaps: found === 'missing-evidence' ? [{ reason: 'monthly-allowance', since: VISITOR_VERSIONS_NOW - 6 * DAY }] : [],
+            versions: ids.map((version, index) => ({ version, assigned: n[index]!, displayed: n[index]! - 12, couldntShow: found === 'display-gap' && index === 1 ? 900 : 12 })),
+            goals: [{ ...measured('signup', rates, spread), purpose: 'main', contrasts: contrast(rates, over ? 0.007 : 0.012) },
+                { ...measured('basket', basket, 0.006), purpose: 'exploratory', contrasts: contrast(basket, 0.009) }],
+            limits: [{ ...measured('orders', orders, 0.004), contrasts: ids.slice(1).map((version) => ({ version,
+                judgment: version === winner && found === 'limit-uncertain' ? 'uncertain' as const : version === winner && found === 'limit-exceeded' ? 'worse' as const : 'within' as const })) }],
+            cohorts: Array.from({ length: over ? 28 : 9 }, (_, index) => ({ at: start + index * DAY, evidence: 'known' as const,
+                versions: ids.map((version) => ({ version, assigned: Math.round([250, 251, 285, 252, 288, 287, 215, 251, 250][index % 9]!), waiting: over || index < 2 ? 0 : 40 })) })),
+        },
+    };
+}
+
+/** The dates of that test. */
+export function createVisitorTestDates(over: boolean): Pick<DeploymentVersionTestView, 'startedAtMs' | 'newVisitorsUntilMs' | 'resultOnMs'> {
+    const started = VISITOR_VERSIONS_NOW - (over ? 35 : 9) * DAY;
+    return { startedAtMs: started, newVisitorsUntilMs: started + 28 * DAY, resultOnMs: started + 35 * DAY };
+}
+
+/** What the shop counts, for a start window with a goal. `slow` is a shop with few visitors. */
+export function createVisitorStartNumbers(slow = false): TestStartNumbers {
+    const visitorsPerWeek = slow ? 900 : 7400;
+    return {
+        events: [
+            { name: 'newsletter_signed_up', title: 'Sign-ups', meaning: 'Somebody signs up for the newsletter', perWeek: 222, conditions: [] },
+            { name: 'newsletter_confirmed', title: 'Email addresses that work', meaning: 'Somebody presses the button in the first letter', perWeek: 189, conditions: [] },
+            { name: 'order_placed', title: 'Orders', meaning: 'Somebody orders', perWeek: 178, conditions: [] },
+            { name: 'basket_added', title: 'Pieces in the basket', meaning: 'Somebody puts a piece in the basket', perWeek: 518, conditions: [] },
+            { name: 'piece_opened', title: 'Pieces opened', meaning: 'Somebody looks at a piece', perWeek: 3034, conditions: [] },
+        ],
+        limitChoices: [
+            { id: 'event:order_placed', title: 'Orders', kind: 'event', event: 'order_placed', allowed: 1 },
+            { id: 'speed', title: 'Speed', kind: 'speed', event: null, allowed: 500 },
+            { id: 'errors', title: 'Errors', kind: 'errors', event: null, allowed: 1 },
+        ],
+        groups: [{ id: 'trade', name: 'Trade customers' }],
+        overlapping: slow ? 'What should the button say?' : null,
+        loadTraffic: ({ event }) => new Promise((resolve) => { setTimeout(() => resolve({ visitorsPerWeek, goalRate: event === 'piece_opened' ? 41 : 3, keepsDays: 180 }), 300); }),
+        estimate: (plan, shares) => {
+            const p = event(plan.goal.event) / 100, q = plan.smallest / 100, taking = shares.filter((share) => share > 0);
+            const needed = Math.ceil((2.49 / (q - p)) ** 2 * (p * (1 - p) + q * (1 - q)) * (taking.length > 2 ? 1.4 : 1));
+            return { needed, weeks: needed / (visitorsPerWeek * plan.participation / 100 * Math.min(...taking) / 100), surest: { errors: needed < LONG_TEST_WEEKS * 100 ? 2 : 0.5 } };
+        },
+    };
+    function event(name: string): number { return name === 'piece_opened' ? 41 : 3; }
+}
+
+/** So many flags that they need a search: one waits, nine can go, four are forgotten. */
+export function createManyVisitorFlags(): readonly DeploymentChangeView[] {
+    const base = createVisitorFlags();
+    const titles = ['Sign in with a code', 'New foot of the page', 'Look closer at a piece', 'Basket at the side', 'Warmer letter after an order', 'Stock counted every minute', 'Thank-you after an order', 'Tabs at the bottom', 'Pay with one press',
+        'Gift wrapping', 'Wish list', 'Faster pictures', 'Night colours', 'Sold-out letter'];
+    return [
+        { ...base[1]!, environments: base[1]!.environments.map((version) => version.production ? { ...version, test: createVisitorTest('decide', version.choices) } : version) },
+        base[0]!, base[2]!,
+        ...titles.map((title, index) => {
+            const from = base[3]!;
+            const key = title.toLowerCase().replaceAll(' ', '-');
+            return { ...from, key, title, sentence: null, environments: from.environments.map((version) => ({ ...version, key, changedByName: index % 2 ? 'Sam' : 'Nora', oneVersionId: index < 9 ? version.choices[1]!.id : null,
+                publishedAtMs: VISITOR_VERSIONS_NOW - (index < 9 ? 34 + index : index < 13 ? 87 + index : 4) * 86_400_000, lastAskedOnDay: '2026-05-14', audience: { ...version.audience, share: index < 9 ? 100 : 30 } })) };
+        }),
+    ];
+}
+
+/** Fourteen tests with their numbers. */
+export function createManyVisitorTests(): Readonly<{ changes: readonly DeploymentChangeView[]; readings: Readonly<Record<string, DeploymentTestReading>> }> {
+    const titles = ['Reviews below the price', 'What should people see first?', 'Answers in steps, or in one text?', 'A photo of the workshop', 'Pay with one press', 'A smaller letter at the end', 'Bigger pictures', 'Free delivery above'];
+    const readings: Record<string, DeploymentTestReading> = {};
+    const changes = titles.map((title, index) => {
+        const key = title.toLowerCase().replaceAll(' ', '-');
+        const state = index < 2 ? 'decide' as const : index < 7 ? 'running' as const : 'kept' as const;
+        readings[key] = createVisitorReading(state === 'running' ? 'collecting' : index === 1 ? 'too-close' : 'one-winner', ['original', 'a']);
+        return createVisitorChange({ key, title, environments: [createVisitorVersion({ key, changedByName: index % 2 ? 'Sam' : 'Nora', test: { ...createVisitorTest(state), ...createVisitorTestDates(state !== 'running'),
+            ...(state === 'kept' ? { keptVersionId: 'a', endedAtMs: VISITOR_VERSIONS_NOW - 86_400_000 } : {}) } })] });
+    });
+    return { changes, readings };
+}

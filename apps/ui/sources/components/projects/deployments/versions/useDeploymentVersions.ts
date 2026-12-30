@@ -1,0 +1,83 @@
+import * as React from 'react';
+
+import type { DeploymentReadDemandV1, DeploymentReadFailureV1 } from '@happier-dev/deployments';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readDeploymentEnvironmentDeployNames } from '../deploymentReadTransport';
+import { useDeploymentProject } from '../useDeploymentProject';
+import { useDeploymentChangesRead, useDeploymentNamedEnvironments } from '../useDeploymentReads';
+import { createDeploymentVersionActions } from './deploymentVersionActionDispatch';
+import type { DeploymentChangeView, DeploymentClosedEnvironmentView, DeploymentVersionActions, DeploymentVersionDraftView } from './deploymentVersionViews';
+
+export type DeploymentChangesResult = Readonly<{
+    status: 'loading' | 'ready' | 'denied' | 'unavailable';
+    items: readonly DeploymentChangeView[];
+    drafts: readonly DeploymentVersionDraftView[];
+    closedEnvironments: readonly DeploymentClosedEnvironmentView[];
+    code: string | null;
+    failure: DeploymentReadFailureV1 | null;
+    retry(): Promise<void>;
+    refresh(): Promise<void>;
+}>;
+
+const EMPTY_CHANGES: readonly DeploymentChangeView[] = Object.freeze([]);
+const EMPTY_DRAFTS: readonly DeploymentVersionDraftView[] = Object.freeze([]);
+const EMPTY_IDS: readonly string[] = Object.freeze([]);
+const EMPTY_DEPLOY_NAMES: ReadonlyMap<string, readonly string[]> = new Map();
+const EMPTY_CLOSED: readonly DeploymentClosedEnvironmentView[] = Object.freeze([]);
+const PARTIAL_CONTENT: DeploymentReadFailureV1 = Object.freeze({ code: 'deployment_content_unavailable', retryable: true });
+
+export function useDeploymentChanges(lifetime: ServerAccountScopeLifetime | null,
+    { projectSourceId }: Readonly<{ projectSourceId: string | null }>, demand: DeploymentReadDemandV1): DeploymentChangesResult {
+    const { controller } = useDeploymentProject(lifetime, projectSourceId, demand);
+    const { snapshot, refresh } = useDeploymentChangesRead(controller, demand);
+    const closedIds = snapshot.value?.closedEnvironmentIds ?? EMPTY_IDS;
+    const named = useDeploymentNamedEnvironments(controller, closedIds, demand);
+    const askNames = useClosedDeploymentNames(lifetime, closedIds, demand.mounted && demand.visible && demand.focused);
+    return React.useMemo(() => {
+        const failure = snapshot.failure ?? (snapshot.value?.coverage === 'partial' ? PARTIAL_CONTENT : null);
+        const status = failure?.code === 'deployment_access_denied' ? 'denied'
+            : failure || snapshot.status === 'unavailable' ? 'unavailable'
+            : snapshot.status === 'ready' ? 'ready' : 'loading';
+        const closedEnvironments = status === 'denied' || !closedIds.length ? EMPTY_CLOSED
+            : projectClosedDeploymentEnvironments(closedIds, named ?? [], askNames);
+        return { status, closedEnvironments, items: status === 'denied' ? EMPTY_CHANGES : snapshot.value?.items ?? EMPTY_CHANGES,
+            drafts: status === 'denied' ? EMPTY_DRAFTS : snapshot.value?.drafts ?? EMPTY_DRAFTS,
+            failure, code: failure?.code ?? null, retry: refresh, refresh };
+    }, [snapshot, refresh, closedIds, named, askNames]);
+}
+
+function useClosedDeploymentNames(lifetime: ServerAccountScopeLifetime | null, ids: readonly string[], active: boolean) {
+    const selection = JSON.stringify(ids);
+    const [resolved, setResolved] = React.useState<{ lifetime: ServerAccountScopeLifetime; selection: string;
+        names: ReadonlyMap<string, readonly string[]> }>();
+    React.useEffect(() => {
+        if (!active || selection === '[]' || !lifetime?.isCurrent()) return;
+        const abort = new AbortController();
+        const retirement = lifetime.onRetire(() => abort.abort());
+        void readDeploymentEnvironmentDeployNames(lifetime, JSON.parse(selection), abort.signal).then(names => {
+            if (names && !abort.signal.aborted && lifetime.isCurrent()) setResolved({ lifetime, selection, names });
+        });
+        return () => { abort.abort(); retirement.dispose(); };
+    }, [lifetime, selection, active]);
+    return resolved && resolved.lifetime === lifetime && resolved.selection === selection ? resolved.names : EMPTY_DEPLOY_NAMES;
+}
+
+export function useDeploymentVersionActions(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null): DeploymentVersionActions {
+    return React.useMemo(() => createDeploymentVersionActions(lifetime, projectSourceId), [lifetime, projectSourceId]);
+}
+
+export { useDeploymentAudienceChoices, useDeploymentVersionExplanation, useDeploymentVersionHistory } from './useDeploymentVersionPrivateReads';
+export function projectClosedDeploymentEnvironments(
+    ids: readonly string[],
+    records: readonly Readonly<{ title?: string; environment: Readonly<{ id: string; protection: string }> }>[],
+    names: ReadonlyMap<string, readonly string[]> = EMPTY_DEPLOY_NAMES,
+): readonly DeploymentClosedEnvironmentView[] {
+    const available = new Map(records.map(row => [row.environment.id, row]));
+    return ids.flatMap(environmentId => {
+        const row = available.get(environmentId);
+        return row ? [{ environmentId, environmentName: row.title ?? environmentId,
+            production: row.environment.protection === 'production', askNames: names.get(environmentId) ?? EMPTY_IDS }] : [];
+    });
+}
+
+export { loadFlagCodeLines } from './loadFlagCodeLines';

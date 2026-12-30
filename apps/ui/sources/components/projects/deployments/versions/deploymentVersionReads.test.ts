@@ -1,0 +1,175 @@
+import { createDeploymentReadControllerV1, type DeploymentReadTransportV1 } from '@happier-dev/deployments';
+import type { DeploymentVersionServingV1 } from '@happier-dev/protocol';
+import { projectDeploymentVersionReadRow } from './deploymentVersionReadRow';
+import { buildDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { describe, expect, it, vi } from 'vitest';
+
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { readDeploymentHomeWake } from '../deploymentHomeWake';
+import { settleDeploymentVersionActionResult } from './deploymentVersionActionResult';
+import type { DeploymentVersionView } from './deploymentVersionViews';
+
+const scope = { serverId: 'home', accountId: 'owner', projectSourceId: 'source' };
+const shown = { mounted: true, visible: true, focused: true };
+const hidden = { ...shown, visible: false };
+
+function row(environmentId: string, key: string, revision = 1) {
+    const environment: DeploymentVersionView = {
+        key, environmentId, environmentName: environmentId, production: environmentId === 'production', revision,
+        off: false, choices: [], audience: { us: false, people: [], groups: [], share: 100 }, offFor: null, test: null, changedAtMs: revision,
+        lastAskedOnDay: null, mayChange: true, changedByName: null, keptOnPurpose: false, oneVersionId: null, publishedAtMs: null,
+        serving: { originalVersionId: 'original', versions: [], rules: [], allowedOrigins: [], test: null },
+    };
+    return { title: key, sentence: null, environment };
+}
+
+describe('the Deployment Changes page', () => {
+    it('projects active and disabled audiences separately while keeping the running test', () => {
+        const test = {
+            id: 'release-test', ruleId: 'offline', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+            allocationRevision: 2, round: 1, state: 'running', endedAtMs: null, keptVersionId: null,
+            shares: [{ versionId: 'original', percent: 30 }, { versionId: 'new', percent: 70 }],
+        } satisfies NonNullable<DeploymentVersionServingV1['test']>;
+        const serving: DeploymentVersionServingV1 = {
+            originalVersionId: 'original', allowedOrigins: [], test,
+            versions: [
+                { id: 'original', value: { kind: 'number', number: 10 } },
+                { id: 'new', value: { kind: 'number', number: 20 } },
+            ],
+            rules: [
+                { id: 'offline', kind: 'person', off: true, versionId: 'new', personIds: ['p1'] },
+                { id: 'active', kind: 'share', off: false, versionId: 'new', percent: 35 },
+            ],
+        };
+        const row = {
+            mayChange: true as const, environmentId: 'production', environmentName: 'Production', production: true,
+            key: 'pricing', revision: 3, serving, content: null, changedAtMs: 1, lastAskedOnDay: null,
+        };
+        expect(projectDeploymentVersionReadRow(row, serving, null).environment).toMatchObject({
+            off: false, audience: { us: false, people: [], groups: [], share: 35 },
+            offFor: { us: false, people: [{ id: 'p1', name: null }], groups: [], share: 0 }, test,
+        });
+        expect(projectDeploymentVersionReadRow(row, { ...serving, rules: [serving.rules[0]] }, null).environment)
+            .toMatchObject({ off: true, audience: { us: false, people: [], groups: [], share: 0 }, test });
+        expect(projectDeploymentVersionReadRow(row, { ...serving, rules: [serving.rules[1]] }, null).environment.offFor)
+            .toBeNull();
+    });
+
+    it.each(['running', 'kept'] as const)('shows the %s test with no enabled audience while all rules are off', state => {
+        const test = {
+            id: 'release-test', ruleId: 'everyone', startedAtMs: 1, newVisitorsUntilMs: null, resultOnMs: null,
+            allocationRevision: 2, round: 1, state, endedAtMs: state === 'kept' ? 3 : null,
+            keptVersionId: state === 'kept' ? 'new' : null,
+            shares: [{ versionId: 'original', percent: 30 }, { versionId: 'new', percent: 70 }],
+        } satisfies NonNullable<DeploymentVersionServingV1['test']>;
+        const serving: DeploymentVersionServingV1 = {
+            originalVersionId: 'original', allowedOrigins: [], test,
+            versions: [
+                { id: 'original', value: { kind: 'number', number: 10 } },
+                { id: 'new', value: { kind: 'number', number: 20 } },
+            ],
+            rules: [
+                { id: 'person', kind: 'person', off: true, versionId: 'original', personIds: ['p1'] },
+                { id: 'everyone', kind: 'everyone', off: true, versionId: state === 'kept' ? 'new' : 'original' },
+            ],
+        };
+        const projected = projectDeploymentVersionReadRow({
+            mayChange: true, environmentId: 'production', environmentName: 'Production', production: true,
+            key: 'pricing', revision: 3, serving, content: null, changedAtMs: 1, lastAskedOnDay: null,
+        }, serving, null);
+        expect(projected.environment).toMatchObject({
+            off: true, audience: { us: false, people: [], groups: [], share: 0 }, test,
+        });
+    });
+
+    it('joins two Environments by key in one demanded page and applies only relevant Home wakes', async () => {
+        const test = row('test', 'offers');
+        const production = row('production', 'offers');
+        const unrelated = row('production', 'unrelated');
+        const initial = { ok: true as const, value: { items: [test, production, unrelated] } };
+        const next = createDeferred<typeof initial>();
+        const listVersionRows = vi.fn<NonNullable<DeploymentReadTransportV1['listVersionRows']>>()
+            .mockResolvedValue(initial).mockImplementationOnce(async () => initial).mockImplementationOnce(() => next.promise);
+        const unreachable = async () => { throw new Error('The Changes page uses only the project version read'); };
+        const controller = createDeploymentReadControllerV1({
+            scope,
+            transport: { listVersionRows, listEnvironments: unreachable, readEnvironment: unreachable,
+                readReceipt: unreachable, listHistory: unreachable },
+        });
+        const lease = controller.acquireChanges(hidden);
+        const wake = (projectSourceId: string) => {
+            const change = buildDeploymentAccountChangeV1({ projectSourceId, environmentId: 'production', activityChanged: true, revision: 2 });
+            const hint = readDeploymentHomeWake({ serverId: scope.serverId, changeKinds: ['account'], entityIds: [change.entityId] });
+            if (hint && hint !== 'all') controller.invalidate(hint);
+        };
+        try {
+            wake('source');
+            expect(listVersionRows).not.toHaveBeenCalled();
+            lease.setDemand(shown);
+            await lease.refresh();
+            expect(listVersionRows).toHaveBeenCalledTimes(1);
+            const old = lease.getSnapshot().value?.items;
+            expect(old?.map(change => [change.key, change.environments.map(environment => environment.environmentId)])).toEqual([
+                ['offers', ['test', 'production']], ['unrelated', ['production']],
+            ]);
+            wake('other-source');
+            expect(listVersionRows).toHaveBeenCalledTimes(1);
+            wake('source');
+            expect(lease.getSnapshot().value?.items).toBe(old);
+            expect(listVersionRows).toHaveBeenCalledTimes(2);
+            next.resolve({ ok: true, value: { items: [test, row('production', 'offers', 2), unrelated] } });
+            await lease.refresh();
+            expect(lease.getSnapshot().value?.items[0]?.environments.map(environment => environment.revision)).toEqual([1, 2]);
+            expect(lease.getSnapshot().value?.items[1]).toBe(old?.[1]);
+            lease.release();
+            wake('source');
+            expect(listVersionRows).toHaveBeenCalledTimes(2);
+        } finally {
+            lease.release();
+            controller.retire();
+        }
+    });
+
+    it('returns the original stale-write cause after the Changes page receives the newest row', async () => {
+        const listVersionRows = vi.fn<NonNullable<DeploymentReadTransportV1['listVersionRows']>>()
+            .mockResolvedValueOnce({ ok: true, value: { items: [row('production', 'offers')] } })
+            .mockResolvedValueOnce({ ok: true, value: { items: [row('production', 'offers', 2)] } });
+        const unreachable = async () => { throw new Error('The Changes page uses only the project version read'); };
+        const controller = createDeploymentReadControllerV1({ scope,
+            transport: { listVersionRows, listEnvironments: unreachable, readEnvironment: unreachable,
+                readReceipt: unreachable, listHistory: unreachable },
+        });
+        const lease = controller.acquireChanges(shown);
+        try {
+            await lease.refresh();
+            const failure = { ok: false as const, error: 'deployment_conflict', errorCode: 'deployment_conflict',
+                effectAttempted: false, requestId: 'stale-edit' };
+            await expect(settleDeploymentVersionActionResult(failure, controller.refreshChanges)).resolves.toMatchObject({
+                status: 'changedMeanwhile', code: 'deployment_conflict', failure,
+            });
+            expect(lease.getSnapshot().value?.items[0]?.environments[0]?.revision).toBe(2);
+        } finally {
+            lease.release();
+            controller.retire();
+        }
+    });
+
+    it('retains the Action refusal without reading the page again', async () => {
+        const refresh = vi.fn(async () => {});
+        const refusal = { ok: false as const, error: 'deployment_access_denied', errorCode: 'deployment_access_denied',
+            details: { reason: 'environment_right_required' }, requestId: 'restricted-edit', effectAttempted: false };
+        await expect(settleDeploymentVersionActionResult(refusal, refresh)).resolves.toEqual({
+            status: 'refused', reason: 'noRight', code: refusal.errorCode, failure: refusal,
+        });
+        expect(refresh).not.toHaveBeenCalled();
+    });
+
+    it('retains the approval request without reading the page again', async () => {
+        const refresh = vi.fn(async () => {});
+        const approval = { kind: 'approval_request_created', artifactId: 'to-review', actionId: 'deployment.version.save' };
+        await expect(settleDeploymentVersionActionResult({ ok: true, result: approval }, refresh)).resolves.toEqual({
+            status: 'approval', approvalId: 'to-review', approval,
+        });
+        expect(refresh).not.toHaveBeenCalled();
+    });
+});

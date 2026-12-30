@@ -1,0 +1,98 @@
+import * as React from 'react';
+import { View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Text } from '@/components/ui/text/Text';
+import { t } from '@/text';
+import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
+
+import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { VersionBadge } from './VersionBadge';
+import { VersionPicture } from './VersionPicture';
+import { VisitorStream } from './VisitorStream';
+import { VERSION_LANE_GAP_PX, VISITOR_STREAM_HEIGHT_PX, versionLaneBoxes } from './visitorStreamGeometry';
+import { versionName, versionSpokenName } from './versionWords';
+
+/** Below this a lane has room for its badge and its share, not for a name. */
+const NAMED_LANE_PX = 132;
+
+/** What stands under a version; `strong` is the figure in it that is read first. */
+export type VersionLaneLine = Readonly<{ text: string; strong?: string }>;
+
+/** A version's share; after the last day for new visitors it's only what those before were given. */
+export function shareLine(share: number, takesNew: boolean): VersionLaneLine {
+    const percent = formatWithCachedNumberFormatter(share / 100, undefined, { style: 'percent' });
+    return { text: takesNew ? t('visitorVersions.share', { percent }) : percent, strong: percent };
+}
+
+/** All visitors above, the versions below, and as many of them running into each version as it gets. */
+export const VersionLanes = React.memo(function VersionLanes({ choices, shares, arriving = shares, active, line, weights, winnerId, below, testID }: Readonly<{
+    choices: readonly DeploymentVersionChoiceView[];
+    /** In the order of `choices`, out of 100. */
+    shares: readonly number[];
+    /** What visitors who come now get, when it differs from what the versions have. */
+    arriving?: readonly number[];
+    /** Visitors are being shared out right now. */
+    active: boolean;
+    line: (version: DeploymentVersionChoiceView, index: number) => VersionLaneLine | null;
+    /** A wider lane for the versions the answer is about. */
+    weights?: readonly number[];
+    winnerId?: string | null;
+    /** The numbers of a version, under its name. */
+    below?: (version: DeploymentVersionChoiceView, index: number, laneWidthPx: number) => React.ReactNode;
+    testID?: string;
+}>) {
+    const [width, setWidth] = React.useState(0);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const boxes = versionLaneBoxes(choices.length, width, weights);
+    const narrow = width > 0 && boxes.some((box) => box.width < NAMED_LANE_PX);
+    return (
+        <View testID={testID} onLayout={onLayout}>
+            <Text variant="body" style={styles.source}>{t('visitorVersions.yourVisitors')}</Text>
+            <View style={styles.stream}>
+                {width > 0 ? <VisitorStream shares={arriving} widthPx={width} weights={weights} active={active} /> : null}
+            </View>
+            <View style={styles.lanes}>
+                {choices.map((version, index) => {
+                    const name = versionName(version);
+                    const words = line(version, index);
+                    const [before, after] = words === null ? ['', ''] : words.strong === undefined ? [words.text, ''] : words.text.split(words.strong, 2);
+                    const named = name !== '' && !narrow;
+                    const share = words === null ? null : (
+                        <Text variant="body" style={[styles.line, narrow ? styles.lineNarrow : null]} numberOfLines={2}>
+                            {narrow && words.strong ? null : before}
+                            {words.strong ? <Text variant="body" emphasis="semiBold" style={styles.strong}>{words.strong}</Text> : null}
+                            {narrow && words.strong ? null : after}
+                        </Text>
+                    );
+                    return (
+                        <View key={version.id} testID={testID ? `${testID}.${version.id}` : undefined} style={[styles.lane, { flexGrow: weights?.[index] ?? 1 }]} accessible={!below}
+                            accessibilityLabel={[versionSpokenName(version, index), words?.text].filter(Boolean).join('. ')}>
+                            <View style={version.id === winnerId ? styles.winner : null}><VersionPicture version={version} /></View>
+                            <View style={[styles.caption, narrow ? styles.captionNarrow : null]}>
+                                <VersionBadge original={version.original} index={index} winner={version.id === winnerId} />
+                                {named ? <Text variant="label" emphasis="semiBold" style={styles.name} numberOfLines={1}>{name}</Text> : narrow ? null : share}
+                            </View>
+                            {named || narrow ? share : null}
+                            {width > 0 ? below?.(version, index, boxes[index]!.width) : null}
+                        </View>
+                    );
+                })}
+            </View>
+        </View>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    source: { color: theme.colors.text.secondary, textAlign: 'center' },
+    stream: { height: VISITOR_STREAM_HEIGHT_PX, marginTop: theme.space.s4, marginBottom: theme.space.s6 },
+    lanes: { flexDirection: 'row', gap: VERSION_LANE_GAP_PX, alignItems: 'flex-start' },
+    lane: { flexShrink: 1, flexBasis: 0, minWidth: 0 },
+    winner: { borderRadius: theme.borderRadius.lg + 3, borderWidth: 2, borderColor: theme.colors.state.success.foreground, margin: -3, padding: 1 },
+    caption: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 24, marginTop: theme.space.s10 },
+    captionNarrow: { justifyContent: 'center' },
+    name: { color: theme.colors.text.primary, flexShrink: 1 },
+    line: { color: theme.colors.text.secondary, flexShrink: 1, fontVariant: ['tabular-nums'] },
+    lineNarrow: { textAlign: 'center' },
+    strong: { color: theme.colors.text.primary },
+}));

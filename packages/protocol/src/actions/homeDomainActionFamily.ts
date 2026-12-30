@@ -63,7 +63,7 @@ import { AccountIdentityDisconnectRefusalV1Schema } from '../auth/accountSecurit
 import { AccountDirectoryRouteErrorResponseV1Schema } from '../auth/accountDirectory.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
 import { DeploymentActionFailureV1Schema } from '../deployments/deploymentActionsV1.js';
-import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1, DEPLOYMENT_VERSION_ACTION_IDS_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { HostedAnalyticsQueryFailureV1Schema } from '../deployments/hostedAnalyticsQueryV1.js';
 import { ProjectDeploymentDefaultsFailureV1Schema } from '../projects/projectDeploymentDefaultsV1.js';
 import { ProjectSourcesFailureV1Schema } from '../projects/sources/projectSourceV1.js';
@@ -115,6 +115,7 @@ export const HOME_DOMAIN_ACTION_IDS_V1 = [
   HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1,
   USAGE_NATIVE_IMPORT_COVERAGE_ACTION_ID_V1,
   ...DEPLOYMENT_ENVIRONMENT_ANALYTICS_ACTION_IDS_V1,
+  ...DEPLOYMENT_VERSION_ACTION_IDS_V1,
   AUTOMATION_PREFERRED_SLOT_ACTION_ID_V1,
   ACCOUNT_PLAN_GET_ACTION_ID,
   SUPPORTER_RING_SET_ACTION_ID_V1,

@@ -53,6 +53,7 @@ import { deploymentRecovery } from './features/deploymentRecovery.ja';
 import { approvalProfilePage } from './features/approvalProfilePage.ja';
 import { apiTokenRecord } from './features/apiTokenRecord.ja';
 import { apiTokenActions } from './features/apiTokenActions.ja';
+import { visitorVersions } from './features/visitorVersions.ja';
 import { publicIdentity } from './features/publicIdentity.ja';
 import { connectAssistant } from './features/connectAssistant.ja';
 import { themeSurfaces } from './features/themeSurfaces.ja';
@@ -23552,6 +23553,7 @@ settingsSession: {
    ...approvalProfilePage,
    ...apiTokenRecord,
    ...apiTokenActions,
+   ...visitorVersions,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

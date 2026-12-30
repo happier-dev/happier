@@ -1,0 +1,103 @@
+export type TestEventCondition = Readonly<{ key: string; value: string | number | boolean; title: string }>;
+/** An event of this place that can be a goal. */
+export type TestEventChoice = Readonly<{ name: string; title: string; meaning: string | null; perWeek: number; conditions: readonly TestEventCondition[] }>;
+
+/** What a test looks for and how long it runs: everything the start window asks beside the shares. */
+export type TestGoalPlan = Readonly<{
+    event: string;
+    title: string;
+    /** Only events whose property has this value. */
+    condition: TestEventCondition | null;
+    /** "once" counts a visitor who did it; "often" how many times each did it. */
+    count: 'once' | 'often';
+    withinDays: number;
+}>;
+
+export type TestLimitPlan = Readonly<{
+    id: string;
+    title: string;
+    kind: 'event' | 'speed' | 'errors';
+    event: string | null;
+    /** The harm that is still allowed: of 100 visitors, or milliseconds for speed. */
+    allowed: number;
+}>;
+
+export type TestPlan = Readonly<{
+    goal: TestGoalPlan;
+    /** Also shown beside the goal; they decide nothing. */
+    also: readonly Readonly<{ event: string; title: string }>[];
+    limits: readonly TestLimitPlan[];
+    /** Of 100 visitors, those the test is for. */
+    participation: number;
+    /** Only one group of people; null is everybody. */
+    groupId: string | null;
+    /** The smallest difference to find, as visitors of 100 who reach the goal with a new version. */
+    smallest: number;
+    startsAtMs: number | null;
+    /** Whole weeks; null is as long as the numbers need. */
+    weeks: number | null;
+    decides: 'person' | 'numbers';
+}>;
+
+/** What is known about the visitors of this place for one goal. */
+export type TestTraffic = Readonly<{
+    visitorsPerWeek: number;
+    /** Of 100 visitors, those who reach the goal today; null when nothing arrived yet. */
+    goalRate: number | null;
+    /** How many days Insights keeps events here. */
+    keepsDays: number | null;
+}>;
+
+export type TestEstimate = Readonly<{
+    /** Visitors for the smallest version. */
+    needed: number;
+    /** How long new visitors have to come. */
+    weeks: number;
+    /** By limit, the smallest harm this many visitors can rule out. */
+    surest: Readonly<Record<string, number>>;
+}>;
+/** Both dates of a plan. */
+export type TestDates = Readonly<{ startsAtMs: number; newVisitorsUntilMs: number; resultOnMs: number }>;
+
+/** What the start window needs to know to offer a goal. */
+export type TestStartNumbers = Readonly<{
+    events: readonly TestEventChoice[];
+    /** What usually must not get worse here; those the page can measure. */
+    limitChoices: readonly TestLimitPlan[];
+    groups: readonly Readonly<{ id: string; name: string }>[];
+    /** Another running test on the same page. */
+    overlapping: string | null;
+    loadTraffic: (goal: Pick<TestGoalPlan, 'event' | 'condition' | 'withinDays'>) => Promise<TestTraffic | null>;
+    /** `shares` in the order of the versions; 0 is a version taken out before the start. */
+    estimate: (plan: TestPlan, shares: readonly number[], traffic: TestTraffic) => TestEstimate | null;
+}>;
+
+const DAY_MS = 86_400_000;
+export const LONG_TEST_WEEKS = 8;
+
+/** Whole weeks, because weekdays differ. */
+export function testPlanDates(plan: Pick<TestPlan, 'goal' | 'startsAtMs' | 'weeks'>, estimate: TestEstimate | null, nowMs: number): TestDates | null {
+    const weeks = plan.weeks ?? (estimate ? Math.max(1, Math.ceil(estimate.weeks)) : null);
+    if (weeks === null || !Number.isFinite(weeks)) return null;
+    const startsAtMs = plan.startsAtMs ?? nowMs;
+    const newVisitorsUntilMs = startsAtMs + weeks * 7 * DAY_MS;
+    return { startsAtMs, newVisitorsUntilMs, resultOnMs: newVisitorsUntilMs + plan.goal.withinDays * DAY_MS };
+}
+
+/** What a start window begins with. Null while nothing arrived that could be a goal. */
+export function initialTestPlan(numbers: TestStartNumbers): TestPlan | null {
+    const event = numbers.events[0];
+    if (!event) return null;
+    return {
+        goal: { event: event.name, title: event.title, condition: null, count: 'once', withinDays: 7 },
+        also: numbers.events.slice(1, 3).map(({ name, title }) => ({ event: name, title })),
+        limits: numbers.limitChoices, participation: 100, groupId: null, smallest: 0, startsAtMs: null, weeks: null, decides: 'person',
+    };
+}
+
+/** The steps of the difference slider: how many of 100 would reach the goal, from a hair better to a lot. */
+export function smallestSteps(goalRate: number): readonly number[] {
+    const factors = [1.05, 1.1, 1.2, 1.33, 1.5, 1.75, 2];
+    return factors.map((factor) => Math.min(99, Math.max(goalRate + 0.1, Math.round(goalRate * factor * 10) / 10)));
+}
+export const USUAL_STEP = 3;

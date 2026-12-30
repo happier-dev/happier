@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1 } from './apiTokenActionIdsV1.js';
 import { ApiTokenSessionPresetAcquisitionV1Schema, ApiTokenSessionSpawnAdmissionV1Schema,
   readApiTokenDeployChoiceV1, withCurrentApiTokenDeployChoiceV1,
   readApiTokenGrantAvailabilityV1, hasApiTokenUsageAppCallsScopeV1,
@@ -272,7 +273,7 @@ function connectedServiceBindingsEqual(
  * as the token is limited to Environments. An operation read counts when it names one. A token for a computer keeps its reach.
  */
 export function isApiTokenActionDecidedByEnvironmentV1(grant: ApiTokenGrantV1, actionId: string, environmentNamed: boolean): boolean {
-  if (actionId === 'deployments.deploy') return true;
+  if (actionId === 'deployments.deploy' || actionId === DEPLOYMENT_VERSION_ANSWER_GRANT_ID_V1) return true;
   const limited = !!grant.targets?.environments?.length;
   if (actionId === 'action.operations.get') return environmentNamed && (limited || grant.targets === null);
   return limited && API_TOKEN_ENVIRONMENT_WORK_ACTION_IDS_V1.some(id => id === actionId);

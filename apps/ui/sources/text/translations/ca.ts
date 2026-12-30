@@ -53,6 +53,7 @@ import { deploymentRecovery } from './features/deploymentRecovery.ca';
 import { approvalProfilePage } from './features/approvalProfilePage.ca';
 import { apiTokenRecord } from './features/apiTokenRecord.ca';
 import { apiTokenActions } from './features/apiTokenActions.ca';
+import { visitorVersions } from './features/visitorVersions.ca';
 import { publicIdentity } from './features/publicIdentity.ca';
 import { connectAssistant } from './features/connectAssistant.ca';
 import { themeSurfaces } from './features/themeSurfaces.ca';
@@ -22508,6 +22509,7 @@ La meva pregunta: `,
    ...approvalProfilePage,
    ...apiTokenRecord,
    ...apiTokenActions,
+   ...visitorVersions,
    ...publicIdentity,
    ...connectAssistant,
    ...themeSurfaces,

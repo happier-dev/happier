@@ -1,0 +1,135 @@
+import { createServer } from 'node:http';
+import { describe, expect, it, vi } from 'vitest';
+import * as Analytics from './index.js';
+
+describe('Deployment version client', () => {
+    it('enrolls only on the next view when consent arrives during hydration', async () => {
+        const ordinary = { key: 'trial', revision: 1, versionId: 'original', value: { kind: 'text' as const, text: 'Original' } };
+        const fetch = vi.fn(async () => Response.json({
+            visitorId: 'visitor', versions: [{ ...ordinary, versionId: 'b', value: { kind: 'text', text: 'Alternate' } }],
+        }));
+        const hydrated = Analytics.createDeploymentVersions({
+            endpoint: 'https://home.example.test/answer', fetch, initialAnswer: { versions: [ordinary] },
+        });
+        const hydrationView = { path: '/signup', view: {} };
+        await hydrated.load({ ...hydrationView, consent: 'unknown' });
+        await hydrated.load({ ...hydrationView, consent: 'allowed' });
+        expect(hydrated.variant('trial')).toBe('Original');
+        expect(fetch).not.toHaveBeenCalled();
+        await hydrated.load({ path: '/signup', view: {}, consent: 'allowed' });
+        expect(fetch).toHaveBeenCalledOnce();
+        expect(hydrated.variant('trial')).toBe('Alternate');
+    });
+    it('serves the original for a missing answer, rejected request, or answer after a view ends', async () => {
+        expect(Analytics).toHaveProperty('createDeploymentVersions');
+        const { createDeploymentVersions } = Analytics;
+        const endpoint = 'https://home.example.test/answer';
+        const chosen = { key: 'signup-page', revision: 2, versionId: 'b', value: { kind: 'text', text: 'Join now' } };
+        const unanswered = createDeploymentVersions({ endpoint, fetch: async () => Response.json({ versions: [] }) });
+        await unanswered.load({ path: '/', consent: 'allowed' });
+        expect(unanswered.variant('signup-page', 'Sign up')).toBe('Sign up');
+
+        const refused = createDeploymentVersions({ endpoint, fetch: async () => new Response(null, { status: 403 }) });
+        await refused.load({ path: '/', consent: 'allowed' });
+        expect(refused.variant('signup-page', 'Sign up')).toBe('Sign up');
+
+        const abort = new AbortController();
+        const late = createDeploymentVersions({ endpoint, fetch: async () => {
+            abort.abort();
+            return Response.json({ versions: [chosen] });
+        } });
+        await late.load({ path: '/', consent: 'allowed', signal: abort.signal });
+        expect(late.variant('signup-page', 'Sign up')).toBe('Sign up');
+
+        const transport = vi.fn(async () => Response.json({ versions: [] }));
+        const hydrated = createDeploymentVersions({ endpoint, fetch: transport, initialAnswer: {
+            versions: [{ ...chosen, value: { kind: 'text', text: 'Join now' } }],
+        } });
+        await hydrated.load({ path: '/', consent: 'allowed' });
+        expect(hydrated.variant('signup-page', 'Sign up')).toBe('Join now');
+        expect(transport).not.toHaveBeenCalled();
+    });
+
+    it('falls back without following a redirect from the Home', async () => {
+        let redirectedRequests = 0;
+        const server = createServer((request, response) => {
+            if (request.url === '/answer') {
+                response.writeHead(307, { location: '/elsewhere' }).end();
+                return;
+            }
+            redirectedRequests++;
+            response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
+                versions: [{ key: 'trial', revision: 1, versionId: 'b', value: { kind: 'text', text: 'Alternate' } }],
+            }));
+        });
+        await new Promise<void>(resolve => { server.listen(0, '127.0.0.1', resolve); });
+        try {
+            const address = server.address();
+            if (!address || typeof address === 'string') throw new Error('Expected a TCP address');
+            const client = Analytics.createDeploymentVersions({ endpoint: `http://127.0.0.1:${address.port}/answer` });
+            expect.soft(await client.load({ path: '/', consent: 'allowed' })).toBeUndefined();
+            expect.soft(client.variant('trial', 'Original')).toBe('Original');
+            expect(redirectedRequests).toBe(0);
+        } finally {
+            await new Promise<void>((resolve, reject) => {
+                server.close(error => error ? reject(error) : resolve());
+                server.closeAllConnections();
+            });
+        }
+    });
+
+    it('discards the whole malformed answer, including its assignment', async () => {
+        const client = Analytics.createDeploymentVersions({
+            endpoint: 'https://home.example.test/answer',
+            fetch: async () => Response.json({
+                visitorId: 'visitor',
+                versions: [{
+                    key: 'trial', revision: 2, versionId: 'b', value: { kind: 'text', text: 'Alternate' },
+                    assignment: { testId: 'experiment', visitorId: 'visitor', round: 0,
+                        allocationRevision: 2, versionId: 'b', untilMs: null },
+                }],
+            }),
+        });
+        expect.soft(await client.load({ path: '/', consent: 'allowed' })).toBeUndefined();
+        expect(client.variant('trial', 'Original')).toBe('Original');
+    });
+
+    it('takes over an ordinary server-rendered answer without asking again before consent', async () => {
+        const fetch = vi.fn(async () => Response.json({ versions: [] }));
+        const hydrated = Analytics.createDeploymentVersions({ endpoint: 'https://home.example.test/answer', fetch, initialAnswer: {
+            versions: [{ key: 'signup-page', revision: 2, versionId: 'b', value: { kind: 'text', text: 'Join now' } }],
+        } });
+        expect(hydrated.variant('signup-page', 'Sign up')).toBe('Join now');
+        await hydrated.load({ path: '/', consent: 'unknown' });
+        expect(hydrated.variant('signup-page', 'Sign up')).toBe('Join now');
+        expect(fetch).not.toHaveBeenCalled();
+    });
+});
+
+describe('app-server audience', () => {
+    it('sends one trusted page request and reuses a refused-consent answer through hydration', async () => {
+        const { createDeploymentVersions, createServerDeploymentVersions } = Analytics;
+        const personalized = { versions: [{ key: 'headline', revision: 1, versionId: 'b',
+            value: { kind: 'text', text: 'Private choice' } }] } as const;
+        const endpoint = 'https://home.example.test/versions/answer';
+        const transport = vi.fn(async (_url: string | URL | Request, request?: RequestInit) => {
+            const authorization = new Headers(request?.headers).get('authorization');
+            const body = JSON.parse(String(request?.body));
+            const trusted = authorization === 'Bearer app-server' && body.audience?.personId === 'app-1';
+            return Response.json(trusted ? personalized : { versions: [] });
+        });
+        const server = createServerDeploymentVersions({ endpoint, fetch: transport, authorization: 'Bearer app-server' });
+        const visit = { path: '/checkout', consent: 'refused' } as const;
+        const answer = await server.load(visit, { personId: 'app-1', groups: [{ id: 'paid', name: 'Paid plan' }] });
+        const browser = createDeploymentVersions({ endpoint, fetch: transport, initialAnswer: answer });
+        await browser.load(visit);
+        expect(browser.variant('headline', 'Original')).toBe('Private choice');
+        expect(transport).toHaveBeenCalledTimes(1);
+
+        browser.clearVisitor();
+        expect(browser.variant('headline', 'Original')).toBe('Original');
+        await browser.load(visit);
+        expect(browser.variant('headline', 'Original')).toBe('Original');
+        expect(transport).toHaveBeenCalledTimes(2);
+    });
+});

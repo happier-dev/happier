@@ -1,3 +1,4 @@
+import { readAccountOwnedProjectSourceIdsInTx } from '@/app/projects/sources/projectSourceQuery';
 import { listOwnedSavedSecretConnectedAccountRefsInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { readQualifiedConnectedAccountCredentialCustodiesInTx } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { readHostedCredentialRef, readManagedAdmissionState } from '@/app/machines/managed/managedMachineProjection';
@@ -77,6 +78,12 @@ export async function eraseRetainedAccountContentInTx(
     } });
     await tx.discussion.deleteMany({ where: { ...ownedDiscussion, messages: { none: {} } } });
     await tx.accountPetPackage.deleteMany({ where: { ...owned, assets: { none: {} } } });
+    const ownedSources = await readAccountOwnedProjectSourceIdsInTx(tx, accountId);
+    for (const ids of portableQueryChunks({ values: ownedSources.map(source => source.id), bindingsPerValue: 1 })) {
+        await tx.deploymentVersion.deleteMany({ where: { environment: { projectSourceId: { in: [...ids] } } } });
+    }
+    await tx.deploymentVersion.updateMany({ where: { createdByAccountId: accountId }, data: { createdByAccountId: null } });
+    await tx.deploymentVersionHistory.updateMany({ where: { actorAccountId: accountId }, data: { actorAccountId: null } });
     await tx.artifactRevision.deleteMany({ where: { artifact: owned } });
     // These are now only the required FK parents of locators that remain.
     const emptyBytes = Buffer.alloc(0);

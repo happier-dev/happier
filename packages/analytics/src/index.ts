@@ -440,3 +440,5 @@ export function createAnalyticsClient(options: AnalyticsClientOptions): Analytic
 }
 
 export const createHappierAnalyticsClient = createAnalyticsClient;
+
+export { createDeploymentVersions, createServerDeploymentVersions, type DeploymentVersionAnswer, type DeploymentVersionAudience } from './versions.js';

@@ -1,3 +1,4 @@
+import type { DeploymentChangeView } from './versions/deploymentVersionViews';
 import * as React from 'react';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
@@ -233,7 +234,13 @@ export function useDeploymentEnvironmentDeletion(options: DeploymentEnvironmentD
                 : readDeploymentActionResult(result, 'refused');
         }, operation);
     }
-    return { canDelete, busy, outcome, receipt: receipt.snapshot, refreshReceipt: receipt.refresh,
+    function unlinkEndsFlags(targetLinkId: string, changes: readonly DeploymentChangeView[]): boolean {
+        if (!detail || detail.environment.runtimeTargetLinkId !== targetLinkId) return false;
+        return changes.some(change => change.environments.some(row => row.environmentId === detail.environment.id
+            && (!row.off || row.test?.state === 'running')));
+    }
+
+    return { canDelete, busy, outcome, unlinkEndsFlags, receipt: receipt.snapshot, refreshReceipt: receipt.refresh,
         canLink: options.snapshot.status === 'ready' && detail?.environment.capabilities.manageTargets === true
             && options.actions !== null,
         deleteEnvironment, unlink, teardown, stopAndRemove, link, reinstall,

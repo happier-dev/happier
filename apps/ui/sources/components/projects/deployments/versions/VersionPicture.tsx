@@ -1,0 +1,85 @@
+import * as React from 'react';
+import { Image, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+
+import type { DeploymentVersionChoiceView } from './deploymentVersionViews';
+import { versionValueWords } from './versionWords';
+
+const PICTURE_RATIO = 320 / 236;
+/** Words need less height than a page. */
+const WORDS_RATIO = 320 / 180;
+const LARGEST_WORDS_PX = 52;
+/** A name in the code says little: it never takes a picture's room. */
+const CODE_HEIGHT_PX = 96;
+
+/** The size at which a short value fills its card: a number large, a sentence as a headline. */
+function wordSize(text: string, widthPx: number, heightPx: number): number {
+    const longest = Math.max(...text.split(/\s+/).map((word) => [...word].length), 1);
+    const letters = [...text].length;
+    const byWord = widthPx * 0.8 / (longest * 0.62);
+    const byArea = Math.sqrt(widthPx * heightPx * 0.6 / (letters * 0.75));
+    return Math.round(Math.max(9, Math.min(byWord, byArea, widthPx * 0.3, LARGEST_WORDS_PX)));
+}
+
+/**
+ * One version as it is known: its real picture, or the text or number itself, or the name it has in the code.
+ * Nothing is drawn that somebody could take for a screenshot.
+ */
+export const VersionPicture = React.memo(function VersionPicture({ version, heightPx, testID }: Readonly<{
+    version: Pick<DeploymentVersionChoiceView, 'value' | 'picture'>;
+    /** A picture in a strip of its own height; otherwise it stands in its own proportions. */
+    heightPx?: number;
+    testID?: string;
+}>) {
+    const [width, setWidth] = React.useState(0);
+    const onLayout = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    const { value, picture } = version;
+    const height = heightPx === undefined ? null : { height: heightPx, maxHeight: heightPx, aspectRatio: undefined };
+    if (picture) {
+        return (
+            <View testID={testID} style={[styles.frame, height]}>
+                <Image source={{ uri: picture.uri }} style={styles.image} resizeMode="cover" accessibilityIgnoresInvertColors />
+                <View style={styles.edge} pointerEvents="none" />
+            </View>
+        );
+    }
+    const code = value.kind === 'branch' || value.kind === 'page';
+    const words = versionValueWords(value);
+    const size = code ? Math.min(16, Math.max(10, width / 18)) : wordSize(words, width || 320, heightPx ?? (width || 320) / WORDS_RATIO);
+    return (
+        <View testID={testID} style={[styles.frame, styles.plain, code ? styles.code : null, height]} onLayout={onLayout}>
+            <View style={styles.center}>
+                {width === 0 ? null : (
+                    <Text style={[code ? styles.codeWords : styles.words, { fontSize: size, lineHeight: Math.round(size * 1.18), letterSpacing: code ? 0 : -size * 0.025 }]}
+                        numberOfLines={code ? 2 : 5} disableUiFontScaling>{words}</Text>
+                )}
+            </View>
+            <View style={styles.edge} pointerEvents="none" />
+        </View>
+    );
+});
+
+const styles = StyleSheet.create((theme) => ({
+    frame: {
+        width: '100%',
+        aspectRatio: PICTURE_RATIO,
+        borderRadius: theme.borderRadius.lg,
+        overflow: 'hidden',
+        backgroundColor: theme.colors.edge.cardFill,
+    },
+    plain: { aspectRatio: WORDS_RATIO },
+    code: { maxHeight: CODE_HEIGHT_PX, aspectRatio: undefined, height: CODE_HEIGHT_PX, backgroundColor: theme.colors.surface.inset },
+    image: { width: '100%', height: '100%' },
+    edge: {
+        ...StyleSheet.absoluteFill,
+        borderRadius: theme.borderRadius.lg,
+        borderWidth: 1,
+        borderColor: theme.colors.border.default,
+    },
+    center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: '7%' },
+    words: { ...Typography.default('semiBold'), color: theme.colors.text.primary, textAlign: 'center' },
+    codeWords: { ...Typography.mono(), color: theme.colors.text.secondary, textAlign: 'center' },
+}));

@@ -20,6 +20,8 @@ datasource db {
 //
 
 model Account {
+    createdDeploymentVersions DeploymentVersion[]
+    deploymentVersionEdits DeploymentVersionHistory[]
     communityIndexListings  CommunityIndexListing[]
     communityIndexReports   CommunityIndexReport[]
     communityIndexUses      CommunityIndexUse[]
@@ -4673,6 +4675,7 @@ model ReviewWorkflowRun {
 }
 
 model Artifact {
+    deploymentVersionContents DeploymentVersion[]
     reviewComments ReviewComment[]
     requestedReviewers ReviewRequestedReviewer[]
     reviewVerdicts ReviewVerdict[]
@@ -4793,6 +4796,8 @@ model ReviewVerdict {
 }
 
 model DeploymentEnvironment {
+    versions DeploymentVersion[]
+    versionAudienceGroups DeploymentVersionAudienceGroup[]
     domains DeploymentDomain[]
     principals DeploymentEnvironmentDeployer[]
     machineSecretGrants MachineSecretGrant[]
@@ -6446,4 +6451,53 @@ model TerminalSignInMachine {
 
     @@id([accountId, terminalSignInId, machineId])
     @@index([accountId, machineId])
+}
+
+/// Names supplied by the app for this Environment. Never part of a visitor answer.
+model DeploymentVersionAudienceGroup {
+    environmentId String
+    environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+    id String
+    name String
+
+    @@id([environmentId, id])
+}
+
+/// Published Environment version decisions and the pointer to private authoring content.
+model DeploymentVersion {
+    id String @id @default(cuid())
+    environmentId String
+    environment DeploymentEnvironment @relation(fields: [environmentId], references: [id], onDelete: Cascade)
+    key String
+    revision Int @default(1)
+    serving Json?
+    contentArtifactId String?
+    contentArtifact Artifact? @relation(fields: [contentArtifactId], references: [id], onDelete: SetNull)
+    contentHeaderVersion Int?
+    contentBodyVersion Int?
+    createdByAccountId String?
+    createdByAccount Account? @relation(fields: [createdByAccountId], references: [id], onDelete: SetNull)
+    lastAskedOnDay String?
+    keptOnPurpose Boolean @default(false)
+    history DeploymentVersionHistory[]
+    createdAt DateTime @default(now())
+    updatedAt DateTime @updatedAt
+
+    @@unique([environmentId, key])
+}
+
+/// Each admitted change of a flag in one Environment.
+model DeploymentVersionHistory {
+    id String @id @default(cuid())
+    versionId String
+    version DeploymentVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
+    revision Int
+    createdAt DateTime @default(now())
+    actorAccountId String?
+    actor Account? @relation(fields: [actorAccountId], references: [id], onDelete: SetNull)
+    kind String
+    audience Json?
+
+    @@unique([versionId, revision])
+    @@index([actorAccountId])
 }

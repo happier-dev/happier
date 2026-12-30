@@ -14,6 +14,7 @@ import { createDeploymentReadPageLease } from './deploymentReadPageLease.js';
 import { createDeploymentRetainedHistoryLease } from './deploymentRetainedHistoryLease.js';
 import { createDeploymentReadFactLeaseV1 } from './deploymentReadFactLease.js';
 import { projectDeploymentChipV1 } from '../projection/deploymentSurfaceFacts.js';
+import { projectDeploymentVersionChangesV1, type DeploymentVersionChangesPageV1 } from '../projection/deploymentVersionViews.js';
 import { projectDeploymentReceiptFactsV1, projectDeploymentReceiptUrlFactsV1, projectOpenedDeploymentHistoryEntryV1 } from '../projection/deploymentReceiptFacts.js';
 import { readDeploymentSecretRevisionFacts } from '../secrets/readDeploymentSecretRevisionFacts.js';
 import { parseSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -33,7 +34,7 @@ import type {
 
 type Resource = Readonly<{
     key: string | symbol;
-    kind: 'activity' | 'collection' | 'titles' | 'environment' | 'history' | 'environmentHistory' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
+    kind: 'activity' | 'changes' | 'collection' | 'titles' | 'environment' | 'history' | 'environmentHistory' | 'receipt' | 'domains' | 'domainPage' | 'dataServicePage';
     environmentId?: string;
     environmentIds?: ReadonlySet<string>;
     previewScopeKey?: string;
@@ -863,6 +864,31 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 admit: value => value,
             }, demand);
         },
+        acquireChanges(demand) {
+            return acquire({ key: 'changes', kind: 'changes',
+                read: async signal => {
+                    const { projectSourceId } = scope;
+                    if (projectSourceId === undefined || !transport.listVersionRows) return { ok: false,
+                        failure: withActionFailureDiagnostic({ code: 'deployment_unavailable', retryable: false },
+                            { phase: 'deployment.read.changes', causeKind: 'client_required' }) };
+                    const result = await transport.listVersionRows({ ...scope, projectSourceId }, { signal });
+                    if (!result.ok) return result;
+                    const { items, drafts = [], closedEnvironmentIds = [], coverage } = result.value;
+                    return { ok: true, value: { items: projectDeploymentVersionChangesV1(projectSourceId, items), drafts, closedEnvironmentIds, coverage } };
+                },
+                admit: value => value,
+            }, demand);
+        },
+        getChangesSnapshot() {
+            if (retired) return retiredSnapshot;
+            return (entries.get('changes')?.projection.getSnapshot() as DeploymentReadSnapshotV1<DeploymentVersionChangesPageV1> | undefined) ?? null;
+        },
+        refreshChanges() {
+            const entry = entries.get('changes');
+            if (!entry || retired) return Promise.resolve();
+            entry.dirty = true;
+            return refresh(entry, true);
+        },
         acquireHistory(environmentId, query, demand) {
             return createDeploymentReadPageLease(historyPages(environmentId, query, demand));
         },
@@ -966,6 +992,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 // Only pages containing that Environment need the header refresh,
                 // and an active receipt lease supplies progress for that exact row.
                 const affected = hints.some(hint => resource.kind === 'activity' ? hint.activityChanged === true
+                    : resource.kind === 'changes' ? hint.activityChanged === true || hint.deploymentId === undefined
                     : hint.activityChanged === true ? false : resource.kind === 'domainPage' || resource.kind === 'dataServicePage'
                         ? hint.deploymentId === undefined && (resource.environmentId === undefined || resource.environmentId === hint.environmentId)
                         : resource.kind === 'titles' ? hint.deploymentId === undefined && resource.environmentIds!.has(hint.environmentId)

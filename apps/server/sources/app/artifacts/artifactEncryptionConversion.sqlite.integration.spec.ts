@@ -4,6 +4,7 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, sealE
     type AccountEncryptionMigrateArtifactsDirective } from '@happier-dev/protocol';
 import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { DESIGN_PREVIEW_ARTIFACT_KIND_V1, deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
@@ -110,6 +111,13 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
         const domain = await db.deploymentDomain.create({ data: { environmentId: environment.id, targetLinkId: link.id,
             createdByAccountId: projectOwner.id, state: 'active', ...await content('deployment-domain.v1') } });
+        const versionContent = await content(DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, true);
+        await db.deploymentVersion.create({ data: {
+            environmentId: environment.id, key: 'trial', revision: 1, createdByAccountId: owner.id,
+            serving: { versions: [{ id: 'original', value: { kind: 'text', text: 'Public original' } }],
+                originalVersionId: 'original', allowedOrigins: [], rules: [], test: null },
+            ...versionContent,
+        } });
         const receiptContent = await content('deployment-receipt.v1', true);
         const receiptData = { environmentId: environment.id, targetLinkId: link.id, operation: 'deploy', state: 'succeeded',
             requestedByAccountId: owner.id, ...receiptContent };
@@ -147,6 +155,13 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
                 await expectRead(`${url}/domains`, { domains: [{ id: domain.id, ...projectHead }] });
                 await expectRead(`${url}/deployments/${receipt.id}`, { deployment: { id: receipt.id, ...head } });
                 await expectRead(`/v1/projects/${source.source.id}/deployment-defaults`, { content: projectHead, revision: 1 });
+                const versions = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list',
+                    headers: { 'x-test-user-id': projectOwner.id }, payload: { serverId, projectSourceId: source.source.id } });
+                expect(versions.statusCode, versions.body).toBe(200);
+                expect(versions.json()).toMatchObject({ items: [{
+                    key: 'trial', revision: 1, serving: { originalVersionId: 'original' },
+                    content: { artifactId: versionContent.contentArtifactId, headerVersion, bodyVersion },
+                }] });
                 expect(await db.deployment.findUniqueOrThrow({ where: { id: historical.id } })).toMatchObject({
                     contentArtifactId: receiptContent.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 3,
                 });

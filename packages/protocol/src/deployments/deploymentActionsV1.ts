@@ -1,3 +1,4 @@
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from './deploymentVersionRefusalsV1.js';
 import { AccountEncryptionCurrentnessResponseSchema } from '../account/encryptionMode.js';
 import { SavedSecretResourceMaterialV1Schema } from '../account/settings/savedSecretCatalogV1.js';
 import { BrokerEntrySuccessV1Schema, BrokerJobSuccessV1Schema, BrokerJobV1Schema } from '../broker/brokerJobV1.js';
@@ -485,6 +486,10 @@ export const DeploymentActionFailureV1Schema = lazyZodSchema(() => z.union([
     errorCode: z.literal('broker_operation_unavailable'), error: z.literal('broker_operation_unavailable') }),
   z.strictObject({ ok: z.literal(false), error: z.literal('deployment_conflict'),
     errorCode: z.literal('deployment_conflict'), details: z.strictObject({
+      reason: z.literal(DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1),
+    }) }),
+  z.strictObject({ ok: z.literal(false), error: z.literal('deployment_conflict'),
+    errorCode: z.literal('deployment_conflict'), details: z.strictObject({
       branch: ScmBranchSourceRefSchema, checkedBranch: z.optional(ScmBranchSourceRefSchema),
     }) }),
   z.strictObject({ ok: z.literal(false), error: z.literal('broker_credential_owner_required'),
@@ -872,11 +877,11 @@ export const DeploymentEnvironmentGetInputV1Schema = lazyZodSchema(() => z.stric
 /** Host-private authority projection; no content availability or native-effect authority is implied. */
 export const DeploymentEnvironmentAccessInputV1Schema = lazyZodSchema(() => z.strictObject({
   ...home, environmentIds: z.array(DeploymentIdentifierV1Schema), includeTelemetryRoute: z.optional(z.literal(true)),
-  bindServiceWatch: z.optional(z.literal(true)),
+  bindServiceWatch: z.optional(z.literal(true)), includeDeployNames: z.optional(z.literal(true)),
 }));
 export const DeploymentEnvironmentAccessResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ ok: z.literal(true), items: z.array(z.strictObject({
-    environmentId: DeploymentIdentifierV1Schema, read: z.literal(true), deploy: z.boolean(),
+    environmentId: DeploymentIdentifierV1Schema, read: z.literal(true), deploy: z.boolean(), askNames: z.optional(z.array(z.string())),
     telemetryRoute: z.optional(z.strictObject({
       projectSourceId: DeploymentIdentifierV1Schema, collectorMachineId: DeploymentIdentifierV1Schema,
     })),

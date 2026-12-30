@@ -1,0 +1,34 @@
+import { DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
+import { ActionApprovalRequestCreatedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import type { DeploymentVersionEffectResult } from './deploymentVersionViews';
+
+export async function settleDeploymentVersionActionResult(result: ActionExecuteResult,
+    refresh: () => Promise<void>, validateOutput?: (output: unknown) => boolean): Promise<DeploymentVersionEffectResult> {
+    if (result.ok) {
+        const approval = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
+        if (approval.success) return { status: 'approval', approvalId: approval.data.artifactId, approval: approval.data };
+        if (validateOutput && !validateOutput(result.result)) {
+            const code = 'invalid_action_output';
+            return { status: 'failed', code, retryable: false, failure: { ok: false, error: code, errorCode: code } };
+        }
+        await refresh();
+        return { status: 'done' };
+    }
+    const code = result.errorCode;
+    switch (code) {
+        case 'deployment_conflict':
+            if (readRecord(result.details).reason === DEPLOYMENT_VERSION_TEST_RUNNING_REASON_V1) {
+                return { status: 'refused', reason: 'testRunning', code, failure: result };
+            }
+            await refresh();
+            return { status: 'changedMeanwhile', code, failure: result };
+        case 'deployment_access_denied':
+            return { status: 'refused', reason: 'noRight', code, failure: result };
+        case 'deployment_content_unavailable':
+        case 'deployment_unavailable':
+            return { status: 'refused', reason: 'unavailable', code, failure: result };
+        default:
+            return { status: 'failed', code, retryable: readRecord(result.details).retryable === true, failure: result };
+    }
+}

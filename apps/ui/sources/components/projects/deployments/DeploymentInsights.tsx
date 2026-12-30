@@ -18,7 +18,7 @@ import { getPreferredLanguage } from '@/text/preferredLanguage';
 
 import { SERVICES_ROUTE } from './deploymentNavigation';
 import { ServicesPaging } from './ServicesViews';
-import { DEPLOYMENT_INSIGHTS_LENSES, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights, type DeploymentInsightsLocation } from './deploymentInsightsNavigation';
+import { DEPLOYMENT_INSIGHTS_KEYED_LENSES, DEPLOYMENT_INSIGHTS_LENSES, deploymentInsightsPath, readDeploymentInsightsPath, telemetryTabForInsights, type DeploymentInsightsLocation } from './deploymentInsightsNavigation';
 import { useDeploymentAccountController, useDeploymentProject } from './useDeploymentProject';
 import { projectDeploymentEnvironmentTabResult, useDeploymentCollection, useDeploymentEnvironmentRecord, useReceiptRead } from './useDeploymentReads';
 
@@ -29,6 +29,10 @@ const EMPTY_ROWS: readonly InventoryRow[] = Object.freeze([]);
 const environmentKey = (row: InventoryRow) => row.environment.id;
 const LazyDeploymentEnvironmentTelemetry = React.lazy(async () => ({
     default: (await import('./DeploymentEnvironmentTelemetry')).DeploymentEnvironmentTelemetry,
+}));
+
+const LazyDeploymentVersionsPage = React.lazy(async () => ({
+    default: (await import('./versions/DeploymentVersionsPage')).DeploymentVersionsPage,
 }));
 
 const LazyDeploymentEnvironmentSourceCapture = React.lazy(async () => ({
@@ -67,13 +71,21 @@ function formatShortConjunction(locale: string, parts: readonly string[]): strin
     return formatter.format(parts);
 }
 
-function insightsLensTitles(errorsLabel: string, locale: string): Record<typeof DEPLOYMENT_INSIGHTS_LENSES[number], string> {
+function insightsLensTitles(errorsLabel: string, locale: string): Record<typeof DEPLOYMENT_INSIGHTS_LENSES[number] | typeof DEPLOYMENT_INSIGHTS_KEYED_LENSES[number], string> {
     return {
         product: t('deploymentTelemetry.product.tab'),
         errors: errorsLabel,
         traces: formatShortConjunction(locale, [t('deploymentTelemetry.tabs.traces'), t('deploymentTelemetry.tabs.endpoints')]),
         metrics: formatShortConjunction(locale, [t('deploymentTelemetry.tabs.metrics'), t('deploymentTelemetry.tabs.llmCalls')]),
+        tests: t('visitorVersions.tests'),
+        flags: t('visitorVersions.flags'),
+        events: t('visitorVersions.events'),
     };
+}
+
+/** Tests and flags work without Analytics; events are what Analytics counts. */
+function insightsLenses(row: InventoryRow): readonly (typeof DEPLOYMENT_INSIGHTS_LENSES[number] | typeof DEPLOYMENT_INSIGHTS_KEYED_LENSES[number])[] {
+    return row.environment.telemetryPlacement ? [...DEPLOYMENT_INSIGHTS_LENSES, 'tests', 'flags'] : ['tests', 'flags'];
 }
 
 function InsightsInventory({ lifetime, demand, location, picker, column, autoOpen, open }: InsightsScope & Readonly<{
@@ -87,11 +99,13 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
     const rows = React.useMemo(() => (page?.items ?? EMPTY_ROWS).filter(({ environment }) =>
         environment.deletedAtMs === undefined && (picker
             ? !environment.telemetryPlacement && environment.capabilities.manageBindings
-            : Boolean(environment.telemetryPlacement))), [page, picker]);
+            : true)), [page, picker]);
     const state = projectDeploymentEnvironmentTabResult(read.snapshot, rows, read.refresh, page?.coverage);
     const singlePage = !read.hasNextPage && !read.hasPreviousPage;
-    const empty = state.status === 'empty' && singlePage;
-    const first = autoOpen ? state.items[0] : undefined;
+    const counted = state.items.find(({ environment }) => environment.telemetryPlacement);
+    // Beside the column, a page with nothing counted yet invites to turn Insights on; tests and flags stand in the column.
+    const empty = singlePage && (state.status === 'empty' || (autoOpen && state.status === 'ready' && !counted));
+    const first = autoOpen ? counted : undefined;
     React.useEffect(() => {
         if (first) open(deploymentInsightsPath(first.environment, 'product'));
     }, [first, open]);
@@ -118,8 +132,8 @@ function InsightsInventory({ lifetime, demand, location, picker, column, autoOpe
                 subtitle={item.projectSourceName ?? undefined} lines={lines}
                 accessibilityLabel={[item.title, ...(lines ?? []).map(line => line.start)].join('. ')}
                 surface={surface} selected={selected === item}
-                onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : 'product'))} />
-            {selected === item && labels && location.kind === 'environment' ? DEPLOYMENT_INSIGHTS_LENSES.map(lens => (
+                onPress={() => open(deploymentInsightsPath(item.environment, picker ? 'enable' : item.environment.telemetryPlacement ? 'product' : 'flags'))} />
+            {selected === item && labels && location.kind === 'environment' ? insightsLenses(item).map(lens => (
                 <CollectionNavigationRow key={lens} testID={`telemetry-insights.lens.${lens}`} title={labels[lens]} surface={surface} child
                     selected={location.lens === lens} onPress={() => open(deploymentInsightsPath(item.environment, lens))} />
             )) : null}
@@ -237,6 +251,12 @@ export function DeploymentInsights({ lifetime, placement, subPath, columnVisible
     const demand = React.useMemo(() => ({ mounted: true, visible: presented, focused: presented }), [presented]);
     const location = React.useMemo(() => readDeploymentInsightsPath(subPath), [subPath]);
     if (!lifetime) return <SurfaceStateCard kind="unavailable" title={t('projects.deployments.allLoadErrorTitle')} />;
+    if (placement === 'page' && location.kind === 'environment' && (location.lens === 'tests' || location.lens === 'flags')) {
+        return <React.Suspense fallback={<SurfaceStateCard kind="loading" title={t('common.loading')} />}>
+            <LazyDeploymentVersionsPage lifetime={lifetime} demand={demand} projectSourceId={location.projectSourceId} environmentId={location.environmentId}
+                lens={location.lens} changeKey={location.key} open={open} />
+        </React.Suspense>;
+    }
     if (placement === 'page' && location.kind === 'environment') {
         return <InsightsEnvironment key={`${location.projectSourceId}/${location.environmentId}`} lifetime={lifetime} demand={demand} location={location} />;
     }

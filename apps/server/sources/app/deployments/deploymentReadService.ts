@@ -44,7 +44,7 @@ import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/mac
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
 import type { Prisma } from '@prisma/client';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx } from '@/app/projects/sources/projectSourceService';
+import { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceInTx } from '@/app/projects/sources/projectSourceService';
 import { platformTargetSupportsRole, readPlatformDeploymentTargetKey } from '@/app/workers/platformTargetRole';
 import { resolveProjectSourceQueryScopeInTx } from '@/app/projects/sources/projectSourceQuery';
 import { deploymentInProgressStates } from './deploymentAcceptedExecution';
@@ -67,6 +67,8 @@ import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { hasReceiptLinkGrantInTx, readEnvironmentReceiptLinkGranteesInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
+
+import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 
 type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
 
@@ -119,6 +121,19 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
     const sharedRuntimeLinks = await readSharedDeploymentRuntimeLinksInTx(tx, actorAccountId,
         [...environments.values()].flatMap(row => row.deletedAt === null && row.runtimeTargetLinkId
             && !sources.get(row.projectSourceId)?.ok ? [row.runtimeTargetLinkId] : []), authentication);
+    const deployersBySource = new Map<string, ReadonlyMap<string, DeploymentSourceAdmission>>();
+    async function readDeployers(source: DeploymentSourceAdmission['source']) {
+        const previous = deployersBySource.get(source.id);
+        if (previous) return previous;
+        const accounts = await resolveProjectSourceAudienceInTx(tx, [source]);
+        const candidates = new Map<string, DeploymentSourceAdmission>();
+        for (const accountId of accounts) {
+            const admitted = (await resolveProjectSourcesAccessInTx(tx, accountId, [source.id])).get(source.id);
+            if (admitted?.ok) candidates.set(accountId, projectDeploymentSourceAdmission(admitted));
+        }
+        deployersBySource.set(source.id, candidates);
+        return candidates;
+    }
     const items: Extract<DeploymentEnvironmentAccessResultV1, { ok: true }>['items'] = [];
     for (const environmentId of environmentIds) {
         const environment = environments.get(environmentId);
@@ -127,7 +142,22 @@ export async function readDeploymentEnvironmentAccessInTx(tx: Tx, actorAccountId
         if (!environment || (!source?.ok && !(environment.runtimeTargetLinkId && sharedRuntimeLinks.has(environment.runtimeTargetLinkId)))) continue;
         onRead?.(environmentId, environment.projectSourceId);
         const collectorMachineId = environment.deletedAt === null ? environment.telemetryMachineId : null;
-        items.push({ environmentId, read: true,
+        let askNames: string[] | undefined;
+        if (input.includeDeployNames && source?.ok && environment.deletedAt === null) {
+            const candidates = await readDeployers(source.source);
+            const eligibleIds = [...candidates].filter(([, admission]) =>
+                canDeployDeploymentEnvironment(admission, environment)).map(([id]) => id);
+            askNames = [];
+            for (const ids of portableQueryChunks({ values: eligibleIds, bindingsPerValue: 1, fixedBindings: 0 })) {
+                const accounts = await tx.account.findMany({ where: { id: { in: [...ids] } }, select: { name: true, username: true } });
+                for (const account of accounts) {
+                    const label = resolveAccountDisplayLabelV1(account);
+                    if (label) askNames.push(label);
+                }
+            }
+            askNames.sort();
+        }
+        items.push({ environmentId, read: true, ...(askNames ? { askNames } : {}),
             deploy: source?.ok === true && canDeployDeploymentEnvironment(projectDeploymentSourceAdmission(source), environment),
             ...(collectorMachineId ? { telemetryRoute: { projectSourceId: environment.projectSourceId, collectorMachineId } } : {}) });
     }
@@ -241,7 +271,7 @@ function rememberPlainDomainOrigin(cacheKey: string, origin: string | null) {
 }
 
 /** Reads verified Plain origins and opaque E2EE Domain references for active Environments. */
-export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[]) {
+export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentIds: readonly string[], groupBy: 'environmentId' | 'id' = 'environmentId') {
     const origins = new Map<string, Set<string>>();
     const encryptedDomains = new Map<string, ReturnType<typeof deploymentContentReference<string>>[]>();
     const addOrigins = (environmentId: string, values: readonly string[]) => {
@@ -265,22 +295,22 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
             if (artifact.account?.encryptionMode === 'plain') {
                 const legacy = readLegacyPlainDeploymentDomainOrigins(domain);
                 if (legacy.length) {
-                    addOrigins(domain.environmentId, legacy);
+                    addOrigins(domain[groupBy], legacy);
                 } else {
                     if (domain.contentHeaderVersion !== artifact.headerVersion
                         || domain.contentBodyVersion !== artifact.bodyVersion) continue;
                     const cacheKey = `${artifact.id}:${artifact.headerVersion}:${artifact.bodyVersion}`;
                     if (plainDomainOriginCache.has(cacheKey)) {
                         const cached = plainDomainOriginCache.get(cacheKey);
-                        if (cached) addOrigins(domain.environmentId, [cached]);
+                        if (cached) addOrigins(domain[groupBy], [cached]);
                     } else {
                         uncachedPlainDomains.push({ domain, artifactId: artifact.id, cacheKey });
                     }
                 }
             } else if (artifact.account?.encryptionMode === 'e2ee' && hasDeploymentDomainVerifiedPublicHttps(domain)) {
-                const refs = encryptedDomains.get(domain.environmentId) ?? [];
+                const refs = encryptedDomains.get(domain[groupBy]) ?? [];
                 refs.push(deploymentContentReference(domain));
-                encryptedDomains.set(domain.environmentId, refs);
+                encryptedDomains.set(domain[groupBy], refs);
             }
         }
         if (uncachedPlainDomains.length > 0) {
@@ -307,7 +337,7 @@ export async function readDeploymentDomainAnalyticsOrigins(tx: Tx, environmentId
                 const host = opened.ok && opened.content ? readDeploymentDomainAddressV1(opened.content) : null;
                 const origin = host ? `https://${host}` : null;
                 rememberPlainDomainOrigin(cacheKey, origin);
-                if (origin) addOrigins(domain.environmentId, [origin]);
+                if (origin) addOrigins(domain[groupBy], [origin]);
             }
         }
     }

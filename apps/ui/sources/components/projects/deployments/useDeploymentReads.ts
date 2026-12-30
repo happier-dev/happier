@@ -179,6 +179,11 @@ export function useDeploymentActivity(controller: DeploymentReadControllerV1 | n
     return useDeploymentLease(acquire, demand);
 }
 
+export function useDeploymentChangesRead(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1) {
+    const lease = useDeploymentLeaseBinding(controller?.acquireChanges ?? null, demand);
+    return useDeploymentSnapshot(lease, demand, controller?.getChangesSnapshot);
+}
+
 export function useDeploymentChip(controller: DeploymentReadControllerV1 | null, environmentId: string | null,
     deploymentId: string | null, demand: DeploymentReadDemandV1) {
     const acquire = React.useMemo(() => controller && environmentId && deploymentId

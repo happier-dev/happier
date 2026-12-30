@@ -1,0 +1,421 @@
+import { fillTranslation } from './fillTranslation';
+
+/** Tests with visitors and feature flags in Insights (plans agents-at-work 14 and 15). */
+export type VisitorVersionsCopy = Readonly<{
+    tests: string;
+    flags: string;
+    events: string;
+    newTest: string;
+    newFlag: string;
+    firstTest: string;
+    testsEmptyTitle: string;
+    testsEmptyBody: string;
+    flagsEmptyTitle: string;
+    flagsEmptyBody: string;
+    flagsPurpose: string;
+    flagsProtect: string;
+    test: string;
+    production: string;
+    waitsForStart: string;
+    running: string;
+    planned: string;
+    done: string;
+    today: string;
+    before: string;
+    original: string;
+    yourVisitors: string;
+    nobody: string;
+    everybody: string;
+    everybodyElse: string;
+    onlyBeforeStart: string;
+    share: string;
+    ofHundred: string;
+    byName: string;
+    onlyUs: string;
+    us: string;
+    giveUs: string;
+    usSentence: string;
+    openToLook: string;
+    openOnce: string;
+    whyTeam: string;
+    start: string;
+    startTitle: string;
+    startNow: string;
+    startAnyway: string;
+    stop: string;
+    stopTitle: string;
+    stopBody: string;
+    stopKeep: string;
+    stopNote: string;
+    startedAt: string;
+    readyLine: string;
+    runningUntil: string;
+    stoppedTitle: string;
+    stoppedLine: string;
+    tryAgain: string;
+    stepMade: string;
+    stepRunning: string;
+    stepDecided: string;
+    keepsTheirs: string;
+    originalOnStop: string;
+    notCounted: string;
+    notCountedStart: string;
+    turnOnInsights: string;
+    noRight: string;
+    noRightNothing: string;
+    changedMeanwhile: string;
+    unavailable: string;
+    failed: string;
+    asksFirst: string;
+    openApproval: string;
+    turnOff: string;
+    turnOffTest: string;
+    off: string;
+    offLine: string;
+    giveTo: string;
+    giveEverybody: string;
+    giveNobody: string;
+    giveChosen: string;
+    pullEverybody: string;
+    everybodyNow: string;
+    pageNotOpened: string;
+    pullNobody: string;
+    pullShare: string;
+    pullBack: string;
+    onlyChosen: string;
+    chosen: string;
+    whoSees: string;
+    lastAsked: string;
+    lastAskedToday: string;
+    lastAskedYesterday: string;
+    notSeenYet: string;
+    changedAt: string;
+    testDecides: string;
+    openTest: string;
+    environment: string;
+    sharesLabel: string;
+    evenly: string;
+    device: string;
+    missing: string;
+    copyToProduction: string;
+    inTest: string;
+    offInTest: string;
+    offFor: string;
+    offForLine: string;
+    offTestRuns: string;
+    offBackThese: string;
+    offBackAll: string;
+    startOffNow: string;
+    startOffRest: string;
+    /** Two wordings of one button, shown while there is no test yet. */
+    sampleToday: string;
+    sampleNew: string;
+    ofHundredPlain: string;
+    ofHundredSoFar: string;
+    soFar: string;
+    perVisitor: string;
+    perVisitorSoFar: string;
+    noNumbersYet: string;
+    people: string;
+    rangePeople: string;
+    countRange: string;
+    fromRange: string;
+    resWinner: string;
+    resWinners: string;
+    resClose: string;
+    resFew: string;
+    resLimitOpen: string;
+    resLimitBroken: string;
+    resUneven: string;
+    resDisplay: string;
+    resMissing: string;
+    resOrder: string;
+    descBetter: string;
+    descClose: string;
+    descFew: string;
+    descWinners: string;
+    descLimitOpen: string;
+    descLimitBroken: string;
+    descUneven: string;
+    descDisplay: string;
+    descMissing: string;
+    descOrder: string;
+    gapAllowance: string;
+    gapRetention: string;
+    gapAway: string;
+    gapRollback: string;
+    gapMove: string;
+    gapRefused: string;
+    untilYouChoose: string;
+    keep: string;
+    keepAnyway: string;
+    stay: string;
+    round: string;
+    chosenTitle: string;
+    stayedTitle: string;
+    factChosen: string;
+    factSeen: string;
+    factToday: string;
+    chance: string;
+    chanceUntil: string;
+    newUntilHere: string;
+    theResult: string;
+    allNumbers: string;
+    better: string;
+    worse: string;
+    limitWithin: string;
+    limitWorse: string;
+    limitUnsure: string;
+    goalSentence: string;
+    goal: string;
+    searchEvents: string;
+    perWeek: string;
+    addEvent: string;
+    addEventBody: string;
+    countLabel: string;
+    countOnce: string;
+    countOften: string;
+    withinLabel: string;
+    onlyWhen: string;
+    anyOfThem: string;
+    lengthReading: string;
+    lengthUnknown: string;
+    lengthPick: string;
+    lengthLong: string;
+    lengthDates: string;
+    lengthShorter: string;
+    howSmall: string;
+    insteadOf: string;
+    forEach: string;
+    hairBetter: string;
+    lotBetter: string;
+    smallerTakesMore: string;
+    startAndRun: string;
+    startsNow: string;
+    howLong: string;
+    asLongAsNeeded: string;
+    onlyOneNew: string;
+    countInstead: string;
+    lineWho: string;
+    whoSentence: string;
+    allOfThem: string;
+    spreadEven: string;
+    spreadUneven: string;
+    fewNew: string;
+    lineAlso: string;
+    nothingElse: string;
+    lineLimits: string;
+    somethingElse: string;
+    atMostFewer: string;
+    atMostMore: string;
+    atMostSlower: string;
+    lineEnd: string;
+    youChoose: string;
+    youChooseBody: string;
+    byResults: string;
+    byResultsBody: string;
+    lineKnow: string;
+    deviceShort: string;
+    knowEnd: string;
+    newGetToday: string;
+    knowMessage: string;
+    knowNumbers: string;
+    knowRobots: string;
+    knowOwn: string;
+    knowFirst: string;
+    overlap: string;
+    limitTooFew: string;
+    keepsTooShort: string;
+    newOne: string;
+    all: string;
+    askAgent: string;
+    canGoBody: string;
+    changeValue: string;
+    closePile: string;
+    everybodySeesIt: string;
+    filterPerson: string;
+    filterState: string;
+    histCreated: string;
+    histKept: string;
+    histOff: string;
+    histOther: string;
+    histStarted: string;
+    histStopped: string;
+    histValue: string;
+    inTheCode: string;
+    keepOnPurpose: string;
+    keptOnPurpose: string;
+    noFlagFound: string;
+    nobodySeesIt: string;
+    notANumber: string;
+    notInCode: string;
+    removeFromCode: string;
+    removePrompt: string;
+    askPrompt: string;
+    searchFlags: string;
+    seeThem: string;
+    showAll: string;
+    showAllFlags: string;
+    someSeeIt: string;
+    somebody: string;
+    somebodyAdd: string;
+    somebodyBody: string;
+    somebodyElse: string;
+    tryWithVisitors: string;
+    unchangedBody: string;
+    waitsForYou: string;
+    whoChanged: string;
+    whyAnybody: string;
+    whyEverybody: string;
+    whyNoRule: string;
+    whyOff: string;
+    whyPage: string;
+    whyPerson: string;
+    whyPersonId: string;
+    whySomebody: string;
+    whyTest: string;
+    whyThis: string;
+    takeOut: string;
+    whyGroup: string;
+    whyRan: string;
+    canGo: string;
+    quietFor: string;
+    chooseTitle: string;
+    keepNowTitle: string;
+    keepNowBody: string;
+    stayNowTitle: string;
+    stayNowBody: string;
+    runsWith: string;
+    notPublished: string;
+    draftPurpose: string;
+    draftTitle: string;
+    draftSentence: string;
+    draftName: string;
+    draftChangedMeanwhile: string;
+    notRead: string;
+    groupsNotRead: string;
+    unchanged: string;
+    whyShare: string;
+    closedTitle: string;
+    closedAsk: string;
+    closedAskAnybody: string;
+    closedShort: string;
+    eventsPurpose: string;
+    eventsEmptyTitle: string;
+    eventsEmptyBody: string;
+    noEventFound: string;
+    countsFromNow: string;
+    firstComes: string;
+    noneThisWeek: string;
+    pointAgain: string;
+    searchTests: string;
+    filterTestState: string;
+    noTestFound: string;
+    audienceNow: string;
+    audienceThen: string;
+    chosenKeep: string;
+    staysAsIs: string;
+    removalTitle: string;
+    removalBody: string;
+    removalNote: string;
+    removalGo: string;
+    codeAway: string;
+    lastOne: string;
+    usedMore: string;
+    partMissing: string;
+    timeLeft: string;
+    eventsOff: string;
+    changeShares: string;
+    changeSharesBody: string;
+    startAnew: string;
+    anewTitle: string;
+    anewBody: string;
+    tellMe: string;
+    shareTest: string;
+}>;
+
+export function createVisitorVersionsTranslations(copy: VisitorVersionsCopy) {
+    return {
+        visitorVersions: {
+            ...copy,
+            share: fillTranslation<{ percent: string }>(copy.share),
+            ofHundred: fillTranslation<{ count: number }>(copy.ofHundred),
+            startedAt: fillTranslation<{ when: string }>(copy.startedAt),
+            runningUntil: fillTranslation<{ last: string; result: string }>(copy.runningUntil),
+            stoppedLine: fillTranslation<{ when: string }>(copy.stoppedLine),
+            giveTo: fillTranslation<{ count: number }>(copy.giveTo),
+            pullShare: fillTranslation<{ count: number }>(copy.pullShare),
+            changedAt: fillTranslation<{ when: string }>(copy.changedAt),
+            testDecides: fillTranslation<{ environment: string }>(copy.testDecides),
+            environment: fillTranslation<{ name: string }>(copy.environment),
+            sharesLabel: fillTranslation<{ left: string; right: string }>(copy.sharesLabel),
+            noRight: fillTranslation<{ environment: string }>(copy.noRight),
+            whoSees: fillTranslation<{ name: string }>(copy.whoSees),
+            people: fillTranslation<{ people: string }>(copy.people),
+            rangePeople: fillTranslation<{ low: string; high: string; people: string }>(copy.rangePeople),
+            countRange: fillTranslation<{ count: string; people: string; low: string; high: string }>(copy.countRange),
+            fromRange: fillTranslation<{ people: string; low: string; high: string }>(copy.fromRange),
+            resWinner: fillTranslation<{ version: string }>(copy.resWinner),
+            resWinners: fillTranslation<{ versions: string }>(copy.resWinners),
+            resLimitOpen: fillTranslation<{ version: string }>(copy.resLimitOpen),
+            resLimitBroken: fillTranslation<{ version: string }>(copy.resLimitBroken),
+            resDisplay: fillTranslation<{ version: string }>(copy.resDisplay),
+            descBetter: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descBetter),
+            descClose: fillTranslation<{ goal: string; now: string; before: string; people: string }>(copy.descClose),
+            descFew: fillTranslation<{ people: string }>(copy.descFew),
+            descWinners: fillTranslation<{ version: string }>(copy.descWinners),
+            descLimitOpen: fillTranslation<{ limit: string }>(copy.descLimitOpen),
+            descLimitBroken: fillTranslation<{ limit: string }>(copy.descLimitBroken),
+            gapAllowance: fillTranslation<{ since: string }>(copy.gapAllowance),
+            gapRetention: fillTranslation<{ since: string }>(copy.gapRetention),
+            gapAway: fillTranslation<{ since: string }>(copy.gapAway),
+            gapRollback: fillTranslation<{ since: string }>(copy.gapRollback),
+            gapMove: fillTranslation<{ since: string }>(copy.gapMove),
+            gapRefused: fillTranslation<{ since: string }>(copy.gapRefused),
+            keep: fillTranslation<{ version: string }>(copy.keep),
+            keepAnyway: fillTranslation<{ version: string }>(copy.keepAnyway),
+            round: fillTranslation<{ version: string }>(copy.round),
+            chosenTitle: fillTranslation<{ version: string }>(copy.chosenTitle),
+            factChosen: fillTranslation<{ when: string }>(copy.factChosen),
+            factSeen: fillTranslation<{ who: string }>(copy.factSeen),
+            chanceUntil: fillTranslation<{ result: string }>(copy.chanceUntil),
+            goalSentence: fillTranslation<{ goal: string; count: string; time: string }>(copy.goalSentence),
+            perWeek: fillTranslation<{ count: string }>(copy.perWeek),
+            onlyWhen: fillTranslation<{ condition: string }>(copy.onlyWhen),
+            lengthLong: fillTranslation<{ time: string }>(copy.lengthLong),
+            lengthDates: fillTranslation<{ last: string; result: string }>(copy.lengthDates),
+            insteadOf: fillTranslation<{ before: string }>(copy.insteadOf),
+            smallerTakesMore: fillTranslation<{ people: string }>(copy.smallerTakesMore),
+            startAndRun: fillTranslation<{ start: string; time: string }>(copy.startAndRun),
+            countInstead: fillTranslation<{ goal: string }>(copy.countInstead),
+            whoSentence: fillTranslation<{ who: string; part: string }>(copy.whoSentence),
+            atMostFewer: fillTranslation<{ value: string }>(copy.atMostFewer),
+            atMostMore: fillTranslation<{ value: string }>(copy.atMostMore),
+            atMostSlower: fillTranslation<{ value: string }>(copy.atMostSlower),
+            overlap: fillTranslation<{ name: string }>(copy.overlap),
+            limitTooFew: fillTranslation<{ limit: string; can: string }>(copy.limitTooFew),
+            keepsTooShort: fillTranslation<{ time: string }>(copy.keepsTooShort),
+            closedTitle: fillTranslation<{ environment: string }>(copy.closedTitle),
+            closedAsk: fillTranslation<{ names: string }>(copy.closedAsk),
+            lastOne: fillTranslation<{ when: string }>(copy.lastOne),
+            usedMore: fillTranslation<{ count: number }>(copy.usedMore),
+            partMissing: fillTranslation<{ address: string; when: string }>(copy.partMissing),
+            timeLeft: fillTranslation<{ time: string }>(copy.timeLeft),
+            takeOut: fillTranslation<{ name: string }>(copy.takeOut),
+            whyGroup: fillTranslation<{ group: string }>(copy.whyGroup),
+            whyRan: fillTranslation<{ when: string }>(copy.whyRan),
+            removePrompt: fillTranslation<{ flags: string }>(copy.removePrompt),
+            askPrompt: fillTranslation<{ flags: string }>(copy.askPrompt),
+            offFor: fillTranslation<{ who: string }>(copy.offFor),
+            offForLine: fillTranslation<{ who: string }>(copy.offForLine),
+            canGo: fillTranslation<{ count: number }>(copy.canGo),
+            quietFor: fillTranslation<{ days: number }>(copy.quietFor),
+            keepNowTitle: fillTranslation<{ version: string }>(copy.keepNowTitle),
+            keepNowBody: fillTranslation<{ version: string }>(copy.keepNowBody),
+            runsWith: fillTranslation<{ who: string }>(copy.runsWith),
+            draftPurpose: fillTranslation<{ environment: string }>(copy.draftPurpose),
+            unchanged: fillTranslation<{ count: number }>(copy.unchanged),
+            whyShare: fillTranslation<{ count: number }>(copy.whyShare),
+        },
+    } as const;
+}

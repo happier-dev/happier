@@ -1,7 +1,7 @@
 import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
 import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
-import { hasDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
+import { hasDeploymentArtifactContentV1, readDeploymentArtifactContentV1 } from '@happier-dev/protocol/deployments/deploymentArtifactContentReferenceV1';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { readDeploymentRuntimeLinkCollectorPinV1 } from '@happier-dev/protocol/deployments/deploymentTargetLinkContentV1';
 import { computeMachineInstallationKeyFingerprintV1 } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
@@ -36,7 +36,7 @@ import { readDeploymentEnvironmentArtifactHeaderV1, readDeploymentEnvironmentArt
 import type {
     DeploymentReadTransportV1, DeploymentReadScopeV1, DeploymentReadOptionsV1, DeploymentReadResultV1, DeploymentWorkbenchTargetReadV1,
     DeploymentDataServiceReadItemV1, DeploymentSelectedDatabaseV1,
-    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1,
+    DeploymentCollectionReceiptV1, DeploymentObservedReceiptV1, DeploymentVersionDraftView,
 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentCollectionV1, DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -62,6 +62,12 @@ import { deploymentReadIssue } from './deploymentPresentation';
 import { hasDeploymentManagedDataLink } from './deploymentRestore';
 import { readPlatformResourceName } from './platformTargetLink';
 import { createDeploymentTargetCatalogV1, listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1 } from '@happier-dev/deployments';
+import {
+    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+    DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1,
+} from '@happier-dev/protocol';
+import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
+import { projectDeploymentVersionReadRow } from './versions/deploymentVersionReadRow';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
 const SHARED_ENVIRONMENT_FALLBACK_TITLE = 'Shared environment';
@@ -83,6 +89,33 @@ function failureFromError(error: unknown): Extract<DeploymentReadResultV1<never>
     return failure('deployment_read_failed', true);
 }
 
+async function readDeploymentEnvironmentAccess(lifetime: ServerAccountScopeLifetime,
+    input: { environmentIds: readonly string[]; includeTelemetryRoute?: true; includeDeployNames?: true }, signal: AbortSignal) {
+    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
+    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
+    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
+        input: { serverId, ...input },
+        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
+        errorSchema: { safeParse: error => {
+            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
+            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
+        } },
+    });
+    if (!result.ok) {
+        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
+        return { ok: false as const, failure: { code: homeDomainFailureCode(result.failure), retryable,
+            failureCause, requestId, effectAttempted } };
+    }
+    if (!result.value.ok) return failure(result.value.error);
+    return { ok: true as const, value: { serverId, items: result.value.items } };
+}
+
+export async function readDeploymentEnvironmentDeployNames(lifetime: ServerAccountScopeLifetime,
+    environmentIds: readonly string[], signal: AbortSignal) {
+    const access = await readDeploymentEnvironmentAccess(lifetime, { environmentIds, includeDeployNames: true }, signal);
+    return access.ok ? new Map(access.value.items.map(item => [item.environmentId, item.askNames ?? []])) : undefined;
+}
+
 export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, environmentId, projectSourceId, signal }: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     environmentId: string;
@@ -93,27 +126,13 @@ export async function readDeploymentEnvironmentTelemetryRoute({ lifetime, enviro
     projectSourceId: string;
     collectorMachineId: string;
 }> | null>> {
-    if (!lifetime.isCurrent()) return failure('action_account_scope_changed');
-    const serverId = getServerProfileById(lifetime.scope.serverId)?.serverIdentityId ?? lifetime.scope.serverId;
-    const result = await requestHomeDomain({ scope: lifetime.scope, path: '/v1/deployments/environments/access',
-        input: { serverId, environmentIds: [environmentId], includeTelemetryRoute: true },
-        schema: DeploymentEnvironmentAccessResultV1Schema, effect: 'read', signal,
-        errorSchema: { safeParse: error => {
-            const parsed = DeploymentActionFailureV1Schema.safeParse({ ok: false, error });
-            return parsed.success ? { success: true, data: parsed.data.error } : { success: false };
-        } },
-    });
-    if (!result.ok) {
-        const { retryable, failureCause, requestId, effectAttempted } = result.failure;
-        return { ok: false, failure: { code: homeDomainFailureCode(result.failure), retryable,
-            failureCause, requestId, effectAttempted } };
-    }
-    if (!result.value.ok) return failure(result.value.error);
+    const result = await readDeploymentEnvironmentAccess(lifetime, { environmentIds: [environmentId], includeTelemetryRoute: true }, signal);
+    if (!result.ok) return result;
     const item = result.value.items.find(item => item.environmentId === environmentId);
     const route = item?.telemetryRoute;
     if (!route) return { ok: true, value: null };
     if (projectSourceId !== undefined && route.projectSourceId !== projectSourceId) return failure('invalid_response');
-    return { ok: true, value: { serverId, ...route } };
+    return { ok: true, value: { serverId: result.value.serverId, ...route } };
 }
 
 function readEnvironmentPresentation(environment: DeploymentEnvironmentCollectionV1['items'][number]['environment'],
@@ -473,6 +492,20 @@ function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime):
     return holder;
 }
 
+/** Prepare the exact private reference accepted by the version Save Action. */
+export async function prepareDeploymentVersionContent(lifetime: ServerAccountScopeLifetime, owner: ProjectSourceOwnerV1,
+    environmentId: string, draft: DeploymentVersionDraftV1) {
+    const account = await getSharedDeploymentAccountHolder(lifetime).acquire(new AbortController().signal);
+    if (owner.kind === 'account' && owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
+        return { draft };
+    }
+    const { artifactId, revision } = await account.createArtifactDocument({
+        owner, header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: draft.title ?? '' },
+        body: JSON.stringify(draft),
+    });
+    return { content: { artifactId, ...revision } };
+}
+
 /** The shared controller consumes the existing Action and mode-aware Account Artifact owners. */
 export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifetime): UiDeploymentReadTransport {
     const execute = createFrontDoorUiActionExecutor(undefined, {
@@ -765,6 +798,42 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
     };
 
     const transport = {
+        listVersionRows: (scope, options) => scoped(scope, options, async account => {
+            const parsed = DeploymentVersionListResultV1Schema.safeParse(await execute(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                { ...home, projectSourceId: scope.projectSourceId }, { signal: options.signal }));
+            if (!parsed.success) return failure('invalid_response');
+            const rows = parsed.data.items.filter(row => row.mayChange);
+            const closedEnvironmentIds = parsed.data.items.filter(row => !row.mayChange).map(row => row.environmentId);
+            const ids = [...new Set(rows.flatMap(row => row.content ? [row.content.artifactId] : []))];
+            const documents = ids.length ? await readAccountArtifactContents(account, ids,
+                { signal: options.signal, fresh: true }) : [];
+            const byId = new Map(ids.map((id, index) => [id, documents[index]]));
+            const items = [];
+            const drafts: DeploymentVersionDraftView[] = [];
+            let partial = false;
+            for (const row of rows) {
+                let draft = null;
+                if (row.content) {
+                    const { artifactId, headerVersion, bodyVersion } = row.content;
+                    const document = byId.get(artifactId);
+                    const opened = readDeploymentArtifactContentV1({
+                        contentArtifactId: artifactId, contentHeaderVersion: headerVersion, contentBodyVersion: bodyVersion,
+                    }, document?.status === 'fulfilled' ? document.value : null,
+                    DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
+                    if (opened.ok) draft = opened.content ?? null;
+                    else partial = true;
+                }
+                if (row.serving) {
+                    items.push(projectDeploymentVersionReadRow(row, row.serving, draft));
+                } else if (draft) {
+                    const { key, environmentId, environmentName, production, revision, changedAtMs } = row;
+                    drafts.push({ key, environmentId, environmentName, production, revision, changedAtMs, ...draft });
+                } else {
+                    partial = true;
+                }
+            }
+            return { ok: true, value: { items, drafts, closedEnvironmentIds, coverage: partial ? 'partial' : 'complete' } };
+        }),
         listDomainPage: (scope, query, options) => scoped(scope, options, async account => {
             const parsed = DeploymentDomainPageResultV1Schema.safeParse(await execute('deployments.domains.page',
                 { ...home, projectSourceId: scope.projectSourceId, ...query }, { signal: options.signal }));

@@ -14,6 +14,7 @@ import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionE
 import type { DatabaseDescriptorV1 } from '@happier-dev/plugin-sdk/database';
 import type { DeploymentActivityItemV1, DeploymentActivityPageV1 } from '@happier-dev/protocol/deployments/deploymentActivityPageV1';
 import type { DeploymentEnvironmentHistoryFilterV1, DeploymentHistoryOperationReadersV1 } from '../projection/deploymentActivityPage.js';
+import type { DeploymentVersionChangesPageV1, DeploymentVersionReadRowV1 } from '../projection/deploymentVersionViews.js';
 
 /** Local read projection over admitted link and demand-loaded receipt content, never a stored member vector. */
 export type DeploymentEnvironmentReadDetailV1 = DeploymentEnvironmentDetailV1 & Readonly<{
@@ -198,6 +199,13 @@ export type DeploymentReadTransportV1 = Readonly<{
         options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentDomainPageV1>>;
     /** Metadata-only summary through the same deployment list owner. */
     readActivity?(scope: DeploymentReadScopeV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<DeploymentActivityV1>>;
+    listVersionRows?(scope: DeploymentReadScopeV1 & Readonly<{ projectSourceId: string }>, options: DeploymentReadOptionsV1):
+        Promise<DeploymentReadResultV1<Readonly<{
+            items: readonly DeploymentVersionReadRowV1[];
+            drafts?: DeploymentVersionChangesPageV1['drafts'];
+            closedEnvironmentIds?: readonly string[];
+            coverage?: DeploymentVersionChangesPageV1['coverage'];
+        }>>>;
     listEnvironments(scope: DeploymentReadScopeV1, query: DeploymentCollectionQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
     readEnvironment(scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
     listHistory(scope: DeploymentReadScopeV1, environmentId: string, query: DeploymentHistoryQueryV1, options: DeploymentReadOptionsV1): Promise<DeploymentReadResultV1<unknown>>;
@@ -234,6 +242,9 @@ export type DeploymentReadControllerV1 = Readonly<{
     acquireEnvironmentTitles(environmentIds: readonly string[], demand: DeploymentReadDemandV1):
         DeploymentReadLeaseV1<DeploymentEnvironmentCollectionV1> & Readonly<{ select(environmentIds: readonly string[]): void }>;
     acquireActivity(demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentActivityV1>;
+    acquireChanges(demand: DeploymentReadDemandV1): DeploymentReadLeaseV1<DeploymentVersionChangesPageV1>;
+    getChangesSnapshot(): DeploymentReadSnapshotV1<DeploymentVersionChangesPageV1> | null;
+    refreshChanges(): Promise<void>;
     acquireEnvironment(environmentId: string, demand: DeploymentReadDemandV1,
         options?: Readonly<{ health?: boolean | string }>): DeploymentReadLeaseV1<DeploymentEnvironmentReadDetailV1>;
     acquireHistory(environmentId: string, query: DeploymentHistoryQueryV1, demand: DeploymentReadDemandV1): DeploymentReadPageLeaseV1<DeploymentHistoryPageV1>;

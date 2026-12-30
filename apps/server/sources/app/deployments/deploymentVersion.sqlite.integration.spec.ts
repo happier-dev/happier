@@ -1,0 +1,458 @@
+import { randomUUID } from 'node:crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+    DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    type DeploymentVersionWriteActionIdV1,
+} from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
+import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
+import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrantSchemaV1';
+import { auth } from '@/app/auth/auth';
+import { preparePlainAccountApiTokenLabel } from '@/testkit/privateLabelFixture';
+import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
+import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { repository } from './hostedDeploymentTargetRead.testFixture';
+
+const serverId = `srv_${'c'.repeat(32)}`;
+const origin = 'https://visitors.example.test';
+const key = 'signup-page';
+
+describe('Deployment wording versions through the Home', () => {
+    let sqlite: LightSqliteHarness;
+    const statements: string[] = [];
+    let observe = false;
+    beforeAll(async () => {
+        sqlite = await createLightSqliteHarness({ tempDirPrefix: 'deployment-version-', initEncrypt: true, initAuth: true, sqliteConnectionLimit: 1,
+            onSqliteStatementAttempt: sql => { if (observe) statements.push(sql); },
+            env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
+    }, 180_000);
+    afterAll(async () => { if (sqlite) await sqlite.close(); });
+
+    it('shows a Team member only the changes they can publish, then withdraws access when membership ends', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const tester = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const team = await db.team.create({ data: { name: 'Visitors Team' } });
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+            const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: tester.id, role: 'member' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, owner: { kind: 'team', teamId: team.id }, requestKey: randomUUID(), name: 'Team Site', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Team Project Source');
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id,
+                purpose: 'standard', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const testEnvironment = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'nonProduction', deployerMode: 'members' } });
+            const production = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const closedEmpty = await db.deploymentEnvironment.create({ data: { ...scope, protection: 'production', deployerMode: 'managers' } });
+            const serving = {
+                versions: [{ id: 'plain', value: { kind: 'text', text: 'Other Environment content' } }],
+                originalVersionId: 'plain', rules: [], allowedOrigins: [],
+            };
+            const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const testerToken = await createAccountTokenForTests(tester.id, { kind: 'account', authority: 'present_user' });
+            const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
+            const action = (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object, bearer: string) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                return app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+            };
+            for (const [environmentId, key] of [[testEnvironment.id, 'test-copy'], [production.id, 'prod-copy']]) {
+                const saved = await action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId, key, expectedRevision: null, serving }, ownerToken);
+                expect(saved.statusCode, saved.body).toBe(200);
+            }
+            const list = (bearer: string) => action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id }, bearer);
+            const listed = await list(testerToken);
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json().items.find((item: { environmentId: string }) => item.environmentId === testEnvironment.id))
+                .toMatchObject({ key: 'test-copy', mayChange: true, serving: { originalVersionId: 'plain' } });
+            expect(listed.json().items.find((item: { environmentId: string }) => item.environmentId === production.id))
+                .toEqual({ environmentId: production.id, mayChange: false });
+            expect(listed.json().items).toContainEqual({ environmentId: closedEmpty.id, mayChange: false });
+            expect((await list(outsiderToken)).statusCode).toBe(404);
+            await db.teamMembership.delete({ where: { id: membership.id } });
+            expect((await list(testerToken)).statusCode).toBe(404);
+        }, { authentication: 'real' });
+    });
+
+    it('refuses to change a tested audience until it settles and preserves the rule selected by Keep', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, {
+                serverId, requestKey: randomUUID(), name: 'Version audience', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: actor.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const bearer = await createAccountTokenForTests(actor.id, { kind: 'account', authority: 'present_user' });
+            const write = (id: DeploymentVersionWriteActionIdV1, input: object) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, environmentId: environment.id, key, ...input });
+                return app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+            };
+            const serving = {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Sign up' } }, { id: 'b', value: { kind: 'text', text: 'Join now' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', off: false, versionId: 'a' }],
+                allowedOrigins: [],
+            };
+            expect((await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving })).statusCode).toBe(200);
+            const schedule = { ruleId: 'rollout', shares: [{ versionId: 'a', percent: 0 }, { versionId: 'b', percent: 100 }], newVisitorsUntilMs: null, resultOnMs: null };
+            expect((await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 1, ...schedule })).statusCode).toBe(200);
+            const rules = [{ id: 'someone-else', kind: 'everyone', off: false, versionId: 'a' }];
+            for (const [id, input] of [[DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { rules }],
+                [DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { serving: { ...serving, rules } }]] as const) {
+                const rejected = await write(id, { expectedRevision: 2, ...input });
+                expect.soft(rejected.statusCode, rejected.body).toBe(409);
+                expect.soft(rejected.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            }
+            const kept = await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: 2, versionId: 'b' });
+            expect(kept.statusCode, kept.body).toBe(200);
+            const restarted = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 3, ...schedule });
+            expect(restarted.statusCode, restarted.body).toBe(200);
+            const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 4 });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            const answer = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                payload: { path: '/', consent: 'refused', pins: [] } });
+            expect(answer.json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
+            const edited = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: 5, rules });
+            expect(edited.statusCode, edited.body).toBe(200);
+            const startedAgain = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 6, ...schedule, ruleId: rules[0].id });
+            expect(startedAgain.statusCode, startedAgain.body).toBe(200);
+            const draftOnly = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: 7,
+                draft: { title: 'Private draft during a test', sentence: null, choices: [] } });
+            expect(draftOnly.statusCode, draftOnly.body).toBe(200);
+            const changedValue = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: 8,
+                serving: { ...serving, rules, versions: [serving.versions[0], { id: 'b', value: { kind: 'text', text: 'Changed test value' } }] } });
+            expect.soft(changedValue.statusCode, changedValue.body).toBe(409);
+            expect.soft(changedValue.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            const stillServing = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'test-visitor', pins: [] } });
+            expect(stillServing.json()).toMatchObject({ versions: [{ key, versionId: 'b', value: { kind: 'text', text: 'Join now' } }] });
+        }, { authentication: 'real' });
+    });
+
+    it('keeps early parse errors private and returns the same empty answer for unpublished and unknown Environments', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+            serverId, requestKey: randomUUID(), name: 'Unpublished', audience: [], repository,
+        }));
+        if (!source.ok) throw new Error('Expected a Project Source');
+        const environment = await db.deploymentEnvironment.create({ data: {
+            projectSourceId: source.source.id, createdByAccountId: owner.id,
+            protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            contentHeaderVersion: 0, contentBodyVersion: 0,
+        } });
+        await withAuthenticatedTestApp(app => { registerDeploymentRoutes(app); }, async app => {
+            const path = (id: string) => `/v1/deployments/environments/${id}/versions/answer`;
+            const invalid = await app.inject({ method: 'POST', url: path(environment.id),
+                headers: { 'content-type': 'application/json' }, payload: '{' });
+            expect(invalid.statusCode).toBe(400);
+            expect(invalid.headers['cache-control']).toBe('private, no-store');
+            const missing = await app.inject({ method: 'POST', url: path(randomUUID()), payload: { path: '/', consent: 'unknown' } });
+            const empty = await app.inject({ method: 'POST', url: path(environment.id), payload: { path: '/', consent: 'unknown' } });
+            for (const response of [missing, empty]) {
+                expect(response.statusCode).toBe(200);
+                expect(response.headers['cache-control']).toBe('private, no-store');
+                expect(response.json()).toEqual({ versions: [] });
+            }
+        });
+    });
+    it('publishes the tested share, resumes the same assignment, and stops before a stale change', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain', name: 'Owner on Home' } });
+            const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const reader = await db.account.create({ data: { encryptionMode: 'plain', name: 'Source reader' } });
+            await db.userRelationship.create({ data: { fromUserId: reader.id, toUserId: owner.id, status: 'friend' } });
+            const readerToken = await createAccountTokenForTests(reader.id, { kind: 'account', authority: 'present_user' });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Visitors', audience: [
+                    { principal: { kind: 'account', accountId: reader.id }, level: 'view' },
+                ], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const environment = await db.deploymentEnvironment.create({ data: {
+                projectSourceId: source.source.id, createdByAccountId: owner.id,
+                protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+                contentHeaderVersion: 0, contentBodyVersion: 0,
+            } });
+            const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: 'test' } });
+            const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+                kind: DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1, header: new Uint8Array(), body: new Uint8Array(),
+                dataEncryptionKey: new Uint8Array() } });
+            const reference = { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+            const link = await db.deploymentTargetLink.create({ data: { ...reference, environmentId: environment.id,
+                role: 'runtime', sourceKind: 'plugin', pluginId: 'fixture', contributionLocalId: 'fixture',
+                targetKind: 'service', state: 'configured', createdByAccountId: owner.id } });
+            const domainId = randomUUID();
+            await db.deploymentDomain.create({ data: { ...reference, id: domainId, environmentId: environment.id,
+                targetLinkId: link.id, state: 'active', createdByAccountId: owner.id, capturedPlacements: {
+                    kind: 'provider', analyticsOrigin: origin, content: reference, environmentContent: reference,
+                    targetLinkContent: reference, installationPublicKey: 'fixture-key', placement: {
+                        serverId, accountId: owner.id, environmentId: environment.id, targetLinkId: link.id, domainId,
+                        controller: { machineId: machine.id, installationId: 'fixture-installation' },
+                        actionOperationId: 'fixture-operation', requestId: 'fixture-request',
+                    },
+                } } });
+            const ownerToken = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const outsiderToken = await createAccountTokenForTests(outsider.id, { kind: 'account', authority: 'present_user' });
+            const ownerAgentToken = await createAccountTokenForTests(owner.id, { kind: 'terminal', authority: 'account_automation' });
+            const outsiderAgentToken = await createAccountTokenForTests(outsider.id, { kind: 'terminal', authority: 'account_automation' });
+            const base = `/v1/deployments/environments/${environment.id}/versions`;
+            const action = (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object, bearer = ownerToken) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                return app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+            };
+            const write = (id: DeploymentVersionWriteActionIdV1, input: object, bearer?: string) =>
+                action(id, { environmentId: environment.id, key, ...input }, bearer);
+            const answer = (input: object = {}, requestOrigin?: string, bearer?: string) => app.inject({
+                method: 'POST', url: `${base}/answer`, headers: { ...(requestOrigin ? { origin: requestOrigin } : {}), ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+                payload: { path: '/', consent: 'allowed', pins: [], ...input },
+            });
+            const plainVersion = { versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }],
+                originalVersionId: 'a', rules: [] };
+            const saveSeparate = (key: string, input: object) =>
+                app.inject({ method: 'POST', url: base + '/save', headers: { authorization: `Bearer ${ownerToken}` },
+                    payload: { serverId, environmentId: environment.id, key, expectedRevision: null, ...input } });
+            const wrongDomain = await saveSeparate('wrong-domain', { serving: { ...plainVersion, allowedOrigins: [origin] },
+                originDomains: [{ origin, domainId: randomUUID() }] });
+            expect.soft(wrongDomain.statusCode, wrongDomain.body).toBe(403);
+            const foreignPage = await saveSeparate('foreign-page', { serving: {
+                ...plainVersion, versions: [{ id: 'a', value: { kind: 'page', address: 'https://other.example.test/patch.js' } }],
+                allowedOrigins: [],
+            } });
+            expect.soft(foreignPage.statusCode, foreignPage.body).toBe(400);
+            const savedDraft = await saveSeparate('draft-only', { draft: { title: 'Private draft', sentence: null, choices: [] } });
+            expect.soft(savedDraft.statusCode, savedDraft.body).toBe(200);
+            expect.soft((await answer()).json()).toEqual({ versions: [] });
+            const listedDraft = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
+            expect(listedDraft.json().items.find((item: {key: string}) => item.key === 'draft-only')).toMatchObject({
+                environmentId: environment.id, key: 'draft-only', mayChange: true, revision: 1, serving: null,
+                content: { artifactId: expect.any(String), headerVersion: expect.any(Number), bodyVersion: expect.any(Number) },
+                latestPublication: null,
+            });
+            const serving = {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Sign up' } }, { id: 'b', value: { kind: 'text', text: 'Join now' } }],
+                originalVersionId: 'a', rules: [
+                    { id: 'rollout', kind: 'share', off: false, percent: 10, versionId: 'a' },
+                    { id: 'rest', kind: 'everyone', off: false, versionId: 'b' },
+                ],
+                allowedOrigins: [origin],
+            };
+            const saved = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving, originDomains: [{ origin, domainId }],
+                draft: { title: 'Private draft', sentence: 'Private goal', choices: [] } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ key, revision: 1 });
+            const listed = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id });
+            expect(listed.statusCode, listed.body).toBe(200);
+            expect(listed.json().items.find((item: {key: string}) => item.key === key)).toMatchObject({
+                key, revision: 1, content: { artifactId: expect.any(String) }, mayChange: true,
+                latestPublication: { revision: 1, accountId: owner.id, publishedAtMs: expect.any(Number) },
+            });
+            const historyFor = (bearer = ownerToken) => app.inject({ method: 'POST', url: `${base}/history`,
+                headers: { authorization: `Bearer ${bearer}` }, payload: { serverId, key } });
+            const history = await historyFor();
+            expect.soft(history.statusCode, history.body).toBe(200);
+            if (history.statusCode === 200) expect(history.json().items).toMatchObject([
+                { kind: 'created', byName: 'Owner on Home' },
+            ]);
+            const start = { expectedRevision: 1, ruleId: 'rollout', shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: null, resultOnMs: null };
+            expect((await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, start, outsiderToken)).statusCode).toBe(403);
+            expect((await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, start, outsiderAgentToken)).statusCode).toBe(403);
+            const started = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, start, ownerAgentToken);
+            expect(started.statusCode, started.body).toBe(200);
+            expect(started.json()).toMatchObject({ key, revision: 2 });
+            const unverifiedOrigin = 'https://unverified.example.test';
+            const foreignBrowser = await app.inject({ method: 'POST', url: `${base}/answer`,
+                headers: { origin: unverifiedOrigin, cookie: 'fixture=unverified', authorization: `Bearer ${ownerToken}` },
+                payload: { path: '/', consent: 'refused' } });
+            expect(foreignBrowser.statusCode).toBe(403);
+            expect(foreignBrowser.headers['access-control-allow-origin']).toBeUndefined();
+            expect(foreignBrowser.headers['access-control-allow-credentials']).toBeUndefined();
+            expect(foreignBrowser.headers['set-cookie']).toBeUndefined();
+            const deniedPreflight = await app.inject({ method: 'OPTIONS', url: `${base}/answer`, headers: {
+                origin: unverifiedOrigin, 'access-control-request-method': 'POST',
+                'access-control-request-headers': 'authorization',
+            } });
+            expect(deniedPreflight.statusCode).toBe(403);
+            expect(deniedPreflight.headers['access-control-allow-credentials']).toBeUndefined();
+            const refusedSave = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: 2,
+                serving: { ...serving, rules: [{ id: 'rollout', kind: 'share', off: false, percent: 30, versionId: 'a' }] } });
+            expect.soft(refusedSave.statusCode, refusedSave.body).toBe(409);
+            expect.soft(refusedSave.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            const refusedAudience = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: 2, rules: [{ id: 'rollout', kind: 'share', off: false, percent: 30, versionId: 'a' }] });
+            expect(refusedAudience.statusCode, refusedAudience.body).toBe(409);
+            expect(refusedAudience.json()).toMatchObject({ error: 'deployment_conflict', details: { reason: 'deployment_version_test_running' } });
+            await db.$executeRaw`CREATE TRIGGER reject_version_observation BEFORE UPDATE OF lastAskedOnDay ON DeploymentVersion
+                BEGIN SELECT RAISE(FAIL, 'observation write rejected'); END`;
+            try {
+                const visitor = await answer({ consent: 'unknown' });
+                expect.soft(visitor.statusCode, visitor.body).toBe(200);
+                expect.soft(visitor.json()).toMatchObject({ versions: [{ key }] });
+            } finally {
+                await db.$executeRaw`DROP TRIGGER reject_version_observation`;
+            }
+            const askAndCount = async () => {
+                statements.length = 0;
+                observe = true;
+                try {
+                    const response = await answer({ consent: 'refused' });
+                    expect(response.statusCode, response.body).toBe(200);
+                } finally {
+                    observe = false;
+                }
+                return statements.filter(sql => /^(?:UPDATE|BEGIN)/iu.test(sql.trim()));
+            };
+            expect(await askAndCount()).toHaveLength(1);
+            const observed = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key } } });
+            expect(observed.lastAskedOnDay).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+            expect(await askAndCount()).toEqual([]);
+
+            const browser = await answer({}, origin);
+            expect(browser.statusCode, browser.body).toBe(200);
+            expect(browser.headers['access-control-allow-origin']).toBe(origin);
+            expect(browser.headers['access-control-allow-credentials']).toBeUndefined();
+            expect(browser.body).not.toContain('Private');
+
+            const beforeVisits = await db.deploymentVersion.findMany({ where: { environmentId: environment.id } });
+            const assigned = new Set<string>();
+            let assignedCount = 0;
+            let testedVisitorId: string | undefined;
+            let otherVisitorId: string | undefined;
+            for (let i = 0; i < 100; i++) {
+                const response = await answer({ visitorId: `visitor-${i}` });
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.headers['cache-control']).toBe('private, no-store');
+                const result = response.json();
+                const selected = result.versions[0];
+                if (!selected?.assignment) {
+                    otherVisitorId = result.visitorId;
+                    continue;
+                }
+                testedVisitorId = result.visitorId;
+                assignedCount += 1;
+                assigned.add(selected.versionId);
+                const returned = await answer({ visitorId: result.visitorId, pins: [selected.assignment] });
+                expect(returned.json()).toEqual(result);
+            }
+            expect(assigned).toEqual(new Set(['a', 'b']));
+            expect(assignedCount).toBeLessThan(60);
+            const refusedConsent = (await answer({ consent: 'refused' })).json();
+            expect(refusedConsent.versions[0]).toMatchObject({ versionId: 'b' });
+            expect(refusedConsent.versions[0]).not.toHaveProperty('assignment');
+            expect(await db.deploymentVersion.findMany({ where: { environmentId: environment.id } })).toEqual(beforeVisits);
+
+            const stopped = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: 2 });
+            expect(stopped.statusCode, stopped.body).toBe(200);
+            expect(testedVisitorId).toBeDefined();
+            expect(otherVisitorId).toBeDefined();
+            expect(await askAndCount()).toHaveLength(1);
+            expect((await answer({ visitorId: testedVisitorId })).json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
+            expect((await answer({ visitorId: otherVisitorId })).json()).toMatchObject({ versions: [{ key, versionId: 'b' }] });
+            const late = await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: 2, versionId: 'b' });
+            expect(late.statusCode, late.body).toBe(409);
+            expect(late.json()).toMatchObject({ error: 'deployment_conflict' });
+            expect(await askAndCount()).toEqual([]);
+            const edits = await historyFor();
+            expect(edits.statusCode, edits.body).toBe(200);
+            expect(edits.json().items.map((item: { kind: string }) => item.kind)).toEqual(['stopped', 'started', 'created']);
+            expect((await historyFor(outsiderToken)).statusCode).toBe(403);
+            const targeted = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: 3, rules: [
+                { id: 'named', kind: 'person', off: false, personIds: ['person-b'], versionId: 'a' },
+                { id: 'plan', kind: 'group', off: false, groupIds: ['subscribed'], versionId: 'b' },
+                { id: 'all', kind: 'everyone', off: false, versionId: 'a' },
+            ] });
+            expect(targeted.statusCode, targeted.body).toBe(200);
+            const mint = async (accountId: string, environmentId: string) => (await auth.createApiToken({
+                accountId, tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(accountId, 'Flag answers'),
+                grant: { ...API_TOKEN_FULL_GRANT_V1, actions: { ids: ['deployment.version.answer'], families: [] },
+                    targets: { environments: [environmentId], machines: [], sessions: [] } },
+            })).token;
+            const appToken = await mint(owner.id, environment.id);
+            const foreignToken = await mint(outsider.id, environment.id);
+            const wrongEnvironmentToken = await mint(owner.id, randomUUID());
+            const groups = [{ id: 'subscribed', name: 'Paid plan' }];
+            const visit = { consent: 'refused', audience: { personId: 'person-a', groups } };
+            await db.$executeRaw`CREATE TRIGGER reject_group_learning BEFORE INSERT ON DeploymentVersionAudienceGroup
+                BEGIN SELECT RAISE(FAIL, 'group learning rejected'); END`;
+            try {
+                const trusted = await answer(visit, undefined, appToken);
+                expect.soft(trusted.statusCode, trusted.body).toBe(200);
+                expect.soft(trusted.json()).toMatchObject({ versions: [{ key, versionId: 'b' }] });
+            } finally {
+                await db.$executeRaw`DROP TRIGGER reject_group_learning`;
+            }
+            const trusted = await answer(visit, undefined, appToken);
+            expect(trusted.statusCode, trusted.body).toBe(200);
+            expect(trusted.json()).toMatchObject({ versions: [{ key, versionId: 'b' }] });
+            expect(trusted.body).not.toMatch(/subscribed|Paid plan|person-a|reason/);
+            expect((await answer({ ...visit, audience: { ...visit.audience, personId: 'person-b' } }, undefined, appToken))
+                .json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
+            for (const bearer of [foreignToken, wrongEnvironmentToken, ownerToken, undefined]) {
+                expect((await answer(visit, undefined, bearer)).statusCode).toBeGreaterThanOrEqual(400);
+            }
+            expect((await answer(visit, origin, appToken)).statusCode).toBe(403);
+            expect((await answer({ consent: 'refused' })).json()).toMatchObject({ versions: [{ key, versionId: 'a' }] });
+
+            const read = (suffix: string, input: object, bearer = ownerToken) => app.inject({
+                method: 'POST', url: `${base}/${suffix}`, headers: { authorization: `Bearer ${bearer}` },
+                payload: { serverId, ...input },
+            });
+            const choices = await read('audience-choices', {});
+            expect(choices.statusCode, choices.body).toBe(200);
+            expect(choices.json()).toEqual({ groups });
+            const explanation = await read('explanation', { key, path: '/', personId: 'person-a', groupIds: ['subscribed'] });
+            expect(explanation.statusCode, explanation.body).toBe(200);
+            expect(explanation.json()).toEqual({ versionId: 'b', reason: 'group', groupName: 'Paid plan',
+                ruleRevision: 4, ranAtMs: expect.any(Number) });
+            expect((await read('explanation', { key, path: '/' }, outsiderToken)).statusCode).toBe(403);
+            expect((await read('audience-choices', {}, outsiderToken)).statusCode).toBe(403);
+            const total = async () => Number((await db.$queryRaw<[{ rows: bigint }]>`SELECT total_changes() AS rows`)[0].rows);
+            const template = await db.deploymentVersion.findUniqueOrThrow({ where: { environmentId_key: { environmentId: environment.id, key } } });
+            const { id: _id, key: _key, ...seed } = template;
+            for (const size of [2, 20]) {
+                const keys = Array.from({ length: size }, (_, index) => `flag-${size}-${index}`);
+                await db.deploymentVersion.createMany({ data: keys.map(key => ({ ...seed, key, lastAskedOnDay: '2000-01-01' })) });
+                const before = await total();
+                expect(await askAndCount()).toHaveLength(1);
+                expect((await total()) - before).toBe(size);
+                expect(await askAndCount()).toEqual([]);
+                expect((await total()) - before).toBe(size);
+            }
+
+
+            const second = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: null, serving, originDomains: [{ origin, domainId }] });
+            expect.soft(second.statusCode, second.body).toBe(200);
+            const updated = { ...serving, versions: [{ id: 'a', value: { kind: 'text', text: 'Updated' } }, serving.versions[1]] };
+            const retainOrigin = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: 1, serving: updated });
+            expect.soft(retainOrigin.statusCode, retainOrigin.body).toBe(200);
+            if (retainOrigin.statusCode === 200) {
+                const missingProof = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: 2,
+                    serving: { ...updated, allowedOrigins: [origin, unverifiedOrigin] } });
+                expect(missingProof.statusCode, missingProof.body).toBe(403);
+                const sameOrigin = await answer({ consent: 'refused' }, origin);
+                expect(sameOrigin.json().versions).toContainEqual(expect.objectContaining({ key: 'other-flag', revision: 2 }));
+                const removedOrigin = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { key: 'other-flag', expectedRevision: 2,
+                    serving: { ...updated, allowedOrigins: [] } });
+                expect(removedOrigin.statusCode, removedOrigin.body).toBe(200);
+            }
+            const restricted = await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, { projectSourceId: source.source.id }, readerToken);
+            expect.soft(restricted.statusCode).toBe(200);
+            expect.soft(restricted.json().items).toEqual([{ mayChange: false, environmentId: environment.id }]);
+            const access = await app.inject({ method: 'POST', url: '/v1/deployments/environments/access',
+                headers: { authorization: `Bearer ${readerToken}` },
+                payload: { serverId, environmentIds: [environment.id], includeDeployNames: true } });
+            expect(access.statusCode, access.body).toBe(200);
+            expect(access.json().items).toEqual([{ environmentId: environment.id, read: true, deploy: false,
+                askNames: ['Owner on Home'] }]);
+        }, { authentication: 'real' });
+    });
+});
