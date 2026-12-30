@@ -9,7 +9,7 @@ import { formatWorkflowFieldLabel, formatWorkflowValueReference } from './workfl
 
 type LoopBlock = Extract<WorkflowBlock, Readonly<{ kind: 'loop' }>>;
 type ParallelBlock = Extract<WorkflowBlock, Readonly<{ kind: 'parallel' }>>;
-type LoopContext = Pick<WorkflowDefinitionV1, 'blocks' | 'inputs'>;
+type LoopContext = Pick<WorkflowDefinitionV1, 'blocks'> & Partial<Pick<WorkflowDefinitionV1, 'inputs'>>;
 
 /**
  * The loop read as one sentence on the rail: "Repeat 3 times", "For each item
@@ -48,7 +48,7 @@ export function formatWorkflowLoopSentence(draft: LoopContext, block: LoopBlock)
  */
 export function formatWorkflowRoundLimit(draft: LoopContext, maxIterations: WorkflowMaxIterationsV1): string | null {
     if (typeof maxIterations !== 'number') {
-        const input = draft.inputs.find((candidate) => candidate.name === maxIterations.name);
+        const input = draft.inputs?.find((candidate) => candidate.name === maxIterations.name);
         if (typeof input?.default === 'number' && Number.isFinite(input.default)) return t('workflows.loop.atMostRounds', { count: input.default });
         const name = input === undefined ? maxIterations.name : formatWorkflowFieldLabel(input.name, workflowInputToFieldHint(input).title);
         return t('workflows.loop.atMostRoundsInput', { name });
