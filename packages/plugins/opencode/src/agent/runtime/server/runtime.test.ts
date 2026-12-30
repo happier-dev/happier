@@ -7667,17 +7667,17 @@ describe('createOpenCodeServerRuntime', () => {
     await status('', retry);
     expect(events.filter(event => event.kind === 'turn-progress' && event.retry)).toHaveLength(0);
     await status('ses-1', retry);
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 3, reason: 'unknown' } }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', turnId: 'retry-turn', retry: { attempt: 3, reason: 'unknown', nextRetryAtMs: retry.next } }));
     await status('ses-1', { type: 'busy' });
     await status('ses-1', { type: 'busy' });
     const progress = events.filter(event => event.kind === 'turn-progress');
     expect(progress.slice(-2)).toEqual([
-      expect.objectContaining({ retry: { attempt: 3, reason: 'unknown' } }),
+      expect.objectContaining({ retry: { attempt: 3, reason: 'unknown', nextRetryAtMs: retry.next } }),
       expect.not.objectContaining({ retry: expect.anything() }),
     ]);
     expect(progress.filter(event => !event.retry)).toHaveLength(1);
     await status('ses-1', { ...retry, attempt: 0 });
-    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown' } }));
+    expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-progress', retry: { attempt: 2, reason: 'unknown', nextRetryAtMs: retry.next } }));
     await runtime.handleProviderEvent({ type: 'message.part.delta', properties: {
       sessionID: 'ses-1', messageID: 'retry-answer', partID: 'retry-answer-part', partType: 'text', delta: 'Recovered',
     } });
@@ -7715,7 +7715,7 @@ describe('createOpenCodeServerRuntime', () => {
       await runtime.waitForTurnCompletion();
       const retries = () => runtimeEvents.filter(event => event.kind === 'turn-progress' && event.retry);
       expect(retries()).toEqual([expect.objectContaining({
-        turnId: 'upstream-retry-turn', retry: { attempt: 1, reason: 'unknown' },
+        turnId: 'upstream-retry-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs: status.next },
       })]);
       await runtime.waitForTurnCompletion();
       await emitStatus({ ...status, attempt: 1 });
@@ -7759,15 +7759,16 @@ describe('createOpenCodeServerRuntime', () => {
     const client = createClientFixture();
     const runtime = await createStartedRuntime({ ctx, harness, client });
     runtime.beginTurnLifecycle('v2-retry-turn');
-    const retry = (sessionID: string) => normalizeOpenCodeV2Event('session.retry.scheduled', { sessionID, at: Date.now() + 1000 });
+    const nextRetryAtMs = Date.now() + 1000;
+    const retry = (sessionID: string) => normalizeOpenCodeV2Event('session.retry.scheduled', { sessionID, at: nextRetryAtMs });
     client.emitProviderEvent(retry('ses-other'));
     client.emitProviderEvent(retry('ses-1'), { provenance: 'untrusted-observation', connectionGeneration: 1 });
     client.emitProviderEvent(retry('ses-1'));
     client.emitProviderEvent(retry('ses-1'));
     await flushMicrotasks();
     expect(runtimeEvents.filter(event => event.kind === 'turn-progress')).toEqual([
-      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 1, reason: 'unknown' } }),
-      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 2, reason: 'unknown' } }),
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs } }),
+      expect.objectContaining({ turnId: 'v2-retry-turn', retry: { attempt: 2, reason: 'unknown', nextRetryAtMs } }),
     ]);
     await runtime.cancelTurn();
     const settledEventCount = runtimeEvents.length;
@@ -7777,7 +7778,7 @@ describe('createOpenCodeServerRuntime', () => {
     runtime.beginTurnLifecycle('v2-next-turn');
     client.emitProviderEvent(retry('ses-1'));
     await flushMicrotasks();
-    expect(runtimeEvents.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'v2-next-turn', retry: { attempt: 1, reason: 'unknown' } });
+    expect(runtimeEvents.at(-1)).toMatchObject({ kind: 'turn-progress', turnId: 'v2-next-turn', retry: { attempt: 1, reason: 'unknown', nextRetryAtMs } });
     await runtime.resetOrDisposeRuntime();
   });
 
