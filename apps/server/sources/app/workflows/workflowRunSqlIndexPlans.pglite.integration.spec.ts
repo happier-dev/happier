@@ -206,7 +206,7 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
         });
     }
 
-    it('keeps WorkflowRun attention predicates sargable without CAST(... AS TEXT) and uses WorkflowRunInvocation_lifecycle_idx', async () => {
+    it('keeps WorkflowRun attention predicates sargable and indexes invocation lifecycle', async () => {
         const failureSql = workflowRunFailureUnseenSql(soloAccountId);
         const attentionSql = workflowRunInvocationAttentionSql();
 
@@ -218,7 +218,10 @@ describe('W3B-05 PostgreSQL enum sargability, AutomationRun composite indexes, a
             FROM "AutomationRun" r
             WHERE r."id" = ${targetRunId} AND ${attentionSql}
         `);
-        expect(nodes.some(node => node['Index Name'] === 'WorkflowRunInvocation_lifecycle_idx'), JSON.stringify(nodes)).toBe(true);
+        expect(nodes.some(node =>
+            node['Index Name']?.startsWith('WorkflowRunInvocation_lifecycle_')
+            && node['Index Cond']?.includes('"WorkflowInvocationLifecycle"'),
+        ), JSON.stringify(nodes)).toBe(true);
     });
 
     it('finds an unseen interrupted failure through the PostgreSQL predicate until read or superseded', async () => {
