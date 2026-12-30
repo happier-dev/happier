@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useSurfaceContext } from '@happier-dev/plugin-ui';
-import { HappierFindBar, type FindOptions, type FindStatus } from '@happier-dev/plugin-ui/presentation';
+import { HappierFindBar, type FindOptions, type FindStatus } from '@happier-dev/plugin-ui/components';
 
 import type { OfficeWorkbookFind } from '../../office/viewer/adapter.js';
 import { useDocumentPreviewCopy } from '../copy.js';
