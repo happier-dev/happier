@@ -464,6 +464,7 @@ const FEATURE_PROTOCOL_SDK_IMPORT_ALLOWLIST: Readonly<Record<string, ReadonlySet
         'TELEMETRY_EXCEPTION_STATUS_TRANSITIONS_V1',
         'TELEMETRY_FUNNEL_READ_ACTION_ID_V1',
         'TELEMETRY_FUNNEL_SET_ACTION_ID_V1',
+        'TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1',
         'TELEMETRY_VERSION_COMPARISON_READ_ACTION_ID_V1',
         'VersionComparisonInputV1',
         'VersionComparisonResultV1',
@@ -1991,6 +1992,7 @@ describe('feature-protocol package policy', () => {
             sources: {
                 ...featureProtocolFixture.sources,
                 'src/v1/provider/jsonValueOptions.ts': "import type { ProtocolComposableSchema, ProtocolJsonValue, ProtocolJsonValueOptions } from '@happier-dev/plugin-sdk/protocol';\nexport type ProviderConfigOptions = ProtocolJsonValueOptions;\nexport type ProviderConfigSchema = ProtocolComposableSchema<ProtocolJsonValue>;\n",
+                'src/v1/provider/goalRate.ts': "export { TELEMETRY_GOAL_RATE_READ_ACTION_ID_V1 } from '@happier-dev/plugin-sdk/database';\n",
             },
         })).not.toThrow();
         expect(() => assertFeatureProtocolPackageBoundary({
