@@ -185,6 +185,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         agentStart: '撰寫測試資料',
         agentFailed: '無法開啟新工作階段。請再試一次。',
         servicesLead: '應用程式會存取哪些外部服務，以及執行時如何處理',
+        fromLastRun: '來自上次執行的請求',
         noOutside: '還沒有外部服務',
         noOutsideNote: '執行會像應用程式一樣傳送每個要求。新增服務後即可模擬或封鎖它。',
         live: '真實',

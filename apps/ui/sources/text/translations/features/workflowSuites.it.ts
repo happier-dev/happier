@@ -185,6 +185,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         agentStart: 'Scrivi i dati di test',
         agentFailed: 'Non è stato possibile aprire la nuova sessione. Riprova.',
         servicesLead: 'Cosa raggiunge l’app fuori da sé e cosa ne fa un’esecuzione',
+        fromLastRun: 'Dalle richieste dell’ultima esecuzione',
         noOutside: 'Ancora nessun servizio esterno',
         noOutsideNote: 'Un’esecuzione invia ogni richiesta come l’app. Aggiungi un servizio per simularlo o bloccarlo.',
         live: 'Reale',

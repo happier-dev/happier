@@ -17,7 +17,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { Modal } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
@@ -36,9 +36,14 @@ export function useSuiteService(draftStore: WorkflowEditorDraftStore, serviceId:
     return React.useMemo(() => JSON.parse(json) as SuiteOutsideService | null, [json]);
 }
 
+/** Every other service stays as it stands; one that only a run has seen joins them with its first choice. */
+export const putSuiteService = (services: SuiteOutsideServices, next: SuiteOutsideService): SuiteOutsideServices =>
+    services.some(({ id }) => id === next.id) ? services.map(service => service.id === next.id ? next : service) : [...services, next];
+
 export function writeSuiteService({ draftStore, onChange }: Pick<SuiteSheetTarget, 'draftStore' | 'onChange'>, serviceId: string, next: SuiteOutsideService | null): void {
     const draft = draftStore.get();
-    onChange(setSuiteOutsideServices(draft, readSuiteStartingState(draft).services.flatMap(service => service.id !== serviceId ? [service] : next ? [next] : [])));
+    const { services } = readSuiteStartingState(draft);
+    onChange(setSuiteOutsideServices(draft, next ? putSuiteService(services, next) : services.filter(({ id }) => id !== serviceId)));
 }
 
 /** The file of the project a service's answers are saved in; it is taken once the person leaves the field. */

@@ -54,16 +54,17 @@ const DB = `project-service:${'b'.repeat(64)}`;
 const STRIPE = { id: 'stripe', name: 'Stripe', origins: ['https://api.stripe.com'] };
 const EMAIL = { id: 'email', name: 'Email', origins: ['https://api.postmarkapp.com'] };
 /** The services of the lab's sheet; what the app is given for two of them stands in the step that starts it. */
-const outsideOf = (given: boolean) => action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
+const outsideOf = (given: boolean, rates = true) => action('outside', 'browser.requestRules.set', { browserSessionId: literal('shop-run'), rules: literal({ v: 1, services: [
     { ...STRIPE, mode: 'passThrough' }, { ...EMAIL, mode: given ? 'block' : 'passThrough' },
     { id: 'maps', name: 'Google Maps', origins: ['https://maps.googleapis.com'], mode: 'answers', recordingFile: '.happier/recordings/checkout.har' },
     { id: 'sentry', name: 'Sentry', origins: ['https://ingest.sentry.io'], mode: 'block' },
-    { id: 'rates', name: 'Exchange rates', origins: ['https://api.frankfurter.app'], mode: 'passThrough' },
+    ...(rates ? [{ id: 'rates', name: 'Exchange rates', origins: ['https://api.frankfurter.app'], mode: 'passThrough' }] : []),
 ] }) });
 const givenApp: WorkflowBlock = action('shop-web', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:shop'),
     outsideServiceVariables: literal({ stripe: 'STRIPE_SECRET_KEY', email: 'SMTP_URL' }), testSecrets: literal({ v: 1, bindings: { STRIPE_SECRET_KEY: { ref: 'stripe-test' } } }),
     testInbox: literal({ serviceId: MAILBOX, variable: 'SMTP_URL' }) }, 'shop-web');
-type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
+const SEEN = [{ id: 'seen-rates', name: 'api.frankfurter.app', origins: ['https://api.frankfurter.app'], mode: 'passThrough' }, { id: 'seen-fonts', name: 'fonts.gstatic.com', origins: ['https://fonts.gstatic.com'], mode: 'passThrough' }] as const;
+type Scene = Readonly<{ blocks: readonly WorkflowBlock[]; seen?: SuiteAnswerRuns['outsideServices']; end?: readonly WorkflowBlock[]; answers?: SuiteAnswerRun }>;
 const tests = TESTS.map((name, index) => test(`t${index}`, name));
 /** Google Maps waits for its answers; `state` and `recording` say how far the Run that records them is. */
 const recording = (state: SuiteAnswerRun['state'], outcome: SuiteAnswerRun['recording']): Scene => ({
@@ -90,6 +91,8 @@ const SCENES = {
         { kind: 'group', id: 'own', body: [{ ...setup(script('fill', 'basket:fill'), script('coupon', 'coupons:add')), id: 'own-setup' }, test('own-test', 'Checkout with a saved card, a coupon and a second delivery address')], always: [script('empty', 'basket:clear')] },
         { kind: 'group', id: 'refund', body: [test('refund-test', 'Refund')], always: [script('undo', 'refunds:clear')] }, ...tests.slice(1)], end: [script('stop', 'services:stop')] },
     given: { blocks: [setup(script('seed', 'db:reset'), givenApp, outsideOf(true), browser('accountant')), ...tests] },
+    seen: { blocks: [setup(script('seed', 'db:reset'), givenApp, outsideOf(true, false), browser('accountant')), ...tests], seen: SEEN.slice(0, 1) },
+    seenOnly: { blocks: [setup(app(), browser('accountant')), ...tests], seen: SEEN },
     givenYet: { blocks: [setup(script('seed', 'db:reset'), app(), outsideOf(false), browser('accountant')), ...tests] },
     givenAsk: { blocks: [setup(script('seed', 'db:reset'), action('worker', 'localServices.launcher.start', { machineId: literal('mac'), workspace, targetId: literal('project-service:worker') }, 'shop-worker'), app(), outsideOf(false), browser('accountant')), ...tests] },
     givenNoApp: { blocks: [setup(outsideOf(false), browser('accountant')), ...tests] },
@@ -149,10 +152,11 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     writeTestData: async () => false,
 };
 
+const NONE_SEEN: SuiteAnswerRuns['outsideServices'] = [];
 const SAVED_FILE = '.happier/recordings/google-maps.har';
 
 /** Runs that only this page knows: an answer comes every second, and the sixth ends the Run with a pass. */
-function useSpecimenAnswerRuns(first: SuiteAnswerRun | null): SuiteAnswerRuns {
+function useSpecimenAnswerRuns(first: SuiteAnswerRun | null, outsideServices: SuiteAnswerRuns['outsideServices']): SuiteAnswerRuns {
     const [latest, setLatest] = React.useState(first);
     const live = latest !== null && latest.startedHere && latest.state === 'running';
     React.useEffect(() => {
@@ -166,10 +170,10 @@ function useSpecimenAnswerRuns(first: SuiteAnswerRun | null): SuiteAnswerRuns {
         return () => clearInterval(timer);
     }, [live]);
     return React.useMemo(() => ({
-        latest, cancelStart: null,
+        latest, outsideServices, cancelStart: null,
         start: async ({ serviceId }) => setLatest(run => ({ id: `${run?.id ?? 'run'}-next`, state: 'running', recording: undefined, serviceId, startedHere: true })),
         stop: async () => setLatest(run => run && { ...run, state: 'cancelled', recording: { status: 'unsaved', count: run.recording?.count ?? 0, errorCode: 'browser_har_run_did_not_pass' } }),
-    }), [latest]);
+    }), [latest, outsideServices]);
 }
 
 const STEP_COUNTS: ReadonlyMap<string, number> = new Map([[LOGIN, 4]]);
@@ -185,7 +189,7 @@ export function WorkflowSuiteStartingStateSpecimen(props: Readonly<{ scene: Scen
     });
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
     const scene: Scene = SCENES[props.scene];
-    const answerRuns = useSpecimenAnswerRuns(scene.answers ?? null);
+    const answerRuns = useSpecimenAnswerRuns(scene.answers ?? null, scene.seen ?? NONE_SEEN);
     return (
         <ScrollView style={styles.page} contentContainerStyle={styles.column}>
             <View>

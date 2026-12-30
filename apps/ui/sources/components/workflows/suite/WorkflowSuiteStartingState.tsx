@@ -8,7 +8,7 @@ import { EntityFlatReorderList } from '@/components/ui/treeDragDrop/ui/EntityFla
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
-import { addSuiteCommand, readSuiteStartingState, type SuiteMoment } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { addSuiteCommand, readSuiteStartingState, type SuiteMoment, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { useActiveServerAccountScope } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
@@ -31,6 +31,7 @@ import { useSuiteStepFacts, useSuiteTestStepCounts } from './useSuiteStepFacts';
 import { useSuiteStepReorder } from './useSuiteStepReorder';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
+const readServicesJson = (draft: WorkflowEditorDraft) => JSON.stringify(readSuiteStartingState(draft).services);
 const readActive = (recording: SuiteAnswerRecording) => recording.active;
 
 export type WorkflowSuiteStartingStateProps = Readonly<{
@@ -54,7 +55,9 @@ export function WorkflowSuiteStartingState(props: WorkflowSuiteStartingStateProp
     const databases = useWorkflowEditorSelector(props.draftStore, draft => { const branch = branchRefusal(draft); return branch.kind === 'updated' || asksForApp(branch); });
     const sources = useSuiteStartingStateSources(props.place ?? null, props.accountLifetime, databases && props.editable);
     const testStepCounts = useSuiteTestStepCounts(props.draftStore, props.accountLifetime);
-    const answerRuns = useSuiteAnswerRuns(props.suiteId ?? null, props.place ?? null, props.accountLifetime);
+    const servicesJson = useWorkflowEditorSelector(props.draftStore, readServicesJson);
+    const services = React.useMemo(() => JSON.parse(servicesJson) as SuiteOutsideServices, [servicesJson]);
+    const answerRuns = useSuiteAnswerRuns(props.suiteId ?? null, props.place ?? null, props.accountLifetime, services);
     return <SuiteStartingStateSection {...props} sources={sources} testStepCounts={testStepCounts} answerRuns={answerRuns} />;
 }
 

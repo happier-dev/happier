@@ -20,7 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
-import { readSuiteStartingState, setSuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { readSuiteStartingState, setSuiteOutsideServices, type SuiteOutsideService } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -44,13 +44,18 @@ const modeWords = (mode: Mode) => mode === 'passThrough' ? { title: t('workflowS
 /** The host a person knows the service by; an unusual scheme stays in sight. */
 const shownAddress = (origins: readonly string[]) => origins.map(origin => origin.replace(/^https:\/\//u, '')).join(', ');
 
+/** A service a run has seen is known by its host alone, so its address says the whole name. */
+const namedByHost = ({ name, origins }: BrowserRequestServiceV1) => origins.length === 1 && origins[0]!.replace(/^https?:\/\//u, '').replace(/:\d+$/u, '') === name;
+
+const readSeen = (recording: SuiteAnswerRecording) => recording.seen;
 const readWhole = (recording: SuiteAnswerRecording) => recording;
 
-function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; editable: boolean; first: boolean; choices: SuiteLaunchChoices }>): React.ReactElement | null {
+function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; /** What the newest run saw of it, while the suite doesn't have it. */ seen: SuiteOutsideService | null; editable: boolean; first: boolean; choices: SuiteLaunchChoices }>): React.ReactElement | null {
     const { theme } = useUnistyles();
     const [open, setOpen] = React.useState(false);
     const phone = useDeviceType() === 'phone';
-    const service = useSuiteService(props.draftStore, props.serviceId);
+    const own = useSuiteService(props.draftStore, props.serviceId);
+    const service = own ?? props.seen;
     const suiteName = useWorkflowEditorSelector(props.draftStore, readSuiteName);
     const recording = useWorkflowEditorSelector(props.recording, readWhole);
     const refused = useWorkflowEditorSelector(props.draftStore, anyLaunchRefusal);
@@ -65,7 +70,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
     const said = saved.error ?? (records ? t('workflowSuites.start.notRecorded') : service.launch ? describeLaunch(service.launch, props.choices) : describeServiceRun(service, saved.recording));
     const takeFile = async () => {
         const recordingFile = await props.sources?.chooseFile();
-        const current = readSuiteStartingState(props.draftStore.get()).services.find(({ id }) => id === service.id);
+        const current = readSuiteStartingState(props.draftStore.get()).services.find(({ id }) => id === service.id) ?? props.seen;
         if (!recordingFile || !current) return;
         // As after a recording: the file is all the service answers from.
         const { answers: _answers, launch: _launch, unanswered: _unanswered, ...rest } = current;
@@ -75,7 +80,8 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
         if (id === 'file') return void takeFile();
         if (id === 'remove') return writeSuiteService(props, service.id, null);
         const mode = MODES.find(known => known === id);
-        if (!mode) return;
+        // What only a run has seen is Live already, without the suite saying so.
+        if (!mode || (own === null && mode === 'passThrough')) return;
         if (mode === 'test' || mode === 'caught') return showSuiteServiceLaunchSheet({ ...props, testID: `${testID}-${mode}` }, service, mode);
         const { unanswered: _previous, launch: _launch, ...rest } = service;
         // The answers stay with the service, so choosing it back brings them back.
@@ -88,8 +94,8 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
                 <Icon name={chosen === 'caught' ? 'envelope' : 'globe'} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
                 <View style={styles.facts}>
                     <View style={[styles.named, phone ? styles.namedPhone : null]}>
-                        <Text variant="body" style={styles.title}>{service.name}</Text>
-                        <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>
+                        <Text variant="body" style={styles.title}>{namedByHost(service) ? shownAddress(service.origins) : service.name}</Text>
+                        {namedByHost(service) ? null : <Text variant="meta" style={styles.host}>{shownAddress(service.origins)}</Text>}
                     </View>
                     {active ? (
                         <View style={styles.recording} accessibilityLiveRegion="polite">
@@ -121,7 +127,7 @@ function ServiceRow(props: SuiteSheetTarget & Readonly<{ serviceId: string; edit
                             return { id: mode, ...modeWords(mode), subtitleLines: 3, category: 'mode', checked: mode === chosen, ...(needs === null ? {} : { subtitle: needs, disabled: mode !== chosen }) };
                         }),
                             { id: 'file', title: t('workflowSuites.start.answersFilePick'), category: 'more', ...(props.sources === null ? { subtitle: t('workflowSuites.start.noPlace'), disabled: true } : {}) },
-                            { id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'more' }]}
+                            ...(own === null ? [] : [{ id: 'remove', title: t('workflowSuites.start.removeService'), destructive: true, category: 'more' }])]}
                         onSelect={choose}
                         trigger={({ toggle }) => (
                             <HappierPressable testID={`${testID}-mode`} accessibilityRole="button" accessibilityLabel={[service.name, words].join('. ')} expanded={open} onPress={toggle}>
@@ -186,19 +192,22 @@ function ServicesSheet(props: ServicesSheetProps): React.ReactElement {
     const { onClose, testID } = props;
     const idsJson = useWorkflowEditorSelector(props.draftStore, readServiceIds);
     const ids = React.useMemo(() => JSON.parse(idsJson) as readonly string[], [idsJson]);
+    const seen = useWorkflowEditorSelector(props.recording, readSeen);
+    const rows = [...ids.map(id => ({ id, seen: null })), ...seen.filter(({ id }) => !ids.includes(id)).map(service => ({ id: service.id, seen: service }))];
+    const suggests = rows.length > ids.length;
     const choices = useSuiteLaunchChoices(props.sources);
     const [adding, setAdding] = React.useState(false);
     const target: SuiteSheetTarget = { draftStore: props.draftStore, onChange: props.onChange, sources: props.sources, recording: props.recording, testID };
     const footer = React.useMemo(() => (
-        <ModalCardFooterActions><RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} /></ModalCardFooterActions>
-    ), [onClose, testID]);
+        <ModalCardFooterActions note={suggests ? t('workflowSuites.start.fromLastRun') : null}><RoundButton testID={`${testID}-done`} title={t('common.done')} onPress={onClose} /></ModalCardFooterActions>
+    ), [onClose, suggests, testID]);
     return (
         <SuiteSheetBody width="rows" setChrome={props.setChrome} title={t('workflowSuites.start.services')} subtitle={t('workflowSuites.start.servicesLead')} testID={testID} footer={footer}>
-            {ids.length > 0 || adding ? null : (
+            {rows.length > 0 || adding ? null : (
                 <SurfaceStateCard testID={`${testID}-empty`} kind="empty" size="line" title={t('workflowSuites.start.noOutside')} reason={t('workflowSuites.start.noOutsideNote')} />
             )}
             <ItemGroup header="none" surface="sheet" constrainToContentWidth={false}>
-                {ids.map((id, index) => <ServiceRow key={id} {...target} serviceId={id} editable={props.editable} first={index === 0} choices={choices} />)}
+                {rows.map((row, index) => <ServiceRow key={row.id} {...target} serviceId={row.id} seen={row.seen} editable={props.editable} first={index === 0} choices={choices} />)}
                 {!props.editable ? null : adding ? <NewService {...target} onDone={() => setAdding(false)} />
                     : <ItemAddRow testID={`${testID}-add`} title={t('workflowSuites.start.newService')} onPress={() => setAdding(true)} />}
             </ItemGroup>

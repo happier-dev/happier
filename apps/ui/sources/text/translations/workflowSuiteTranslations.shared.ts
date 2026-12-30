@@ -145,7 +145,7 @@ export type WorkflowSuiteCopy = Readonly<{
         fill: string; fillScript: string; fillScriptNote: string; fillCopy: string; fillCopyNote: string; fillCopyPrivacy: string;
         noScript: string; deletedAfter: string; useBranch: string;
         agentTitle: string; agentLead: string; agentExample: string; agentFoot: string; agentStart: string; agentFailed: string;
-        servicesLead: string; noOutside: string; noOutsideNote: string;
+        servicesLead: string; fromLastRun: string; noOutside: string; noOutsideNote: string;
         live: string; liveNote: string; faked: string; fakedNote: string; blocked: string; blockedNote: string;
         /** One plain sentence in the service's own row. */
         liveLine: string; blockedLine: string; savedCount: (params: Count) => string; savedIn: (params: Readonly<{ file: string }>) => string; notSaved: string;

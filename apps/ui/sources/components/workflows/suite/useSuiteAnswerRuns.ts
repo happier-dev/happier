@@ -24,7 +24,7 @@ export function useSuiteAnswerRuns(
     place: SuitePlace | null,
     accountLifetime: ServerAccountScopeLifetime | null | undefined,
     services: SuiteOutsideServices = NO_OUTSIDE_SERVICES,
-): (SuiteAnswerRuns & Readonly<{ outsideServices: SuiteOutsideServices }>) | null {
+): SuiteAnswerRuns | null {
     const activeLifetime = useActiveServerAccountScopeLifetime(accountLifetime === undefined);
     const lifetime = accountLifetime === undefined ? activeLifetime : accountLifetime;
     const { rows } = useWorkflowRunWindow(`source:${suiteId ?? ''}`, { enabled: suiteId !== null, ...(accountLifetime === undefined ? {} : { accountLifetime }) });

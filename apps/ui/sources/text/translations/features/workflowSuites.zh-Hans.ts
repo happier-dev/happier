@@ -185,6 +185,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         agentStart: '编写测试数据',
         agentFailed: '无法打开新会话。请重试。',
         servicesLead: '应用会访问哪些外部服务，以及运行时如何处理',
+        fromLastRun: '来自上次运行的请求',
         noOutside: '还没有外部服务',
         noOutsideNote: '运行会像应用一样发送每个请求。添加服务后即可模拟或阻止它。',
         live: '真实',

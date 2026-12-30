@@ -13,6 +13,7 @@ import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEdito
 import { t } from '@/text';
 
 import { SuiteAppStepField } from './SuiteAppStepField';
+import { putSuiteService } from './SuiteAnswersSheet';
 import { LONG_LIST } from './SuiteBranchSheet';
 import { showSuiteSheet, SuiteSheetBody, type SuiteSheetProps, type SuiteSheetTarget } from './SuiteSheet';
 import { launchRefusal, readEarlyServiceSteps } from './suiteStartingStatePresentation';
@@ -104,11 +105,9 @@ function ServiceLaunchSheet(props: LaunchSheetProps): React.ReactElement {
     const secret = row && test ? choices.secrets.value?.find(isSecret(row.id))?.secret : undefined;
     const write = (launch: SuiteLaunch, answer?: string) => {
         const draft = draftStore.get();
-        return trySetSuiteOutsideServices(draft, readSuiteStartingState(draft).services.map((entry): SuiteOutsideService => {
-            if (entry.id !== service.id) return entry;
-            const { unanswered: _previous, ...rest } = entry;
-            return { ...rest, mode: test ? 'passThrough' : 'block', launch };
-        }), answer);
+        const { services } = readSuiteStartingState(draft);
+        const { unanswered: _previous, ...rest } = services.find(({ id }) => id === service.id) ?? service;
+        return trySetSuiteOutsideServices(draft, putSuiteService(services, { ...rest, mode: test ? 'passThrough' : 'block', launch }), answer);
     };
     // Which services could be the app is known before the rest is chosen: the one that takes the mail never is.
     const unanswered = test ? write({ mode: 'test', variable: 'APP', secret: { ref: 'app' } }) : row ? write({ mode: 'caught', variable: 'APP', serviceId: row.id }) : null;

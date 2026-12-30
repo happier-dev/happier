@@ -7,7 +7,7 @@ import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { firstBlockingWorkflowIssue, toWorkflowRunDefinition, validateWorkflowEditorDraft } from '@/sync/domains/workflows/workflowAuthoring';
-import { applySuiteRecordedAnswers, prepareSuiteAnswerRecording, readSuiteAnswerRecording, readSuiteStartingState } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { applySuiteRecordedAnswers, prepareSuiteAnswerRecording, readSuiteAnswerRecording, readSuiteStartingState, type SuiteOutsideServices } from '@/sync/domains/workflows/workflowSuiteStartingState';
 import { t } from '@/text';
 
 import { createWorkflowEditorReadable, type WorkflowEditorReadable } from '../editor/workflowEditorDraftStore';
@@ -31,6 +31,8 @@ export type SuiteAnswerRun = Readonly<{
 /** The ordinary Run start and Run stop of a saved suite, and the newest of its Runs while that one records. */
 export type SuiteAnswerRuns = Readonly<{
     latest: SuiteAnswerRun | null;
+    /** What the app reached in the newest Run that no service of the suite covers. */
+    outsideServices: SuiteOutsideServices;
     /** Runs the suite with this one definition; a refusal is said by the start itself. */
     start: (request: Readonly<{ serviceId: string; definition: WorkflowDefinitionV1; draft: ReturnType<SuiteSheetTarget['draftStore']['get']> }>) => Promise<void>;
     /** Calls off a start that the Home hasn't answered yet; null while there is none. */
@@ -46,8 +48,11 @@ export type SuiteAnswerRecording = Readonly<{
     unsaved: Readonly<{ serviceId: string; reason: string }> | null;
     /** The Run whose answers are in the file now, so that an open sheet reads the file again. */
     savedBy: string | null;
+    /** Services only the newest Run has seen; a choice takes one into the suite. */
+    seen: SuiteOutsideServices;
 }>;
 
+const NONE_SEEN: SuiteOutsideServices = [];
 const RECORDINGS = '.happier/recordings';
 
 /** "Google Maps" is kept in ".happier/recordings/google-maps.har"; a name without Latin letters gives way to its address. */
@@ -158,12 +163,14 @@ export function useSuiteAnswerRecording({ draftStore, onChange, sources }: Pick<
     const count = starting === null && outcome?.status === 'recording' ? outcome.count : null;
     const stoppable = active && editable && (starting ? true : run !== null && stopping !== run.id && !isTerminalWorkflowRunState(run.state));
     const savedBy = run && outcome?.status === 'saved' ? run.id : null;
+    const seen = runs?.outsideServices ?? NONE_SEEN;
     const value = React.useMemo((): SuiteAnswerRecording => ({
         record: canRecord ? record : null,
         active: active ? { serviceId: activeId, count, stop: stoppable ? stop : null } : null,
         unsaved: reason !== null && unsavedId !== null ? { serviceId: unsavedId, reason } : null,
         savedBy,
-    }), [active, activeId, canRecord, count, reason, record, savedBy, stop, stoppable, unsavedId]);
+        seen,
+    }), [active, activeId, canRecord, count, reason, record, savedBy, seen, stop, stoppable, unsavedId]);
     const [store] = React.useState(() => createWorkflowEditorReadable(value));
     store.stage(value);
     React.useLayoutEffect(() => { store.publish(); });

@@ -441,7 +441,8 @@ it('takes a dropped step to the moment of the step it lands beside, and leaves o
     const store = createWorkflowEditorReadable<Draft>({ ...suite(setup(code('warm'), code('seed')), test), alwaysAtEnd: [code('tidy')] });
     let binding: ReturnType<typeof useSuiteStepReorder> | undefined;
     const scope = { serverId: 'home', accountId: 'me' };
-    const target = { draftStore: store, onChange: (next: Draft) => store.set(next), sources: null, testID: 'start' };
+    const recording = createWorkflowEditorReadable({ record: null, active: null, unsaved: null, savedBy: null, seen: [] });
+    const target = { draftStore: store, onChange: (next: Draft) => store.set(next), sources: null, recording, testID: 'start' };
     const state = readSuiteStartingState(store.get());
     function Steps() { binding = useSuiteStepReorder(target, state, scope); return null; }
     await act(async () => root.render(<Steps />));
@@ -666,15 +667,15 @@ it('says why sign-ins cannot be brought in yet, and uses the address of a servic
 });
 
 /** A saved suite whose Runs answer only when the test says so; the start and stop of a Run are the Home's. */
-async function recording(service: BrowserRequestServiceV1, over: Partial<Sources> = {}, latest: Runs['latest'] = null) {
-    const store = createWorkflowEditorReadable(suite(setup(outside([service]), browser), test));
+async function recording(service: BrowserRequestServiceV1, over: Partial<Sources> = {}, latest: Runs['latest'] = null, seen: Runs['outsideServices'] = [], ...steps: WorkflowBlock[]) {
+    const store = createWorkflowEditorReadable(suite(setup(...steps, outside([service]), browser), test));
     const run = createWorkflowEditorReadable<Runs['latest']>(latest);
     const start = vi.fn(async ({ serviceId }: Parameters<Runs['start']>[0]) => { run.set({ id: 'run', state: 'running', recording: undefined, serviceId, startedHere: true }); });
     const stop = vi.fn(async (_runId: string) => {});
     const live = sources(over);
     function Suite() {
         const now = useWorkflowEditorSelector(run, value => value);
-        const answerRuns = React.useMemo((): Runs => ({ latest: now, start, cancelStart: null, stop }), [now]);
+        const answerRuns = React.useMemo((): Runs => ({ latest: now, outsideServices: seen, start, cancelStart: null, stop }), [now]);
         return <SuiteStartingStateSection draftStore={store} onChange={next => store.set(next)} editable sources={live} testIDPrefix="start" answerRuns={answerRuns} />;
     }
     await act(async () => root.render(<ModalProvider><ListPresentationProvider value="page" pageInsets="contained"><Suite key={Math.random()} /></ListPresentationProvider></ModalProvider>));
@@ -820,6 +821,58 @@ it('keeps the way to name a file for a suite no run can record for', async () =>
     await press('start-services');
     await shown(`${ROW}-file`);
     expect(find(`${ROW}-record`)).toBeNull();
+});
+
+it('shows what the last run reached beside the services of the suite, and takes one in only with a choice other than Live', async () => {
+    const seen = ['rates', 'crash'].map(id => ({ id: `observed:${id}`, name: `${id}.example`, origins: [`https://${id}.example`], mode: 'passThrough' as const }));
+    const { store, services } = await recording(MAPS, {}, null, seen);
+    const [rates, crash] = seen.map(({ id }) => `start-services-sheet-service:${id}`) as [string, string];
+    expect((await shown('start-services')).textContent).toBe('Maps faked');
+    await press('start-services');
+    expect((await shown(rates)).textContent).toBe('rates.exampleReal requests, as in the appLive');
+    expect(document.body.textContent).toContain('From the requests of the last run');
+    await press(`${rates}-mode`);
+    await option('file');
+    expect(find('dropdown-option-remove')).toBeNull();
+    await choose('passThrough');
+    await gone('dropdown-option-file');
+    expect(services()).toEqual([MAPS]);
+
+    await press(`${rates}-mode`);
+    await choose('answers');
+    await gone('dropdown-option-file');
+    await press(`${crash}-mode`);
+    await choose('block');
+    await gone('dropdown-option-file');
+    const chosen = [MAPS, { ...seen[0], mode: 'answers' }, { ...seen[1], mode: 'block' }];
+    expect(services()).toEqual(chosen);
+    await shown(`${rates}-record`);
+    expect(document.body.textContent).not.toContain('From the requests of the last run');
+    expect(readSuiteStartingState(await reopen(store.get())).services).toEqual(chosen);
+    // Now it is the suite's own, and can leave it again.
+    await press(`${crash}-mode`);
+    await choose('remove');
+    await vi.waitFor(async () => { await act(async () => {}); expect(find(crash)?.textContent).toContain('Live'); });
+    expect(services()).toEqual(chosen.slice(0, 2));
+});
+
+it('fills the sheet of a suite without services from its last run, and gives one of them a test key', async () => {
+    const seen = [{ id: 'observed:pay', name: 'pay.example', origins: ['https://pay.example:8443'], mode: 'passThrough' as const }];
+    const store = await open(suite(setup(APP, browser), test), { answerRuns: { latest: null, outsideServices: seen, start: async () => {}, cancelStart: null, stop: async () => {} } });
+    await press('start-add');
+    await choose('services');
+    const pay = 'start-services-service:observed:pay';
+    expect((await shown(pay)).textContent).toContain('pay.example:8443Real requests');
+    expect(find('start-services-empty')).toBeNull();
+    await press(`${pay}-mode`);
+    await choose('test');
+    await press(`${pay}-test-given.trigger`);
+    await choose('pay-sandbox');
+    await press(`${pay}-test-variable.trigger`);
+    await choose('PAY_KEY');
+    await press(`${pay}-test-use`);
+    await gone(`${pay}-test-use`);
+    expect(readSuiteStartingState(await reopen(store.get())).services).toEqual([{ ...seen[0], launch: { mode: 'test', variable: 'PAY_KEY', secret: { ref: 'pay-sandbox' } } }]);
 });
 
 const PAY: BrowserRequestServiceV1 = { id: 'pay', name: 'Pay', origins: ['https://pay.example'], mode: 'passThrough' };

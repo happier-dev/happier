@@ -185,6 +185,7 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         agentStart: 'テストデータを書く',
         agentFailed: '新しいセッションを開けませんでした。もう一度お試しください。',
         servicesLead: 'アプリが外部で利用するものと、実行時の扱い',
+        fromLastRun: '前回の実行のリクエストから',
         noOutside: '外部サービスはまだありません',
         noOutsideNote: '実行はアプリと同じようにすべてのリクエストを送ります。サービスを追加すると、置き換えたりブロックしたりできます。',
         live: '実際に接続',
