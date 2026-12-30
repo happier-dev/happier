@@ -99,7 +99,7 @@ function orderSelectedSteps(steps: readonly SelectedStep[], unresolved: Unresolv
 }
 
 function readPortableAgent(source: SourceItem): WorkflowCaptureGraphStepV1['agentTarget'] {
-  if (source.kind !== 'helper_run' || source.actor?.kind !== 'agent') return undefined;
+  if (source.actor?.kind !== 'agent') return undefined;
   const target = source.actor.agentTarget;
   const setup = SessionSetupBodyV1Schema.parse({ preferredAgentTargetKey: buildBackendTargetKeyV2(target) });
   return projectPortableSessionSetupV1(setup).setup.preferredAgentTargetKey ? target : undefined;

@@ -5,13 +5,17 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createDeferred, standardCleanup } from '@/dev/testkit';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
+import { buildTrustedHostSessionInputAdmissionV1, settleSessionInputRequestV1, settleSessionMessageProvenanceV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 
 const homes = createHomeGovernanceHarness();
 const httpBoundary = { ...homes, request: createSessionReadBatchFetchBoundary(homes.request) };
 installHomeGovernanceBoundaries(httpBoundary);
 installDisconnectedServerSocketBoundary();
-const { readSessionTranscriptForAction } = await import('./sessionTranscriptActions');
+const { readOwnSessionCaptureRequestsForAuthority, readSessionTranscriptForAction } = await import('./sessionTranscriptActions');
+const { runWithServerRequestAuthorityForServerAccountScope } = await import('@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope');
+const { readSessionSnapshotForAuthority } = await import('@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority');
 const { getStorage } = await import('@/sync/domains/state/storage');
 const initial = getStorage().getState();
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(httpBoundary); });
@@ -88,6 +92,51 @@ it('reads one old committed message through the exact Home semantic reader witho
     expect(query.has('limit')).toBe(false);
     expect(homes.requests.filter(request => new URL(request.path, request.serverUrl).pathname.endsWith('/messages'))
         .map(request => request.serverId)).toEqual([state.scope.serverId]);
+});
+
+it.each([
+    { visibility: 'shared', agentId: 'codex', actor: { kind: 'agent', agentTarget: { kind: 'agent', identity: BUNDLED_AGENT_CONTRIBUTION_IDENTITIES.codex } } },
+    { visibility: 'absent', agentId: undefined, actor: undefined },
+])('captures a guest’s own request when Session Agent metadata is $visibility', async ({ agentId, actor }) => {
+    const requesterAccountId = 'guest';
+    const ownerAccountId = 'owner';
+    const serverId = await homes.addHome({ name: 'Source', serverUrl: 'https://transcript-source.test', accountId: requesterAccountId, currentAccount: true });
+    await homes.addHome({ name: 'Focused', serverUrl: 'https://transcript-focused.test', accountId: 'bob', currentAccount: true });
+    const sessionId = 'source-session';
+    const session = createSessionFixture({ id: sessionId, access: createSessionAccessFixture('edit'),
+        metadata: { path: '/project', host: 'tester.local', ...(agentId ? { flavor: agentId } : {}) } });
+    const response = createPlainSessionByIdResponseFixture(session);
+    homes.answer(serverId, `/v2/sessions/${sessionId}`, { body: { session: { ...response.session, ownerAccountId } } });
+
+    const admission = buildTrustedHostSessionInputAdmissionV1('cli');
+    const messages = [requesterAccountId, ownerAccountId].map((accountId, index) => {
+        const receipt = {
+            v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: accountId,
+            sessionRelationship: accountId === ownerAccountId ? 'owner' as const : 'sharedEditor' as const,
+        };
+        return SessionMessageV1Schema.parse({
+            id: accountId, seq: index + 1, localId: null, sidechainId: null, messageRole: 'user', createdAt: index + 1,
+            inputAdmissionReceipt: receipt,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: `Request by ${accountId}` }, meta: {
+                happierInputAuthorityV1: settleSessionInputRequestV1({ request: admission.request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt }),
+                happierProvenanceV1: settleSessionMessageProvenanceV1({ request: admission.request, requestedProvenance: admission.provenance, inputAdmissionReceipt: receipt }),
+            } } },
+        });
+    });
+    homes.answer(serverId, `/v1/sessions/${sessionId}/messages`, {
+        body: { messages, hasMore: false, nextBeforeSeq: null, nextAfterSeq: null },
+    });
+
+    const result = await runWithServerRequestAuthorityForServerAccountScope({
+        scope: { serverId, accountId: requesterAccountId },
+        activeRequest: async () => { throw new Error('Capture requires the source Home authority'); },
+    }, async authority => {
+        const { session } = await readSessionSnapshotForAuthority({ authority, sessionId, includeTurns: false,
+            includeMetadataTupleMutationSnapshot: false, claimUnopenedStepSession: false });
+        return await readOwnSessionCaptureRequestsForAuthority({ authority, session, requesterAccountId, assertCurrent: () => {} });
+    });
+    expect(result).toEqual({ kind: 'session_sources', items: [{ id: 'request:guest', kind: 'request', title: 'Request',
+        requestText: 'Request by guest', outcome: 'submitted', order: 1, dependsOnIds: [], ...(actor ? { actor } : {}) }] });
 });
 
 it('retains ordinary transcript pagination when no exact message is requested', async () => {

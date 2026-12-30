@@ -110,7 +110,7 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
       const inventory = items.map(({ kind, outcome }) => ({ kind, outcome }));
       throw new Error(`The committed ${mode} request was missing from capture candidates: ${JSON.stringify(inventory)}`);
     }
-    expect(item.dependsOnIds).toEqual([]);
+    expect(item).toMatchObject({ dependsOnIds: [], actor: { kind: 'agent', agentTarget } });
     await act('session.archive', { sessionId });
     const archived = await readSession();
     expect(archived.archivedAt).toEqual(expect.any(Number));
@@ -123,17 +123,13 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
       throw new Error(`The archived Session did not yield an editable definition: ${JSON.stringify(captured)}`);
     }
     expect(captured).toMatchObject({
-      name, status: 'needs_review', provenance: { session },
-      unresolved: expect.arrayContaining([expect.objectContaining({ reason: 'agent_required' })]),
+      name, status: 'ready', provenance: { session }, unresolved: [],
     });
     expect(JSON.stringify(captured)).not.toContain(machine.workspaceDir);
-    expect(captured.definition.blocks).toMatchObject([{ kind: 'step', document: { text: editedInstruction } }]);
-    const [participant] = captured.definition.inputs;
-    expect(captured.definition.inputs).toEqual([
-      expect.objectContaining({ name: expect.any(String), required: true, inputType: { hostType: 'agentParticipant' } }),
-    ]);
-    if (!participant) throw new Error('The draft did not ask which Agent should run the step');
-    expect(participant.default).toBeUndefined();
+    expect(captured.definition.blocks).toMatchObject([{
+      kind: 'step', document: { text: editedInstruction }, execution: { agentTarget },
+    }]);
+    expect(captured.definition.inputs).toEqual([]);
 
     expect(await act('workflow.definition.list', {})).toMatchObject({ definitions: [] });
     expect(await act('workflow.run.list', {})).toMatchObject({ runs: [] });
@@ -150,10 +146,7 @@ it.each(['plain', 'e2ee'] as const)('captures a finished %s Session and saves, r
     const { run } = WorkflowRunStartResultV1Schema.parse(await act('workflow.run.start', {
       runId: randomUUID(), executionTarget: { kind: 'session' },
       source: { kind: 'saved', definitionId: saved.definitionId, revision: saved.revision },
-      inputs: { [participant.name]: { kind: 'model', launch: {
-        agentTarget, executionTarget: machine.target, directory: { kind: 'path', path: machine.workspaceDir },
-        terminal: { mode: 'plain' }, permissionMode: 'read-only',
-      } } },
+      inputs: {},
     }, workflowContext));
     const waited = WorkflowRunWaitResultV1Schema.parse(await act('workflow.run.wait', {
       runId: run.id, conditions: ['terminal'],

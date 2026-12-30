@@ -1,3 +1,4 @@
+import type { AgentExecutionTargetV1 } from '../agents/executionTargetV1.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { readVerifiedSessionFollowHumanInputOriginalV1 } from '../sessions/follow/sessionFollowOriginalV1.js';
 import { readSessionInputAuthorityV1, readSessionMessageProvenanceV1, SessionInputAdmissionReceiptV1Schema } from '../sessions/messages/sessionInputAdmission.js';
@@ -10,11 +11,12 @@ type SessionCaptureRequestSource = Readonly<{
   requesterAccountId: string;
   row: SessionMessagesPageV1['messages'][number];
   opened: unknown;
+  agentTarget?: AgentExecutionTargetV1 | null;
 }>;
 
 /** A role label alone cannot establish that the requesting person authored this input. */
 export function projectOwnSessionCaptureRequestV1(input: SessionCaptureRequestSource) {
-  const { row, opened } = input;
+  const { row, opened, agentTarget } = input;
   if (row.messageRole !== 'user' || row.sidechainId != null) return null;
   const meta = readRecord(opened).meta;
   const verified = readVerifiedSessionFollowHumanInputOriginalV1({ ...input, meta });
@@ -22,6 +24,7 @@ export function projectOwnSessionCaptureRequestV1(input: SessionCaptureRequestSo
   const content = projectTranscriptBodySemanticContent(opened);
   if (content?.kind !== 'user_message' || !content.text || content.sidechainId) return null;
   return { id: `request:${row.id}`, kind: 'request' as const, title: 'Request', requestText: content.text,
+    ...(agentTarget ? { actor: { kind: 'agent' as const, agentTarget } } : {}),
     outcome: 'submitted', order: row.seq, dependsOnIds: [] };
 }
 

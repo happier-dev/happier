@@ -63,11 +63,12 @@ export async function readSessionWorkflowCaptureSources(params: Omit<Parameters<
   const accessRole = readSessionAccessProjectionRoleV1(rawSession);
   if (accessRole === 'unavailable') return captureReadRefusal('session_access_denied');
   const ownerAccountId = rawSession.ownerAccountId ?? (accessRole === 'owner' ? requesterAccountId : undefined);
-  const metadata = target.historyView ? target.historyView.ownerMetadata : readSessionMetadataViews({
+  const fallbackViews = target.historyView ? null : readSessionMetadataViews({
     credentials, rawSession, accountEncryptionMode: target.accountEncryptionCurrentness.mode,
     recipientEnvelopeReadiness: target.accountEncryptionCurrentness.recipientEnvelopeReadiness,
     ...(target.ctx ? { ctx: target.ctx } : {}),
-  }).ownerMetadata;
+  });
+  const metadata = target.historyView?.ownerMetadata ?? fallbackViews?.ownerMetadata ?? null;
   if (accessRole === 'owner') {
     if (!metadata || !ownerAccountId) return captureReadRefusal('encryption_material_unavailable');
     const machineId = readSessionOwnerLocality({ metadata, rawSession })?.machineId;
@@ -101,6 +102,9 @@ export async function readSessionWorkflowCaptureSources(params: Omit<Parameters<
     if (plan.length || helpers.length) return { kind: 'session_sources' as const, items: [...plan, ...helpers] };
   }
   if (!ownerAccountId) return captureReadRefusal('session_transcript_unavailable');
+  const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(
+    metadata ?? (target.presentation ?? fallbackViews?.presentation)?.metadata,
+  );
   const ranges = readSessionRollbackRangesV1FromMetadata(metadata)?.ranges ?? [];
   const requests: NonNullable<ReturnType<typeof projectOwnSessionCaptureRequestV1>>[] = [];
   let afterSeq = 0;
@@ -118,7 +122,7 @@ export async function readSessionWorkflowCaptureSources(params: Omit<Parameters<
         if (error instanceof SessionMessageContentError) return captureReadRefusal('session_transcript_content_unavailable');
         throw error;
       }
-      const request = projectOwnSessionCaptureRequestV1({ sessionId, ownerAccountId, requesterAccountId, row, opened });
+      const request = projectOwnSessionCaptureRequestV1({ sessionId, ownerAccountId, requesterAccountId, row, opened, agentTarget });
       if (request) requests.push(request);
     }
     if (!page.hasMore) return { kind: 'session_sources' as const, items: requests };

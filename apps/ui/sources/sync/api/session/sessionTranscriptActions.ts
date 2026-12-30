@@ -1,3 +1,4 @@
+import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import { fetchSessionMessagesPage } from '@happier-dev/sync-client';
 import { SESSION_TRANSCRIPT_GET_MAX_LIMIT, type SessionTranscriptGetItem, type SessionTranscriptGetResult } from '@happier-dev/protocol/actions';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
@@ -57,7 +58,9 @@ export async function readOwnSessionCaptureRequestsForAuthority(params: Readonly
         const encryption = authority.context.encryption?.getSessionEncryption(session.id) ?? null;
         if (session.encryptionMode === 'e2ee' && !encryption) refuse('session_encryption_not_found');
         const contentContext = session.encryptionMode === 'plain' ? { mode: 'plain' as const } : { mode: 'e2ee' as const, encryption };
-        const rollback = readSessionRollbackRangesV1FromMetadata(readSessionOwnerMetadataView(session))?.ranges ?? [];
+        const ownerMetadata = readSessionOwnerMetadataView(session);
+        const agentTarget = resolveAgentExecutionTargetFromSessionMetadata(ownerMetadata ?? session.metadata);
+        const rollback = readSessionRollbackRangesV1FromMetadata(ownerMetadata)?.ranges ?? [];
         const items: NonNullable<ReturnType<typeof projectOwnSessionCaptureRequestV1>>[] = [];
         let afterSeq = 0;
         while (true) {
@@ -70,7 +73,7 @@ export async function readOwnSessionCaptureRequestsForAuthority(params: Readonly
                 const content = opened[index];
                 if (content?.status !== 'ready') refuse('session_transcript_content_unavailable');
                 const item = projectOwnSessionCaptureRequestV1({ sessionId: session.id,
-                    ownerAccountId: session.ownerAccountId, requesterAccountId, row, opened: content.value });
+                    ownerAccountId: session.ownerAccountId, requesterAccountId, row, opened: content.value, agentTarget: agentTarget ?? undefined });
                 if (item) items.push(item);
             }
             if (page.hasMore === false) return { kind: 'session_sources' as const, items };

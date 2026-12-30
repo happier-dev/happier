@@ -458,34 +458,58 @@ describe('workflow.definition.capture through the public Action owner', () => {
 describe('capturing a Session through the Action owner', () => {
   const session = { serverId: 'home', sessionId: 'source' };
   const agentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
+  const planAgentTarget = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
   const sessionAction = harness(undefined, undefined, undefined, true, undefined, undefined, {
     // The host opens these facts from the exact authorized Session and its retained helper evidence.
     readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [
-      { id: 'todo', kind: 'plan_item', title: 'Review', requestText: 'Review the response', outcome: 'pending', order: 0, dependsOnIds: [] },
+      { id: 'todo', kind: 'plan_item', title: 'Review', requestText: 'Review the response', actor: { kind: 'agent', agentTarget: planAgentTarget },
+        outcome: 'pending', order: 0, dependsOnIds: [] },
       { id: 'run', kind: 'helper_run', title: 'Answer', requestText: 'Answer the question', actor: { kind: 'agent', agentTarget },
         outcome: 'succeeded', order: 1, dependsOnIds: [] },
       { id: 'config', kind: 'plan_item', title: 'Question', requestText: 'Original request to review', outcome: 'completed', order: 2, dependsOnIds: [] },
     ] }),
   });
 
-  it('carries edited dependencies and only the recorded portable Agent into the shared draft graph', async () => {
+  it('carries each recorded portable Agent and edited dependency into the shared draft graph', async () => {
     const result = await sessionAction({ kind: 'session', session, itemIds: ['todo', 'run', 'config'], name: 'Answer and review', choices: [
       { id: 'todo', role: 'step', instruction: 'Review the supplied response', dependsOnIds: ['run', 'config'] },
       { id: 'config', role: 'input' },
     ] });
     expect(result).toMatchObject({ ok: true, result: {
-      status: 'needs_review', name: 'Answer and review', unresolved: [{ id: 'todo', reason: 'agent_required', inputName: 'participant_2' }],
+      status: 'ready', name: 'Answer and review', unresolved: [],
       provenance: { session, items: [{ id: 'todo', kind: 'plan_item' }, { id: 'run', kind: 'helper_run' }, { id: 'config', kind: 'plan_item' }] },
       inputs: { input_1: 'Original request to review' },
       definition: { inputs: [
         { name: 'input_1', required: true },
-        { name: 'participant_2', required: true, inputType: { hostType: 'agentParticipant' } },
       ], blocks: [
         { kind: 'step', execution: { agentTarget }, document: { text: 'Answer the question' }, input: [] },
-        { kind: 'step', execution: { participant: { kind: 'input', name: 'participant_2' } }, document: { text: 'Review the supplied response' },
+        { kind: 'step', execution: { agentTarget: planAgentTarget }, document: { text: 'Review the supplied response' },
           input: [{ kind: 'result', producer: { blockId: 'step_1' } }, { kind: 'input', name: 'input_1' }] },
       ] },
     } });
+  });
+
+  it('asks once per unknown or non-portable Agent in workflow step order', async () => {
+    const capture = harness(undefined, undefined, undefined, true, undefined, undefined, {
+      readSessionWorkflowCaptureSources: async () => ({ kind: 'session_sources', items: [
+        { id: 'unknown', kind: 'request', title: 'Summarize', requestText: 'Summarize the result', outcome: 'submitted',
+          order: 0, dependsOnIds: ['configured'] },
+        { id: 'configured', kind: 'plan_item', title: 'Investigate', requestText: 'Investigate the cause', outcome: 'completed',
+          actor: { kind: 'agent', agentTarget: { kind: 'agent', definitionId: 'private-agent',
+            identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' } } }, order: 1, dependsOnIds: [] },
+      ] }),
+    });
+    const result = await capture({ kind: 'session', session, itemIds: ['unknown', 'configured'], name: 'Investigate and summarize' });
+    expect(result).toMatchObject({ ok: true, result: { status: 'needs_review', unresolved: [
+      { id: 'unknown', reason: 'agent_required', inputName: 'participant_2' },
+      { id: 'configured', reason: 'agent_required', inputName: 'participant_1' },
+    ], definition: { inputs: [
+      { name: 'participant_1', required: true, inputType: { hostType: 'agentParticipant' } },
+      { name: 'participant_2', required: true, inputType: { hostType: 'agentParticipant' } },
+    ], blocks: [
+      { kind: 'step', execution: { participant: { kind: 'input', name: 'participant_1' } } },
+      { kind: 'step', execution: { participant: { kind: 'input', name: 'participant_2' } } },
+    ] } } });
   });
 
   it('leaves protected operands as named inputs and does not fabricate a missing request', async () => {
