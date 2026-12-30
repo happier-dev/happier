@@ -19,7 +19,7 @@ function row(id: string, title: string | null, mime: string, path: string, bodyV
         artifact: {
             id, title, header: { title, mime }, rawHeader: { title, mime }, body: null, headerVersion: 1, bodyVersion, seq: 1,
             createdAt: at, updatedAt: at, isDecrypted: true, access: 'owner',
-            provenance: { v: 1, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path } },
+            provenance: { v: 1, source: { sessionId: 'specimen-s1', machineId: 'specimen-m1', path, sha: 'specimen' } },
         },
     };
 }
