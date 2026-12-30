@@ -793,6 +793,34 @@ it.each(['plain', 'e2ee'] as const)('names shared model Agents before their rost
     }
 });
 
+it('offers an Agent invited by its model as the default responder', async () => {
+    const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome();
+    expect((await client.create({ creationLocalId: 'by-model', messageLocalId: 'root', title: 'By model',
+        content: { v: 1, parts: [{ t: 'text', text: 'Root question' }] } })).kind).toBe('succeeded');
+    homes.answer(serverId, 'GET /v1/discussions/committed-thread', { body: { discussion: { ...fixture.stored()!.discussion, participantSessionIds: ['started'] } } });
+    homes.answer(serverId, 'GET /v1/discussions/committed-thread/settings', { body: { discussionId: 'committed-thread',
+        settings: { defaultResponder: { kind: 'model', participantSlotId: 'waiting' } } } });
+    homes.answer(serverId, 'GET /v2/sessions/started', { status: 404, body: { error: 'Session not found' } });
+    setRoster(DiscussionParticipantsListResponseV1Schema.parse({ ...roster, participants: [['running', 'started'], ['waiting', null]].map(([id, sessionId]) => ({
+        participant: { kind: 'model', participantSlotId: id }, sessionId, answerPolicy: 'when_addressed', createdAt: 1,
+        launch: { executionTarget: { serverId, machineId: 'machine' }, directory: { kind: 'path', path: '/repo' }, title: `Agent ${id}`,
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.opencode', localId: 'opencode' } } },
+    })) }));
+    const { createDiscussionRightSidebarPanelsStore, DiscussionRightSidebarPanelsContext } = await import('./discussionRightSidebarPanels');
+    const store = createDiscussionRightSidebarPanelsStore();
+    const choices = () => {
+        const panel = store.read()?.discussionDetails;
+        return React.isValidElement<{ defaultResponder?: { choices: readonly { title: string }[] } }>(panel)
+            ? panel.props.defaultResponder?.choices.map(choice => choice.title) : undefined;
+    };
+    const screen = await renderScreen(<AppPaneProvider><DiscussionRightSidebarPanelsContext.Provider value={store}><DiscussionDetailsView
+        target={{ kind: 'discussion', address: { serverId }, discussionId: 'committed-thread' }} active standaloneSurface />
+    </DiscussionRightSidebarPanelsContext.Provider></AppPaneProvider>);
+    try {
+        await vi.waitFor(() => expect(choices()).toEqual(['Agent running', 'Agent waiting']));
+    } finally { await screen.unmount(); }
+});
+
 it('gives two Agents of the same kind and model the same distinct names in the thread, To and the Agents panel', async () => {
     const { serverId, fixture, client, roster, setRoster } = await prepareDiscussionHome();
     const route = '/v1/discussions/committed-thread';

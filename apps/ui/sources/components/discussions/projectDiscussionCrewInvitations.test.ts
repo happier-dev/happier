@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { projectDiscussionCrewInvitations } from './projectDiscussionCrewInvitations';
+import { projectDiscussionModelParticipantDisplayV1 } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 import type { DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 
 function invited(id: string, createdAt: number, crewId: string, inviter = 'lead'): DiscussionModelParticipantV1 {
@@ -28,7 +29,7 @@ describe('Crew invitation thread projection', () => {
         expect(read(participants)).toEqual([
             [2, 1, 'first', null], [1, 1, 'second', null], [1, 1, 'first', null], [1, 1, 'first', 1],
         ]);
-        expect(read(participants.map(({ launch, ...row }) => ({ ...row, display: launch.display })))).toEqual([
+        expect(read(participants.map(({ launch, ...row }) => ({ ...row, display: projectDiscussionModelParticipantDisplayV1(launch) })))).toEqual([
             [3, 2, null, null], [1, 1, null, null], [1, 1, null, 1],
         ]);
         expect(read(participants, true)).toEqual([[1, 1, 'first', 1]]);

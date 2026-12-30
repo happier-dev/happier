@@ -2,6 +2,7 @@ import type { DiscussionOpenedMessageV1 } from '@happier-dev/protocol/discussion
 import { discussionParticipantCanAnswerV1 } from '@happier-dev/protocol/discussions/participants';
 import { isDiscussionCrewParticipantLaunch } from '@happier-dev/protocol/discussions/modelParticipantLaunch';
 
+import { labelDiscussionModelParticipant } from './discussionParticipantPresentation';
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 
 export type DiscussionCrewInvitation = Readonly<{
@@ -34,7 +35,7 @@ export function projectDiscussionCrewInvitations(input: Readonly<{
         const crewId = 'launch' in row && isDiscussionCrewParticipantLaunch(row.launch) ? row.launch.crewId : null;
         const key = JSON.stringify([afterMessageSeq, inviterAccountId, crewId]);
         const pending = row.sessionId === null ? 1 : 0;
-        const member = { name: ('launch' in row ? row.launch.display : row.display).name, answers: discussionParticipantCanAnswerV1(row.answerPolicy) };
+        const member = { name: labelDiscussionModelParticipant(row), answers: discussionParticipantCanAnswerV1(row.answerPolicy) };
         const group = groups.get(key);
         if (group) {
             group.members.push(member);

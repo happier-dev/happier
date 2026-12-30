@@ -190,7 +190,7 @@ import { useAccountEncryptionMode } from '@/components/settings/account/useAccou
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { DiscussionDraftRecipientV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
-import { discussionParticipantSessionId, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
+import { discussionParticipantSessionId, labelDiscussionModelParticipant, resolveDiscussionParticipantPresentation, resolveDiscussionParticipantPresentations } from './discussionParticipantPresentation';
 import { isSelectableDiscussionMessage, prepareDiscussionSelectionHandoff, projectWorkflowRunPublishedAnswerIds } from '@/components/discussions/prepareDiscussionSelectionHandoff';
 import { sendDiscussionSelectionToSession } from '@/components/discussions/sendDiscussionSelectionToSession';
 import { DiscussionComposer } from '@/components/discussions/DiscussionComposer';
@@ -1402,8 +1402,9 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
             choices: [...refs].map(([id, ref]) => {
                 const row = ref.kind === 'model' ? roster?.participants.find(candidate =>
                     'sessionId' in candidate && candidate.participant.participantSlotId === ref.participantSlotId) : undefined;
-                const title = row && 'launch' in row ? row.launch.display.name : row && 'display' in row ? row.display.name
-                    : recipientSelection.labelRecipient(ref);
+                const title = !row || !('sessionId' in row) ? recipientSelection.labelRecipient(ref)
+                    : row.sessionId ? recipientSelection.labelRecipient({ kind: 'session', sessionId: row.sessionId })
+                    : labelDiscussionModelParticipant(row);
                 return { id, title, icon: recipientIcon(ref) };
             }),
             onOpen: () => void refreshRoster(),

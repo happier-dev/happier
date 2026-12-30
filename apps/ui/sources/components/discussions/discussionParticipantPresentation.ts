@@ -8,6 +8,25 @@ import { t } from '@/text';
 
 type RosterParticipant = DiscussionParticipantRoster['participants'][number];
 
+type ModelRosterParticipant = Extract<RosterParticipant, { sessionId: string | null }>;
+
+function readModelParticipantDisplay(participant: ModelRosterParticipant) {
+    if ('display' in participant) return resolveModelParticipantDisplay(participant.display);
+    const { launch } = participant;
+    return resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(launch), null,
+        isDiscussionCrewParticipantLaunch(launch) ? undefined : launch.title?.trim());
+}
+
+/** An Agent's own name, or else the model it was chosen by. */
+function labelModelDisplay(display: ReturnType<typeof resolveModelParticipantDisplay>): string {
+    return display.name ?? (display.modelLabel !== t('agentInput.model.useCliSettings') ? display.modelLabel : display.agentLabel);
+}
+
+/** What a participant is called before it has a Session to name it. */
+export function labelDiscussionModelParticipant(participant: ModelRosterParticipant): string {
+    return labelModelDisplay(readModelParticipantDisplay(participant));
+}
+
 export function discussionParticipantSessionId(row: RosterParticipant): string | null {
     return 'sessionId' in row ? row.sessionId : row.participant.sessionId;
 }
@@ -29,11 +48,10 @@ export function resolveDiscussionParticipantPresentation(
         if (privateSession) {
             return { label: sessionLabel, details: [sessionLabel], agentId: null, machineId: null, serverId, privateSession };
         }
-        const display = 'display' in participant ? resolveModelParticipantDisplay(participant.display)
-            : resolveModelParticipantDisplay(projectDiscussionModelParticipantDisplayV1(participant.launch), null, launch?.title?.trim());
+        const display = readModelParticipantDisplay(participant);
         const namedModel = display.modelLabel !== t('agentInput.model.useCliSettings');
         return {
-            label: display.name ?? (namedModel ? display.modelLabel : display.agentLabel),
+            label: labelModelDisplay(display),
             details: [display.name || namedModel ? display.agentLabel : modelLabel],
             agentId: display.agentId, machineId: launch?.executionTarget.machineId ?? null, serverId, privateSession,
         };

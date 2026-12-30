@@ -14,6 +14,7 @@ import { RECIPIENT_NOBODY_ID } from '@/components/sessions/agentInput/definition
 import { joinRecipientNames, resolveRecipientNamesLabel } from '@/components/sessions/agentInput/routing/RecipientChip';
 import { t } from '@/text';
 import { readDiscussionMentionParticipant } from './discussionComposerDocument';
+import { labelDiscussionModelParticipant } from './discussionParticipantPresentation';
 import type { ComposerStructuredInputMention } from '@/components/sessions/agentInput/structuredInputMentions';
 
 export function discussionRecipientKey(participant: DiscussionDraftRecipientV2): string {
@@ -108,7 +109,7 @@ function readRecipientRoster(roster: DiscussionParticipantRoster | null) {
             slotNames.set(row.participant.participantSlotId, row.launch.display.name);
         } else if ('display' in row) {
             add(row.participant);
-            slotNames.set(row.participant.participantSlotId, row.display.name);
+            slotNames.set(row.participant.participantSlotId, labelDiscussionModelParticipant(row));
             waitingSlots.set(row.participant.participantSlotId, row.invitedByAccountId ?? null);
         }
     }
@@ -174,7 +175,7 @@ export function useDiscussionRecipientSelection(input: Readonly<{
         const waitingDefault: WaitingDefault | undefined = pendingModel ? {
             kind: 'launch' in pendingModel ? 'startsAtSend' : 'awaitingInviter',
             participantSlotId: pendingModel.participant.participantSlotId,
-            memberName: ('launch' in pendingModel ? pendingModel.launch.display : pendingModel.display).name,
+            memberName: labelDiscussionModelParticipant(pendingModel),
             inviterName: pendingModel.invitedByAccountId ? input.label({ kind: 'account', accountId: pendingModel.invitedByAccountId })
                 : 'launch' in pendingModel && input.viewerAccountId ? input.label({ kind: 'account', accountId: input.viewerAccountId }) : null,
         } : undefined;

@@ -29,12 +29,12 @@ const providerCatalogData = (snapshot: ProviderCatalogSnapshot | null) => snapsh
 async function readRowStart(row: PreviewRow, account: LazyActionAccountContext, scope: ServerAccountScope, signal: AbortSignal) {
     if (!row.computer) return null;
     const execution = { machineId: row.computer.id };
-    const setup = await readSessionStartConnectedServiceFactsInContext(account,
-        readSessionStartSetupConnectedAccountsV1({}, row.documents), row.target, execution, { signal });
+    const choices = readSessionStartSetupConnectedAccountsV1({}, row.documents);
+    const setup = choices && await readSessionStartConnectedServiceFactsInContext(account, choices, row.target, execution, { signal });
     const routing = { target: row.target, key: buildBackendTargetKeyV2(row.target) };
     const completed = row.prepared.complete({ selectedTarget: routing, accountTarget: routing, setupConnectedServiceFacts: setup });
     if (!completed.ok) return null;
-    const resources = [...(setup.resources ?? [])];
+    const resources = [...(setup?.resources ?? [])];
     const model = completed.input.modelSelection?.ref;
     if (model && 'source' in model && model.source === 'team_resource' && model.teamId
         && !resources.some(resource => resource.id === model.resourceId)) {
