@@ -1148,6 +1148,7 @@
   "plugins.triage.tasks.job.phaseIsDone": "{phase}が完了しました",
   "plugins.triage.tasks.job.accepted": "「{name}」を承認しました",
   "plugins.triage.tasks.job.staysDone": "「{name}」は完了のままです",
+  "plugins.triage.tasks.job.begins": "{agent} が「{name}」を開始します。",
   "plugins.triage.tasks.job.startsNow": "「{name}」を開始できるようになりました。",
   "plugins.triage.tasks.job.startsNowIn": "{phase}の「{name}」を開始できるようになりました。",
   "plugins.triage.tasks.job.stillThere": "「{name}」はまだあります",

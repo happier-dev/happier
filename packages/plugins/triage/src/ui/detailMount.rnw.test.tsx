@@ -5307,7 +5307,25 @@ it.each([false, true])('accepts what came back on the Task page and says who did
         await pressGraphButton(page, 'Accept');
         await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
         await seesText('You accepted it.');
+        // The page says it; the write adds no line that pushes it down.
+        expect(document.body.textContent).not.toContain('Saved at the source');
         await expect(page.queryByRole('button', { name: 'Accept' })).resolves.toBeUndefined();
+    } finally { await graph.kit.dispose(); }
+});
+
+it('takes a yes back from the card that says it, and the Task asks for it again', async () => {
+    const graph = await graphFixture();
+    try {
+        returnGraphTask(graph, 'Both emails are written.', 3);
+        graph.rows.get('todo.old')!.value = { ...graph.readStored('old'), parentId: 'other' };
+        const page = await openGraphPage(graph, 'old');
+        await seesText('Both emails are written.');
+        await pressGraphButton(page, 'Accept');
+        await seesText('You accepted “Existing task”');
+        await pressGraphButton(page, 'Undo');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'ready_for_review', done: false }));
+        await pressGraphButton(page, 'Accept');
+        await vi.waitFor(() => expect(graph.readStored('old')).toMatchObject({ state: 'completed', returnAcceptances: [YES] }));
     } finally { await graph.kit.dispose(); }
 });
 

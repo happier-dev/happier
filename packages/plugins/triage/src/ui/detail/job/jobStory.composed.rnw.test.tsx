@@ -382,6 +382,13 @@ it('says that a phase is done after its last yes, what can start now, and takes 
     expect(notice()).not.toContain('is done');
   } finally { await more.dispose(); }
 
+  const after = task('after', 'Send one to yourself', { parentId: build.id, blockedBy: [review.id], readiness: waitsForAnother });
+  const same = await openStory(build, [job, build, review, after]);
+  try {
+    await pressLabel('Accept');
+    expect(notice()).toContain('“Send one to yourself” can start now.');
+  } finally { await same.dispose(); }
+
   // Somebody who sees only part of the job reads no claim about the whole phase.
   const shared = [job, build, review].map(item => ({ ...item, ownerAccountId: 'owner', access: 'edit' as const }));
   const guest = await openStory(shared[1]!, shared, 'guest');
@@ -1075,5 +1082,18 @@ it('asks nobody on a phase to accept what only its merge finishes', async () => 
     expect(section('triage-task-review').textContent).not.toContain('Accept');
     await pressLabel('Look at it');
     expect(ui.opens).toEqual([TRIAGE_TASK_DETAIL_DESTINATION_V1]);
+  } finally { await ui.dispose(); }
+});
+
+it('claims nothing done, and offers no Undo, for a yes whose pull request still waits for its merge', async () => {
+  const attempt = { sessionId: 'worker' };
+  const asks = { ...review, version: 7, lastReturned: { by: attempt, version: 6 }, handoff: { requireAccept: true as const,
+    kind: 'mark_completed_on_merge' as const, taskId: review.id, attempt, returnVersion: 6, prRef: { url: 'https://example.test/pull/61' } } };
+  const ui = await openStory(build, [job, build, asks]);
+  try {
+    await pressLabel('Accept');
+    const said = section('triage-job-notice').textContent;
+    expect(said).toContain(`You accepted “${review.title}”It’s done once the pull request is merged.`);
+    expect(said).not.toContain('Undo');
   } finally { await ui.dispose(); }
 });

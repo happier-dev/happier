@@ -1148,6 +1148,7 @@
   "plugins.triage.tasks.job.phaseIsDone": "{phase} est terminée",
   "plugins.triage.tasks.job.accepted": "Vous avez accepté « {name} »",
   "plugins.triage.tasks.job.staysDone": "« {name} » reste terminée",
+  "plugins.triage.tasks.job.begins": "{agent} commence « {name} » maintenant.",
   "plugins.triage.tasks.job.startsNow": "« {name} » peut commencer maintenant.",
   "plugins.triage.tasks.job.startsNowIn": "« {name} » dans {phase} peut commencer maintenant.",
   "plugins.triage.tasks.job.stillThere": "« {name} » est toujours là",

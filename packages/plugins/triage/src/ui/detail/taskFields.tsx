@@ -1249,6 +1249,8 @@ export function TriageEditTaskScope(props: Readonly<{
     && triageDetailKindHasTabsV1(kind?.detailTabs);
   const write = useTriageTaskCommit(props.onApplied, { entryRef: props.row.entryRef,
     sourceInstanceId: selected?.sourceInstanceId ?? '' }, props.linkedSessionIds);
+  /** The yes that landed: the page says "You accepted it.", so the write needs no line of its own. */
+  const [acceptedWrite, setAcceptedWrite] = React.useState<typeof write.result>(null);
   const [accessWarning, setAccessWarning] = React.useState<{
     result: typeof write.result;
     message: string;
@@ -1501,6 +1503,7 @@ export function TriageEditTaskScope(props: Readonly<{
     disabled={disabled} presentation="pills" leading={status} trailing={trailing}
     accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />;
   const noticeAtBlockers = saidAtBlockers && blockers !== null;
+  const writeSaid = acceptedWrite !== null && write.result === acceptedWrite ? null : write.result;
   const showAccessWarning = accessWarning !== null && accessWarning.result === write.result;
   const notice = <>
     {write.createdTaskNotAsked === null ? null : <Stack gap="small">
@@ -1509,14 +1512,14 @@ export function TriageEditTaskScope(props: Readonly<{
       <TaskWriteFailureDetails result={write.createdTaskShareFailure} />
     </Stack>}
     {write.createdTaskNotAsked !== null && write.sessionLink !== 'failed' && write.sessionLink !== 'unknown' ? null :
-      <TaskWriteNotice result={write.result} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
+      <TaskWriteNotice result={writeSaid} sessionLink={write.sessionLink} sessionLinkFailure={write.sessionLinkFailure}
         checking={write.checking} onCheckAgain={write.checkAgain}
         context={{ sourceName: descriptor?.displayName, operation: 'edit', target: write.progress, transitionObserved: transitionRead !== null }}
         sourceUrl={selected.observation.locator.webUrl} />}
     {showAccessWarning
       ? <Banner tone="warning" title={accessWarning.message} testID="triage-task-access-refused" /> : null}
   </>;
-  const hasNotice = showAccessWarning || write.result !== null;
+  const hasNotice = showAccessWarning || writeSaid !== null;
   const controls = editing || (workflow.form === null && !readFailed && (!hasNotice || noticeAtBlockers)) ? null : <Stack gap="medium">
     {workflow.form}
     {valuesNotice}
@@ -1594,7 +1597,7 @@ export function TriageEditTaskScope(props: Readonly<{
       },
       onSettled: (execution: PluginUiActionControlExecution) => {
         const result = write.settle(execution) ?? null;
-        if (result?.kind === 'applied') props.onAccepted?.();
+        if (result?.kind === 'applied') { setAcceptedWrite(result); props.onAccepted?.(); }
         if (!isTaskVersionConflict(result)) return;
         // Nothing was accepted: show what is there now, and let the person say yes to that.
         setChangedSincePress(true);

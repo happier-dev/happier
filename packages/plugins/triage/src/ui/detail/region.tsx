@@ -1990,7 +1990,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   ) : (
     <Stack style={DETAIL_FILL_STYLE_V1}>
     <TriageJobNoticeSeat foot={answering && openTask === null ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{personFoot}</DetailsPaneFooter> : pinned && !publishTask ? <DetailsPaneFooter testID={TRIAGE_DETAIL_FOOTER_TEST_ID_V1}>{actionRegion}</DetailsPaneFooter> : null}>
-    {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} yes={yes?.task.key === job.key ? yes : null}
+    {job.job === null || job.key === null || selected === null ? null : <TriageTaskYesNotice key={job.key} entryKey={job.key} job={job.job} activity={job.activity} yes={yes?.task.key === job.key ? yes : null}
       lastRead={job.lastRead} sourceInstanceId={selected.sourceInstanceId} onApplied={refreshTask} />}
     {/* The Collection's detail body owns the edge (given `detailHeader`); the footer below spans the detail. */}
     <Stack gap="medium" style={DETAIL_FILL_STYLE_V1}>

@@ -10,7 +10,8 @@ import { TaskWriteNotice } from '../TaskWriteNotice.js';
 import { canMoveTriageJobPiece, TriageJobMoveWindow, type TriageJobMoveSelection } from './JobMove.js';
 import { TriageJobNoticeCard, useTriageJobNoticeSeat, type TriageJobNotice } from './JobNotice.js';
 import { countJobTaskWaiters, jobInventoryTaskKey, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
-import { readTriageJobYes, triageJobStartsNow, type TriageJobYes } from './jobYes.js';
+import { readTriageJobYes, triageJobAfterYes, type TriageJobYes } from './jobYes.js';
+import type { TriageJobRead } from './useTriageJob.js';
 import type { useTriageJobEdits } from './useTriageJobEdits.js';
 import type { TriageJobWords } from './jobWords.js';
 
@@ -52,6 +53,8 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
   lastRead: TaskList | undefined;
   /** What the page leaves out until the Home has deleted it too. */
   setRemoved: React.Dispatch<React.SetStateAction<readonly string[]>>;
+  /** Which Agent works on what, by its name. */
+  activity: TriageJobRead['activity'] | undefined;
 }>): TriageJobEditing {
   const { text, count } = words;
   const { entryKey, lastRead, setRemoved } = page;
@@ -186,10 +189,10 @@ export function useTriageJobEditing(edits: Edits, words: TriageJobWords, job: Tr
     });
   }, [lastRead, setRemoved]);
   const accepted = (yes: TriageJobYes) => setNotice({
-    yes, accepted: true, title: yes.title, press: { kind: 'undo', run: () => press(() => edits.takeBackAccept(yes.task),
-      text('plugins.triage.tasks.job.staysDone', '“{name}” stays done', { name: yes.task.title })) },
+    yes, accepted: true, title: yes.title, ...(yes.waitsForMerge ? {} : { press: { kind: 'undo', run: () => press(() => edits.takeBackAccept(yes.task),
+      text('plugins.triage.tasks.job.staysDone', '“{name}” stays done', { name: yes.task.title })) } }),
   });
-  const freed = notice?.yes === undefined ? undefined : triageJobStartsNow(text, job, notice.yes);
+  const freed = notice?.yes === undefined ? undefined : triageJobAfterYes(text, job, notice.yes, page.activity);
   const shown = React.useMemo(() => notice === null || freed === undefined ? notice : { ...notice, detail: freed }, [freed, notice]);
   const card = React.useMemo(() => shown === null ? null
     : <TriageJobNoticeCard text={text} notice={shown} busy={busy} onClose={retireNotice} />, [busy, retireNotice, shown, text]);

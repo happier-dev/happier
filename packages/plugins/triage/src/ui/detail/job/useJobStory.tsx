@@ -127,7 +127,7 @@ function JobStory(props: StoryProps & Readonly<{
   const around = projected?.parent ?? props.around;
   const whole = around ?? projected?.job ?? props.read.job ?? shown;
   const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
-  const editing = useTriageJobEditing(edits, words, around ?? shown, { entryKey, lastRead, setRemoved });
+  const editing = useTriageJobEditing(edits, words, around ?? shown, { entryKey, lastRead, setRemoved, activity });
   const { settleDeletion } = props;
   React.useLayoutEffect(() => { if (settleDeletion !== undefined) settleDeletion.current = editing.settleDeletion; }, [editing.settleDeletion, settleDeletion]);
   const openedPhase = whole.phases.find(candidate => candidate.key === entryKey)?.task ?? null;

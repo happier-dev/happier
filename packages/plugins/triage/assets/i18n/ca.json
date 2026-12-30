@@ -1148,6 +1148,7 @@
   "plugins.triage.tasks.job.phaseIsDone": "{phase} s’ha acabat",
   "plugins.triage.tasks.job.accepted": "Has acceptat «{name}»",
   "plugins.triage.tasks.job.staysDone": "«{name}» continua acabada",
+  "plugins.triage.tasks.job.begins": "{agent} comença ara «{name}».",
   "plugins.triage.tasks.job.startsNow": "«{name}» ja pot començar.",
   "plugins.triage.tasks.job.startsNowIn": "«{name}» a {phase} ja pot començar.",
   "plugins.triage.tasks.job.stillThere": "«{name}» encara hi és",

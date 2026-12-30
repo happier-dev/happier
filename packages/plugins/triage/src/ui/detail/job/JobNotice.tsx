@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, Icon, IconButton, Row, Stack, Surface, Text, usePluginHostApi, usePresentationNoticeRetirement, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { Button, HappierStatusDot, Icon, IconButton, Row, Stack, Surface, Text, usePluginHostApi, usePluginTheme, usePresentationNoticeRetirement, type PluginTranslate } from '@happier-dev/plugin-ui';
 import { isHomeUnreachable, taskWriteNoticeMessage, type TaskWritePresentationResult } from '../../taskWriteMessage.js';
 import { TaskWriteFailureDetails } from '../TaskWriteNotice.js';
 
@@ -32,13 +32,14 @@ export function useTriageJobNoticeSeat(notice: React.ReactNode): void {
 export function TriageJobNoticeCard(props: Readonly<{ text: PluginTranslate; notice: TriageJobNotice; busy: boolean; onClose: () => void }>): React.ReactElement {
   const { text, notice } = props;
   const { stopped, press } = notice;
+  const theme = usePluginTheme();
   const engagement = usePresentationNoticeRetirement(notice,
     stopped !== undefined || notice.persistent ? null : press?.kind === 'undo' ? 'undo' : 'plain', props.onClose);
   const reason = useStoppedReason(text, stopped);
   const detail = stopped === undefined ? notice.detail : reason;
   return <Surface onNoticeInteraction={engagement} announce={stopped === undefined ? 'status' : 'alert'} materialRole="floating" floatingRole="panel" padding="small" testID={TRIAGE_JOB_NOTICE_TEST_ID_V1}>
     <Row gap="medium" align="center">
-      {notice.accepted === undefined ? null : <Icon name="check" tone="success" size="small" />}
+      {notice.accepted === undefined ? null : <HappierStatusDot glyph="check" color={theme.colors.success} size={16} />}
       <Stack grow gap="none" style={WORDS_STYLE}>
         <Text variant="label" value={notice.title} />
         {detail === undefined ? null : <Text variant="meta" tone="secondary" value={detail} />}
