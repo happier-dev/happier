@@ -489,7 +489,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
     if (errorDetail) await starting?.discard().catch(() => undefined);
     if (errorDetail) {
       await prepared?.releaseUnusedCustody?.();
-      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail) };
+      return { ok: false, result: buildSessionCreationTerminalSpawnErrorResult(errorDetail, error) };
     }
     throw error;
   }

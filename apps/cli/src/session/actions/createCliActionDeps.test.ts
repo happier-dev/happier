@@ -841,7 +841,10 @@ import {
   projectSessionInitialAccessEnvelopeHostErrorResult,
 } from './createCliActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
-import { SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
+import { readSessionInitialAccessServerError, SessionInitialAccessEnvelopeHostError } from '@/api/session/sessionCreationInitialAccess';
+import { readSessionCreationTerminalSpawnErrorDetail } from '@/api/session/sessionCreationTerminalSpawnErrorDetail';
+import { buildSessionCreationTerminalSpawnErrorResult } from '@/daemon/sessions/onHappySessionWebhook';
+import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
 import {
   registerCurrentSessionUiBinding,
   type CurrentSessionCapabilityBinding,
@@ -5969,7 +5972,13 @@ describe('Session initial-access spawn settlement', () => {
     });
   });
 
-  it.each(['initial_access', 'initial_access_account_owned', 'terminal_host'] as const)('carries %s through the real spawn dependency result', async (failure) => {
+  it.each(['initial_access', 'initial_access_account_owned', 'ineligible_subjects', 'terminal_host'] as const)('carries %s through the real spawn dependency result', async (failure) => {
+    const ineligibleSubjects = [{ kind: 'account' as const, accountId: 'reader' }];
+    const birthError = failure === 'ineligible_subjects'
+      ? readSessionInitialAccessServerError({ error: 'session_access_subject_ineligible', ineligibleSubjects }, 400)
+      : null;
+    const birthDetail = readSessionCreationTerminalSpawnErrorDetail(birthError);
+    const birthRefusal = birthDetail ? buildSessionCreationTerminalSpawnErrorResult(birthDetail, birthError) : null;
     const realApprovals = await vi.importActual<typeof import('@/session/actions/approvals/artifactStore')>('@/session/actions/approvals/artifactStore');
     createCliApprovalsArtifactStore.mockReturnValue(realApprovals.createCliApprovalsArtifactStore({ credentials: {
       token: 'token', encryption: null,
@@ -5982,7 +5991,7 @@ describe('Session initial-access spawn settlement', () => {
     createSpawnedSession.mockImplementation(realCreation.createSpawnedSession);
     lookupSessionsByTags.mockResolvedValue({ state: 'available', tags: [], sessions: [] });
     validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid', httpStatus: 200 });
-    const spawn = vi.fn(async () => ({
+    const spawn = vi.fn(async () => birthRefusal ?? ({
       success: false as const,
       error: 'Failed to spawn session',
       errorCode: failure.startsWith('initial_access') ? 'session_access_invalid_recipient_envelope' : 'SPAWN_FAILED',
@@ -6059,6 +6068,15 @@ describe('Session initial-access spawn settlement', () => {
       },
       actionCaller: { kind: 'host' },
     });
+    if (failure === 'ineligible_subjects') {
+      expect(completeSpawnActionResult(result)).toEqual({
+        ok: false,
+        errorCode: 'session_access_subject_ineligible',
+        error: 'session_access_subject_ineligible',
+        details: { type: 'error', code: 'session_access_subject_ineligible', retryable: false, ineligibleSubjects },
+      });
+      return;
+    }
     expect(result).toEqual(failure.startsWith('initial_access') ? {
       type: 'error',
       code: 'session_access_invalid_recipient_envelope',

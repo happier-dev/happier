@@ -467,7 +467,7 @@ export async function insertLayout1SessionRowInTx(
             },
         },
     });
-    if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error);
+    if (!accessResult.ok) throw new SessionInitialAccessError(accessResult.error, accessResult.ineligibleSubjects);
     if (prepared.discussionParticipant && prepared.discussionParticipantLaunch) {
         const bound = await bindDiscussionParticipantSessionInTx(tx, {
             accountId: prepared.accountId, discussionParticipant: prepared.discussionParticipant,

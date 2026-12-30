@@ -19,6 +19,11 @@ import {
 import { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1, SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
 export { SESSION_TRANSCRIPT_NOT_SHAREABLE_V1, SessionAccessErrorCodeV1Schema, type SessionAccessErrorCodeV1 } from './sessionAccessErrorCodeV1.js';
 
+/** Submitted direct recipients that the Home refused during Session creation. */
+export const SessionInitialAccessIneligibleSubjectsV1Schema = lazyZodSchema(() =>
+  z.array(PrincipalRefV1Schema).check(z.minLength(1)),
+);
+
 /** A Team that can satisfy this member's refused grant inspection. */
 export const SessionAccessGrantListSignInRefusalV1Schema = lazyZodSchema(() => z.strictObject({
   error: z.literal('session_access_authentication_required'),

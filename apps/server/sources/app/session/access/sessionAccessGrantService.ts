@@ -328,7 +328,10 @@ type InitialSessionAccessInput = Readonly<{
 
 /** A failed initial admission must unwind the newborn Session and all publications. */
 export class SessionInitialAccessError extends Error {
-    constructor(readonly code: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch") {
+    constructor(
+        readonly code: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch",
+        readonly ineligibleSubjects?: readonly ShareSubject[],
+    ) {
         super(code);
         this.name = "SessionInitialAccessError";
     }
@@ -338,6 +341,12 @@ type AdmittedSessionGrantEnvelope = Readonly<{
     encryptedDataKey: Uint8Array<ArrayBuffer>;
     suite: "other";
     recipientContentPublicKeyFingerprint: string;
+}>;
+
+type InitialSessionAccessRefusal = Readonly<{
+    ok: false;
+    error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch";
+    ineligibleSubjects?: readonly ShareSubject[];
 }>;
 
 type InitialSessionAccessAdmission = Readonly<{
@@ -350,7 +359,7 @@ type InitialSessionAccessAdmission = Readonly<{
         accountEnvelopeInput?: unknown;
     }>[];
     envelopeWrites: ReadonlyMap<string, AdmittedSessionGrantEnvelope>;
-}> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>;
+}> | InitialSessionAccessRefusal;
 
 /** Final creation admission. Materialization consumes these facts without a later permission read. */
 async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAccessInput): Promise<InitialSessionAccessAdmission> {
@@ -440,7 +449,15 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
         for (let index = 0; index < grants.length; index += 1) {
             const grant = grants[index]!;
             const resolution = batchSubjects[index]!.eligibility;
-            if (!resolution.ok) return { ok: false, error: `session_access_${resolution.error}` };
+            if (!resolution.ok) {
+                if (resolution.error !== "subject_ineligible") {
+                    return { ok: false, error: `session_access_${resolution.error}` };
+                }
+                const ineligibleSubjects = batchSubjects.flatMap(({ eligibility }, subjectIndex) =>
+                    !eligibility.ok && eligibility.error === "subject_ineligible" ? [grants[subjectIndex]!.subject] : [],
+                );
+                return { ok: false, error: "session_access_subject_ineligible", ineligibleSubjects };
+            }
             const subject = resolution.subject;
             if (subject.kind === "team" && subject.teamId !== primaryTeam?.id) {
                 const team = attachmentTeamsById.get(subject.teamId);
@@ -468,7 +485,13 @@ async function admitInitialSessionAccessInTx(tx: Tx, params: InitialSessionAcces
                 authentication: params.authentication,
                 admittedPrimaryTeamId: primaryTeam?.id,
             });
-            if (!subject.ok) return { ok: false, error: subject.error };
+            if (!subject.ok) {
+                return {
+                    ok: false,
+                    error: subject.error,
+                    ...(subject.error === "session_access_subject_ineligible" ? { ineligibleSubjects: [grant.subject] } : {}),
+                };
+            }
             const value = normalizeGrantValue(grant);
             const accountEnvelopeInput = grant.subject.kind === "account" && "accountEnvelopeInput" in grant
                 ? grant.accountEnvelopeInput
@@ -516,7 +539,7 @@ export async function applyInitialSessionAccessInTx(
     ok: true;
     effects: SessionAccessGrantEffects;
     directShares: readonly SessionAccessDirectShareRow[];
-}> | Readonly<{ ok: false; error: SessionAccessGrantErrorCode | "session_initial_access_creator_mismatch" }>> {
+}> | InitialSessionAccessRefusal> {
     const admission = await admitInitialSessionAccessInTx(tx, params);
     if (!admission.ok) return admission;
     const { session, primaryTeam, resolved, envelopeWrites } = admission;

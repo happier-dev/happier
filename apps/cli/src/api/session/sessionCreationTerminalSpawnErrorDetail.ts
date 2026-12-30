@@ -4,6 +4,7 @@ import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol
 
 import { isSessionCreationCorrespondenceConflictError } from './sessionCreationCorrespondenceConflictError';
 import {
+  SessionInitialAccessEnvelopeHostError,
   SessionInitialAccessServerError,
   SessionInitialAccessUpdateRequiredError,
   SessionTeamCredentialBindingRejectedError,
@@ -49,7 +50,8 @@ export function readSessionCreationTerminalSpawnErrorDetail(
     return { kind: SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_TEAM_CREDENTIAL_REFUSED,
       code: error.code, reason: error.reason };
   }
-  if (error instanceof SessionInitialAccessServerError) {
+  if (error instanceof SessionInitialAccessServerError
+    || (error instanceof SessionInitialAccessEnvelopeHostError && error.code === 'session_access_subject_ineligible')) {
     return { kind: 'session_creation_access_refused', code: error.code };
   }
   if (error instanceof SessionCreationInitialTriggerError) {

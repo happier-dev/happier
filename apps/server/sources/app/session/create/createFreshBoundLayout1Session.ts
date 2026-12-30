@@ -45,7 +45,11 @@ export function classifyLayout1SessionCreateThrow(
     if (error instanceof SessionOwnerKeyRetiredError) return { reason: "privacy-upgrade-required" };
     if (error instanceof SessionContentRootUpgradePendingError) return { reason: 'session-content-root-upgrade-pending' };
     if (error instanceof SessionInitialAccessError) {
-        return { reason: "session-initial-access-invalid", code: error.code };
+        return {
+            reason: "session-initial-access-invalid",
+            code: error.code,
+            ...(error.ineligibleSubjects ? { ineligibleSubjects: error.ineligibleSubjects } : {}),
+        };
     }
     if (error instanceof SessionInitialTriggerAdmissionError) {
         return { reason: "session-initial-trigger-invalid", code: error.code };

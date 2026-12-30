@@ -333,6 +333,8 @@ export type SpawnSessionResult =
     errorMessage: string;
     agentId?: string;
     errorDetail?: SpawnSessionErrorDetail;
+    /** Exact requested recipients refused by the Home, carried in the existing Action failure details. */
+    ineligibleSubjects?: readonly import('@happier-dev/protocol/teams/principal').PrincipalRefV1[];
     /** Session committed by this launch before it failed. */
     sessionId?: string;
     /** Host-private probe fact; public spawn transport continues to project its established error shape. */

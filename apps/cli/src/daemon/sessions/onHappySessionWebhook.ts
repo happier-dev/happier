@@ -1,3 +1,4 @@
+import { SessionInitialAccessEnvelopeHostError, SessionInitialAccessServerError } from '@/api/session/sessionCreationInitialAccess';
 import type { Metadata, SessionCreationOutcome } from '@/api/types';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import { configuration } from '@/configuration';
@@ -263,7 +264,12 @@ function createStartupReadinessGate(): Readonly<{
  */
 export function buildSessionCreationTerminalSpawnErrorResult(
   errorDetail: SessionCreationTerminalSpawnErrorDetail,
+  error?: unknown,
 ): DaemonSpawnStartupReadinessFailure {
+  const ineligibleSubjects = errorDetail.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED
+    && errorDetail.code === 'session_access_subject_ineligible'
+    && (error instanceof SessionInitialAccessServerError || error instanceof SessionInitialAccessEnvelopeHostError)
+    ? error.ineligibleSubjects : undefined;
   if (errorDetail.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.LAUNCH_ERROR) {
     return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
       errorMessage: errorDetail.message, errorDetail };
@@ -284,6 +290,7 @@ export function buildSessionCreationTerminalSpawnErrorResult(
   return {
     type: 'error',
     errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+    ...(ineligibleSubjects ? { ineligibleSubjects } : {}),
     errorMessage: errorDetail.kind === 'session_creation_correspondence_conflict'
       ? 'Session creation correspondence conflicts with the existing Session'
       : errorDetail.kind === 'update_required'

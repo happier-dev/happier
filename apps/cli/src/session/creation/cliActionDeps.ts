@@ -27,7 +27,8 @@ import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from '
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
 import { incompatibleSessionSpawnTarget, isMachineOfflineRpcRefusal, projectMachineReachSpawnRefusal, projectRequesterSessionSpawnDispatchFailure, projectSessionInitialAccessEnvelopeHostErrorResult } from '../actions/cliActionDeps/sessionSpawnErrors';
-import { SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
+import { SessionInitialAccessIneligibleSubjectsV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { projectSessionSpawnNewRefusalFailureV1, SessionSpawnNewIncompatibleTargetV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { createPrepareSessionCreationAuthorization, createReviewedSecondOpinionSessionCreationAuthorization } from '@/api/externalActionExecutionAuthorization';
 import type { resolveCliPromptStackSystemAppendBlocks } from '@/agent/prompts/library/resolveCliPromptStackSystemAppendBlocks';
 import { PromptStackPreparationError } from '@happier-dev/protocol/prompts/library/resolvePromptStackSystemAppendBlocksV1';
@@ -1996,7 +1997,18 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             errorMessage: readRecord(error).message, errorDetail: busy });
         }
         const initialAccessFailure = projectSessionInitialAccessEnvelopeHostErrorResult(error);
-        if (initialAccessFailure) return initialAccessFailure;
+        if (initialAccessFailure) {
+          if (initialAccessFailure.code === 'session_access_subject_ineligible') {
+            const ineligibleSubjects = SessionInitialAccessIneligibleSubjectsV1Schema.safeParse(
+              details.ineligibleSubjects ?? spawnResponse.ineligibleSubjects,
+            ).data;
+            if (ineligibleSubjects) {
+              return { ...projectSessionSpawnNewRefusalFailureV1(initialAccessFailure),
+                details: { ...initialAccessFailure, ineligibleSubjects } };
+            }
+          }
+          return initialAccessFailure;
+        }
         const reachRefusal = projectMachineReachSpawnRefusal(error);
         if (reachRefusal) return reachRefusal;
         const accessRefusal = spawnErrorDetails.find(detail => detail?.kind === SPAWN_SESSION_ERROR_DETAIL_KINDS.SESSION_CREATION_ACCESS_REFUSED);
