@@ -6,6 +6,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import { createPluginUiTestkit, createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
 import { defineUiSurface, usePluginHostApi } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
+import { ActionFailureDetails } from './ActionFailureDetails.js';
 import { presentTriageMountedUiActionFailure } from './mountedActions.js';
 import { useTriageUnlinkLinkedEntry } from '../sessions/cockpit/useUnlinkLinkedEntry.js';
 import { testkitEntryRef } from '../corpus/testkit/observations.test-support.js';
@@ -16,6 +17,27 @@ import type { TriageSourcePanelActionsV1 } from '@happier-dev/triage-sources/ui'
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+it('keeps a raw inline action failure code under Details', async () => {
+  const fallback = 'This page could not be updated';
+  let page!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  await act(async () => {
+    page = await createPluginUiTestkit({
+      identity: { instanceId: 'inline-failure', mountNonce: 'inline-failure' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <ActionFailureDetails code="timeout" inline={{ fallback }} />),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { presentActionFailure: async ({ failure }) => ({ reason: failure.errorCode, nextStep: null,
+        technicalDetails: [{ key: 'code', label: 'Code', value: failure.errorCode }] }) },
+    });
+  });
+  try {
+    await expect(page.getByText(fallback)).resolves.toBeDefined();
+    await expect(page.queryByText('timeout')).resolves.toBeUndefined();
+    await act(async () => { await page.press(await page.getByRole('button', { name: 'Details' })); });
+    await expect(page.getByText('timeout')).resolves.toBeDefined();
+  } finally { await act(async () => { await page.dispose(); }); }
+});
 
 it('carries a mounted source-panel refusal to the canonical presenter and visible notification', async () => {
   const received: unknown[] = [];

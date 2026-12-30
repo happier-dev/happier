@@ -347,9 +347,10 @@ function renderEntrySessionNotice(
 ) {
   if (notice === null) return null;
   const label = text(notice.labelKey, notice.label, notice.labelParams);
-  if (notice.failureCode !== undefined && (notice.failureDetails !== undefined || notice.failure !== undefined)) {
-    return <ActionFailureDetails code={notice.failureCode} details={notice.failureDetails} requestId={failure?.requestId}
-      inline={{ fallback: label, diagnostics: failure?.codes }} />;
+  const code = notice.failureCode ?? (notice.retrySameStart ? failure?.codes[0] : undefined);
+  if (code !== undefined && (notice.retrySameStart || notice.failureDetails !== undefined || notice.failure !== undefined)) {
+    return <ActionFailureDetails code={code} details={notice.failureDetails} requestId={failure?.requestId}
+      showReason={!notice.retrySameStart} inline={{ fallback: label, diagnostics: failure?.codes }} />;
   }
   if (notice.failureCode !== undefined) return <ActionFailureDetails code={notice.failureCode} message={label} />;
   // A failure's codes sit behind the line's own quiet Details, so the sentence leads and nothing below outweighs it (N13).
@@ -452,6 +453,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   /** The exact PR and source connection across workspace approval navigation. */
   reviewKey?: string;
   taskKey?: string;
+  taskWorkVersion?: number;
   /** What the source calls itself ("GitHub"), naming that control. */
   sourceLabel?: string | null;
   /** The entry's own state control leading the action row (a task's Status button). */
@@ -481,6 +483,9 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   const host = usePluginHostApi();
   const text = usePluginTranslation();
   const controller = useTriageEntrySessionStart({ reviewKey: props.reviewKey, taskKey: props.taskKey });
+  React.useLayoutEffect(() => {
+    if (props.taskWorkVersion !== undefined) controller.reconcileTaskStart(props.taskWorkVersion);
+  }, [controller, props.taskWorkVersion]);
   const startSession = React.useRef(controller.start);
   React.useLayoutEffect(() => { startSession.current = controller.start; }, [controller.start]);
   // A Happier task can be shared through the host's own ShareSheet; an older host without it offers nothing.
@@ -925,7 +930,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
           label: 'This could not be linked to {session}. Try again.', labelParams: { session: sessionName },
           ...(linkOnly.outcome.failure === undefined ? {} : { failure: linkOnly.outcome.failure }) }, text)}
       {controller.phase.kind === 'waitingForApproval' ? <PendingApprovalLine /> : null}
-      {sessionFailure === undefined || (notice !== null && (notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
+      {sessionFailure === undefined || (notice !== null && (notice.retrySameStart || notice.failureCode === undefined || notice.failureDetails !== undefined)) ? null : (
         <PullRequestFailureDetails codes={sessionFailure.codes} requestId={sessionFailure.requestId} />
       )}
       {comparisonFailure === undefined ? null : comparisonFailure === null ? <Status tone="warning"
@@ -2026,6 +2031,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           takeCreatedTaskStart={detail?.kind === 'ready' ? props.takeCreatedTaskStart : undefined}
           reviewKey={workflowSubject === 'pullRequest' ? actionKey : undefined}
           taskKey={isInternalTaskReferenceV1(row.entryRef) ? actionKey : undefined}
+          taskWorkVersion={taskReview?.claim !== undefined || taskReview?.earlierResult !== undefined
+            ? props.exactRead?.taskVersion : undefined}
           target={props.target}
           actions={props.actions}
           workflowSubject={workflowSubject}
@@ -2052,7 +2059,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             ...(snapshot?.reviewRevision?.headSha === undefined ? {} : { observedHead: snapshot.reviewRevision.headSha }) } })}
           agentAtWork={agentAtWork}
           startDisabledReason={startDisabledReason}
-          leadInstead={task.complete != null ? null
+          leadInstead={task.complete != null || (isInternalTaskReferenceV1(row.entryRef) && terminalTask) ? null
             : job.model !== null ? <TriageJobLead model={job.model} isPhase={job.path.length > 0} />
               : isInternalTaskReferenceV1(row.entryRef) && task.relations.subTasks !== null ? null : undefined}
           sourceChangesOpen={sourceChangesOpen}

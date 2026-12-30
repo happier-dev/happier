@@ -45,11 +45,13 @@ export function ActionFailureDetails({ code, message, details, requestId, detail
   }
   if (inline !== undefined) {
     // A failure without words of its own is presented as its code, which belongs under Details.
-    const reason = presentation?.reason;
-    const title = inline.withReason === undefined ? reason ?? inline.fallback
-      : reason == null || reason === code ? inline.fallback : inline.withReason(reason);
+    const reason = presentation?.reason === code ? undefined : presentation?.reason;
+    const title = !showReason || reason == null ? inline.fallback : inline.withReason?.(reason) ?? reason;
     return <ErrorState layout="line" kind="unavailable" title={title}
-      details={[...new Set([...lines.map(line => line.value), ...(inline.diagnostics ?? [])])].join('\n') || undefined}
+      details={[...new Set([
+        ...(!showReason && reason != null ? [reason] : []),
+        ...lines.map(line => line.value), ...(inline.diagnostics ?? []),
+      ])].join('\n') || undefined}
       action={inline.action} />;
   }
   return <Stack gap="small">

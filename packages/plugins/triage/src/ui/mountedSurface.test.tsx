@@ -570,7 +570,7 @@ async function mountSurface(
     harness: ReturnType<typeof createHarness>,
     instanceId: string,
     context: Parameters<typeof createSurfaceContextFixture>[0] = {},
-    options: Readonly<{ subPath?: string; tasksDestination?: boolean; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; recordSurfaceOpens?: boolean; directAccountData?: boolean; actionControls?: boolean;
+    options: Readonly<{ failureReason?: string; subPath?: string; tasksDestination?: boolean; launchInput?: Parameters<typeof createPluginUiTestkit>[0]['launchInput']; recordSurfaceOpens?: boolean; directAccountData?: boolean; actionControls?: boolean;
         dragDropRequests?: PluginUiUpdateEntityDragDropRequestV1[]; notifications?: string[];
         refuseSurfaceOpen?: boolean;
         ephemeralSharedScope?: ReturnType<typeof createTriageEphemeralSharedScopeFixture>;
@@ -639,6 +639,11 @@ async function mountSurface(
             }),
             handlers: {
                 notify: async ({ message }) => { options.notifications?.push(message); },
+                ...(options.failureReason === undefined ? {} : { presentActionFailure: async ({ failure }) => ({
+                    reason: options.failureReason!, nextStep: null, technicalDetails: [
+                        { key: 'code', label: 'Code', value: failure.errorCode },
+                    ],
+                }) }),
                 ...(options.selectActionInput === undefined ? {} : { selectActionInput: async ({ request }) => options.selectActionInput!(request) }),
                 ...(options.dragDropRequests === undefined ? {} : {
                     updateEntityDragDrop: async ({ request }: Readonly<{ request: PluginUiUpdateEntityDragDropRequestV1 }>) => {
@@ -1788,10 +1793,19 @@ describe('the mounted PRs & Issues surface', () => {
         { host: 'Discussion with a linked Session that should still open', detailsTarget: 'app', refused: false, finalOpen: 'deferred' },
         { host: 'Discussion with a refused open', detailsTarget: 'app', refused: true },
         { host: 'Discussion remounted after the chooser loses its host', detailsTarget: 'app', refused: false, placement: 'unavailable' },
+        { host: 'Discussion with a finished Task start menu', detailsTarget: 'app', refused: false, terminal: true },
+        { host: 'Discussion with uncertain start failure details', detailsTarget: 'app', refused: false, placement: 'diagnostic' },
+        { host: 'Discussion with a late confirmed Task start', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'claim' },
+        { host: 'Discussion with a later Task result', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'result' },
+        { host: 'Discussion with a Task claim at the same version', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'sameVersion' },
+        { host: 'Discussion with a title edit and no Task attempt', detailsTarget: 'app', refused: false, placement: 'known', evidence: 'edit' },
     ] as const)('hands Create and start to the saved Task once from $host', async (scenario) => {
         const { detailsTarget, refused } = scenario;
         const finalOpen = 'finalOpen' in scenario ? scenario.finalOpen : undefined;
         const placement = 'placement' in scenario ? scenario.placement : undefined;
+        const terminal = 'terminal' in scenario;
+        const failureReason = 'Offline · nothing cached yet';
+        const evidence = 'evidence' in scenario ? scenario.evidence : undefined;
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } } as const;
         let draftSettled = Promise.withResolvers<SelectActionInputResult>();
         let draftOpens = 0;
@@ -1811,7 +1825,8 @@ describe('the mounted PRs & Issues surface', () => {
         };
         const taken: TaskList['todos'][number] = { ...created, version: 4, updatedAt: 2, state: 'started', claimedAt: 2,
             readiness: { ready: false, reason: 'task_claimed' }, attemptBinding: { sessionId: 'somebody-else' } };
-        const currentTask = finalOpen !== undefined
+        let currentTask: typeof created = terminal ? { ...created, done: true, state: 'completed' }
+            : finalOpen !== undefined
             ? { ...taken, attemptBinding: { sessionId: 'late-session' } }
             : placement === undefined ? taken : created;
         let persisted = false;
@@ -1822,10 +1837,17 @@ describe('the mounted PRs & Issues surface', () => {
         const starts: TriageStartEntrySessionInputV1[] = [];
         const outcome = (task: typeof created) => ({ kind: 'present' as const,
             locator: testkitLocator({ webUrl: undefined, routingToken: task.id }),
-            snapshot: testkitSnapshot({ title, scopeLabel: 'Happier tasks', version: task.version }),
+            sourceUpdatedAtMs: task.updatedAt,
+            snapshot: testkitSnapshot({ title: task.title, scopeLabel: 'Happier tasks', version: task.version,
+                taskReadiness: task.readiness,
+                ...(task.done ? { state: { presentation: 'resolved', completionReason: 'completed', nativeLabel: 'Done' } } : {}) }),
             viewer: testkitViewer() });
         const executeAction: typeof base = async request => {
             const action = testkitTriageActionId(request.action);
+            if (request.action === 'tasks.internal.list' && evidence !== undefined) {
+                return { status: 'ok', scope, todos: persisted ? [currentTask] : [],
+                    undoneOrder: persisted ? [currentTask.id] : [], completedOrder: [] };
+            }
             if (action === TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1) {
                 expect(TriageCreateTaskActionInputV1Schema.parse(request.input)).toMatchObject({ fields: { title } });
                 persisted = true;
@@ -1834,15 +1856,21 @@ describe('the mounted PRs & Issues surface', () => {
             if (action === TRIAGE_REOBSERVE_ENTRY_ACTION_LOCAL_ID_V1) {
                 return { kind: 'observed', entryRef, observation: toTriageWireObservation(testkitObservation({
                     sourceInstanceId, outcome: outcome(currentTask),
-                })), detailData: { state: currentTask.state } };
+                })), detailData: {
+                    state: currentTask.state,
+                    ...(evidence !== undefined && currentTask.attemptBinding !== undefined
+                        ? { claim: { attemptBinding: currentTask.attemptBinding } } : {}),
+                    ...(evidence === 'result' && currentTask.version === 4
+                        ? { earlierResult: { by: { sessionId: 'late-session' }, version: 4 } } : {}),
+                } };
             }
             if (action === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) return { kind: 'read', instance, linkedSessions: [] };
             if (action !== TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1) return await base(request);
             const start = TriageStartEntrySessionInputV1Schema.parse(request.input);
             starts.push(start);
-            if (placement === 'unavailable' && starts.length === 1) {
+            if (placement !== undefined && starts.length === 1) {
                 // A reply lost after dispatch has an unknown outcome.
-                throw new PluginError({ code: 'server_unavailable', retryable: true });
+                throw new PluginError({ code: placement === 'diagnostic' ? 'timeout' : 'server_unavailable', retryable: true });
             }
             if (finalOpen !== undefined) {
                 return { v: 1, type: 'linked', sessionId: 'late-session', disposition: 'created',
@@ -1872,9 +1900,9 @@ describe('the mounted PRs & Issues surface', () => {
             if (open.instanceKey === undefined) throw new Error('Expected an addressed details tab');
             return mountSurface(renderShellSurface, harness, name, {
                 ...context, mount: { kind: 'destination', destination: open.view, container: 'detailsTab', instanceKey: open.instanceKey },
-                ...(placement === undefined ? {} : { preferredAgent: { targetKey: 'backend:claude', label: 'Claude' } }),
+                ...(placement === undefined && !terminal ? {} : { preferredAgent: { targetKey: 'backend:claude', label: 'Claude' } }),
             }, { ...options, launchInput: open.input, ephemeralSharedScope: shared.forExecutionOrigin(name),
-                selectActionInput: chooser,
+                selectActionInput: chooser, ...(placement === 'diagnostic' ? { failureReason } : {}),
                 ...(draft ? { recordSurfaceOpens: true, refuseSurfaceOpen: refused } : {}) });
         };
         const mountDraft = async () => {
@@ -1950,6 +1978,13 @@ describe('the mounted PRs & Issues surface', () => {
 
         const saved = await mountDetailsTab('saved-task', savedOpen);
         await expect(saved.getByRole('heading', { name: title })).resolves.toBeDefined();
+        if (terminal) {
+            await expect(saved.queryByRole('button', { name: 'Start with Claude' })).resolves.toBeUndefined();
+            await expect(saved.queryByRole('button', { name: 'Start options' })).resolves.toBeUndefined();
+            await act(async () => { await saved.press(await saved.getByRole('button', { name: 'More actions' })); });
+            await expect(saved.getByRole('menuitem', { name: 'Start' })).resolves.toBeDefined();
+            return;
+        }
         if (placement !== undefined) {
             await vi.waitFor(() => expect(draftOpens).toBe(1));
             expect(starts).toEqual([]);
@@ -1981,6 +2016,33 @@ describe('the mounted PRs & Issues surface', () => {
                 }),
             })]);
             expect(starts[0]?.finalOpen).toBeUndefined();
+            if (placement === 'diagnostic') {
+                await expect(returning.queryByText(failureReason)).resolves.toBeUndefined();
+                await act(async () => { await returning.press(await returning.getByRole('button', { name: 'Details' })); });
+                expect(document.body.textContent).toContain(failureReason);
+                await expect(returning.getByText(unknown)).resolves.toBeDefined();
+                return;
+            }
+            if (placement === 'known') {
+                const revisedTitle = 'Check the deployment again';
+                const hasClaim = evidence === 'claim' || evidence === 'sameVersion';
+                currentTask = {
+                    ...(hasClaim ? taken : created), title: revisedTitle, updatedAt: 2,
+                    version: evidence === 'sameVersion' ? 3 : 4,
+                };
+                await act(async () => {
+                    for (const listener of harness.kvObservers.get(JSON.stringify({ kind: 'internalTasks' })) ?? []) listener();
+                });
+                await expect(returning.getByRole('heading', { name: revisedTitle })).resolves.toBeDefined();
+                const expectedNotice = evidence === 'claim' || evidence === 'result' ? undefined : { content: unknown };
+                await expect(returning.queryByText(unknown)).resolves.toEqual(expectedNotice);
+                await act(async () => { await returning.dispose(); });
+                const reopened = await mountDetailsTab('saved-task-reopened-after-work', savedOpen);
+                await expect(reopened.getByRole('heading', { name: revisedTitle })).resolves.toBeDefined();
+                await expect(reopened.queryByText(unknown)).resolves.toEqual(expectedNotice);
+                expect(starts).toHaveLength(1);
+                return;
+            }
             const offlineRefusal = 'Happier cannot reach your account right now, so this action cannot start. Try again in a moment.';
             harness.state.accountReadsUnavailable = true;
             await pressStart(returning);

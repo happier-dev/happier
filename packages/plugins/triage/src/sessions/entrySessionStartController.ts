@@ -350,6 +350,7 @@ export type TriageEntrySessionStartControllerV1 = Readonly<{
     ) => Promise<TriageEntryActionRefusalV1 | null>;
     prepareAction: (request: TriageEntrySessionStartRequestV1, options: Parameters<PluginUiActionControlController['prepare']>[0], session?: ActionSessionAddressV1) => ReturnType<PluginUiActionControlController['prepare']>;
     settleAction: (execution: PluginActionExecution) => void;
+    reconcileTaskStart: (workVersion: number) => void;
     /** Returns to `idle` — for dismissing a settled outcome, never for retrying one. */
     reset: () => void;
 }>;
@@ -1437,6 +1438,18 @@ export function createTriageEntrySessionStartController(
         return resolved?.kind === 'ready' ? null : resolved;
     };
 
+    const reconcileTaskStart = (workVersion: number) => {
+        if (inFlight.current || retired.current) return;
+        const unknown = (phase.kind === 'unavailable' && phase.reason === 'startOutcomeUnknown')
+            || (phase.kind === 'settled' && phase.result.type === 'creationPending' && phase.result.outcome === 'unknown');
+        if (!unknown) return;
+        const take = custody.current?.input.take;
+        if (take === undefined || !('expectedVersion' in take) || workVersion <= take.expectedVersion) return;
+        // The newer Task claim or result superseded this start's version. Replaying its take would conflict.
+        custody.current = null;
+        setPhase(IDLE);
+    };
+
     const reset = () => {
         clearConfiguredStart();
         admittedReview = false;
@@ -1613,7 +1626,7 @@ export function createTriageEntrySessionStartController(
 
     const readSnapshot = (): TriageEntrySessionStartControllerV1 => Object.freeze({
         phase, review, reviewChooserPhase, setReviewChooserPhase, finishReview,
-        reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, resolveAndStart, prepareAction, settleAction, configuredResult, reset,
+        reviewFormRequest, requestReviewForm, takeReviewFormRequest, start, resolveAndStart, prepareAction, settleAction, configuredResult, reconcileTaskStart, reset,
         ...(authoringResult === undefined ? {} : { authoringResult }),
         pendingOrchestrationPrompt: preparedAction?.singleIntent?.kind === 'orchestrate' && (configuredResult?.recovery !== undefined || configuredOutcomeUnknown)
             ? preparedAction.singleIntent.prompt : custody.current?.input.orchestrate === true
