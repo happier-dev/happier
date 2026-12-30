@@ -37,7 +37,7 @@ import { ExternalActionRequestIdV1Schema, ExternalActionPreOpenFailureCodeSchema
 import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChildV1.js';
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
 import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
 import { HELPER_QUIET_REPORT_SETTING_ANCHOR, SettingsDeclarationGetInputV1Schema } from './settingsDeclarationGetInputV1.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
@@ -1797,13 +1797,13 @@ export function projectExternalActionDeploymentReadEnvelopeAdmissionV1(input: Re
   actionId: string; envelope: ExternalActionRequestEnvelope;
 }>): DeploymentReadAdmissionV1 | undefined {
   const requiresDeploymentReadAdmission = isDeploymentReadAdmissionActionIdV1(input.actionId);
-  const qualifiedManagedQuery = input.actionId === ACTION_INVOKE_ACTION_ID_V1;
-  if (!requiresDeploymentReadAdmission && !qualifiedManagedQuery) {
+  const optionalReadScope = input.actionId === ACTION_INVOKE_ACTION_ID_V1 || input.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
+  if (!requiresDeploymentReadAdmission && !optionalReadScope) {
     if (input.envelope.v === 2 && input.envelope.deploymentReadAdmission) throw new TypeError('Unexpected deployment read admission');
     return undefined;
   }
   const admission = input.envelope.v === 1 ? projectDeploymentReadAdmissionV1(input.actionId, input.envelope.input)
-    : qualifiedManagedQuery && input.envelope.deploymentReadAdmission === undefined
+    : optionalReadScope && input.envelope.deploymentReadAdmission === undefined
       ? undefined
       : DeploymentReadAdmissionV1Schema.parse(input.envelope.deploymentReadAdmission);
   if (admission === undefined ? requiresDeploymentReadAdmission : admission.actionId !== input.actionId) {
@@ -2463,8 +2463,8 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || preparation.machineId === value.machineId && preparation.target.installationId !== value.installationId)) {
     context.addIssue({ code: 'custom', path: ['deploymentPreparationAdmission'], message: 'Template admission binds its controller and selected runtime installation.' });
   }
-  const qualifiedManagedQueryRead = value.actionId === ACTION_INVOKE_ACTION_ID_V1
-    && value.deploymentReadAdmission?.actionId === ACTION_INVOKE_ACTION_ID_V1;
+  const optionalReadScope = (value.actionId === ACTION_INVOKE_ACTION_ID_V1 || value.actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1)
+    && value.deploymentReadAdmission?.actionId === value.actionId;
   if (isDeploymentReadAdmissionActionIdV1(value.actionId) ? !value.deploymentReadAdmission
     || value.deploymentReadAdmission.actionId !== value.actionId || value.target.kind !== 'machine'
     || value.target.machineId !== value.machineId
@@ -2472,7 +2472,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || ('machineId' in value.deploymentReadAdmission && value.deploymentReadAdmission.machineId !== value.machineId)
     || ('installationId' in value.deploymentReadAdmission
       && value.deploymentReadAdmission.installationId !== value.installationId)
-    : qualifiedManagedQueryRead ? value.target.kind !== 'machine' || value.target.machineId !== value.machineId
+    : optionalReadScope ? value.target.kind !== 'machine' || value.target.machineId !== value.machineId
       : value.deploymentReadAdmission !== undefined) {
     context.addIssue({ code: 'custom', path: ['deploymentReadAdmission'], message: 'Deployment reads bind their exact authenticated receiver and operation.' });
   }
@@ -2547,7 +2547,7 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   }
   if (value.environmentId !== undefined && ((!API_TOKEN_ENVIRONMENT_ACTION_IDS_V1.some((id) => id === value.actionId)
     && !isDeploymentMetadataEnvironmentActionIdV1(value.actionId)
-    && !(qualifiedManagedQueryRead && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
+    && !(optionalReadScope && value.deploymentReadAdmission && 'telemetryComparison' in value.deploymentReadAdmission)
     && value.actionId !== DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_SERVICE_COPIES_ACTION_ID_V1
     && value.actionId !== DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1

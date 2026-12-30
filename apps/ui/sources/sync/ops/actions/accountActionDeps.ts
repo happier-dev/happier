@@ -7,6 +7,7 @@ import { isOwnMachine, readOwnMachines } from '@/sync/store/domains/machines/own
 import type { ActionAccountContext, LazyActionAccountContext } from './actionAccountContext';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
 import { isMachineReachable, resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import type { AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec, type PublicActionInputById } from '@happier-dev/protocol/actions/actionSpecs';
 import { parseInputTypeOptionsSourceId } from '@happier-dev/protocol/inputs';
@@ -65,6 +66,17 @@ export function isUiAccountActionForeignMachineRestricted(account: Pick<ActionAc
 
 export function isUiAccountActionForeignMachine(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>, machineId: string): boolean {
     return readUiAccountActionForeignMachineRole(account, machineId) !== undefined;
+}
+
+/** A Team picker can use the selected shared controller. Home admits its exact request. */
+export function resolveDeploymentDraftOptionsMachineId(account: Pick<ActionAccountContext, 'serverId' | 'accountId'>,
+    machineId: string | null | undefined, teamResource: AgentConnectedAccountPurposeTeamResourceDefault | null | undefined): string | undefined {
+    if (!machineId) return undefined;
+    const machine = resolveMachineForActiveServerFromState(storage.getState(), machineId, account);
+    const role = readForeignMachineRole(machine, account.accountId);
+    if (!role || role === 'manage' && isForeignMachineRestricted(machine, account.accountId)
+        && teamResource?.teamId && teamResource.selection.deliveryMode === 'brokered') return machineId;
+    return undefined;
 }
 
 /** Automatic Account execution stays on an own Machine; explicit native targets retain their reviewed path. */

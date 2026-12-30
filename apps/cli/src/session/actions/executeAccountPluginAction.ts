@@ -34,6 +34,7 @@ import { hasAdmittedRequesterApiTokenContentCustody } from '@/daemon/sessionEncr
 import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -267,8 +268,14 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   const bindingServerIdentityId = typeof admittedBinding?.serverIdentityId === 'string' && admittedBinding.serverIdentityId.length > 0
     ? admittedBinding.serverIdentityId : null;
   const httpProjection = authorization?.requesterHttpProjection;
+  const restrictedTeamPicker = admittedBinding && readRestrictedDeploymentTeamPickerV1(admittedBinding)
+    && hostAccountId === admittedBinding.custodianAccountId
+    && admittedBinding.machineId === (params.host.runtimeActionMachineId ?? params.context?.defaultSessionMachineId)
+    && params.context?.externalActionTarget?.kind === 'machine'
+    && params.context.externalActionTarget.machineId === admittedBinding.machineId
+    && httpProjection;
   if (!requesterOperation && admittedBinding) {
-    if (!hostAccountId || !bindingAccountId || hostAccountId !== bindingAccountId
+    if (!hostAccountId || !bindingAccountId || (hostAccountId !== bindingAccountId && !restrictedTeamPicker)
       || !hostServerIdentityId || !bindingServerIdentityId || hostServerIdentityId !== bindingServerIdentityId
       || (httpProjection && (httpProjection.accountId !== bindingAccountId || httpProjection.serverIdentityId !== bindingServerIdentityId
         || !await httpProjection.isCurrent()))) {
@@ -283,7 +290,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     && (hostAccountId === null || !isCustodianRequesterAdmission({
       accountId: hostAccountId, machineAdmission: params.context?.machineAdmission }));
   const sharedIngressWithoutRequester = !requesterOperation
-    && Boolean(params.context?.externalActionCredential || sharedSessionCall);
+    && Boolean(params.context?.externalActionCredential || sharedSessionCall || restrictedTeamPicker);
   const capturedOperation = requesterOperation ?? (sharedIngressWithoutRequester ? undefined : params.host.savedSecretOperationContext);
   // The Account Action and its nested host Actions share the Home Settings scope.
   return await runWithServerHttpBaseUrl({ serverId, serverApiUrl: serverHttpBaseUrl }, async () => {
@@ -373,9 +380,6 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
           }
         }
       }
-    }
-    if (!requesterOperation && admittedBinding && admittedBinding.accountId !== readAccountIdFromToken(hostCredentials.token)) {
-      return authorityChanged;
     }
     const snapshot = capturedOperation ? null : getActiveAccountSettingsSnapshot();
     // Retain the admitted Account lifetime. Home remains responsible for

@@ -1389,6 +1389,8 @@ export function registerExternalActionRoutes(
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}) })
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
+                    ...(signIn === 'account'
+                        ? { teamPickerAccountSignIn: true as const } : {}),
                     ...(selection.success && actionId.data === SESSION_STATUS_GET_ACTION_ID_V1
                         ? { exactTokenSessionReadPlacement: true as const } : {}),
                     ...(reviewCountTarget && ownSessionPlacement ? { ownSessionReviewCountInstallationId: ownSessionPlacement.installationId } : {}),

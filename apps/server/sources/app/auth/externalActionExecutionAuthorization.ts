@@ -1,4 +1,4 @@
-import { isRestrictedDeploymentReadCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isRestrictedDeploymentReadCodecV1, readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { MACHINE_REPAIR_SETUP_PATH_V1, MachineRepairSetupRequestV1Schema } from '@happier-dev/protocol/machines/managed/repairCredentialV1';
 import { buildMachineRepairSetupApplyInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { isSessionShellTargetV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
@@ -563,6 +563,8 @@ type ExternalActionExecutionMachineAdmissionInput = ExternalActionManagedAdmissi
         managedCreationAdmission?: ManagedCreationChildAdmission;
         capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
         ownSessionReviewCountInstallationId?: string;
+        /** Account bearer verified at initial selection; re-entry consumes the signed binding. */
+        teamPickerAccountSignIn?: true;
         /** The token route resolved this exact Session's committed read installation. */
         exactTokenSessionReadPlacement?: true;
         requesterOperationRead?: true;
@@ -662,7 +664,7 @@ export function projectExternalActionMachineAdmissionRefusalCause(
 
 /** A read or write of an Environment's database, or a Link-scoped deployment read whose
  * Environment/Link owner authorizes the requester at mint (never Machine-local database actions). */
-function readDeploymentReadCarrierScope(
+function readDeploymentReadScope(
     input: ExternalActionExecutionMachineAdmissionInput,
 ): DeploymentReadAdmissionV1 | undefined {
     let admission: DeploymentReadAdmissionV1 | undefined;
@@ -673,7 +675,7 @@ function readDeploymentReadCarrierScope(
     } catch {
         return undefined;
     }
-    return isDeploymentReadCarrierAdmissionV1(admission) ? admission : undefined;
+    return admission;
 }
 
 /**
@@ -684,7 +686,7 @@ async function hasLinkGrantForDeploymentReadCarrierInTx(
     reader: Tx,
     actorAccountId: string,
     machineId: string,
-    scope: Exclude<DeploymentReadAdmissionV1, { databaseEnvironment: unknown }>,
+    scope: Exclude<DeploymentReadAdmissionV1, { databaseEnvironment: unknown } | { teamPicker: unknown }>,
     authentication?: Partial<import('@/app/teams/actorContext').TeamOperationAuthenticationContext>,
 ): Promise<boolean> {
     if ('databaseTarget' in scope) {
@@ -932,7 +934,19 @@ async function resolveExternalActionExecutionMachineAccessInTx(
     // Exact native binding admission is mandatory even for a controller manager.
     if (input.actionId === 'machines.managed.credentials.install') return resolveManagedNativeCredentialActionMachineAdmissionInTx(reader, { ...input, actionId: input.actionId });
     if (input.actionId === MANAGED_EXEC_ACTION_ID_V1) return resolveManagedActionMachineAdmissionInTx(reader, input);
-    const deploymentReadScope = readDeploymentReadCarrierScope(input);
+    const readScope = readDeploymentReadScope(input);
+    const deploymentReadScope = isDeploymentReadCarrierAdmissionV1(readScope) ? readScope : undefined;
+    const teamPickerRead = native ? readRestrictedDeploymentTeamPickerV1(native) : await (async () => {
+        if (!input.teamPickerAccountSignIn || readScope?.actionId !== ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) return undefined;
+        const machine = await reader.machine.findUnique({ where: { id: input.machineId },
+            select: { accountId: true, accessClass: true } });
+        if (!machine || machine.accountId === input.actorAccountId) return undefined;
+        const effectiveClass = machine.accessClass === 'restricted' ? 'restricted'
+            : await resolveEffectiveMachineAccessClassInTx(reader, input);
+        return readRestrictedDeploymentTeamPickerV1({ accountId: input.actorAccountId, custodianAccountId: machine.accountId,
+            authentication: { kind: 'account' }, restrictedTarget: readRestrictedTargetForAccountCustody(effectiveClass, machine.accessClass),
+            deploymentReadAdmission: readScope });
+    })();
     if (deploymentReadScope || isDeploymentDomainMaintenanceAction(input)) {
         // Without Machine Use, authorize the requested deployment scope before selecting its installed carrier.
         const resolvedAuthority = input.callerAuthority ?? input.authentication?.authenticationAuthority
@@ -1024,7 +1038,8 @@ async function resolveExternalActionExecutionMachineAccessInTx(
         requireOnline: input.requireOnline ?? (input.carrier === 'select' && isLiveAgentInventoryActionIdV1(input.actionId)),
         ...(input.actionId === 'approval.request.decide'
             ? { rpcMethod: RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED }
-            : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
+            : teamPickerRead ? { requiredRole: 'manage', operationRpcMethod: input.actionId }
+                : contributedMachineRole ? { requiredRole: contributedMachineRole, operationRpcMethod: input.actionId }
                 : accountPlaced || clientCarrier || accountRefreshCarrier || input.exactTokenSessionReadPlacement
                     || native && (readProtectedForeignApiTokenSessionStatusTargetV1(native) || readPlainForeignApiTokenSessionSnapshotTargetV1(native))
                     ? {} : { actionId: input.actionId }) });
@@ -2405,7 +2420,8 @@ export function isDeploymentReadPreparation(binding: ExternalActionExecutionAuth
         && binding.deploymentChildRoot !== true) return false;
     // A database target list keeps only its own contributed-root reads.
     const deploymentRoot = isDeploymentActionIdV1(binding.actionId)
-        || binding.deploymentReadAdmission?.actionId === binding.actionId && !('databaseEnvironment' in binding.deploymentReadAdmission);
+        || binding.deploymentReadAdmission?.actionId === binding.actionId
+            && !('databaseEnvironment' in binding.deploymentReadAdmission) && !('teamPicker' in binding.deploymentReadAdmission);
     if (deploymentRoot && effectActionId === PROJECT_SOURCE_READ_ACTION_ID_V1) return true;
     if (deploymentRoot && isDeploymentActionIdV1(effectActionId)) {
         const spec = getActionSpec(effectActionId);
@@ -3290,6 +3306,13 @@ async function verifyCommon(
         ? { ...actionMaterialPurpose, rootActionId: binding.actionId, machineId: binding.machineId,
             ...(proof.reviewedChild ? { admittedReviewedChildActionId: proof.reviewedChild.actionId } : {}) } : undefined;
     const actionBrokerPurpose = effectActionId.data === binding.actionId ? readActionBrokerHttpPurpose(proof) : null;
+    const teamPicker = readRestrictedDeploymentTeamPickerV1(binding);
+    if (teamPicker && (actionMaterialPurpose
+        || actionBrokerPurpose && (!verifyBoundMachineKey() || proof.reviewedChild || actionBrokerPurpose.resourceId !== teamPicker.resourceId
+            || actionBrokerPurpose.consumer.purpose.purpose !== teamPicker.purpose.purpose
+            || actionBrokerPurpose.consumer.purpose.consumer.pluginId !== teamPicker.purpose.consumer.pluginId))) {
+        return refuse('verification_purpose');
+    }
     const actionBrokerAdmission = binding.actionId !== DEPLOYMENT_RECEIPT_OBSERVE_ACTION_ID_V1
         && actionBrokerPurpose?.consumer.operationId === binding.requestId
         && actionBrokerPurpose.initiatorMachineId === binding.machineId
@@ -7295,6 +7318,11 @@ export async function verifyExternalActionDomainExecutionRequest(
         && sameManagedInput(relay.data.executionAuthorization.binding, verified.binding)
         && isExternalActionAuthorizationBoundToEnvelope(verified.binding, { actionId: verified.effectActionId,
             machineId: relay.data.machineId, envelope: relay.data.envelope });
+    if (readRestrictedDeploymentTeamPickerV1(verified.binding) && !isAdmittedRootRelay && !verified.actionBrokerAdmission
+        && (!verified.boundMachineSigned || verified.effectActionId !== verified.binding.actionId
+            || !isAccountEncryptionCurrentnessHttpRead(proof))) {
+        return refuse('verification_purpose');
+    }
     const keylessStatusTarget = readOwnApiTokenKeylessSessionStatusTargetV1(verified.binding);
     const keylessSessionStatusAdmitted = keylessStatusTarget !== undefined && !isAdmittedRootRelay;
     if (keylessSessionStatusAdmitted

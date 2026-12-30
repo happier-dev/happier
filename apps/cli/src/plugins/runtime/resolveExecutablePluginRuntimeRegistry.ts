@@ -5865,6 +5865,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             return pluginActionExecutor.admitContributedSessionReadSet(declaration, input, context);
         } } : {}),
         ...(params?.ensureEnvironmentServices ? { ensureEnvironmentServices: params.ensureEnvironmentServices } : {}),
+        ...(params?.executeTeamCredentialBrokerAction ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction } : {}),
         readDeploymentTargetRoleAdmissionHost,
         async resolveEnvironmentApprovalScope(request) {
             const host = await readDeploymentTargetRoleAdmissionHost(request.context);

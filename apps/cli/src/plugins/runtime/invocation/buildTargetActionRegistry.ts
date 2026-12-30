@@ -7,6 +7,8 @@ import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/broker
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { createActionPurposeBindingAdmission, type ExecuteTeamCredentialBrokerAction } from '@/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
 import { deriveActivationTargetRegistrationRights } from '../lifecycle/activation/targets';
@@ -230,12 +232,16 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
     bindAutomationEventWatcherRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindAutomationEventWatcherRead'];
     bindPreviewSourceRead?: Awaited<ReturnType<typeof import('../composition/automationAssembly').assembleAutomationRuntime>>['bindPreviewSourceRead'];
     resolveOptionalAccess?: ResolveRegistryConnectedAccountOptionalAccess;
+    executeTeamCredentialBrokerAction?: ExecuteTeamCredentialBrokerAction;
     /** Captured invocation custody, never ambient daemon credential fallback. */
     readDeploymentTargetRoleAdmissionHost?(context: import('@happier-dev/protocol').ActionExecutorContext):
         Promise<DeploymentTargetRoleAdmissionHost | null>;
     resolveEnvironmentApprovalScope?: import('@happier-dev/protocol').ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     readMachineLocalDatabaseAgentLevel: Parameters<typeof createTargetActionInvocationRegistry>[0]['readMachineLocalDatabaseAgentLevel'];
 }>) {
+    const admitBrokeredPurpose = params.executeTeamCredentialBrokerAction && createActionPurposeBindingAdmission({
+        executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction,
+    });
     const expectedActions = params.contributes.activationTargets.flatMap((target) => (
         deriveActivationTargetRegistrationRights(target).flatMap((right) => right.family === 'actions'
             ? [{ pluginId: target.pluginId, localId: right.localId }]
@@ -668,8 +674,10 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                     }
                     if (admitted.kind === 'account') admittedPurposeTarget = admitted.target;
                     else admittedTeamPrincipal = admitted;
-                    admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
-                    if (admittedTeamPrincipal && !admittedPurposeRuntime) return unavailable('deployment_target_role_unavailable');
+                    const root = input.approvalContext?.externalActionExecutionAuthorization?.binding;
+                    const scopedBroker = root && readRestrictedDeploymentTeamPickerV1(root) && admitBrokeredPurpose;
+                    if (!scopedBroker) admittedPurposeRuntime = await host.readConnectedAccountPurposes?.() ?? undefined;
+                    if (admittedTeamPrincipal && !admittedPurposeRuntime && !scopedBroker) return unavailable('deployment_target_role_unavailable');
                 } catch (error) {
                     if (input.signal.aborted) throw error;
                     if (isPluginError(error)) throw error;
@@ -871,12 +879,14 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                 const authorization = context?.externalActionExecutionAuthorization;
                 const resolveRequestHeaders = createExternalActionRequesterServerRequestHeaders(context);
                 const expectedRequesterAccountId = input.approvalContext?.runtimeAccountId;
-                if (!actionFormConnectedAccounts?.admitActionPurposeBindings || !authorization || !resolveRequestHeaders
+                const admitPurpose = authorization && readRestrictedDeploymentTeamPickerV1(authorization.binding)
+                    ? admitBrokeredPurpose : actionFormConnectedAccounts?.admitActionPurposeBindings;
+                if (!admitPurpose || !authorization || !resolveRequestHeaders
                     || (expectedRequesterAccountId !== undefined && authorization.binding.accountId !== expectedRequesterAccountId)) {
                     return Object.freeze({ status: 'unavailable' as const, code: 'plugin_connected_account_team_resource_unavailable',
                         message: 'The selected shared credential requires an admitted Action' });
                 }
-                const admission = await actionFormConnectedAccounts.admitActionPurposeBindings({
+                const admission = await admitPurpose({
                     subject: { kind: 'action_operation', operationId: authorization.binding.requestId,
                         actionId: formatQualifiedPluginActionId({ pluginId: input.pluginId, localId: input.localId }),
                         pluginVersion: input.pluginVersion, consumer: { pluginId: input.pluginId, localId: input.localId },

@@ -1,3 +1,5 @@
+import { qualifyPluginContributionReferenceV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { DeploymentTeamPickerAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isProjectFiniteActionIdV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
@@ -34,6 +36,7 @@ type TeamCredentialDeclarationAdmissionInput = TeamCredentialDeclarationRead & R
     rootActionId: string;
     admittedReviewedChildActionId?: string;
     requireDeploymentObservation?: boolean;
+    teamPicker?: DeploymentTeamPickerAdmissionV1['teamPicker'];
     pluginVersion: string;
     source: TeamCredentialSourceBindingV1;
     /** Read before the Account lock. */
@@ -102,15 +105,27 @@ export async function admitTeamCredentialDirectActionDeclarationInTx(tx: Tx, inp
 function isDeclaredOptionsReadAction(
     identity: Readonly<{ pluginId: string; localId: string }>,
     manifest: ParsedPluginManifestV2,
+    picker?: DeploymentTeamPickerAdmissionV1['teamPicker'],
 ): boolean {
     const action = manifest.contributes.actions.find(candidate => candidate.id === identity.localId);
     if (action?.readOnly !== true) return false;
+    let inputTypes = manifest.contributes.inputTypes ?? [];
+    if (picker) {
+        const parent = picker.purpose.consumer;
+        if (parent.pluginId !== identity.pluginId || !(manifest.contributes.deploymentTargets ?? []).some(target =>
+            readDeploymentTargetActionRolesV1(target).some(role => role.action === parent.localId))) return false;
+        const field = manifest.contributes.actions.find(candidate => candidate.id === parent.localId)
+            ?.inputHints?.fields.find(candidate => candidate.path === picker.fieldPath);
+        const type = field?.inputType;
+        if (!type || !('pluginId' in type) || type.pluginId !== identity.pluginId) return false;
+        inputTypes = inputTypes.filter(candidate => candidate.id === type.localId);
+    }
     const referencedOptionResources = new Set(
-        (manifest.contributes.inputTypes ?? []).flatMap(type => {
+        inputTypes.flatMap(type => {
             const ref = type.options?.resource;
             if (!ref) return [];
-            if (typeof ref === 'string') return [ref];
-            return ref.pluginId === identity.pluginId ? [ref.localId] : [];
+            const resource = qualifyPluginContributionReferenceV1(ref, identity.pluginId);
+            return resource.pluginId === identity.pluginId ? [resource.localId] : [];
         }),
     );
     return (manifest.contributes.resources ?? []).some(resource =>
@@ -174,8 +189,9 @@ export async function admitTeamCredentialActionDeclarationInTx(tx: Tx, input: Te
     const declaration = await readCurrentPreparedDeclaration(tx, input, identity.pluginId);
     if (!declaration) return { ok: false, reason: 'action_not_declared' };
     const deploymentObservation = input.requireDeploymentObservation === true;
-    const matchesDeclaration = deploymentObservation
-        ? isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
+    const matchesDeclaration = input.teamPicker
+        ? isDeclaredOptionsReadAction(identity, declaration.manifest, input.teamPicker)
+        : deploymentObservation ? isDeploymentTargetActionForRoot(input.rootActionId, input.admittedReviewedChildActionId,
             input.consumer.actionId, identity, declaration.manifest, 'observe')
         : input.rootActionId === input.consumer.actionId
             || (input.rootActionId === ACTION_INVOKE_ACTION_ID_V1 && input.admittedReviewedChildActionId === input.consumer.actionId)

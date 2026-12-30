@@ -1,3 +1,4 @@
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import {
     formatBrokerQuotaFreshnessHeader, PROVIDER_BROKER_QUOTA_FRESHNESS_HEADER,
     ProviderBrokerQuotaOpenRequestV4Schema, ProviderBrokerQuotaOpenResponseV4Schema,
@@ -340,11 +341,13 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
                 || admission.machineId !== openRequest.initiatorMachineId) {
                 return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
             }
+            const teamPicker = readRestrictedDeploymentTeamPickerV1(binding);
             const result = await openTeamCredentialActionBroker({
                 actorAccountId: request.userId, rootActionId: admission.rootActionId,
                 initiatorInstallation: { accountId: binding.custodianAccountId, installationId: binding.installationId },
                 ...(admission.admittedReviewedChildActionId ? { admittedReviewedChildActionId: admission.admittedReviewedChildActionId } : {}),
                 ...(admission.acceptedDeployment ? { acceptedDeployment: admission.acceptedDeployment } : {}),
+                ...(teamPicker ? { teamPicker } : {}),
                 authentication: readSessionAccessAuthenticationFromRequest(request), request: openRequest,
                 readCurrentPresence, readPoolSourceEligibility: createTeamCredentialPoolSourceEligibilityReader(app.forwardRpcForUser),
                 nowMs: Date.now(), grantId: crypto.randomUUID(),

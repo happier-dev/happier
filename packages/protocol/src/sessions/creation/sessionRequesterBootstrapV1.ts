@@ -1175,9 +1175,19 @@ function isRestrictedDeploymentGuestV1(binding: ExternalActionExecutionAuthoriza
   return 'authentication' in binding && binding.restrictedTarget === true && binding.accountId !== binding.custodianAccountId;
 }
 
+export function readRestrictedDeploymentTeamPickerV1(binding: Pick<
+  ExternalActionExecutionAuthorizationV1['binding'], 'restrictedTarget' | 'deploymentReadAdmission' | 'accountId' | 'custodianAccountId'
+> & Readonly<{ authentication?: Readonly<{ kind: 'account' | 'terminal' }> }>) {
+  const scope = binding.deploymentReadAdmission;
+  return binding.restrictedTarget === true && binding.authentication?.kind === 'account'
+    && binding.accountId !== binding.custodianAccountId && scope && 'teamPicker' in scope
+    ? scope.teamPicker : undefined;
+}
+
 export function isRestrictedDeploymentReadCodecV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return 'authentication' in binding && binding.restrictedTarget === true
     && (isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission)
+      || readRestrictedDeploymentTeamPickerV1(binding) !== undefined
       || binding.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 && binding.deploymentBackupHistoryAudience === 'reader');
 }
 
@@ -1794,6 +1804,7 @@ export function openExternalActionRequesterAccountContextV1(input: OpenRequester
 export function isPlainDeploymentReadInvocationTransportV1(binding: ExternalActionExecutionAuthorizationV1['binding']): boolean {
   return 'authentication' in binding && binding.accountEncryptionMode === 'plain'
     && (isDeploymentReadOnlyCarrierAdmissionV1(binding.deploymentReadAdmission)
+      || isRestrictedDeploymentReadCodecV1(binding)
       || binding.deploymentBackupHistoryAudience !== undefined
       || binding.accountId !== binding.custodianAccountId && isDeploymentDatabaseStatementWriteAdmissionV1(binding.deploymentReadAdmission));
 }

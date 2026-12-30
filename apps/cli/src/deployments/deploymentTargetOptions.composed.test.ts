@@ -1,4 +1,8 @@
-import { machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
+import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { openExternalActionResponseV2, sealExternalActionRequestV2 } from '@happier-dev/protocol/actions';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { sealManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { installationRecipientFixture, machineRowKeysFixture } from '../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import fastify from 'fastify';
@@ -347,8 +351,9 @@ it.each([false, true])('resolves the captured partial draft through Account plac
     } finally { await mounted.dispose(); restoreHttp(); await app.close(); }
 });
 
-it('resolves signed Railway Options from the original CLI as a Team member and refuses unentitled requesters', async () => {
+it.each(['own', 'plain', 'e2ee'] as const)('resolves signed Railway Team options and refuses unentitled requests (%s)', async mode => {
     const accountId = 'member-0f06654e', serverId = 'srv_cut81_railway_options', machineId = 'machine-1c1f9c85';
+    const requesterAccountId = mode === 'own' ? accountId : 'foreign-team-member';
     const teamCredential = { resourceId: 'res-qa-cut74-railway-1202', installedAccountId: 'railway-credential-owner' };
     const origin = 'https://cut81-railway-options.test';
     const app = fastify();
@@ -364,6 +369,9 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
     const token = `header.${Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 0,
         provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
+    const requesterCredentials = mode === 'own' ? credentials : { ...credentials,
+        token: `header.${Buffer.from(JSON.stringify({ sub: requesterAccountId, tokenEpoch: 0,
+            provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature` };
     const keys = nacl.sign.keyPair();
     const installation = { version: 1 as const, installationId: '11111111-1111-4111-8111-111111111113', createdAt: 1,
         publicKey: Buffer.from(keys.publicKey).toString('base64url'), privateKey: Buffer.from(keys.secretKey).toString('base64url') };
@@ -430,8 +438,12 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
         metadataVersion: 1, daemonState: null, daemonStateVersion: 0,
         access: { custodian: { accountId, displayName: 'Requester' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' },
     } }));
-    await registerMachineActionHomeHttp(app, { accountId, machineId, serverId, serverIdentityId: serverId,
-        serverHttpBaseUrl: origin, credentials, installation, executor: daemon, actionId: 'action.options.resolve' });
+    await registerMachineActionHomeHttp(app, { accountId: requesterAccountId, machineId, serverId,
+        serverIdentityId: serverId, serverHttpBaseUrl: origin, credentials: requesterCredentials,
+        installation, executor: daemon, actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1,
+        ...(mode === 'own' ? {} : { restrictedDeploymentPicker: true, accountEncryptionMode: mode,
+            readInstalledAccount: () => ({ accountId, credentials }) }),
+    });
     await app.ready();
     const restoreHttp = installAxiosFastifyAdapter({ app, origin });
     try {
@@ -462,6 +474,49 @@ it('resolves signed Railway Options from the original CLI as a Team member and r
                 machineId,
             },
         };
+        if (mode !== 'own') {
+            const target = { kind: 'machine', machineId } as const;
+            const material = { type: 'dataKey' as const, machineKey: nacl.randomBytes(32) };
+            const authentication = { kind: 'account', tokenEpoch: 0 } as const;
+            const relay = async (optionInput: unknown, requestId: string, teamPicker: boolean) => {
+                const binding = { serverIdentityId: serverId, accountId: requesterAccountId, authentication,
+                    actionId: ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, requestId, target };
+                const envelope = sealExternalActionRequestV2({ binding, input: optionInput, material,
+                    writePolicy: 'invocation', randomBytes: nacl.randomBytes,
+                    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1 });
+                const headers = { authorization: `Bearer ${requesterCredentials.token}` };
+                const mint = await app.inject({ method: 'POST', headers,
+                    url: `/v1/actions/${ACTION_OPTIONS_RESOLVE_ACTION_ID_V1}/execution-authorization`,
+                    payload: { v: 1, machineId, envelope },
+                });
+                expect(mint.statusCode, mint.body).toBe(200);
+                const root = mint.json();
+                const executionAuthorization = teamPicker ? sealManagedControllerActionCodecV1({ authorization: root,
+                    material, ...installationRecipientFixture(keys, installation.installationId), randomBytes: nacl.randomBytes }) : root;
+                const response = await app.inject({ method: 'POST', headers,
+                    url: `/v1/actions/${ACTION_OPTIONS_RESOLVE_ACTION_ID_V1}`,
+                    payload: { v: 1, machineId, envelope, executionAuthorization },
+                });
+                const wire = response.json();
+                if (!teamPicker) {
+                    expect(response.statusCode, response.body).toBeGreaterThanOrEqual(400);
+                    return wire;
+                }
+                expect(response.statusCode, response.body).toBe(200);
+                return wire.v === 2 ? openExternalActionResponseV2({ envelope: wire, binding, material, request: envelope }) : wire;
+            };
+            const result = await relay(input, `restricted-team-picker-${mode}`, true);
+            expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { options: [{ value: 'proj-cut81' }] } });
+            const personalSelection = { service: {
+                pluginId: railwayAccountManifest.id, localId: railwayAccountManifest.contributes.connectedAccountDescriptors![0]!.id,
+            }, accountId: 'personal-railway' };
+            const personal = await relay({ ...input, draftInput: { ...input.draftInput,
+                credentialRef: personalSelection, credentialPrincipal: undefined } }, `restricted-personal-picker-${mode}`, false);
+            expect(personal).toMatchObject({ code: 'requester_account_context_unavailable' });
+            expect(brokerCalls).toEqual([expect.objectContaining({ resourceId: teamCredential.resourceId,
+                headers: expect.objectContaining({ 'x-happier-action-effect': ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 }) })]);
+            return;
+        }
         const makeSignedAuth = (bindingAccountId: string, projectionCurrent = true) => {
             const auth: Record<string, unknown> = {
                 v: 1,

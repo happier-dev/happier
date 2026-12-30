@@ -216,6 +216,7 @@ import { createAccountArtifactStore, createAcknowledgedAccountArtifactTransport,
 import { createCliInboxReadAction } from './inboxActions';
 import { createRoleSourceReader, type RoleSourceReader } from '@/session/roles/roleSources';
 import { artifactSavedByFromActionContextV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
+import { readRestrictedDeploymentTeamPickerV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { readAccountIdFromToken, decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { notEvaluatedActionAutomationPortV1 } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import type { createSessionFollowSourceKeyPreparationAfterSet } from '@/agent/runtime/session/follow/createSessionFollowSourceKeyPreparationAfterSet';
@@ -350,8 +351,11 @@ export function projectCliAccountCallerContext(context: ActionExecutorContext, h
   const admittedPatAccountId = binding && 'credentialId' in binding && credential
     && binding.accountId === credential.accountId && binding.principalId === credential.principalId
     && binding.credentialId === credential.credentialId ? binding.accountId : null;
+  const authorization = context.externalActionExecutionAuthorization;
   const admittedAccountId = binding && 'authentication' in binding
-    && context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountId === binding.accountId
+    && (authorization?.requesterAccountProjection?.accountId === binding.accountId
+      || readRestrictedDeploymentTeamPickerV1(binding)
+        && authorization?.requesterHttpProjection?.accountId === binding.accountId)
     ? binding.accountId : null;
   const accountId = admittedPatAccountId ?? admittedAccountId ?? homeAccountId;
   return { ...context, ...(accountId ? { runtimeAccountId: accountId } : {}) };

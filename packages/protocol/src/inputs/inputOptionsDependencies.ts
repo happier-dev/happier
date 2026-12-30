@@ -10,7 +10,7 @@ export function projectInputOptionsDependencies(input: Readonly<Record<string, u
   if (parseQualifiedPluginActionId(actionId)) {
     if (declaredPaths === undefined) return { ...input };
     let projected: Record<string, unknown> = {};
-    for (const path of ['credentialRef', 'credentialPrincipal', 'providerAccountId', 'providerIdentity.providerAccountId', ...declaredPaths]) {
+    for (const path of ['serverId', 'credentialRef', 'credentialPrincipal', 'providerAccountId', 'providerIdentity.providerAccountId', ...declaredPaths]) {
       const value = readInputPath(input, path);
       if (value !== undefined) projected = writeInputPath(projected, path, value);
     }

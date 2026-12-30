@@ -1,3 +1,4 @@
+import type { DeploymentTeamPickerAdmissionV1 } from '@happier-dev/protocol/deployments/deploymentReadAdmissionV1';
 import { createHash } from 'node:crypto';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey, deleteRepeatKeyExact } from '@/storage/queue/repeatKey';
@@ -34,6 +35,7 @@ export type TeamCredentialActionBrokerOpenInput = Readonly<{
     initiatorInstallation: Readonly<{ accountId: string; installationId: string }>;
     rootActionId: string;
     admittedReviewedChildActionId?: string;
+    teamPicker?: DeploymentTeamPickerAdmissionV1['teamPicker'];
     /** Active admitted deployment verified by Home's signed execution owner (never observe roots). */
     acceptedDeployment?: Readonly<{ deploymentId: string; environmentId: string; reviewedChildRole?: string }>;
     authentication: SessionAccessAuthentication;
@@ -72,6 +74,7 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         pluginVersion: request.consumer.pluginVersion,
         ...(input.admittedReviewedChildActionId ? { admittedReviewedChildActionId: input.admittedReviewedChildActionId } : {}),
         requireDeploymentObservation: input.acceptedDeployment?.reviewedChildRole === 'observe',
+        teamPicker: input.teamPicker,
     };
     const admission = await inReadSnapshot(async tx => {
         const admitted = await admitTeamCredentialOperationBindingInTx(tx, {
@@ -84,6 +87,9 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
             ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason), refusalReason: admitted.reason,
         };
 
+        if (input.teamPicker && admitted.resource.teamId !== input.teamPicker.teamId) {
+            return { ok: false as const, reasonCode: 'resource_forbidden' as const };
+        }
         const preparedDeclaration = await readTeamCredentialActionDeclaration({ ...declarationHost, consumer: request.consumer }, tx);
         const declaration = await admitTeamCredentialActionDeclarationInTx(tx, {
             ...declarationInput, source: admitted.sourceBinding, preparedDeclaration,
@@ -140,6 +146,9 @@ export async function openTeamCredentialActionBroker(input: TeamCredentialAction
         if (!admitted.ok) return { ok: false as const, reasonCode: brokerFailureForBindingRejection(admitted.reason),
             refusalReason: admitted.reason };
         const resource = { id: admitted.binding.resourceId, ...admitted.resource };
+        if (input.teamPicker && resource.teamId !== input.teamPicker.teamId) {
+            return { ok: false as const, reasonCode: 'resource_forbidden' as const };
+        }
         if (resource.custodianAccountId !== hint.custodianAccountId) {
             return { ok: false as const, reasonCode: 'resource_unavailable' as const };
         }

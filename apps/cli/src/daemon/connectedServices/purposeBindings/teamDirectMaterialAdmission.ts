@@ -223,7 +223,7 @@ export type ActionPurposeBindingAdmission =
 
 /** One mode owner for finite Action credentials, before either execution path. */
 export function createActionPurposeBindingAdmission(dependencies: Readonly<{
-  activatePurposeBindings: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
+  activatePurposeBindings?: ConnectedAccountPurposeBindingOwner['activatePurposeBindings'];
   openTeamDirect?: TeamCredentialDirectMaterialClient['open'];
   executeTeamCredentialBrokerAction?: ExecuteTeamCredentialBrokerAction;
 }>): (input: ActionPurposeBindingAdmissionInput) => Promise<ActionPurposeBindingAdmission> {
@@ -239,6 +239,8 @@ export function createActionPurposeBindingAdmission(dependencies: Readonly<{
           resolveRequestHeaders: input.resolveRequestHeaders });
       } });
     }
+    const activate = dependencies.activatePurposeBindings;
+    if (!activate) throw listedAccountOutOfScope();
     const projections = teamResourceSelections.map(entry => {
       if (entry.selection.deliveryMode !== 'direct') throw listedAccountOutOfScope();
       const projection = projectTeamResourceSelectionToSessionPurposeBinding({ ...entry, service: entry.selection.disclosedMember.service });
@@ -252,7 +254,7 @@ export function createActionPurposeBindingAdmission(dependencies: Readonly<{
     input.signal.throwIfAborted();
     const { signal: _signal, teamResourceSelections: _teamResourceSelections, resolveRequestHeaders: _resolveRequestHeaders,
       directMaterialOperation: _directMaterialOperation, ...activation } = input;
-    const lease = dependencies.activatePurposeBindings({ ...activation,
+    const lease = activate({ ...activation,
       bindings: [...input.bindings, ...projections.map(entry => entry.binding)], directMaterialOrigins });
     return Object.freeze({ kind: 'local' as const, lease });
   };

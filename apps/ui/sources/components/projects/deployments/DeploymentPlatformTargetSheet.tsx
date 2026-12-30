@@ -48,7 +48,7 @@ import {
 import { useRecognizedApplications } from './DeploymentPreparation';
 import { useOwnSourceCheckout } from './DeploymentSourceCheckoutRow';
 import { useInputFieldOptions } from '@/components/sessions/actions/useInputFieldOptions';
-import { isUiAccountActionForeignMachine } from '@/sync/ops/actions/accountActionDeps';
+import { resolveDeploymentDraftOptionsMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { deriveRepositoryName } from '@/components/projects/starters/newAppDraft';
@@ -658,9 +658,8 @@ export function DeploymentPlatformTargetEditor(
     ...(newProject ? { newProject } : { projectSourceId: projectSourceId!, ...(environmentId ? { environmentId } : {}) }),
     target: { pluginId: target.pluginId, localId: target.targetId }, hostedCredential,
   } : undefined, [hosted, hostedCredential, target, newProject, projectSourceId, environmentId, privateDraftRefusal]);
-  const optionsMachineId = !hosted && props.environment.controllerMachineId
-    && !isUiAccountActionForeignMachine(props.lifetime.scope, props.environment.controllerMachineId)
-    ? props.environment.controllerMachineId : undefined;
+  const optionsMachineId = hosted ? undefined : resolveDeploymentDraftOptionsMachineId(
+    props.lifetime.scope, props.environment.controllerMachineId, teamResource);
   const options = useInputFieldOptions({
     requests,
     declaredInputTypes: form?.declaredInputTypes,

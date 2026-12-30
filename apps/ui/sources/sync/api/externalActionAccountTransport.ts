@@ -105,7 +105,7 @@ import { EXTERNAL_ACTION_HTTP_PATH_PREFIX_V1, ExternalActionAccountAuthenticatio
     projectExternalSessionCloudActionScopeV1, type ExternalActionExecutionAuthorizationRequestV1, type ExternalActionExecutionAuthorizationV1,
     type ExternalActionRequestEnvelopeV2, type ExternalActionWorkflowPreparationV1, type ReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, encodeReviewedActionChildHttpProofV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { isDeploymentReadOnlyCarrierAdmissionV1, isRestrictedDeploymentCarrierCodecV1, readRestrictedDeploymentDatabaseWriteRefusalV1, readRestrictedDeploymentTeamPickerV1, sealExternalActionOwnInstallationInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { ReviewRunKeyV1Schema, attachSavedProviderDescribeV1, readManagedFiniteWakeControllerOwnerAccountIdV1, hasRestrictedProjectCopySourceV1, sealExternalActionRequesterAccountContextV1, sealManagedControllerActionCodecV1, isManagedControllerCodecActionV1, isPlainRestrictedBackgroundStartBindingV1, usesManagedControllerExternalActionCodecV1, isTelemetryCollectorKeyPinRequiredV1, readExecutorKeyPinFromMachineContentV1, readTelemetryEnvironmentContentV1, ExternalActionRequesterInvocationV1Schema, projectExternalActionRequesterInvocationV1, savedProviderDescribeTargetV1,
     type InstallationKeyPinV1, type ExternalActionRequesterInvocationV1, type InstallationRecipientV1, type RequestedSecretAnswerV1, type RestrictedSessionBirthV1, type TelemetryCollectorKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { computePluginUiSelectedActionInputDigestV1 } from '@happier-dev/protocol/plugins/ui/selectedActionInput';
@@ -2106,7 +2106,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     const settleRead = <T>(promise: Promise<T>): Promise<Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: unknown }>> =>
         promise.then((value) => ({ ok: true as const, value }), (error) => ({ ok: false as const, error }));
     const restrictedReadCandidate = custody?.accessClass === 'restricted'
-        && (backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope));
+        && (backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope)
+            || foreignGuest && deploymentReadScope !== undefined && 'teamPicker' in deploymentReadScope);
     const cryptoPromise = !retainedSessionTranscript && !codecMaterial && params.accountMode === 'e2ee'
         ? settleRead((() => {
             // An exact build-log link can skip inventory for predecessor requests.
@@ -3140,7 +3141,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 executionAuthorization = sealManagedControllerActionCodecV1({ authorization: executionAuthorization,
                     material: controllerCodecMaterial, ...recipient, randomBytes: getRandomBytes,
                     ...(startsScopedWork ? { guestWorkKey: scopedWorkKeys[0] } : { guestWorkProofKeys: scopedWorkKeys }),
-                    ...(!installedControllerSession ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
+                    ...(!installedControllerSession && !readRestrictedDeploymentTeamPickerV1(root)
+                        ? { accountProofKeys: resolveAccountProofKeys(account.credentials) } : {}),
                     ...await prepareSyncRows(signedForeign),
                     executorKeyPin: restrictedDeploymentCarrier && !signedForeign
                         ? await readSignInPin(root.machineId, true)
@@ -3881,7 +3883,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             return isDeploymentBackupNativeAdmissionV1(scope) && scope.actionId === DEPLOYMENT_BACKUP_HISTORY_ACTION_ID_V1 ? scope : undefined;
         } catch { return undefined; }
     })() : undefined;
-    const deploymentReadCarrier = backupHistoryCarrier ?? deploymentReadScope;
+    const teamPickerRead = rawDeploymentReadAdmission && 'teamPicker' in rawDeploymentReadAdmission
+        && account.credentialAuthorityKind === 'account' ? rawDeploymentReadAdmission : undefined;
+    const deploymentReadCarrier = backupHistoryCarrier ?? deploymentReadScope ?? teamPickerRead;
     // The stage reference names the exact installation. Its signed Home mint
     // selects the current sealing key, which can rotate under that same ID.
     const buildLogInstallationId = account.credentialAuthorityKind === 'account' && params.authority === 'present_user'
@@ -3940,7 +3944,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
     const pressedWorkflow = params.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 && !workflowPlacement?.retainedRoot;
     const reviewedWorkflow = pressedWorkflow ? params.workflowRequesterDisclosure : undefined;
     const detachedRunOrReview = !scopedController && isExactDetachedRunOrReview(params.actionId, params.input, target, params.machineId);
-    const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow
+    const needsAccessClass = directSpawn || actsOnSession || pressedWorkflow || teamPickerRead !== undefined
         || (requestedShellTarget !== undefined && isSessionShellTargetV1(params.actionId, requestedShellTarget));
     const isDeploymentCarrierRead = backupHistoryCarrier !== undefined || isDeploymentReadOnlyCarrierAdmissionV1(deploymentReadScope);
     let row = currentOwnRow ?? homeRead?.row ?? null;
@@ -3969,8 +3973,8 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             sessionStart: access.sessionStart, role: access.role,
         } : null;
     // The publication only selects framing. Home's signed binding selects the codec.
-    const deploymentCarrierDispatch = Boolean(buildLogInstallationId || homeRead?.notFound && deploymentReadCarrier
-        || custody?.accessClass === 'restricted' && isDeploymentCarrierRead);
+    const deploymentCarrierDispatch = Boolean(buildLogInstallationId || homeRead?.notFound && (backupHistoryCarrier || deploymentReadScope)
+        || custody?.accessClass === 'restricted' && (isDeploymentCarrierRead || custody.custodian.accountId !== account.accountId && teamPickerRead));
     // Home shows this Account no such Machine: access was withdrawn or never existed, and the
     // answer cannot tell which. It is access loss, never an admission to retry.
     if (homeRead?.notFound && !deploymentCarrierDispatch) {

@@ -11,7 +11,7 @@ import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
   DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, isDeploymentReadActionIdV1, isDeploymentReadAdmissionActionIdV1 } from './deploymentActionIdsV1.js';
 import { ProjectReadinessReadInputV1Schema } from '../projects/readinessInputV1.js';
 import { PROJECT_READINESS_ACTION_IDS_V1 } from '../actions/projectReadinessActionIdsV1.js';
-import { ACTION_INVOKE_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { readDeploymentReviewedChildV1 } from '../actions/specs/deploymentPreparationScope.js';
 import type { DeploymentReviewedChildPlanEntryV1 } from '../actions/externalActionApi.js';
 import { DeploymentDataSizeInputV1Schema } from './deploymentReadsV1.js';
@@ -26,6 +26,10 @@ import { DATABASE_INSIGHTS_SOURCES_READ_ACTION_ID_V1, DATABASE_READ_ACCESS_ATTAC
 import { DeploymentEnvironmentRefV1Schema } from './deploymentEnvironmentRefV1.js';
 import { databaseActionMetadata, databaseActionOperationClass } from '../actions/databaseActionMetadata.js';
 import { formatQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
+import { QualifiedConnectedAccountPurposeV1Schema } from '../connect/connectedAccountPurposes.js';
+import { DeploymentTargetCredentialPrincipalV1Schema } from '../plugins/contributions/deploymentTargetRolesV1.js';
+import { ConnectedAccountActionFormTeamSelectionV1Schema } from '../connect/connectedAccountPurposeBindings.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentTelemetryCapabilitiesV1Schema } from './deploymentTelemetryV1.js';
 import { DeploymentArtifactContentReferenceV1Schema } from './deploymentArtifactContentReferenceV1.js';
@@ -34,6 +38,10 @@ export { isDeploymentReadActionIdV1, isDeploymentNativeReadActionIdV1, isDeploym
 
 const references = { environmentId: id, deploymentId: id, targetLinkId: id, machineId: id, installationId: id };
 const deploymentDatabaseTarget = z.union([DatabaseDeploymentServiceTargetV1Schema, DatabaseManagedDeploymentTargetV1Schema]);
+
+const teamPicker = z.strictObject({
+  serverId: id, fieldPath: id, teamId: id, resourceId: id, purpose: QualifiedConnectedAccountPurposeV1Schema,
+});
 
 const telemetryCollector = z.strictObject({ serverId: id, environmentIds: z.array(id).check(z.minLength(1)) });
 const savedHealthWatcher = EnvironmentSavedHealthReadInputV1Schema;
@@ -76,7 +84,8 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
     { actionId: z.literal('deployments.logs.read'), kind: z.enum(['build', 'runtime']) }),
   z.extend(z.omit(DeploymentDataSizeInputV1Schema, { serverId: true, previous: true }),
     { actionId: z.literal(DEPLOYMENT_DATA_SIZE_ACTION_ID_V1) }),
-]), z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
+]), z.strictObject({ actionId: z.literal(ACTION_OPTIONS_RESOLVE_ACTION_ID_V1), teamPicker }),
+  z.strictObject({ actionId: z.literal(ACTION_INVOKE_ACTION_ID_V1), action: asProtocolZod(PluginContributionIdentityV1Schema).check(
     z.refine(action => isDatabaseActionIdV1(formatQualifiedPluginActionId(action)))),
   environmentId: id, targetLinkId: id, databaseTarget: deploymentDatabaseTarget, access: z.enum(['read', 'write']),
   databaseReadAccessMode: z.optional(z.enum(['preview', 'apply'])) }).check(z.refine(scope => {
@@ -102,6 +111,8 @@ export const DeploymentReadAdmissionV1Schema = lazyZodSchema(() => z.union([z.di
     scope.databaseEnvironment.environmentId === scope.environmentId))]));
 
 export type DeploymentReadAdmissionV1 = z.infer<typeof DeploymentReadAdmissionV1Schema>;
+
+export type DeploymentTeamPickerAdmissionV1 = Extract<DeploymentReadAdmissionV1, { teamPicker: unknown }>;
 
 export type DeploymentTelemetryReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { telemetryCollector: unknown }>;
 export type DeploymentSavedHealthReadAdmissionV1 = Extract<DeploymentReadAdmissionV1, { savedHealthWatcher: unknown }>;
@@ -157,7 +168,7 @@ export function isEnvironmentDatabaseAdmissionV1(admission: DeploymentReadAdmiss
  */
 export function isDeploymentReadCarrierAdmissionV1(
   admission: DeploymentReadAdmissionV1 | undefined,
-): admission is DeploymentReadAdmissionV1 {
+): admission is Exclude<DeploymentReadAdmissionV1, DeploymentTeamPickerAdmissionV1> {
   if (!admission) return false;
   if (isEnvironmentDatabaseAdmissionV1(admission)) return true;
   return isDeploymentReadActionIdV1(admission.actionId);
@@ -185,6 +196,7 @@ export function readDeploymentReadAdmissionHomeIdV1(admission: DeploymentReadAdm
   if ('telemetryCollector' in admission) return admission.telemetryCollector.serverId;
   if ('telemetryComparison' in admission) return admission.telemetryComparison.serverId;
   if ('savedHealthWatcher' in admission) return admission.savedHealthWatcher.serverId;
+  if ('teamPicker' in admission) return admission.teamPicker.serverId;
   const serverId = readRecord(input).serverId;
   return typeof serverId === 'string' ? serverId : null;
 }
@@ -254,6 +266,19 @@ export function isSelectedDeploymentDatabaseReadV1(admission: DeploymentReadAdmi
 }
 
 export function projectDeploymentReadAdmissionV1(actionId: string, input: unknown): DeploymentReadAdmissionV1 | undefined {
+  if (actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1) {
+    const request = readRecord(input);
+    if (request.consumer !== undefined || request.sessionId !== undefined) return undefined;
+    const draft = readRecord(request.draftInput);
+    const principal = DeploymentTargetCredentialPrincipalV1Schema.safeParse(draft.credentialPrincipal);
+    if (!principal.success || principal.data.kind !== 'team' || principal.data.selection.deliveryMode !== 'brokered'
+      || request.actionId !== formatQualifiedPluginActionId(principal.data.purpose.consumer)) return undefined;
+    const ref = ConnectedAccountActionFormTeamSelectionV1Schema.safeParse(draft.credentialRef);
+    if (!ref.success || ref.data.teamId !== principal.data.teamId || !sameStrictJsonValue(ref.data.selection, principal.data.selection)) return undefined;
+    const scope = teamPicker.safeParse({ serverId: draft.serverId, fieldPath: request.fieldPath,
+      teamId: principal.data.teamId, resourceId: principal.data.selection.resourceId, purpose: principal.data.purpose });
+    return scope.success ? { actionId, teamPicker: scope.data } : undefined;
+  }
   if (actionId === ACTION_INVOKE_ACTION_ID_V1) {
     const invoked = ActionInvokeInputSchema.safeParse(input);
     if (!invoked.success || invoked.data.input === undefined) return undefined;
