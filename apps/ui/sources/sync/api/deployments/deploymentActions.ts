@@ -800,7 +800,7 @@ export function createUiDeploymentActionDeps(account: LazyActionAccountContext,
             const secret = read.contents.get(ref);
             if (secret?.content.v === 1) {
                 variableSecrets.push({ ref, resourceRevision, value: secret.content.value });
-            } else if (brokerTarget?.mode === 'plain' && secret?.content.v === 4) {
+            } else if (brokerTarget?.mode === 'plain' && secret?.content.v === 4 && secret.content.brokerEntry) {
                 const { brokerEntry } = secret.content;
                 const signedRef = brokerEntry.signedEntry.entry.ref;
                 const parsedRef = parseSavedSecretRefV1(ref);

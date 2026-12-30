@@ -38,6 +38,15 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { DeploymentHostedTelemetrySetStorageInputV1Schema, type DeploymentHostedTelemetrySetStorageInputV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
+import { formatSavedSecretCatalogReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1 } from '@happier-dev/protocol/broker/brokerJobV1';
+import { prepareInstalledBrokerEntry, signInstalledDeploymentTargetClaim } from '@/sync/ops/actions/actionAccountAutomationArming';
+import { plainInstalledBrokerSignerKey } from '@/sync/ops/actions/plainInstalledBrokerSigner';
+import { removeDeviceLocalStorageString } from '@/auth/storage/deviceLocalStorage';
+import { randomUUID } from '@/platform/randomUUID';
+import * as appConfig from '@/sync/runtime/appConfig';
 
 // Only authenticated Home HTTP, daemon transport and device credential IO are replaced.
 vi.mock('socket.io-client', async importOriginal => (await import('@/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(importOriginal));
@@ -124,6 +133,86 @@ it('uses the Environment telemetry Action on a collectorless Environment and car
         ...uiHost, serverId, expectedAccountId: writer.accountId, actionRequestId: 'hosted-analytics-refusal',
     });
     expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'hosted_analytics_not_included' });
+});
+
+it('refuses to save a hosted variable whose Saved Secret has no Broker entry', async ({ onTestFinished }) => {
+    Object.defineProperty(Platform, 'OS', { configurable: true, value: 'ios' });
+    account?.dispose();
+    const homeId = 'srv_hosted_variable_broker';
+    const homeOrigin = 'https://hosted-variable-broker.test';
+    const accountId = 'owner';
+    serverId = await homes.addHome({ name: 'Installed Broker variables', serverUrl: homeOrigin, serverIdentityId: homeId,
+        accountId, currentAccount: true, active: false, accountEncryptionMode: 'plain' });
+    account = await captureLazyActionAccountContext(serverId);
+    const writer = requireAccount();
+    const signerKey = await plainInstalledBrokerSignerKey(homeId, accountId);
+    const { publicKey, secretKey } = await createXWingDraft11Recipient(new Uint8Array(32).fill(17));
+    secretKey.fill(0);
+    const wrappingKey = { keyId: 'broker-key', publicKey: encodeBase64(publicKey, 'base64url') };
+    const brokerId = 'variable-broker';
+    const pin = { v: 1 as const, homeOrigin, homeId, brokerId, wrappingKey, proofLifetimeMs: 55_000,
+        callbackUrl: 'https://broker.example.test/v1/broker/oauth/callback',
+        appCallbackUrl: 'https://app.example.test/oauth/connected-account/callback' };
+    const config = vi.spyOn(appConfig, 'loadAppConfig').mockReturnValue({ ...appConfig.loadAppConfig(), happierCloudBrokerPin: pin });
+    onTestFinished(async () => { config.mockRestore(); await removeDeviceLocalStorageString(signerKey); });
+
+    const hostedCredential = { resourceId: 'target-token', resourceRevision: 1 };
+    const authority = { homeId, accountId, encryptionMode: 'plain' as const, credentials: writer.credentials,
+        isCurrent: () => writer.accountLifetime.isCurrent() };
+    const prepared = await prepareInstalledBrokerEntry(authority, {
+        brokerId, wrappingKey, secret: 'fixture-target-token',
+        entry: { entryVersion: 1, entryId: randomUUID(), ref: { savedSecret: hostedCredential.resourceId, revision: 1 },
+            authenticationModeId: BROKER_SAVED_SECRET_AUTHENTICATION_MODE_V1, settings: {}, destination: null },
+    });
+    if (!prepared) throw new Error('Expected the App to enroll a Broker entry');
+
+    const environmentId = 'hosted-env';
+    const targetLinkId = 'hosted-link';
+    const contribution = { pluginId: 'happier.deploy.vercel', localId: 'runtime' };
+    const provider = DeploymentTargetLinkProviderContentV1Schema.parse({
+        sourceMethod: 'gitIntegration', credentialPrincipal: { kind: 'account', accountId,
+            purpose: { consumer: contribution, purpose: 'deploy.manage' }, target: { kind: 'hosted', hostedCredential } },
+        providerIdentity: { providerAccountId: 'account', providerResourceId: 'project', providerEnvironment: 'production' },
+        providerEnvironment: { kind: 'native', selection: { kind: 'production' } },
+        repositoryAccess: { status: 'ready', repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/app' } },
+    });
+    const targetClaim = await signInstalledDeploymentTargetClaim(authority, { environmentId, targetLinkId,
+        target: `${contribution.pluginId}/vercel`, targetLocalId: contribution.localId, provider });
+    if (!targetClaim) throw new Error('Expected a signed target claim');
+    const writeArtifact = async (kind: string, value: unknown) => {
+        const stored = await writer.createArtifactDocument({ header: { kind, title: 'Production' }, body: JSON.stringify(value) });
+        return { contentArtifactId: stored.artifactId, contentHeaderVersion: stored.revision.headerVersion,
+            contentBodyVersion: stored.revision.bodyVersion };
+    };
+    const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, runtimeTargetLinkId: targetLinkId,
+        owner: { kind: 'account', accountId }, controllerMachineId: null,
+        ...await writeArtifact(DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, { name: 'Production', retainPreviousDeployments: 1,
+            definition: { kind: 'repository', ref: 'main' }, bindings: [] }) });
+    const targetLink = createDeploymentTargetLinkHeaderV1({ id: targetLinkId, environmentId,
+        source: { kind: 'plugin', contribution }, targetKind: 'vercel', machines: [], members: [],
+        ...await writeArtifact(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, { ...provider, targetClaim }) });
+    const environmentPath = `/v1/deployments/environments/${environmentId}`;
+    homes.answer(serverId, `GET ${environmentPath}`, { body: { ok: true, environment, targetLinks: [targetLink] } });
+
+    const getMaterial = (resourceId: string, brokerEntry?: Pick<typeof prepared, 'entryDigest' | 'signedEntry'>) => {
+        const name = resourceId;
+        const ref = formatSavedSecretCatalogReferenceV1({ kind: 'shared_resource', id: resourceId });
+        const storedContent = sealSavedSecretResourceStoredContentV1({ mode: 'plain', resourceId,
+            content: { v: 4, name, kind: 'token', ...(brokerEntry ? { brokerEntry } : {}) } });
+        homes.answer(serverId, `GET /v1/account/saved-secrets/resources/materials?resourceId=${resourceId}&expectedRevision=1`, { body: {
+            resources: [{ resourceId, encryptionMode: 'plain', storedContent, recipientEnvelope: null,
+                entry: { ref, source: 'shared_resource', relationship: 'owner', name, kind: 'token', ownerAccountId: accountId,
+                    revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }],
+        } });
+        return ref;
+    };
+    getMaterial(hostedCredential.resourceId, { entryDigest: prepared.entryDigest, signedEntry: prepared.signedEntry });
+    const ref = getMaterial('variable-token');
+    await expect(createUiDeploymentActionDeps(writer).deploymentAction!('deployments.bindings.set', {
+        serverId, environmentId, expectedRevision: environment.revision, remove: [],
+        set: [{ purpose: 'variable', name: 'SERVICE_TOKEN', phase: 'runtime', source: { kind: 'secret', ref, resourceRevision: 1 } }],
+    }, uiHost)).resolves.toMatchObject({ ok: false, errorCode: 'secret_use_client_required' });
+    expect(homes.requestsFor(`${environmentPath}/bindings`)).toHaveLength(0);
 });
 
 it('refuses telemetry reads and writes for an erased Environment without looking up an Artifact', async () => {
