@@ -119,6 +119,15 @@ function readInstallFailureCause(error: unknown): string {
     return message.replace(/^\[relay-runtime\]\s*/u, '').replace(/[.\s]+$/u, '') || 'unknown error';
 }
 
+export class RelayRuntimeSettingsMissingError extends Error {
+    readonly code = 'RELAY_RUNTIME_SETTINGS_MISSING' as const;
+
+    constructor(readonly envPath: string) {
+        super(`This Home's settings file was not found at ${envPath}. Nothing was changed. Copy the Home's own server.env there and run the update again.`);
+        this.name = 'RelayRuntimeSettingsMissingError';
+    }
+}
+
 export class RelayRuntimeInstallRollbackIncompleteError extends Error {
     readonly code = 'RELAY_RUNTIME_INSTALL_ROLLBACK_INCOMPLETE' as const;
 
@@ -1822,17 +1831,24 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
     }
     if (params.goBackToPreviousVersion) throw new PersonalHomeGoBackUnavailableError(false);
 
-    if (params.version && existsSync(join(incumbentInstallRoot, 'bin', serverBinaryName))) {
-        const incumbent = tryParseJsonObject(await readFile(incumbentStatePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
-            if (error.code === 'ENOENT') return '';
+    const installedState = tryParseJsonObject(await readFile(incumbentStatePath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return '';
+        throw error;
+    }));
+    if (resolvePersistedManagedRelayPurpose(installedState)?.kind === 'generic') {
+        await readFile(incumbentConfigEnvPath, 'utf8').catch((error: NodeJS.ErrnoException) => {
+            if (error.code === 'ENOENT') throw new RelayRuntimeSettingsMissingError(incumbentConfigEnvPath);
             throw error;
-        }));
-        const installedVersion = typeof incumbent?.version === 'string' ? incumbent.version : null;
+        });
+    }
+
+    if (params.version && existsSync(join(incumbentInstallRoot, 'bin', serverBinaryName))) {
+        const installedVersion = typeof installedState?.version === 'string' ? installedState.version : null;
         if (installedVersion
-            && typeof incumbent?.baseUrl === 'string' && incumbent.baseUrl
+            && typeof installedState?.baseUrl === 'string' && installedState.baseUrl
             && compareSemVer(installedVersion, params.version) !== null
             && compareVersions(installedVersion, params.version) > 0) {
-            return { baseUrl: incumbent.baseUrl, version: installedVersion, keptInstalledVersion: installedVersion };
+            return { baseUrl: installedState.baseUrl, version: installedVersion, keptInstalledVersion: installedVersion };
         }
     }
 
@@ -1866,8 +1882,8 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
                 payloadRoot: preparedPayload.payloadRoot,
                 provenance: { channel: params.channel, version: params.version ?? null },
             });
-            await params.cleanupLegacyServiceBeforeInstall?.();
         }
+        await params.cleanupLegacyServiceBeforeInstall?.();
         if (params.purpose?.kind !== 'personal-home') {
             const migrated = await migrateInstallRootAfterCandidateBoundary();
             ownedRootMigration = migrated.owned;
@@ -2723,9 +2739,6 @@ export async function installOrUpdateRelayRuntimeLocal(
             const installUnderHeldLocks = async () => {
                 // Activation and recovery require the task host before incumbent cleanup or stop.
                 await preflightServiceInstallAssets({ backend: resolveServiceBackend({ platform, mode }) });
-                if (params.purpose?.kind !== 'personal-home') {
-                    await params.cleanupLegacyServiceBeforeInstall?.();
-                }
                 return installOrUpdateRelayRuntimeLocalUnderMutationLocks(params, rootMigrationSource, defaults);
             };
             if (params.purpose?.kind === 'personal-home') {
