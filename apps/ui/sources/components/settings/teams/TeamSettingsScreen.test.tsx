@@ -1157,6 +1157,8 @@ describe('TeamSettingsScreen', () => {
 });
 
 describe('TeamSettingsScreen defaults for members', () => {
+    const quietReportRow = 'team-new-members-defaults-helperQuiet';
+
     it.each([
         ['review-profile', 'teams.settings.memberDefaults.approvalProfile'],
         [null, 'teams.settings.memberDefaults.approvalProfile (teams.settings.memberDefaults.approvalProfileNone)'],
@@ -1181,17 +1183,36 @@ describe('TeamSettingsScreen defaults for members', () => {
         return entry!.backendTargetKey!;
     }
 
-    it('saves the Team layer through teams.policy.set', async () => {
+    it('keeps the chosen Team quiet report when saving an Agent permission default', async () => {
         const key = await claudeTargetKey();
         const groups = { 'group-1': { placement: { kind: 'machine' as const, target: { serverId: 'home', machineId: 'm1' } } } };
         const team = teamSummaryFixture({
             capabilities: teamCapabilitiesFixture({ manageSettings: true }),
             policy: teamPolicyFixture({ managedDefaults: { team: {}, groups }, managedDefaultsStatus: 'available' }),
         });
-        const serverId = await addHomeWithTeam(team);
-        harness.answer(serverId, TEAM_POLICY_PATH, { body: team });
+        let saved: ManagedSessionDefaultsV1 = {};
+        const readTeam = () => ({ ...team, policy: teamPolicyFixture({
+            managedDefaults: { team: saved, groups }, managedDefaultsStatus: 'available',
+        }) });
+        const serverId = await addHomeWithTeam(readTeam());
+        harness.answer(serverId, TEAM_GET_PATH, { select: () => ({ body: readTeam() }) });
+        harness.answer(serverId, TEAM_POLICY_PATH, { select: raw => {
+            saved = TeamPolicySetInputV1Schema.parse(raw).managedTeamDefaults ?? {};
+            return { body: readTeam() };
+        } });
 
         const screen = await renderNewMembers(serverId);
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const quietMenu = () => screen.findAllByType(DropdownMenu).find(node =>
+            node.props.itemTrigger?.itemProps?.testID === quietReportRow);
+        await waitForTestId(screen, quietReportRow);
+        await vi.waitFor(() => expect(quietMenu()).toBeDefined());
+        await act(async () => quietMenu()!.props.onSelect('5'));
+        await vi.waitFor(() => expect(quietMenu()?.props.selectedId).toBe('5'));
+        expect(harness.requestsFor(TEAM_POLICY_PATH).map(request => request.input)).toEqual([{
+            v: 1, teamId: 'team-1', managedTeamDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 5 } } },
+        }]);
+
         await waitForTestId(screen, 'team-new-members-defaults-otherAgents:header');
         await screen.pressByTestIdAsync('team-new-members-defaults-otherAgents:header');
         await waitForTestId(screen, 'team-new-members-defaults-agent:claude:header');
@@ -1199,18 +1220,21 @@ describe('TeamSettingsScreen defaults for members', () => {
         await waitForTestId(screen, 'team-new-members-defaults-agent:claude:permission');
         // The menu's popover is a web/native overlay this renderer has no window for; choose
         // through the real menu's own selection callback, as a person picking the row does.
-        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const menu = screen.findAllByType(DropdownMenu).find((node) =>
             node.props.itemTrigger?.itemProps?.testID === 'team-new-members-defaults-agent:claude:permission');
         expect(menu?.props.items.map((item: { id: string }) => item.id)).toContain('read-only');
         await act(async () => menu?.props.onSelect('read-only'));
 
-        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(1));
-        expect(harness.requestsFor(TEAM_POLICY_PATH)[0]?.input).toEqual({
+        await vi.waitFor(() => expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(2));
+        expect(harness.requestsFor(TEAM_POLICY_PATH)[1]?.input).toEqual({
             v: 1,
             teamId: 'team-1',
-            managedTeamDefaults: { permissionModeByAgentTargetKey: { [key]: 'read-only' } },
+            managedTeamDefaults: {
+                permissionModeByAgentTargetKey: { [key]: 'read-only' },
+                settings: { coordinationHelperQuietReport: { afterMinutes: 5 } },
+            },
         });
+        expect(quietMenu()?.props.selectedId).toBe('5');
     });
 
     it.each(['team', 'group'] as const)('keeps a permission mode saved while the %s profile offer was open', async (scope) => {
@@ -1303,10 +1327,15 @@ describe('TeamSettingsScreen defaults for members', () => {
     it('shows members\' defaults to a viewer who cannot change them as values, with the reason', async () => {
         const key = await claudeTargetKey();
         const serverId = await addHomeWithTeam(teamSummaryFixture({
-            // Sharing policy is theirs to change; Team settings (and so these defaults) are not.
+            // The capability, independently of the member's role, controls edit access.
+            viewerRole: 'member',
             capabilities: teamCapabilitiesFixture({ managePolicy: true }),
             policy: teamPolicyFixture({
-                managedDefaults: { team: { permissionModeByAgentTargetKey: { [key]: 'read-only' } }, groups: {} },
+                managedDefaultsStatus: 'available',
+                managedDefaults: { team: {
+                    permissionModeByAgentTargetKey: { [key]: 'read-only' },
+                    settings: { coordinationHelperQuietReport: { afterMinutes: null } },
+                }, groups: {} },
             }),
         }));
 
@@ -1317,6 +1346,13 @@ describe('TeamSettingsScreen defaults for members', () => {
         await waitForTestId(screen, 'team-new-members-defaults-agent:claude:permission');
         const ids = collectRenderedTestIds(screen.tree.toJSON());
         expect(ids.filter((id) => id.startsWith('team-new-members-defaults-agent:claude:permission:'))).toEqual([]);
+
+        await waitForTestId(screen, quietReportRow);
+        const { t } = await import('@/text');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        expect(screen.getTextContent(screen.findByTestId(quietReportRow)!)).toContain(t('leveledSettings.quiet.never'));
+        expect(screen.findAllByType(DropdownMenu).some(node =>
+            node.props.itemTrigger?.itemProps?.testID === quietReportRow)).toBe(false);
         expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(0);
     });
 

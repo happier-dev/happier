@@ -290,6 +290,15 @@ describe('a Preset and the Setup inside it', () => {
             .toMatchObject({ status: 'success', profile: { approvalProfileId: null, defaultPersistenceModeByTargetKey: storage } });
     });
 
+    it('keeps a work setting added elsewhere when the person only chose another Agent', () => {
+        const opened = { name: base.name, description: '', extraEnvironmentVariables: [], ...presetSetupDraft(readPresetSetup(base)) };
+        const elsewhere = { ...base, settings: { coordinationHelperQuietReport: { afterMinutes: 30 } } };
+        const agentEdit = { ...opened, preferredAgentTargetKey: 'agent:happier.agent.claude/claude' };
+
+        expect(buildSlimProfileSave(elsewhere, rebaseSlimProfileDraft(opened, agentEdit, elsewhere)))
+            .toMatchObject({ status: 'success', profile: { settings: elsewhere.settings } });
+    });
+
     it('removes a choice from the saved Preset once the edited Setup no longer has it', () => {
         const profile = { ...base, preferredAgentTargetKey: 'agent:happier.agent.codex/codex', approvalProfileId: 'careful',
             defaultPermissionModeByTargetKey: { 'agent:happier.agent.codex/codex': 'plan' } } satisfies AiLaunchProfile;

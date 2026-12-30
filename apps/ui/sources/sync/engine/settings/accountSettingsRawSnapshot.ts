@@ -58,6 +58,7 @@ export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, ve
         ...(writeSupport ? { remoteAlertPolicyWriteSupported: writeSupport } : {}),
         ...(lastTransition ? { lastTransition } : {}),
     });
+    if (!previous) publishStoragePaths(['rawAccountSettingsReady', key], true, undefined, { kind: 'settings', scope });
     publishStoragePaths(['rawAccountSettings', key], nextRaw, previous?.raw, { kind: 'settings', scope },
         (_path, next, prior) => Object.is(next, prior) || sameStrictJsonValue(next, prior));
 }
@@ -65,6 +66,11 @@ export function retainAccountSettingsRawSnapshot(scope: AccountSettingsScope, ve
 export function subscribeRawAccountSettingsKeys(scope: AccountSettingsScope, keys: readonly string[], listener: () => void): () => void {
     const scopeKey = accountSettingsScopeKeySuffix(scope);
     return subscribeStoragePaths(keys.map(key => ['rawAccountSettings', scopeKey, key]), listener);
+}
+
+/** First admitted raw baseline, even when it contains none of the keys a consumer reads. */
+export function subscribeRawAccountSettingsReadiness(scope: AccountSettingsScope, listener: () => void): () => void {
+    return subscribeStoragePaths([['rawAccountSettingsReady', accountSettingsScopeKeySuffix(scope)]], listener);
 }
 
 /** Exact top-level raw keys changed on an observed consecutive N-1 -> N transition; undefined across gaps. */

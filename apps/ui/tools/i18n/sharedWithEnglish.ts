@@ -133,6 +133,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'parent',
         'verdict',
         'builds',
+        'test',
         'tests',
     ]),
     it: new Set([
@@ -150,6 +151,7 @@ export const WORDS_SHARED_WITH_ENGLISH: Readonly<Record<string, ReadonlySet<stri
         'stream', 'swap', 'system', 'tablet', 'tag', 'team', 'token', 'trackpad', 'triage', 'trigger', 'tunnel',
         'upload', 'video', 'volume', 'widget', 'wired', 'workflow', 'workspace', 'worktree', 'zoom',
         'deployment',
+        'test',
         'tester',
     ]),
     ja: new Set([

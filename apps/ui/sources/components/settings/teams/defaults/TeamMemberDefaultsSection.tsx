@@ -23,6 +23,7 @@ import { renderDropdownItemTriggerRightElement } from '@/components/ui/forms/dro
 import { resolveFieldBoxColors } from '@/components/ui/forms/fieldBox';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
 import { homeGovernanceFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
@@ -31,6 +32,7 @@ import { SkeletonTitle } from '@/components/ui/lists/SkeletonRows';
 import { usePageRowMetrics } from '@/components/ui/lists/useResolvedItemDensity';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import type { ProviderBoundModelRef } from '@happier-dev/protocol/providers/model-selection';
+import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { useProjectSessionDefaultsSectionAdapter, type ProjectSessionDefaultsInheritance, type ProjectSessionDefaultsSectionInput } from '@/hooks/projects/useProjectSessionDefaultsSectionAdapter';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -118,6 +120,7 @@ type ProjectScopeDefaultsProps = ProjectSessionDefaultsSectionInput & Readonly<{
   sourceAudience?: ProjectSessionDefaultsGetOutputV1['sourceAudience'];
   editable: boolean;
   busy: boolean;
+  workPlace?: LeveledSettingPlace;
   testID: string;
 }>;
 
@@ -214,6 +217,15 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
       (approvalProfileId: string | null | undefined) => save(withApprovalProfile(defaults, approvalProfileId)),
     );
 
+    const homeServerId = context.scope.serverId;
+    const placeTeamId = 'address' in context ? context.address.teamId : undefined;
+    const placeGroupId = scope.kind === 'group' ? scope.groupId : undefined;
+    const workPlace = React.useMemo<LeveledSettingPlace | undefined>(() => home ? { kind: 'home', serverId: homeServerId }
+      : placeTeamId === undefined ? undefined
+        : placeGroupId === undefined ? { kind: 'team', serverId: homeServerId, teamId: placeTeamId }
+          : { kind: 'group', serverId: homeServerId, teamId: placeTeamId, groupId: placeGroupId },
+    [home, homeServerId, placeGroupId, placeTeamId]);
+
     const row: RowState = {
       serverId: context.scope.serverId,
       teamId: 'address' in context ? context.address.teamId : '',
@@ -260,6 +272,8 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
           disabled: row.disabled,
           save: saveApprovalProfile,
         }}
+        workPlace={workPlace}
+        workShared
         // Team, Group and Home defaults name no default Agent; their Agents with a value lead.
         selectedAgent={undefined}
         conflictsFor={(key) => memberDefaultsConflicts(stored, scope, key, policy?.homeDefaults)}
@@ -313,6 +327,10 @@ function ProjectScopeDefaults(props: ProjectScopeDefaultsProps) {
         disabled: props.busy,
         save: selectApprovalProfile,
       }}
+      workPlace={props.workPlace}
+      workShared={shared}
+      workSection
+      workProjectName={props.projectName}
       selectedAgent={defaults.defaultAgentTarget ?? inheritance.agentTarget.value}
       conflictsFor={noConflicts}
     />
@@ -335,6 +353,11 @@ function DefaultsEditor(props: Readonly<{
   /** Only a project names the Agent its new sessions start with. */
   projectAgent?: Readonly<{ current: AgentExecutionTargetV1 | undefined; onSelect: (target: AgentExecutionTargetV1 | undefined) => void }>;
   approvalProfile: Omit<React.ComponentProps<typeof ApprovalProfileDefaultRow>, 'testID'> | null;
+  /** How helpers work here; a project gives these settings their own section, the others keep them with the rest. */
+  workPlace: LeveledSettingPlace | undefined;
+  workShared: boolean;
+  workProjectName?: string;
+  workSection?: boolean;
   selectedAgent: AgentExecutionTargetV1 | undefined;
   conflictsFor: (backendTargetKey: string) => MemberDefaultsConflicts;
 }>) {
@@ -345,6 +368,9 @@ function DefaultsEditor(props: Readonly<{
     () => getResolvedAgentCatalogEntries({ enabledAgentIds }).filter((entry) => entry.backendTargetKey !== null),
     [enabledAgentIds],
   );
+  const work = props.workPlace
+    ? <HelperQuietReportRow testID={`${testID}-helperQuiet`} place={props.workPlace} shared={props.workShared}
+        projectName={props.workProjectName} onApprovalPending={props.onApprovalPending} /> : null;
   return (
     <>
       {props.attention ? <AttentionBanner testID={`${testID}-attention`} {...props.attention} /> : null}
@@ -356,7 +382,9 @@ function DefaultsEditor(props: Readonly<{
             onSelect={props.projectAgent.onSelect} testID={`${testID}-agent`} />
         ) : null}
         {props.approvalProfile ? <ApprovalProfileDefaultRow {...props.approvalProfile} testID={`${testID}-approvalProfile`} /> : null}
+        {props.workSection ? null : work}
       </ItemGroup>
+      {props.workSection && work ? <ItemGroup testID={`${testID}-work`} title={t('leveledSettings.whileAgentsWork')}>{work}</ItemGroup> : null}
       <AgentDefaultsList agents={agents} state={row} selected={props.selectedAgent}
         conflictsFor={props.conflictsFor} testID={testID} />
     </>

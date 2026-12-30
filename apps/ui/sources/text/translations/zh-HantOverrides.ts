@@ -1,5 +1,6 @@
 import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { machineRepairTranslations } from './machineRepairTranslations';
+import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { projectPackageManagerTranslations } from './projectPackageManagerTranslations';
 import { projectContextRetainedDocuments } from './features/projectContextRetainedDocuments';
 import { zhHantCrews } from './features/crews.zh-Hant';
@@ -2050,6 +2051,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
   capabilities: capabilityKitTranslations.zhHant,
     resourceProposal: resourceProposalTranslations.zhHant,
     alwaysOnLookAfter: { repair: machineRepairTranslations['zh-Hant'] },
+    leveledSettings: leveledSettingsTranslations['zh-Hant'],
     machineMaintenance: {
         windowInEffect: ({ schedule }: { schedule: string }) => `目前生效：${schedule}`,
         grantServiceRestart: "重新啟動 Happier 服務",

@@ -28,6 +28,7 @@ export const MemberDefaultsSummaryRow = React.memo(function MemberDefaultsSummar
         summary.machine ? t('teams.settings.memberDefaults.machine') : null,
         summary.approvalProfile === 'none' ? `${approvalLabel} (${t('teams.settings.memberDefaults.approvalProfileNone')})` : null,
         summary.approvalProfile === 'set' ? approvalLabel : null,
+        summary.work ? t('leveledSettings.whileAgentsWork') : null,
         summary.agents > 0 ? t('teams.settings.memberDefaults.summaryAgents', { count: summary.agents }) : null,
     ].filter((part): part is string => part !== null);
     return (

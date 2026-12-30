@@ -8,6 +8,8 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { showOnlyCoordinatorsInSessionList } from '@/components/sessions/shell/search/useSessionListViewFilters';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
+import { HelperQuietReportRow } from '@/components/settings/levels/HelperQuietReportRow';
+import { LeveledSettingPlaceLinks } from '@/components/settings/levels/LeveledSettingPlaceLinks';
 import { SettingAnchor, SettingRow, SettingSection } from '@/components/settings/shell/SettingRow';
 import { SettingsPageHeader } from '@/components/settings/shell/SettingsPageHeader';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
@@ -43,6 +45,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsCoordination.pageDescription')} />
             <ShowCoordinatorsGroup />
+            <WhileAgentsWorkGroup popoverBoundaryRef={popoverBoundaryRef} />
             <NewCoordinatorsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <CoordinationFollowPreferences popoverBoundaryRef={popoverBoundaryRef} />
             <CheckInGroup />
@@ -50,7 +53,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
     );
 });
 
-/** The page's one link: opens the session list narrowed to coordinators. */
+/** Where else these settings live: the session list narrowed to coordinators, and the Project's and Teams' own values. */
 function ShowCoordinatorsGroup() {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -69,7 +72,22 @@ function ShowCoordinatorsGroup() {
                 showChevron
                 onPress={showCoordinators}
             />
+            <LeveledSettingPlaceLinks testID="settings-coordination-place" />
         </ItemGroup>
+    );
+}
+
+const ME = { kind: 'me' } as const;
+
+function WhileAgentsWorkGroup(props: Readonly<{ popoverBoundaryRef: React.RefObject<ScrollView | null> }>) {
+    return (
+        <SettingSection section={COORDINATION_SETTINGS.sectionRefs.whileAgentsWork}>
+            <ItemGroup title={t('leveledSettings.whileAgentsWork')}>
+                <SettingAnchor setting={SETTINGS.helperQuietReport}>
+                    <HelperQuietReportRow testID="settings-coordination-helper-quiet" place={ME} popoverBoundaryRef={props.popoverBoundaryRef} />
+                </SettingAnchor>
+            </ItemGroup>
+        </SettingSection>
     );
 }
 

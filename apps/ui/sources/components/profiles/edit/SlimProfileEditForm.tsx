@@ -15,6 +15,7 @@ import { usePreferredAuthoringPlacement } from '@/components/sessions/authoring/
 import { useSessionAuthoringControlFacts } from '@/components/sessions/authoring/controls/useSessionAuthoringControlFacts';
 import { readSetupAuthoringSelection } from '@/components/sessions/authoring/customAgent/setupAuthoringSelection';
 import { transcriptToolCallsOptionsWithDefault } from '@/components/sessions/transcript/toolCalls/transcriptToolCallsOptions';
+import { AuthoredLeveledSettings } from '@/components/settings/levels/AuthoredLeveledSettings';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -326,6 +327,13 @@ export function SlimProfileEditForm(props: SlimProfileEditFormProps) {
                     onPersistenceDefaultsChange={defaultPersistenceModeByTargetKey => setSetup(current => ({ ...current, defaultPersistenceModeByTargetKey }))}
                 />
             </ItemGroup>
+
+            <AuthoredLeveledSettings
+                testID="profile-slim-settings"
+                title={t('leveledSettings.authored.title')}
+                settings={setup.settings}
+                onChange={settings => setSetup(current => ({ ...current, settings }))}
+            />
 
             {header ? null : (
                 <ProfileEditActions saveAs={false} onSave={handleSave} onCancel={props.onCancel} />

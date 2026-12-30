@@ -9,7 +9,11 @@ import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
-import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowReadRequestV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import {
+    PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowMutationRequestV1Schema, ProjectAccountRowReadRequestV1Schema,
+} from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { ProjectSessionDefaultsV1Schema, type ProjectSessionDefaultsV1 } from '@happier-dev/protocol/projects/projectSessionDefaultsV1';
+import { ProjectSourcesUpdateInputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
@@ -117,6 +121,105 @@ describe('Project session defaults', () => {
         await screen.pressByTestIdAsync('project-session-defaults.partial-retry');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Code'));
         expect(screen.findByTestId('project-session-defaults.partial-retry')).toBeNull();
+    });
+
+    it('saves distinct quiet-report choices through each Project tab and rereads them on reopen', async () => {
+        const id = 'coordinationHelperQuietReport';
+        const defaults = (afterMinutes: number | null): ProjectSessionDefaultsV1 => ({ settings: { [id]: { afterMinutes } } });
+        const accountId = 'account-project-quiet';
+        const source = { id: 'source-web', revision: 3, name: 'Web',
+            owner: { kind: 'account', accountId }, audience: [], createdByAccountId: accountId } as const;
+        let sourceRevision = source.revision as number;
+        let personalRevision = 2;
+        let personal = defaults(15);
+        let shared = defaults(20);
+        const personalWrites = vi.fn();
+        const sharedWrites = vi.fn();
+        const personalReads = vi.fn();
+        const sharedReads = vi.fn();
+        const sourceResponse = () => Response.json({
+            ok: true, source: { ...source, revision: sourceRevision }, canManage: true, canManageSessionDefaults: true,
+            sessionDefaults: { revision: sourceRevision, defaults: shared },
+        });
+        const account = await createSecretSettingsTestHarness({ accountId, rawSettings: {}, handleRequest: async (path, init) => {
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`) {
+                const { key } = ProjectAccountRowReadRequestV1Schema.parse(JSON.parse(String(init?.body)));
+                if (key.kind !== 'project-session-defaults' || key.projectKey !== 'web') return Response.json({ status: 'absent' });
+                personalReads();
+                return Response.json({ status: 'present', row: { key, revision: personalRevision,
+                    content: { t: 'plain', v: { key, value: personal } } } });
+            }
+            if (path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/mutate`) {
+                const [mutation] = ProjectAccountRowMutationRequestV1Schema.parse(JSON.parse(String(init?.body))).mutations;
+                if (!mutation || mutation.key.kind !== 'project-session-defaults' || mutation.key.projectKey !== 'web'
+                    || mutation.content?.t !== 'plain') throw new Error('Expected the personal Project defaults mutation');
+                expect(mutation.expectedRevision).toBe(personalRevision);
+                personal = ProjectSessionDefaultsV1Schema.parse(mutation.content.v.value);
+                personalWrites(personal);
+                personalRevision += 1;
+                return Response.json({ status: 'updated', rows: [{ key: mutation.key, revision: personalRevision, content: mutation.content }],
+                    cursor: personalRevision });
+            }
+            if (path === '/v1/projects/sources/source-web' && init?.method === 'PATCH') {
+                const input = ProjectSourcesUpdateInputV1Schema.parse(JSON.parse(String(init.body)));
+                expect(input.expectedRevision).toBe(sourceRevision);
+                expect(input.patch.sessionDefaults?.expectedRevision).toBe(sourceRevision);
+                shared = ProjectSessionDefaultsV1Schema.parse(input.patch.sessionDefaults?.defaults);
+                sharedWrites(shared);
+                sourceRevision += 1;
+                return sourceResponse();
+            }
+            if (path.startsWith('/v1/projects/sources/source-web?')) {
+                sharedReads();
+                return sourceResponse();
+            }
+            if (path === '/v1/home/governance/get') return Response.json({ homeDefaults: null });
+            return null;
+        } });
+        onTestFinished(() => account.dispose());
+
+        const page = <ProjectSessionDefaultsBody workspaceRef={{ id: 'checkout', projectKey: 'web',
+            serverId: account.scope.serverId, machineId: 'computer', rootPath: '/work/web', createdAtMs: 1,
+            source: { sourceId: source.id, revision: source.revision } }} />;
+        const row = 'project-session-defaults.editor-helperQuiet';
+        const afterMinutes = (count: number) => t('leveledSettings.quiet.after', { count });
+        const showShared = (screen: Awaited<ReturnType<typeof renderScreen>>) =>
+            screen.pressByTestIdAsync('project-session-defaults.scope:project');
+        const choose = async (screen: Awaited<ReturnType<typeof renderScreen>>, option: string) => {
+            await screen.pressByTestIdAsync(row);
+            await vi.waitFor(() => expect(screen.findByTestId(`${row}:${option}`)).not.toBeNull());
+            await screen.pressByTestIdAsync(`${row}:${option}`);
+        };
+
+        const screen = await renderScreen(page);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(15)));
+        await choose(screen, '5');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(5)));
+        expect(personalWrites).toHaveBeenCalledExactlyOnceWith(defaults(5));
+        expect(sharedWrites).not.toHaveBeenCalled();
+
+        await showShared(screen);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(afterMinutes(20)));
+        await choose(screen, 'never');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        expect(sharedWrites).toHaveBeenCalledExactlyOnceWith(defaults(null));
+        expect(personalWrites).toHaveBeenCalledTimes(1);
+        await screen.unmount();
+
+        personalReads.mockClear();
+        sharedReads.mockClear();
+        const reopened = await renderScreen(page);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(afterMinutes(5)));
+        expect(personalReads).toHaveBeenCalled();
+        expect(sharedReads).toHaveBeenCalled();
+        await showShared(reopened);
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        await reopened.pressByTestIdAsync('project-session-defaults.scope:me');
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(afterMinutes(5)));
+        await choose(reopened, 'back');
+        await vi.waitFor(() => expect(reopened.getTextContent()).toContain(t('leveledSettings.quiet.never')));
+        expect(personalWrites.mock.calls).toEqual([[defaults(5)], [{ settings: {} }]]);
+        expect(sharedWrites).toHaveBeenCalledTimes(1);
     });
 
     it('keeps Start as and Subagents visible for a shared Project reader without offering a write', async () => {

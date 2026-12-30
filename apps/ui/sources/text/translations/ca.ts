@@ -4,6 +4,7 @@ import type { FormatNumber } from '@/utils/datetime/cachedIntlFormatters';
 import { caCrews } from './features/crews.ca';
 import { sessionRewindTranslations } from './sessionRewindTranslations';
 import { alwaysOnLookAfterTranslations } from './alwaysOnLookAfterTranslations';
+import { leveledSettingsTranslations } from './leveledSettingsTranslations';
 import { planLimitTranslations } from './planLimitTranslations';
 import { planIntervalTranslations } from './planIntervalTranslations';
 import { cloudComputersTranslations } from './cloudComputersTranslations';
@@ -1457,6 +1458,7 @@ function plural({ count, singular, plural }: { count: number; singular: string; 
  */
 export const ca: TranslationStructure = {
     alwaysOnLookAfter: alwaysOnLookAfterTranslations['ca'],
+    leveledSettings: leveledSettingsTranslations['ca'],
     planLimit: planLimitTranslations['ca'],
     planInterval: planIntervalTranslations['ca'],
     cloudComputers: cloudComputersTranslations['ca'],

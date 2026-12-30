@@ -1,0 +1,256 @@
+import * as React from 'react';
+import { type ActionExecuteFailure, createActionExecuteFailureError, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { sameStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import type { ProjectSessionDefaultsContextSelectionV1 } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
+import { safeParse } from 'zod/mini';
+import { LEVELED_SETTINGS_V1, readLeveledSettingChoiceV1, type LeveledSettingIdV1, type LeveledSettingValueV1 } from '@happier-dev/protocol/teams/leveledSettingsV1';
+import {
+    buildManagedSessionDefaultsContext, projectManagedSessionDefaultsLayers, resolveLeveledSettingV1,
+    resolveManagedSessionDefaultsTeamId, type LeveledSettingDecisionV1, type ManagedSessionDefaultsContext,
+    type ManagedSessionDefaultsV1,
+} from '@happier-dev/protocol/teams/managedDefaults';
+
+import { buildMemberDefaultsPatch, memberDefaultsAccess } from '@/components/settings/teams/defaults/memberDefaults';
+import type { TeamSectionContext } from '@/components/settings/teams/teamSectionContext';
+import { useHomeGovernanceSnapshot } from '@/hooks/home/useHomeGovernanceSnapshot';
+import { useHomeSessionDefaultsSnapshot } from '@/hooks/home/useHomeSessionDefaultsSnapshot';
+import { useProjectSessionDefaults, useProjectSessionDefaultsEditor } from '@/hooks/projects/useProjectSessionDefaults';
+import { useTeamBinding } from '@/hooks/teams/useTeamBinding';
+import { useTeamGroup } from '@/hooks/teams/useTeamGroups';
+import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import { readOrganizationPolicy } from '@/sync/domains/organizationPolicy/organizationPolicy';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { readRetainedAccountSettingsRaw, subscribeRawAccountSettingsKeys, subscribeRawAccountSettingsReadiness } from '@/sync/engine/settings/accountSettingsRawSnapshot';
+import { setHomeSessionDefaults } from '@/sync/ops/home/homeGovernanceOperations';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
+import { setTeamPolicy } from '@/sync/ops/teams/teamOperations';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { HappyError } from '@/utils/errors/errors';
+
+export type LeveledSettingPlace =
+    | Readonly<{ kind: 'me' }>
+    | Readonly<{ kind: 'project'; scope: 'personal' | 'shared'; serverId: string;
+        projectRef: NonNullable<ProjectSessionDefaultsContextSelectionV1['projectRef']>;
+        sourceRef?: ProjectSessionDefaultsContextSelectionV1['sourceRef'] }>
+    | Readonly<{ kind: 'team'; serverId: string; teamId: string }>
+    | Readonly<{ kind: 'group'; serverId: string; teamId: string; groupId: string }>
+    | Readonly<{ kind: 'home'; serverId: string }>;
+
+type Names = Readonly<{ projectName?: string; teamName?: string; organization?: string }>;
+type Own<Value> = Readonly<{ state: 'unset' } | { state: 'unreadable' } | { state: 'chosen'; value: Value }>;
+type Candidate<Value> = Readonly<{ source: LeveledSettingDecisionV1<Value>['source']; names: Names }
+    & ({ value: Value } | { unreadable: true })>;
+export type LeveledSettingState<Id extends LeveledSettingIdV1> = Readonly<{
+    status: 'loading' | 'unavailable' | 'ready';
+    own: Own<LeveledSettingValueV1<Id>>;
+    counts: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>;
+    next: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>;
+    candidates: readonly Candidate<LeveledSettingValueV1<Id>>[];
+    names: Names;
+    canEdit: boolean;
+    lock: LeveledSettingDecisionV1<LeveledSettingValueV1<Id>>['lock'];
+    saving: boolean;
+    failure: ActionExecuteFailure | null;
+    choose: (value: LeveledSettingValueV1<Id>) => Promise<void>;
+    reset: () => Promise<void>;
+    retry: () => Promise<void>;
+}>;
+
+const UNOBSERVED = Symbol('unobserved account settings');
+const UNSET = Symbol('unset account choice');
+const ME_TEAM = resolveManagedSessionDefaultsTeamId({});
+function makeFailure(errorCode: string): ActionExecuteFailure {
+    return { ok: false, errorCode, error: errorCode };
+}
+
+function readFailure(error: unknown): ActionExecuteFailure {
+    return parseActionExecuteFailure(error) ?? (error instanceof HappyError
+        ? parseActionExecuteFailure(error.cause) ?? { ...makeFailure(error.code ?? 'action_failed'),
+            requestId: error.requestId, details: error.details, effectAttempted: error.effectAttempted, failureCause: error.failureCause }
+        : makeFailure('action_failed'));
+}
+
+const EMPTY: ManagedSessionDefaultsV1 = Object.freeze({});
+
+function resetChoice<Defaults extends ManagedSessionDefaultsV1>(defaults: Defaults, id: LeveledSettingIdV1): Defaults {
+    const { [id]: _previous, ...otherSettings } = defaults.settings ?? {};
+    // The writer preserves an omitted map for older clients. An empty map clears the last choice.
+    return { ...defaults, settings: otherSettings };
+}
+
+function domainFailure(failure: HomeDomainFailure<string>): Error & ActionExecuteFailure {
+    const { code, kind, requestId, effectAttempted, failureCause, details } = failure;
+    const errorCode = code ?? kind;
+    return createActionExecuteFailureError({ ok: false, errorCode, error: errorCode, requestId, effectAttempted, failureCause, details });
+}
+
+function candidatesFor<Id extends LeveledSettingIdV1>(context: ManagedSessionDefaultsContext, id: Id, names: Names) {
+    type Value = LeveledSettingValueV1<Id>;
+    const candidates = projectManagedSessionDefaultsLayers({ ...context, agentTargetKey: '' }).layers.flatMap<Candidate<Value>>(layer => {
+        if (layer.source === 'explicit') return [];
+        const choice = readLeveledSettingChoiceV1(layer.defaults?.settings, id);
+        if (layer.readFailure || choice?.ok === false) return [{ source: layer.source, names, unreadable: true }];
+        return choice?.ok ? [{ source: layer.source, names, value: choice.value }] : [];
+    });
+    const shipped = resolveLeveledSettingV1({ id });
+    if (shipped.status === 'available') candidates.push({ source: shipped.source, value: shipped.value, names });
+    return candidates;
+}
+
+export function useLeveledSetting<Id extends LeveledSettingIdV1>(id: Id, place: LeveledSettingPlace | null,
+    /** A Team or Home may ask somebody else first; the page opens that request. */
+    onApprovalPending?: TeamSectionContext['requestApproval']): LeveledSettingState<Id> {
+    type Value = LeveledSettingValueV1<Id>;
+    const me = place?.kind === 'me';
+    const project = place?.kind === 'project' ? place : null;
+    const teamPlace = place?.kind === 'team' || place?.kind === 'group' ? place : null;
+    const groupId = teamPlace?.kind === 'group' ? teamPlace.groupId : null;
+    const home = place?.kind === 'home';
+    const meScope = useActiveServerAccountScope(undefined, me);
+    const homeScope = useServerCredentialAccountScopeResolution(home ? place.serverId : null);
+    const projectRead = useProjectSessionDefaults({ projectRef: project?.projectRef, sourceRef: project?.sourceRef, demanded: project !== null });
+    const projectEditor = useProjectSessionDefaultsEditor({ read: projectRead, scope: project?.scope === 'shared' ? 'project' : 'personal-project' });
+    const teamBinding = useTeamBinding(teamPlace?.serverId ?? (me ? meScope?.serverId ?? '' : ''), teamPlace?.teamId ?? ME_TEAM ?? '');
+    const team = teamBinding.kind === 'bound' && teamBinding.state.kind === 'ready' ? teamBinding.state : null;
+    const group = useTeamGroup({ scope: team?.scope ?? null, address: team?.address ?? null, groupId: groupId ?? '', enabled: groupId !== null });
+    const scope = me ? meScope : home ? homeScope.kind === 'bound' ? homeScope.scope : null
+        : project ? projectRead.scope : teamBinding.kind === 'bound' ? teamBinding.scope : null;
+    const governance = useHomeGovernanceSnapshot(home ? scope : null);
+    const homeDefaults = useHomeSessionDefaultsSnapshot(me && ME_TEAM === null ? scope : null);
+
+    const subscribeAccount = React.useCallback((listener: () => void) => {
+        if (!scope) return () => {};
+        const unsubscribeKey = subscribeRawAccountSettingsKeys(scope, [id], listener);
+        const unsubscribeReadiness = subscribeRawAccountSettingsReadiness(scope, listener);
+        return () => { unsubscribeKey(); unsubscribeReadiness(); };
+    }, [scope, id]);
+    const readAccountChoice = React.useCallback((): unknown => {
+        const raw = scope ? readRetainedAccountSettingsRaw(scope) : undefined;
+        return raw === undefined ? UNOBSERVED : Object.hasOwn(raw, id) ? raw[id] : UNSET;
+    }, [scope, id]);
+    const accountChoice = React.useSyncExternalStore(subscribeAccount, readAccountChoice, readAccountChoice);
+
+    const admitted = projectRead.data?.context;
+    const stored = accountChoice === UNOBSERVED || accountChoice === UNSET ? null : StrictJsonValueSchema.safeParse(accountChoice);
+    const memberDefaults = accountChoice === UNOBSERVED ? admitted?.memberDefaults
+        : { settings: accountChoice === UNSET ? {} : { [id]: stored?.success ? stored.data : null } };
+    const policy = getOrganizationPolicySessionDefaults(readOrganizationPolicy());
+    const capturedContext = buildManagedSessionDefaultsContext({
+        context: admitted,
+        ...(team ? { primaryTeamId: team.team.id, team: team.team } : {}),
+        ...(home ? { home: governance?.data?.policy.sessionDefaults } : {}),
+        ...(me && ME_TEAM === null ? { home: homeDefaults?.data?.homeDefaults } : {}),
+        memberDefaults, policy,
+    });
+    const homeFailure = me && !homeDefaults?.data ? homeDefaults?.error : null;
+    const context = homeFailure ? { ...capturedContext, readFailures: { ...capturedContext.readFailures,
+        home: makeFailure('code' in homeFailure && typeof homeFailure.code === 'string' ? homeFailure.code : homeFailure.kind),
+    } } : capturedContext;
+    const names: Names = {
+        projectName: projectRead.data?.source?.name,
+        teamName: projectRead.data?.teamName ?? team?.team.name,
+        organization: context.policyDefaults?.organization,
+    };
+    const teamRepair = team?.team.policy.managedDefaultsStatus === 'repair_required';
+    const groupLayer = groupId ? context.teamDefaults?.groups[groupId] : undefined;
+    const placeSource = me ? 'member' : project ? project.scope === 'shared' ? 'project' : 'personal-project'
+        : home ? 'home' : groupId ? 'group' : 'team';
+    const ownDefaults = (me ? context.memberDefaults : project ? projectEditor.defaults
+        : home ? context.homeDefaults : groupId ? groupLayer : context.teamDefaults?.team) ?? EMPTY;
+    const choice = readLeveledSettingChoiceV1(ownDefaults.settings, id);
+    const unreadable = ((placeSource === 'team' || placeSource === 'group') && teamRepair)
+        || placeSource !== 'group' && Boolean(context.readFailures?.[placeSource]);
+    const own: Own<Value> = unreadable || choice?.ok === false ? { state: 'unreadable' }
+        : choice?.ok ? { state: 'chosen', value: choice.value } : { state: 'unset' };
+    const nextDefaults = resetChoice(ownDefaults, id);
+    const admittedContext = groupId ? { ...context, groupIds: [groupId] } : context;
+    const counts = resolveLeveledSettingV1({ ...admittedContext, id });
+    const nextContext: ManagedSessionDefaultsContext = me ? { ...admittedContext, memberDefaults: nextDefaults }
+        : project ? project.scope === 'shared' ? { ...admittedContext, projectDefaults: nextDefaults }
+            : { ...admittedContext, personalProjectDefaults: nextDefaults }
+        : home ? { ...admittedContext, homeDefaults: nextDefaults }
+        : { ...admittedContext, teamDefaults: {
+            team: groupId ? admittedContext.teamDefaults?.team ?? EMPTY : nextDefaults,
+            groups: groupId ? { ...admittedContext.teamDefaults?.groups, [groupId]: nextDefaults } : admittedContext.teamDefaults?.groups ?? {},
+        } };
+    const next = resolveLeveledSettingV1({ ...nextContext, id });
+
+    let status: LeveledSettingState<Id>['status'] = 'loading';
+    if (!place) status = 'unavailable';
+    else if (project) status = projectRead.data ? 'ready'
+        : projectRead.status === 'error' || projectRead.status === 'unavailable' ? 'unavailable' : 'loading';
+    else if (home) status = governance?.data ? 'ready' : governance?.error
+        || (homeScope.kind !== 'resolving' && homeScope.kind !== 'bound') ? 'unavailable' : 'loading';
+    else if (teamPlace || (me && ME_TEAM !== null)) status = team && (!groupId || group.status === 'ready' && group.group) ? 'ready'
+        : groupId !== null && group.status !== 'loading' || teamBinding.kind === 'bound' && teamBinding.state.kind === 'unavailable'
+            || teamBinding.kind !== 'bound' && teamBinding.kind !== 'resolving' ? 'unavailable' : 'loading';
+    else if (accountChoice !== UNOBSERVED && (homeDefaults?.data || homeFailure)) status = 'ready';
+
+    const homePolicy = governance?.data?.policy;
+    const write = !scope || status !== 'ready' || counts.lock ? null
+        : me ? async (value: Value | undefined) => {
+            const { sync } = await import('@/sync/sync');
+            const written = await sync.mutateAccountSettingsOnce({
+                expectedSettingsScope: scope,
+                expectedSettingsVersion: null,
+                rebaseOnConflict: true,
+                mutate(raw) {
+                    const { [id]: _previous, ...rest } = raw;
+                    return { settings: value === undefined ? rest : { ...rest, [id]: value }, value: undefined };
+                },
+            });
+            if (written.status === 'conflict' || written.status === 'outcomeUnknown') {
+                throw createActionExecuteFailureError(makeFailure(written.status === 'conflict'
+                    ? 'account_settings_mutation_conflict' : 'account_settings_mutation_outcome_unknown'));
+            }
+        } : project && projectEditor.access.editable && !unreadable ? async (value: Value | undefined) => {
+            const defaults = projectEditor.defaults;
+            await projectEditor.save(value === undefined ? resetChoice(defaults, id)
+                : { ...defaults, settings: { ...defaults.settings, [id]: StrictJsonValueSchema.parse(value) } });
+        } : home && homePolicy && governance?.data?.capabilities.manageTeamCreationPolicy && !governance.stale
+            ? async (value: Value | undefined) => {
+                const sessionDefaults = value === undefined ? nextDefaults
+                    : { ...ownDefaults, settings: { ...ownDefaults.settings, [id]: StrictJsonValueSchema.parse(value) } };
+                const result = await setHomeSessionDefaults({ scope, expectedRevision: homePolicy.revision,
+                    sessionDefaults: Object.keys(sessionDefaults).length > 0 ? sessionDefaults : null });
+                if (result.kind === 'failed') throw domainFailure(result.failure);
+                if (result.kind === 'approval_pending') onApprovalPending?.(result.artifactId);
+            } : teamPlace && team?.mutationsAvailable && !teamRepair && (!groupId || group.isCurrent) && memberDefaultsAccess(teamPlace, team.team.capabilities, group.group?.capabilities).editable
+                ? async (value: Value | undefined) => {
+                    const defaults = value === undefined ? nextDefaults
+                        : { ...ownDefaults, settings: { ...ownDefaults.settings, [id]: StrictJsonValueSchema.parse(value) } };
+                    const result = await setTeamPolicy({ scope, address: team.address, ...buildMemberDefaultsPatch(teamPlace, defaults) });
+                    if (result.kind === 'failed') throw domainFailure(result.failure);
+                } : null;
+
+    const intentKey = JSON.stringify([id, scope?.serverId, scope?.accountId, place?.kind, project?.projectRef.projectKey,
+        project?.sourceRef?.sourceId, project?.scope, teamPlace?.teamId, groupId]);
+    type Save = Readonly<{ key: string; intent: Value | undefined; failure: ActionExecuteFailure | null }>;
+    const pending = React.useRef<string | null>(null);
+    const [savingKey, setSavingKey] = React.useState<string | null>(null);
+    const [refusal, setRefusal] = React.useState<Save | null>(null);
+    const save = async (value: Value | undefined) => {
+        if (!write || pending.current || (value === undefined ? own.state === 'unset' : own.state === 'chosen' && sameStrictJsonValue(own.value, value))) return;
+        pending.current = intentKey;
+        setSavingKey(intentKey);
+        setRefusal(null);
+        try {
+            if (value !== undefined && !safeParse(LEVELED_SETTINGS_V1[id].schema, value).success) {
+                throw createActionExecuteFailureError(makeFailure('invalid_parameters'));
+            }
+            await write(value);
+        } catch (error) {
+            if (isTeamActionApprovalPendingError(error)) onApprovalPending?.(error.registration);
+            else setRefusal({ key: intentKey, intent: value, failure: readFailure(error) });
+        } finally {
+            pending.current = null;
+            setSavingKey(null);
+        }
+    };
+    return {
+        status, own, counts, next, candidates: candidatesFor(admittedContext, id, names), names, lock: counts.lock,
+        canEdit: write !== null, saving: savingKey === intentKey, failure: refusal?.key === intentKey ? refusal.failure : null,
+        choose: save, reset: () => save(undefined), retry: async () => { if (refusal?.key === intentKey) await save(refusal.intent); },
+    };
+}

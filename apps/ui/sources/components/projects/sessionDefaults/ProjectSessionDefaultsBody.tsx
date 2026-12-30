@@ -15,6 +15,7 @@ import {
   useProjectSessionDefaultsEditor,
   useProjectSessionDefaultsSelection,
 } from '@/hooks/projects/useProjectSessionDefaults';
+import type { LeveledSettingPlace } from '@/hooks/settings/useLeveledSetting';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { t } from '@/text';
 
@@ -48,8 +49,15 @@ export const ProjectSessionDefaultsBody = React.memo(
       read,
       scope: scope === 'me' ? 'personal-project' : 'project',
     });
+    const projectRef = selection?.projectRef;
+    const sourceRef = selection?.sourceRef;
+    const workPlace = React.useMemo<LeveledSettingPlace | undefined>(() => projectRef ? {
+      kind: 'project', scope: scope === 'me' ? 'personal' : 'shared', serverId: projectRef.serverId, projectRef,
+      ...(sourceRef ? { sourceRef } : {}),
+    } : undefined, [projectRef, scope, sourceRef]);
     return (
       <ProjectSessionDefaultsView
+        workPlace={workPlace}
         testID={testID}
         projectName={projectName}
         serverId={props.workspaceRef.serverId}
@@ -85,6 +93,8 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
     scope: DefaultsScope;
     onScopeChange: (scope: DefaultsScope) => void;
     addressKey?: string;
+    /** Where the settings for working agents are read and saved on this page. */
+    workPlace?: LeveledSettingPlace;
     status: SessionDefaultsRead['status'];
     data: SessionDefaultsRead['data'];
     onRetry: SessionDefaultsRead['refresh'];
@@ -232,6 +242,7 @@ export const ProjectSessionDefaultsView = React.memo(function ProjectSessionDefa
               editable={props.editable}
               busy={props.busy}
               save={props.save}
+              workPlace={props.workPlace}
             />
           </React.Fragment>
         )}
