@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import type { InboxSharedCause } from '@/activity/presentation/inboxSharedCauses';
 import { DestinationInstanceHost, type DestinationNavigation } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Text } from '@/components/ui/text/Text';
-import { createMachineFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
+import { createMachineFixture, createMachineMetadataFixture, createSessionFixture, renderScreen } from '@/dev/testkit';
 import { createInboxAttentionFixture } from '@/dev/testkit/fixtures/inboxFixtures';
 import type { InboxModel } from '@/hooks/inbox/useInboxModel';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -43,7 +43,7 @@ async function renderNeedsYou(sharedCauses: readonly InboxSharedCause[]) {
         buildSessionListRenderableFromSession(createSessionFixture({ id, serverId: HOME, encryptionMode: 'plain',
             metadata: { path: '/shop', host: 'workshop', name } }))])) } });
     storage.getState().applyMachines([createMachineFixture({ id: WORKSHOP,
-        metadata: { host: 'workshop', displayName: 'Workshop' } })], true, { sourceServerId: HOME });
+        metadata: createMachineMetadataFixture({ host: 'workshop', displayName: 'Workshop' }) })], true, { sourceServerId: HOME });
     const { InboxContent } = await import('../InboxContent');
     function HostedInbox(props: Readonly<{ causes: readonly InboxSharedCause[] }>) {
         const [route, setRoute] = React.useState('/inbox');
