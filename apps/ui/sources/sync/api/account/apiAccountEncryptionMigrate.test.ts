@@ -37,6 +37,19 @@ const PLAIN_REQUEST = AccountEncryptionMigrateRequestSchema.parse({
   ...EMPTY_STORAGE_DIRECTIVES,
 });
 
+const E2EE_REQUEST = AccountEncryptionMigrateRequestSchema.parse({
+  ...PLAIN_REQUEST,
+  toMode: 'e2ee',
+  settingsContent: { t: 'encrypted', c: 'cipher' },
+  keyProof: {
+    v: 1,
+    publicKey: 'public-key',
+    signature: 'request-signature',
+    contentPublicKey: 'content-public-key',
+    contentPublicKeySig: 'content-key-signature',
+  },
+});
+
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
@@ -82,6 +95,38 @@ describe('migrateAccountEncryptionMode', () => {
     await expect(migrateAccountEncryptionMode({ token: 't' }, PLAIN_REQUEST, { retry: 'none' }))
       .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
         && error.status === status && error.message === t(messageKey) && error.requestId === 'migration-request');
+  });
+
+  it.each([
+    { name: 'the Home refusing opt-out', request: PLAIN_REQUEST, body: { error: 'not_found' },
+      code: 'not_found', message: 'Encryption opt-out is not enabled on this server' },
+    { name: 'a missing response to an E2EE migration', request: E2EE_REQUEST, body: { error: 'not_found' },
+      code: 'not_found', message: t('settingsAccount.encryptionUpdateFailed') },
+    { name: 'a migration route that is unavailable', request: PLAIN_REQUEST,
+      body: { statusCode: 404, error: 'Not Found', message: 'Route POST:/v1/account/encryption/migrate not found' },
+      code: undefined, message: t('settingsAccount.encryptionUpdateFailed') },
+    { name: 'a different typed refusal', request: PLAIN_REQUEST, body: { error: 'not-found' },
+      code: 'not-found', message: t('settingsAccount.encryptionUpdateFailed') },
+  ])('presents $name and retains the response identity', async ({ request, body, code, message }) => {
+    const response = jsonResponse(body, 404);
+    response.headers.set('x-request-id', 'migration-request');
+    fetchBoundary.mockResolvedValueOnce(response);
+    await expect(migrateAccountEncryptionMode({ token: 't' }, request, { retry: 'none' }))
+      .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === code
+        && error.status === 404 && error.message === message && error.requestId === 'migration-request');
+  });
+
+  it('presents a missing plugin inventory with its own response identity', async () => {
+    const { createServerFetchForActiveServer } = await import('@/sync/http/client');
+    fetchBoundary.mockImplementation(async url => {
+      if (new URL(String(url)).pathname === '/v1/account/encryption/migrate/plugin-records/inventory') {
+        return Response.json({ error: 'not_found' }, { status: 404, headers: { 'x-request-id': 'inventory-request' } });
+      }
+      return jsonResponse({ items: [] });
+    });
+    await expect(readAccountEncryptionMigrationPluginDataInventory(createServerFetchForActiveServer()))
+      .rejects.toSatisfy((error: unknown) => error instanceof HappyError && error.code === 'not_found'
+        && error.status === 404 && error.message === t('settingsAccount.encryptionUpdateFailed') && error.requestId === 'inventory-request');
   });
 
   it('reads both plugin inventories and refuses a malformed Home response', async () => {
@@ -214,24 +259,7 @@ describe('migrateAccountEncryptionMode', () => {
     await expect(
       migrateAccountEncryptionMode(
         { token: 't' },
-        AccountEncryptionMigrateRequestSchema.parse({
-          toMode: 'e2ee',
-          expectedAccountVersion: 3,
-          expectedSigningKeyFingerprint: 'aemk1_signing',
-          expectedContentKeyFingerprint: 'aemk1_content',
-          expectedSettingsVersion: 0,
-          settingsContent: { t: 'encrypted', c: 'cipher' },
-          connectedServices: { action: 'assert_empty' },
-          automations: { action: 'assert_empty' },
-          keyProof: {
-            v: 1,
-            publicKey: 'public-key',
-            signature: 'request-signature',
-            contentPublicKey: 'content-public-key',
-            contentPublicKeySig: 'content-key-signature',
-          },
-          ...EMPTY_STORAGE_DIRECTIVES,
-        }),
+        E2EE_REQUEST,
       ),
     ).resolves.toMatchObject({ success: true, mode: 'e2ee' });
     expect(fetchBoundary).toHaveBeenCalledTimes(1);

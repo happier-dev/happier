@@ -1,3 +1,4 @@
+import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   readServerHttpRequestBodyUtf8ByteLengthV1, SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1,
 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -20,6 +21,7 @@ import {
   AccountEncryptionMigrateCollectionRowInventorySchema,
   AccountEncryptionMigratePluginRecordsSchema,
   AccountEncryptionMigrateAnyErrorResponseSchema,
+  AccountEncryptionMigrateNotFoundResponseSchema,
   type AccountEncryptionMigrateRequest,
 } from '@happier-dev/protocol/account/encryptionMigrate';
 
@@ -72,7 +74,22 @@ export function isAccountEncryptionMigrationTransactionDeadline(error: unknown):
     && 'reason' in error.details && error.details.reason === 'transaction_deadline';
 }
 
-export function accountEncryptionMigrationResponseError(status: number, data: unknown, requestId?: string): HappyError {
+export function accountEncryptionMigrationResponseError(
+  status: number,
+  data: unknown,
+  requestId?: string,
+  migrationToMode?: AccountEncryptionMigrateRequest['toMode'],
+): HappyError {
+  if (status === 404) {
+    const optOutUnavailable = migrationToMode === 'plain' && AccountEncryptionMigrateNotFoundResponseSchema.safeParse(data).success;
+    const error = data !== null && typeof data === 'object' && 'error' in data ? data.error : undefined;
+    const code = readActionErrorCodeV1({ code: error }) ?? readActionErrorCodeV1(data) ?? undefined;
+    return new HappyError(optOutUnavailable ? 'Encryption opt-out is not enabled on this server' : t('settingsAccount.encryptionUpdateFailed'), false, {
+      status, requestId, code,
+      kind: optOutUnavailable ? 'config' : 'server',
+    });
+  }
+
   if (status === 403 && data !== null && typeof data === 'object'
     && 'error' in data && data.error === 'present_user_required') {
     return new HappyError(t('settingsActions.reasons.presentUserRequired'), false, {
@@ -83,13 +100,6 @@ export function accountEncryptionMigrationResponseError(status: number, data: un
   const parsedError = AccountEncryptionMigrateAnyErrorResponseSchema.safeParse(data);
   if (parsedError.success) {
     const err = parsedError.data;
-    if (err.error === 'not_found') {
-      return new HappyError('Encryption opt-out is not enabled on this server', false, {
-        status, requestId,
-        kind: 'config',
-        code: err.error,
-      });
-    }
     if (err.error === 'invalid-params' && err.reason) {
       const message = err.reason === 'workflow_admission_approval_pending' ? t('workflows.review.prAdmissionMigrationBlocked')
         : err.reason === 'home_computers_present' ? t('settingsAccount.encryptionCloudComputersBlock')
@@ -118,13 +128,6 @@ export function accountEncryptionMigrationResponseError(status: number, data: un
       kind: 'server',
       code: err.error,
       ...(err.error === ARTIFACT_KEY_HANDOFF_REQUIRED_V1 || err.error === 'version-mismatch' ? { details: err } : {}),
-    });
-  }
-
-  if (status === 404) {
-    return new HappyError('Encryption opt-out is not enabled on this server', false, {
-      status, requestId,
-      kind: 'config',
     });
   }
 
@@ -194,7 +197,9 @@ export async function migrateAccountEncryptionMode(
       );
     }
 
-    throw accountEncryptionMigrationResponseError(response.status, data, response.headers.get('x-request-id') ?? undefined);
+    throw accountEncryptionMigrationResponseError(
+      response.status, data, response.headers.get('x-request-id') ?? undefined, request.toMode,
+    );
   };
   if (options.retry === 'none') {
     return await migrateOnce();
