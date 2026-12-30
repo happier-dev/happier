@@ -13,7 +13,7 @@ const router = await vi.hoisted(async () => (await import('@/dev/testkit/mocks/r
 vi.mock('expo-router', () => router.module);
 
 const { t } = await import('@/text');
-const { DeploymentTestsView } = await import('./DeploymentTestsView');
+const { DeploymentTestsView, deploymentTestEntries } = await import('./DeploymentTestsView');
 const { versionName, versionValueWords } = await import('./versionWords');
 
 afterEach(() => { standardCleanup(); router.resetParams(); });
@@ -46,4 +46,18 @@ it('leaves a test the results already closed out of what waits for somebody', as
     await screen.update(page('record'));
     expect(screen.getTextContent()).not.toContain(t('visitorVersions.waitsForYou'));
     expect(screen.getTextContent()).toContain(t('visitorVersions.resFew'));
+});
+
+it('lists a Project test in each Environment where it runs and preserves the Insights scope', () => {
+    const change = createVisitorChanges()[1]!;
+    const production = { ...change.environments[0]!, environmentId: 'production' };
+    const preview = { ...production, environmentId: 'preview', changedAtMs: production.changedAtMs + 1 };
+    const flag = { ...production, test: null };
+    const changes = [{ ...change, environments: [production, preview] },
+        { ...change, key: 'flag', environments: [flag] }];
+
+    expect(deploymentTestEntries(changes).map(({ change, version }) => [change.key, version.environmentId]))
+        .toEqual([[change.key, 'preview'], [change.key, 'production']]);
+    expect(deploymentTestEntries(changes, 'production').map(({ version }) => version.environmentId))
+        .toEqual(['production']);
 });

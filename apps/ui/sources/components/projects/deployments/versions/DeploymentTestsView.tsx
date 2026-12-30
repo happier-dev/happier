@@ -24,14 +24,13 @@ import { changeTitle, versionLetter, versionTestRuns, versionValueWords } from '
 
 export type DeploymentTestEntry = Readonly<{ change: DeploymentChangeView; version: DeploymentVersionView }>;
 
-/** The tests of one Environment, in the order waiting, running, finished. */
-export function deploymentTestEntries(changes: readonly DeploymentChangeView[], environmentId: string): readonly DeploymentTestEntry[] {
+/** The tests in the Project or in one Environment, in the order waiting, running, finished. */
+export function deploymentTestEntries(changes: readonly DeploymentChangeView[], environmentId?: string): readonly DeploymentTestEntry[] {
     const rank = (version: DeploymentVersionView) => testWaits(version.test) ? 0
         : version.test?.state === 'draft' ? 1 : versionTestRuns(version) ? 2 : version.test?.state === 'planned' ? 3 : 4;
-    return changes.flatMap((change) => {
-        const version = change.environments.find((candidate) => candidate.environmentId === environmentId);
-        return version?.test ? [{ change, version }] : [];
-    }).sort((a, b) => rank(a.version) - rank(b.version) || b.version.changedAtMs - a.version.changedAtMs);
+    return changes.flatMap((change) => change.environments.flatMap((version) =>
+        version.test && (environmentId === undefined || version.environmentId === environmentId) ? [{ change, version }] : [],
+    )).sort((a, b) => rank(a.version) - rank(b.version) || b.version.changedAtMs - a.version.changedAtMs);
 }
 
 function useStateLine(nowMs: number, row: boolean) {
@@ -52,7 +51,7 @@ function useStateLine(nowMs: number, row: boolean) {
 type TestGroup = 'waits' | 'running' | 'planned' | 'done';
 const GROUPS: readonly TestGroup[] = ['waits', 'running', 'planned', 'done'];
 
-function groupOf(version: DeploymentVersionView): TestGroup {
+export function deploymentTestGroup(version: DeploymentVersionView): TestGroup {
     const state = version.test?.state;
     if (state === 'draft' || testWaits(version.test)) return 'waits';
     if (versionTestRuns(version)) return 'running';
@@ -87,7 +86,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     removable?: ReadonlySet<string>;
 }>) {
     // Many tests are searched and compared; a few stand large, each in the shape of where it is.
-    const many = entries.length > LARGE_TESTS || entries.filter(({ version }) => groupOf(version) === 'running').length > LARGE_RUNNING;
+    const many = entries.length > LARGE_TESTS || entries.filter(({ version }) => deploymentTestGroup(version) === 'running').length > LARGE_RUNNING;
     const stateLine = useStateLine(nowMs, many);
     const phone = useDeviceType() === 'phone';
     const [query, setQuery] = React.useState('');
@@ -98,9 +97,9 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     }
     const wanted = query.trim().toLocaleLowerCase();
     const found = entries.filter(({ change, version }) => [changeTitle(change), change.key, change.sentence, ...version.choices.flatMap((choice) => [choice.name, versionValueWords(choice.value)])].filter(Boolean).join(' ').toLocaleLowerCase().includes(wanted)
-        && (state === null || groupOf(version) === state) && (person === null || version.changedByName === person));
-    const running = found.filter(({ version }) => groupOf(version) === 'running');
-    const groups = GROUPS.map((id) => ({ id, title: groupTitle(id), rows: found.filter(({ version }) => groupOf(version) === id) }));
+        && (state === null || deploymentTestGroup(version) === state) && (person === null || version.changedByName === person));
+    const running = found.filter(({ version }) => deploymentTestGroup(version) === 'running');
+    const groups = GROUPS.map((id) => ({ id, title: groupTitle(id), rows: found.filter(({ version }) => deploymentTestGroup(version) === id) }));
     const people = [...new Set(entries.flatMap(({ version }) => version.changedByName ?? []))].sort((a, b) => a.localeCompare(b));
     const answerOf = ({ change, version }: DeploymentTestEntry) => {
         const reading = readings[change.key];
@@ -109,7 +108,7 @@ export const DeploymentTestsView = React.memo(function DeploymentTestsView({ ent
     };
     const partsOf = (entry: DeploymentTestEntry) => ({ change: entry.change, version: entry.version, reading: readings[entry.change.key] ?? null, answer: answerOf(entry), words: stateLine(entry.version), onOpen });
     const inState = (...states: readonly (string | undefined)[]) => found.filter(({ version }) => states.includes(version.test?.state));
-    const ready = inState('draft', 'planned'), waiting = found.filter(({ version }) => testWaits(version.test)), done = found.filter(({ version }) => groupOf(version) === 'done');
+    const ready = inState('draft', 'planned'), waiting = found.filter(({ version }) => testWaits(version.test)), done = found.filter(({ version }) => deploymentTestGroup(version) === 'done');
     return (
         <ItemList testID="visitor-tests" pageColumn="wide">
             <PageHeader title={t('visitorVersions.tests')} {...(phone ? {} : { alwaysShowTitle: true, actionsPlacement: 'page' as const })}

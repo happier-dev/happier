@@ -287,7 +287,7 @@ function ProjectCockpitPage(props: ProjectCockpitShellProps & Pick<ProjectSurfac
     }
 
     if (props.surface === 'experiments') {
-        return <ProjectExperimentsBody workspaceRef={props.workspaceRef} />;
+        return <ProjectExperimentsBody workspaceRef={props.workspaceRef} isFocused={props.isFocused} />;
     }
 
     if (props.surface === 'defaults') {
