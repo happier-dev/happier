@@ -1278,7 +1278,7 @@ export class AgentStateRequestStore {
             if (entry.turnId !== undefined && predecessor?.turnId === entry.turnId) {
                 if (typeof predecessor.createdAt === 'number' && predecessor.createdAt !== entry.createdAt) {
                     entry.replacedRequestCreatedAt = predecessor.createdAt;
-                } else if (existingOutstanding?.replacedRequestCreatedAt !== undefined) {
+                } else if (typeof existingOutstanding?.replacedRequestCreatedAt === 'number') {
                     entry.replacedRequestCreatedAt = existingOutstanding.replacedRequestCreatedAt;
                 }
             }

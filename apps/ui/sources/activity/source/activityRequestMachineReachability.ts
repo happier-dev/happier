@@ -66,9 +66,10 @@ export function createActivityRequestMachineReachabilitySelector() {
                 published = undefined;
             }
         }
-        if (!tables) return undefined;
+        const currentTables = tables;
+        if (!currentTables) return undefined;
         const read = (index: 0 | 1) => {
-            const table = tables[index];
+            const table = currentTables[index];
             const changed = table.update(source, state);
             const previous = published?.[index];
             if (previous && !changed && !machinesChanged && !scopesChanged) return previous;
