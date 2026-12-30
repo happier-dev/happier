@@ -61,8 +61,11 @@ export type WorkflowSentenceChipProps = Readonly<{
    * control, so the card stays the one press target and the card's name covers it for assistive tech.
    */
   onPress?: () => void;
-  /** `compact`: the card's smaller sentence (lab `.lw-sent`), at the meta size. The editor keeps the reading size. */
-  size?: 'compact';
+  /**
+   * `compact`: the card's smaller sentence (lab `.lw-sent`), at the meta size. The editor keeps the reading size.
+   * `title`: the sentence is a flow sheet's own question, so its choices read at the title's size.
+   */
+  size?: 'compact' | 'title';
   anchorRef?: React.Ref<View>;
   testID?: string;
 }>;
@@ -112,11 +115,13 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
       />
     ));
   const compact = props.size === 'compact';
+  const title = props.size === 'title';
   const labelStyle = [
     styles.label,
     compact ? styles.compactLabel : null,
+    title ? styles.titleLabel : null,
     props.mono ? styles.mono : null,
-    filled && (props.kind === 'step' || props.kind === 'verb')
+    filled && !title && (props.kind === 'step' || props.kind === 'verb')
       ? compact ? styles.compactSelectedLabel : styles.selectedLabel
       : null,
     quiet && !filled ? compact ? styles.compactQuietLabel : styles.quietLabel : null,
@@ -163,6 +168,7 @@ export const WorkflowSentenceChip = React.memo(function WorkflowSentenceChip(
           styles.chip,
           props.wraps ? styles.wrappingChip : null,
           compact ? styles.compactChip : null,
+          title ? styles.titleChip : null,
           { borderColor, borderWidth: props.open === true ? 1.5 : 1 },
           filled ? { backgroundColor: theme.colors.surface.selected } : null,
           pressed ? { backgroundColor: theme.colors.surface.pressed } : null,
@@ -288,6 +294,15 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: (theme.space.s20 + theme.space.s2) / 2,
     paddingHorizontal: theme.space.s8,
     gap: theme.space.s4,
+  },
+  titleChip: {
+    height: 'auto',
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.space.s10,
+    paddingVertical: theme.space.s2,
+  },
+  titleLabel: {
+    ...Typography.variant('display'),
   },
   compactLabel: {
     ...Typography.variant('meta'),

@@ -5,7 +5,7 @@ import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/tr
 
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { MenuRowValue } from '@/components/ui/lists/SelectableRow';
@@ -13,7 +13,8 @@ import { FloatingOverlay, type FloatingOverlayArrow } from '@/components/ui/over
 import { Text } from '@/components/ui/text/Text';
 import { WorkflowRunComputerLine } from '@/components/workflows/presentation/WorkflowRunComputerLine';
 import { useScheduledPresetRule } from '@/components/settings/machines/managed/useScheduledPresetRule';
-import { WorkflowSentenceChip, WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
+import { SentenceChoice } from '@/components/workflows/sentence/SentenceChoice';
+import { WorkflowSentenceUnit } from '@/components/workflows/sentence/WorkflowSentenceChip';
 import { workflowSentenceStyles } from '@/components/workflows/sentence/workflowSentenceStyles';
 import { formatCronSentence, formatTriggerSummary, monthlyDayId, monthlyDayOptions, weekdayName } from '@/components/workflows/triggers/formatTriggerSummary';
 import { lowerTriggerSentenceStart } from '@/components/workflows/triggers/lowerTriggerSentenceStart';
@@ -110,35 +111,6 @@ function editorRefusal(result: NewSessionAutomationIncomplete): string {
 function ScheduledPresetRule(props: Readonly<{ testID: string; placement: NonNullable<NewSessionAutomationControls['presetPlacement']> }>) {
     const rule = useScheduledPresetRule(props.placement);
     return rule === null ? null : <Text testID={props.testID} variant="body" style={styles.summaryRule}>{rule}</Text>;
-}
-
-/** One choice of the sentence and the menu it opens: the shared sentence chip over the app's dropdown. */
-function SentenceChoice(props: Readonly<{
-    testID: string;
-    title: string;
-    label: string;
-    items: readonly DropdownMenuItem[];
-    selectedId: string;
-    onSelect: (id: string) => void;
-}>) {
-    const [open, setOpen] = React.useState(false);
-    const anchorRef = React.useRef<View>(null);
-    return <DropdownMenu
-        testID={`${props.testID}-menu`}
-        open={open}
-        onOpenChange={setOpen}
-        items={props.items}
-        selectedId={props.selectedId}
-        matchTriggerWidth={false}
-        popoverPhonePresentation="sheet"
-        popoverAccessibilityLabel={props.title}
-        onSelect={(id) => {
-            setOpen(false);
-            props.onSelect(id);
-        }}
-        trigger={({ toggle }) => <WorkflowSentenceChip anchorRef={anchorRef} testID={props.testID} kind="option" caret
-            title={props.title} label={props.label} open={open} hasPopup="menu" onPress={toggle} />}
-    />;
 }
 
 /**
