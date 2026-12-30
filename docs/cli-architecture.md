@@ -8924,9 +8924,11 @@ tasks consume the cli-common relay-access selection owner. Native executables
 resolve in the addressed host's environment.
 
 Managed Personal Home installation runs the SQLite migration phase with the
-updater's forward-recovery contract. Ordinary start and restart of an installed
-Personal Home start the service with SQLite auto-migration disabled and require
-a fresh startup receipt for the same Home identity and listener.
+updater's forward-recovery contract. A stopped Personal Home starts with SQLite
+auto-migration disabled and requires a fresh startup receipt for the same Home
+identity and listener. Restart has the same requirements. On Linux, starting an
+already active Personal Home verifies the listener's health and Home identity
+and leaves the running service and its receipt untouched.
 Packaged PostgreSQL, MySQL and PGlite migration deploys also require the
 updater contract when an irreversible migration is pending. A release
 migration already recorded as finished and not rolled back in the target

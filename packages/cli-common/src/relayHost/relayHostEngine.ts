@@ -548,7 +548,7 @@ async function probeLocalPortOpen(params: Readonly<{ host: string; port: number;
   });
 }
 
-async function fetchLocalJson(params: Readonly<{ url: string; timeoutMs: number }>): Promise<{
+async function fetchLocalJson(params: Readonly<{ url: string; timeoutMs: number; redirect?: 'error' }>): Promise<{
   ok: boolean;
   status: number;
   body: unknown;
@@ -558,6 +558,7 @@ async function fetchLocalJson(params: Readonly<{ url: string; timeoutMs: number 
   try {
     const response = await fetch(params.url, {
       signal: controller.signal,
+      redirect: params.redirect,
       headers: {
         accept: 'application/json',
       },
@@ -2637,8 +2638,14 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             channel,
             defaults,
           });
-          const requiresFreshPersonalHomeReceipt = personalHomeLayout !== null
+          const verifiesPersonalHomeStart = personalHomeLayout !== null
             && (parsed.action === 'start' || parsed.action === 'restart');
+          const alreadyRunningPersonalHome = verifiesPersonalHomeStart
+            && parsed.action === 'start'
+            && !closeSignup
+            && (backend === 'systemd-user' || backend === 'systemd-system')
+            && resolveLocalSystemdUnitState({ backend, unitName: serviceName }).activeState === 'active';
+          const requiresFreshPersonalHomeReceipt = verifiesPersonalHomeStart && !alreadyRunningPersonalHome;
           const lifecycleEnvPath = personalHomeLayout
             ? join(personalHomeLayout.configDir, 'server.env')
             : join(defaults.configDir, 'server.env');
@@ -2650,10 +2657,9 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
             ? join(personalHomeLayout.dataDir, 'startup-receipt.json')
             : '';
           const lifecycleReceiptNonce = requiresFreshPersonalHomeReceipt ? randomUUID() : '';
-          const expectedPersonalHomeIdentity = requiresFreshPersonalHomeReceipt && personalHomeLayout
+          const expectedPersonalHomeIdentity = verifiesPersonalHomeStart && personalHomeLayout
             ? (await readCanonicalPersonalHomeIdentity(personalHomeLayout)).homeServerIdentityId
             : '';
-          if (requiresFreshPersonalHomeReceipt) await rm(lifecycleReceiptPath, { force: true });
           const ensureLocalRelayHealthy = async (serviceStartTime: number): Promise<void> => {
             if (!runCommands || (closeSignup && deps.localInstallPolicy?.skipHealthCheck === true)
               || (parsed.action !== 'start' && parsed.action !== 'restart' && parsed.action !== 'activate')) {
@@ -2670,7 +2676,18 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
               stdoutPath: join(defaults.logDir, 'server.out.log'),
               serviceStartTime,
             });
-            if (requiresFreshPersonalHomeReceipt) {
+            if (alreadyRunningPersonalHome) {
+              const { FeaturesResponseSchema } = await import('@happier-dev/protocol/features/payload/featuresResponseSchema');
+              const response = await fetchLocalJson({
+                url: new URL('/v1/features', baseUrl).href,
+                timeoutMs: Math.max(1, LOCAL_RELAY_CONTROL_HEALTH_TIMEOUT_MS - (Date.now() - serviceStartTime)),
+                redirect: 'error',
+              });
+              const features = FeaturesResponseSchema.safeParse(response.body);
+              if (!response.ok || features.data?.capabilities.serverIdentity?.serverIdentityId !== expectedPersonalHomeIdentity) {
+                throw new Error(`The listener at ${baseUrl} did not report the expected Personal Home identity.`);
+              }
+            } else if (requiresFreshPersonalHomeReceipt) {
               const baseUrlObject = new URL(baseUrl);
               const receipt = await waitForRelayRuntimeStartupReceipt({
                 path: lifecycleReceiptPath,
@@ -2685,6 +2702,13 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
               }
             }
           };
+
+          if (alreadyRunningPersonalHome) {
+            parsed.signal?.throwIfAborted();
+            await ensureLocalRelayHealthy(Date.now());
+            return;
+          }
+          if (requiresFreshPersonalHomeReceipt) await rm(lifecycleReceiptPath, { force: true });
 
           const serverBinaryName = process.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
           const definition = buildServiceDefinition({
