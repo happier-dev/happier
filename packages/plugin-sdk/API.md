@@ -4312,6 +4312,7 @@
 | `./sessions` | `hasSessionInputContentV1` | value | any |
 | `./sessions` | `isChangeTitleToolNameAlias` | value | any |
 | `./sessions` | `isNonSteerablePromptPayload` | value | any |
+| `./sessions` | `isSessionInputClearlyRefusedV1` | value | any |
 | `./sessions` | `isSlashCommandSupported` | value | any |
 | `./sessions` | `normalizeSessionAttachmentUploadPath` | value | any |
 | `./sessions` | `normalizeSlashCommandName` | value | any |

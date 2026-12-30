@@ -11667,6 +11667,10 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.promptInvalid'
     | 'plugins.triage.surface.session.promptMissing'
     | 'plugins.triage.surface.session.promptUnavailable'
+    | 'plugins.triage.surface.session.refusedArchived'
+    | 'plugins.triage.surface.session.refusedMessage'
+    | 'plugins.triage.surface.session.refusedNoAccess'
+    | 'plugins.triage.surface.session.refusedStillTaken'
     | 'plugins.triage.surface.session.rejected.existingSession'
     | 'plugins.triage.surface.session.rejected.orchestration'
     | 'plugins.triage.surface.session.rejected.orchestrationRequiresComputer'
@@ -11681,6 +11685,7 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.surface.session.reviewLinkPending'
     | 'plugins.triage.surface.session.reviewStartUnsupported'
     | 'plugins.triage.surface.session.selectedSessionName'
+    | 'plugins.triage.surface.session.sendUnknown'
     | 'plugins.triage.surface.session.sentTo'
     | 'plugins.triage.surface.session.sessionCandidatesEmpty'
     | 'plugins.triage.surface.session.sessionCandidatesUnavailable'
@@ -24019,6 +24024,10 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.promptInvalid",
   "plugins.triage.surface.session.promptMissing",
   "plugins.triage.surface.session.promptUnavailable",
+  "plugins.triage.surface.session.refusedArchived",
+  "plugins.triage.surface.session.refusedMessage",
+  "plugins.triage.surface.session.refusedNoAccess",
+  "plugins.triage.surface.session.refusedStillTaken",
   "plugins.triage.surface.session.rejected.existingSession",
   "plugins.triage.surface.session.rejected.orchestration",
   "plugins.triage.surface.session.rejected.orchestrationRequiresComputer",
@@ -24033,6 +24042,7 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.surface.session.reviewLinkPending",
   "plugins.triage.surface.session.reviewStartUnsupported",
   "plugins.triage.surface.session.selectedSessionName",
+  "plugins.triage.surface.session.sendUnknown",
   "plugins.triage.surface.session.sentTo",
   "plugins.triage.surface.session.sessionCandidatesEmpty",
   "plugins.triage.surface.session.sessionCandidatesUnavailable",
