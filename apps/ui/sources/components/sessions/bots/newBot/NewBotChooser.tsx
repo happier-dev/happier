@@ -10,6 +10,7 @@ import { BOTS_GLYPH } from '@/components/sessions/bots/botsGlyph';
 import { openNewBotDraft } from '@/components/sessions/bots/newBotDraft';
 import { useAskHappierOpener } from '@/components/sessions/bots/useAskHappierOffer';
 import { SessionBotFace } from '@/components/sessions/bots/face/SessionBotFace';
+import { nameFromOwnWords, type OwnWordsMatch } from '@/components/sessions/bots/newBot/ownWordsBot';
 import { OwnWordsBotDetail } from '@/components/sessions/bots/newBot/OwnWordsBotDetail';
 import { BotTemplateFace } from '@/components/sessions/bots/templates/BotTemplateFace';
 import { BotTemplateRecipientContent } from '@/components/sessions/bots/templates/BotTemplateRecipientScreen';
@@ -70,7 +71,10 @@ const OWN_WORDS_CHOICE: Choice = { kind: 'own', key: OWN_WORDS_KEY };
 
 const rowKey = (row: CatalogRow) => 'content' in row ? row.key : `template.${row.key}`;
 
-export type NewBotChooserProps = CustomModalInjectedProps;
+export type NewBotChooserProps = CustomModalInjectedProps & Readonly<{
+  /** Reads which template does the job these words describe; no answer makes a Bot of the words alone. */
+  matchOwnWords?: (words: string) => OwnWordsMatch | null;
+}>;
 
 /**
  * New bot: one card for every way in (lab session-orchestration N1, owner R6). Edge to edge with no title band and a
@@ -91,10 +95,17 @@ export function NewBotChooser(props: NewBotChooserProps) {
   );
   const standalone = storeKinds.botTemplate.useList({ query }, { presented: true });
   const received = useReceivedBotTemplates(query, true);
-  const bundled = useBundledBotTemplates(query);
+  const found = useBundledBotTemplates(query);
+  const { matchOwnWords } = props;
+  const ownWords = React.useMemo(() => words ? matchOwnWords?.(words) ?? null : null, [matchOwnWords, words]);
+  const described = React.useMemo(() => ownWords ? { words, name: ownWords.name } : undefined, [ownWords, words]);
+  // The template that does the described job stays in reach, also when the words don't name it.
+  const bundled = React.useMemo(() => ownWords && !found.some(({ source }) => source.contributionId === ownWords.template.source.contributionId)
+    ? [ownWords.template, ...found] : found, [found, ownWords]);
   const [choice, setChoice] = React.useState<Choice | null>(null);
   // Naming a template looks for it; any other words describe a Bot of the person's own.
-  const named = words ? bundled.find(({ identity }) => identity.name.toLowerCase().includes(words.toLowerCase())) : undefined;
+  const namedSearch = words.toLowerCase();
+  const named = namedSearch ? found.find(({ identity, row }) => [identity.name, row.title].some(name => name.toLowerCase().includes(namedSearch))) : undefined;
   const firstBundled = named ?? (words ? undefined : bundled[0]);
   const { onClose } = props;
   const backToList = React.useCallback(() => setChoice(null), []);
@@ -104,26 +115,26 @@ export function NewBotChooser(props: NewBotChooserProps) {
   // this card: Blank bot opens the ordinary Bot draft (the composer's Send creates it), Ask Happier its guide.
   const { execute: executeAuthoring } = useMountedActionExecution(scope);
   const openAskHappier = useAskHappierOpener();
-  const openDraft = React.useCallback((face?: SessionBotFaceV1, firstMessage?: string) => {
+  const openDraft = React.useCallback((face?: SessionBotFaceV1, firstMessage?: string, name?: string) => {
     const lifetime = captureActiveServerAccountScopeLifetime();
     if (!lifetime) return;
     fireAndForget(
-      openNewBotDraft(lifetime, executeAuthoring, face, firstMessage).then((result) => {
+      openNewBotDraft(lifetime, executeAuthoring, face, firstMessage, name).then((result) => {
         if (result.kind === 'opened') onClose();
       }),
       { tag: 'NewBot.draft' },
     );
   }, [executeAuthoring, onClose]);
   const blank = React.useCallback(() => openDraft(), [openDraft]);
-  const makeFromWords = React.useCallback(() => openDraft(ownFace, words), [openDraft, ownFace, words]);
+  const makeFromWords = React.useCallback(() => openDraft(ownFace, words, nameFromOwnWords(words)), [openDraft, ownFace, words]);
   const ask = React.useCallback(() => {
     fireAndForget(
-      openAskHappier().then((result) => {
+      openAskHappier(words ? { kind: 'words', words } : undefined).then((result) => {
         if (result.kind === 'opened' || result.kind === 'authenticationRequired') onClose();
       }),
       { tag: 'NewBot.ask' },
     );
-  }, [onClose, openAskHappier]);
+  }, [onClose, openAskHappier, words]);
   const close = (
     <View style={styles.close}>
       <IconButton
@@ -150,7 +161,9 @@ export function NewBotChooser(props: NewBotChooserProps) {
   );
   const listHeader = canCreateBot ? (
       <View>
-        {words ? <OwnWordsRow words={words} face={ownFace} selectedKey={choice?.key} automatic={!named} onChoose={setChoice} /> : null}
+        {words ? <OwnWordsRow words={words} mark={ownWords ? <BotTemplateFace identity={ownWords.template.identity} size={ROW_MARK_PX} />
+          : <SessionBotFace facts={{ seed: ownFace.seed ?? OWN_WORDS_KEY, face: ownFace }} size={ROW_MARK_PX} motion={false} />}
+          selectedKey={choice?.key} automatic={!named} onChoose={setChoice} /> : null}
         <ListRow
           testID="new-bot.blank"
           title={t('botTemplates.blankBot')}
@@ -161,19 +174,20 @@ export function NewBotChooser(props: NewBotChooserProps) {
         <ListRow
           testID="new-bot.ask"
           title={t('bots.guide.offer')}
-          subtitle={t('botTemplates.askHappierHint')}
+          subtitle={t(words ? 'botTemplates.askHappierWordsHint' : 'botTemplates.askHappierHint')}
           icon={<Icon name="sparkle" color={theme.colors.text.secondary} />}
           onPress={ask}
         />
       </View>
   ) : undefined;
-  const bundledRows = React.useMemo<readonly CatalogRow[]>(() => bundled.map(({ source, identity }) => {
+  const bundledRows = React.useMemo(() => bundled.map(({ source, identity, everyday, row }) => {
     const key = `bundled.${source.contributionId}`;
     return {
       key,
-      choice: { kind: 'source', key, source },
-      title: identity.name,
-      description: identity.description,
+      everyday,
+      choice: { kind: 'source' as const, key, source },
+      title: row.title,
+      description: row.line,
       mark: <BotTemplateFace identity={identity} size={ROW_MARK_PX} />,
     };
   }), [bundled]);
@@ -218,10 +232,17 @@ export function NewBotChooser(props: NewBotChooserProps) {
 
   const rows = React.useMemo<readonly CatalogRow[]>(() => {
     const next: CatalogRow[] = [];
-    if (bundledRows.length > 0) {
+    // The everyday ones open the list without a heading; among found ones they carry their own.
+    const everydayRows = bundledRows.filter(({ everyday }) => everyday);
+    const otherRows = bundledRows.filter(({ everyday }) => !everyday);
+    if (everydayRows.length > 0) {
+      if (query.trim()) next.push({ key: 'everyday', content: <ItemGroup title={t('botTemplates.everyday')} headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> });
+      next.push(...everydayRows);
+    }
+    if (otherRows.length > 0) {
       next.push({ key: 'bundled', content: <ItemGroup testID="new-bot.bundled" title={t('botTemplates.fromHappier')}
         titleLeading={<Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} />}
-        headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> }, ...bundledRows);
+        headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> }, ...otherRows);
     }
     if (receivedRows.length > 0 || received.hasNextPage || received.error) {
       next.push({ key: 'received', content: <ItemGroup title={t('botTemplates.sharedWithYou')} headerStyle={styles.groupHeader} titleStyle={styles.groupTitle} surface="none">{null}</ItemGroup> },
@@ -273,9 +294,14 @@ export function NewBotChooser(props: NewBotChooserProps) {
     onChoose={setChoice}
   />;
 
-  const ownDetail = words ? (
+  const ownDetail = words && ownWords && scope ? (
     <ChooserDetail onBack={backToList}>
-      <OwnWordsBotDetail words={words} face={ownFace} onMake={makeFromWords} />
+      <BotTemplateRecipientContent source={ownWords.template.source} serverId={scope.serverId} onDraftOpened={onClose}
+        ownWords={described} />
+    </ChooserDetail>
+  ) : words ? (
+    <ChooserDetail onBack={backToList}>
+      <OwnWordsBotDetail words={words} name={nameFromOwnWords(words)} face={ownFace} onMake={makeFromWords} />
     </ChooserDetail>
   ) : null;
   const detail = choice?.kind === 'own' ? ownDetail : choice && scope ? (choice.kind === 'source' ? (
@@ -362,7 +388,7 @@ function ListRow(props: ItemProps) {
 
 /** The Bot the typed words describe, first in the list and shown beside it until a template is chosen. */
 function OwnWordsRow(props: Readonly<{
-  words: string; face: SessionBotFaceV1; selectedKey?: string;
+  words: string; mark: React.ReactElement; selectedKey?: string;
   /** Shown beside the list while nothing is chosen. */
   automatic: boolean; onChoose: (choice: Choice) => void;
 }>) {
@@ -370,7 +396,7 @@ function OwnWordsRow(props: Readonly<{
   return (
     <ListRow testID="new-bot.own-words" title={props.words} subtitle={t('botTemplates.ownWords')}
       selected={props.selectedKey ? props.selectedKey === OWN_WORDS_KEY : props.automatic && layout?.mode === 'split'}
-      icon={<SessionBotFace facts={{ seed: props.face.seed ?? OWN_WORDS_KEY, face: props.face }} size={ROW_MARK_PX} motion={false} />}
+      icon={props.mark}
       onPress={() => props.onChoose(OWN_WORDS_CHOICE)} />
   );
 }

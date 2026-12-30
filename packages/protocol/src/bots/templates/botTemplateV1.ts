@@ -101,7 +101,9 @@ export function projectPortableBotTemplateStartsAsV1(selection: z.infer<typeof B
     ...(selection.settings ? { settings: selection.settings } : {}) }, removed: [...new Set([...presetOmissions, ...roleOmissions])] };
 }
 
-const workedExample = lazyZodSchema(() => z.strictObject({ request: text(), reply: text() }));
+/** What an example's answer was read from, shown under it with the mark of its kind. */
+const exampleSource = lazyZodSchema(() => z.strictObject({ kind: z.enum(['shop', 'files', 'mail']), name: text() }));
+const workedExample = lazyZodSchema(() => z.strictObject({ request: text(), reply: text(), sources: z.optional(z.array(exampleSource)) }));
 
 export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1), identity, pet: z.optional(z.strictObject({ name: text(), source: PetPortableImportSourceV1Schema })), startsAs: BotTemplateStartsAsV1Schema,
@@ -110,7 +112,7 @@ export const BotTemplateContentV1Schema = lazyZodSchema(() => z.strictObject({
   pausedWorkflows: z.optional(z.array(pausedWorkflowStarter).check(z.refine(
     workflows => workflows.filter(workflow => workflow.kind === 'memoryUpkeep').length <= 1, 'Memory upkeep may be suggested once'))),
   workedExample: z.optional(workedExample),
-  moreExamples: z.optional(z.strictObject({ label: z.optional(text()), items: z.array(workedExample) })),
+  moreExamples: z.optional(z.strictObject({ label: z.optional(text()), caption: z.optional(text()), items: z.array(workedExample) })),
   firstTask: z.optional(z.string()),
 }).check(z.refine(value => [value.memoryRules, value.startsAs.skills, value.needs.channels ?? [], value.pausedWorkflows ?? []].every(uniqueKeys), 'Template item keys must be unique within their section')));
 export type BotTemplateContentV1 = z.infer<typeof BotTemplateContentV1Schema>;

@@ -39,7 +39,11 @@ type BotTemplateRecipientProps = Readonly<{
     sessionRef?: BotTemplateSourceSessionRefV1;
     /** The Bot's own draft is open: the window that showed the template can close. */
     onDraftOpened?: () => void;
+    ownWords?: BotTemplateOwnWords;
 }>;
+
+/** The person's own words for the job this template does: they lead its page and are its Bot's first message. */
+export type BotTemplateOwnWords = Readonly<{ words: string; name: string }>;
 
 export function BotTemplateRecipientScreen(props: BotTemplateRecipientProps) {
     // A phone has no tab bar route back from a template page (preview, setup, What's new): its header carries Back,
@@ -57,18 +61,18 @@ export function BotTemplateRecipientContent(props: BotTemplateRecipientProps) {
         <UpdateReview key={JSON.stringify(props.sessionRef)} sessionRef={props.sessionRef} />
     </React.Suspense>;
     const home = props.source.kind === 'artifact' ? props.source.serverId : props.serverId;
-    return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} onDraftOpened={props.onDraftOpened} />;
+    return <Recipient key={JSON.stringify([home, props.source])} source={props.source} serverId={home} onDraftOpened={props.onDraftOpened} ownWords={props.ownWords} />;
 }
 
-function Recipient({ source, serverId, onDraftOpened }: Pick<BotTemplateRecipientProps, 'source' | 'serverId' | 'onDraftOpened'>) {
+function Recipient({ source, serverId, onDraftOpened, ownWords }: Pick<BotTemplateRecipientProps, 'source' | 'serverId' | 'onDraftOpened' | 'ownWords'>) {
     const reader = useBotTemplateRecipient(source, serverId);
     return <RecipientWithSetup key={JSON.stringify([reader.execution.binding?.scope, reader.execution.binding?.revision,
         reader.preview?.release.version, reader.preview?.revision])}
-        reader={reader} source={source} serverId={serverId} onDraftOpened={onDraftOpened} />;
+        reader={reader} source={source} serverId={serverId} onDraftOpened={onDraftOpened} ownWords={ownWords} />;
 }
 
 function RecipientWithSetup({ reader, ...props }: Pick<React.ComponentProps<typeof BotTemplateRecipientBody>,
-    'reader' | 'source' | 'serverId' | 'onDraftOpened'>) {
+    'reader' | 'source' | 'serverId' | 'onDraftOpened' | 'ownWords'>) {
     const [selections, setSelections] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
     const working = React.useState<string | null>(null);
     const presented = useLayoutPresentationActive();
@@ -100,7 +104,7 @@ function mergeByNeedKey<T extends { key: string }>(existing: readonly T[], chose
 }
 
 /** The previewed release; the dev specimen renders it with seed data. */
-export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpened, onMakeOwn, setup, tryIt, selections }: Readonly<{
+export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpened, onMakeOwn, setup, tryIt, selections, ownWords }: Readonly<{
     reader: ReturnType<typeof useBotTemplateRecipient>;
     source: BotTemplateReleaseSourceV2;
     serverId: string;
@@ -110,6 +114,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
     setup?: BotTemplatePreviewProps['setup'];
     selections?: BotTemplateSetupSelectionsV1;
     tryIt?: BotTemplatePreviewProps['tryIt'];
+    ownWords?: BotTemplateOwnWords;
 }>) {
     const { preview, execution } = reader;
     const canCreateBot = useBotNewWorkEnabled(!onMakeOwn);
@@ -130,7 +135,7 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
         if (onMakeOwn) { onMakeOwn(); return; }
         const { binding } = execution;
         if (!binding || !execution.isCurrent()) return;
-        const draftId = uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source]), uuidv5.URL);
+        const draftId = uuidv5(JSON.stringify(['happier.bot-template-draft.v1', source, ...(ownWords ? [ownWords.words] : [])]), uuidv5.URL);
         // Making it again returns to the Bot already begun, with the person's own edits; a sent draft is gone and starts fresh.
         if (getSessionDraftSnapshot(binding.scope, { kind: 'newSession', draftId })?.materialized) {
             if (selections) {
@@ -150,8 +155,8 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
         const agentTarget = readBotTemplateAgentTarget(preview.release.content);
         const { content, version } = preview.release;
         const outcome = await openSessionAuthoringSeed({
-            seed: { ...NEW_BOT_SEED, sessionName: content.identity.name, ...(agentTarget ? { agentTarget } : {}),
-                ...(content.firstTask?.trim() ? { prompt: content.firstTask } : {}),
+            seed: { ...NEW_BOT_SEED, sessionName: ownWords?.name ?? content.identity.name, ...(agentTarget ? { agentTarget } : {}),
+                ...(ownWords ? { prompt: ownWords.words } : content.firstTask?.trim() ? { prompt: content.firstTask } : {}),
                 initialSessionFacts: { ...NEW_BOT_SEED.initialSessionFacts,
                     ...(content.identity.face ? { botFace: content.identity.face } : {}) } },
             botTemplate: { source: preview.source, version, ...(preview.revision ? { revision: preview.revision } : {}),
@@ -161,26 +166,31 @@ export function BotTemplateRecipientBody({ reader, source, serverId, onDraftOpen
             createDraftId: () => draftId,
         });
         if (outcome.kind === 'opened') onDraftOpened?.();
-    }, [preview, source, onMakeOwn, onDraftOpened, execution.binding, execution.getSignal, execution.isCurrent, selections]);
+    }, [preview, source, onMakeOwn, onDraftOpened, execution.binding, execution.getSignal, execution.isCurrent, selections, ownWords]);
+    const release = preview?.release.content;
+    const content = React.useMemo(() => release && ownWords
+        ? { ...release, identity: { ...release.identity, name: ownWords.name, description: ownWords.words } } : release, [release, ownWords]);
     const failure = reader.failed ? <BotTemplateOpenFailure testID="bot-template-recipient-load" refusal={reader.refusal} retry={reader.reload} /> : null;
-    if (!preview) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
+    if (!preview || !content) return failure ?? <SurfaceStateCard testID="bot-template-recipient-load" kind="loading" title={t('common.loading')} />;
     // One primary: beside the identity on wide layouts, pinned full width under the scroll on a phone.
     const makeOwnButton = onMakeOwn || canCreateBot
         ? <RoundButton testID="bot-template-make-own" title={t('botTemplates.makeOwnEllipsis')}
             disabled={!execution.ready || reader.failed} onPress={makeOwn} />
         : undefined;
     const bundled = preview.source.kind === 'plugin' && isBundledBotTemplateSource(preview.source);
-    return <BotTemplatePageLayout testID="bot-template-recipient" content={preview.release.content}
+    return <BotTemplatePageLayout testID="bot-template-recipient" content={content}
         footer={phone ? makeOwnButton : undefined}
-        header={<BotTemplateHeader identity={preview.release.content.identity} pet={preview.release.content.pet} version={preview.release.version}
+        header={<BotTemplateHeader identity={content.identity} pet={content.pet} version={preview.release.version}
+            madeFromWordsLike={ownWords ? preview.release.content.identity.name : undefined}
             author={bundled ? t('botTemplates.fromHappier') : undefined}
             fromHappier={bundled}
             presentation={preview.presentation} descriptionPlacement="body"
             actions={phone ? undefined : makeOwnButton} />}
         notice={failure}>
         {({ sideBySide }) => <>
-            <BotTemplateWhatItDoes description={preview.release.content.identity.description} />
-            <BotTemplatePreview content={preview.release.content} summaryBeside={sideBySide} setup={setup} tryIt={tryIt}
+            <BotTemplateWhatItDoes description={content.identity.description} />
+            <BotTemplatePreview content={content} summaryBeside={sideBySide} setup={setup} tryIt={tryIt}
+                exampleNote={ownWords ? t('botTemplates.nothingRunYet') : undefined}
                 onDownloadFile={(skillKey, path) => { void download(skillKey, path); }} />
         </>}
     </BotTemplatePageLayout>;

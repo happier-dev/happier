@@ -9,10 +9,10 @@ import { matchesStoreShelfQuery } from './storeFromHappierRows';
 
 const TEMPLATES = listBundledBotTemplates();
 
-/** The ten Happier templates that ship with the app, narrowed by a search's words (Store › Bots and New bot alike). */
+/** The Happier templates that ship with the app, narrowed by a search's words (Store › Bots and New bot alike). */
 export function useBundledBotTemplates(query: string) {
-    return React.useMemo(() => TEMPLATES.filter(({ identity }) =>
-        matchesStoreShelfQuery(query, identity.name, identity.description)), [query]);
+    return React.useMemo(() => TEMPLATES.filter(({ identity, row }) =>
+        matchesStoreShelfQuery(query, identity.name, identity.description, row.title, row.line)), [query]);
 }
 
 /**
@@ -24,7 +24,7 @@ function describeBundledTemplate(content: BundledBotTemplate['content']): string
         .map(need => need.name);
     return [...needs.slice(0, 2), ...(content.pausedWorkflows?.length ? [t('botTemplates.automationOff')] : [])];
 }
-type BundledBotTemplate = ReturnType<typeof listBundledBotTemplates>[number];
+export type BundledBotTemplate = ReturnType<typeof listBundledBotTemplates>[number];
 
 export function BundledBotTemplateSection({ query, presented, open, markSize }: Readonly<{
     query: string; presented: boolean; markSize: number;

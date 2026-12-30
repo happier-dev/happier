@@ -9200,9 +9200,10 @@ Unknown template serialization versions return operation-scoped
 continues. This new development format has no predecessor template format or
 legacy-reader shim, and makes no mixed-component or released-availability claim.
 
-The optional `moreExamples` group holds additional request/reply pairs and an
-optional button label. The group and each pair are closed objects. Earlier 0.3
-development readers reject shared templates that carry the field.
+The optional `moreExamples` group holds additional request/reply pairs, an
+optional button label and an optional caption that says who asks. Each pair, like `workedExample`, may name the
+`sources` of its reply (`shop`, `files` or `mail`, with a name). The group, each pair and each source are closed
+objects.
 
 Plugin manifest V2 adds the declarative `contributes.botTemplates` family in
 0.3 development. Public authors use its strict descriptor schema; host manifest

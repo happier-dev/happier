@@ -1,0 +1,144 @@
+{
+  "v": 1,
+  "version": "1.0.0",
+  "releasedAtMs": 0,
+  "changelog": "First release.",
+  "content": {
+    "v": 1,
+    "identity": {
+      "name": "Shop watch",
+      "description": "Look through my shop for things that are wrong.",
+      "face": {
+        "seed": "Shop watch"
+      }
+    },
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "shop-watch",
+        "name": "Shop watch",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Shop watch",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Look through my shop for things that are wrong. Say where it is and what it should be. Don’t change anything in the shop. If you don’t know its address yet, ask me."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "shop-watch",
+          "title": "Checks a page like a customer",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IHNob3Atd2F0Y2gKZGVzY3JpcHRpb246IE9wZW4gdGhlIHBhZ2UsIHByZXNzIGV2ZXJ5IGxpbmssIGFuZCBjb21wYXJlIHdoYXQgaXQgc2F5cy4KLS0tCgpPcGVuIHRoZSBwYWdlIGFuZCBwcmVzcyBldmVyeSBsaW5rLgoKQ29tcGFyZSB0aGUgcHJpY2UgYW5kIHRoZSBzdG9jayB3aXRoIHRoZSBwcmljZSBsaXN0LCBpZiB5b3UgaGF2ZSBvbmUuCgpXcml0ZSBkb3duIG9ubHkgd2hhdCBhIGN1c3RvbWVyIHdvdWxkIG5vdGljZS4K"
+            }
+          ]
+        }
+      ]
+    },
+    "memoryRules": [
+      {
+        "key": "job-context",
+        "text": "What I said is on purpose isn’t reported again."
+      }
+    ],
+    "needs": {
+      "software": [],
+      "connectedAccounts": [],
+      "mcpServers": [],
+      "channels": []
+    },
+    "pausedWorkflows": [
+      {
+        "kind": "inline",
+        "key": "shop-watch",
+        "title": "Writes only when something is wrong",
+        "definition": {
+          "version": 1,
+          "defaults": {
+            "conversation": {
+              "kind": "origin_session"
+            }
+          },
+          "inputs": [],
+          "blocks": [
+            {
+              "kind": "step",
+              "id": "check",
+              "name": "Writes only when something is wrong",
+              "document": {
+                "text": "Look through the shop. If all is well, say nothing.",
+                "references": [],
+                "attachments": []
+              },
+              "input": [],
+              "result": {
+                "kind": "text"
+              }
+            }
+          ],
+          "finalOutput": {
+            "kind": "result",
+            "producer": {
+              "blockId": "check",
+              "scope": {
+                "kind": "current"
+              }
+            },
+            "path": []
+          }
+        },
+        "trigger": {
+          "kind": "schedule",
+          "schedule": {
+            "kind": "cron",
+            "scheduleExpr": "0 8 * * *",
+            "everyMs": null,
+            "timezone": null
+          }
+        }
+      },
+      {
+        "kind": "memoryUpkeep",
+        "key": "weekly-memory-upkeep"
+      }
+    ],
+    "workedExample": {
+      "request": "Is everything right in the shop?",
+      "reply": "Two things aren’t.\n\nThe planter is sold out but still on your start page. The link to “Delivery” at the bottom doesn’t open.",
+      "sources": [
+        { "kind": "shop", "name": "Your shop" }
+      ]
+    },
+    "moreExamples": {
+      "caption": "You could ask",
+      "items": [
+        {
+          "request": "Do the prices match my price list?",
+          "reply": "All but one. The teapot costs €74 in the shop and €78 in “Prices 2026”.\n\nTell me which one is right. I don’t change it myself.",
+          "sources": [
+            { "kind": "shop", "name": "Your shop" },
+            { "kind": "files", "name": "Prices 2026" }
+          ]
+        }
+      ]
+    },
+    "firstTask": "Look through my shop and tell me what’s wrong."
+  }
+}

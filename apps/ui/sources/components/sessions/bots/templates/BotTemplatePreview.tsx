@@ -43,6 +43,8 @@ export type BotTemplatePreviewProps = Readonly<{
     setup?: BotTemplateGiveSetup;
     /** Asks this template a question of the person's own; absent when nothing can answer here. */
     tryIt?: BotTemplateTryModel;
+    /** Beside the example's heading: what it is not. */
+    exampleNote?: string;
 }>;
 
 export type BotTemplateGiveSetup = Readonly<{ needs: readonly BotDraftNeed[]; onRepair: (key: string) => void }>;
@@ -248,10 +250,10 @@ export function botTemplateNeedLine(need: Need) {
  * as a person decides: its first task, what it needs, then everything it carries, complete, before
  * anything is created (MCP definitions stay visible, never folded).
  */
-export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside, setup, tryIt }: BotTemplatePreviewProps) {
+export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff, summaryBeside, setup, tryIt, exampleNote }: BotTemplatePreviewProps) {
     const instructions = readRoleInlineInstructionsV1(content.startsAs.role.instructions);
     return <>
-        <BotTemplateExample content={content} tryIt={tryIt} />
+        <BotTemplateExample content={content} tryIt={tryIt} note={exampleNote} />
         {/* Both sections keep their place when empty, so every template reads the same way (lab r2 install-preview). */}
         <ItemGroup title={t('botTemplates.tryItWith')}>
             {content.firstTask ? <BotTemplateFirstTask task={content.firstTask} />

@@ -2,7 +2,7 @@ import type { SupportedLanguage } from '../_all';
 import { fillTranslation } from './fillTranslation';
 
 type Words = Readonly<{
-    ownWords: string; ownWordsMade: string; ownWordsKind: string;
+    ownWords: string; ownWordsMade: string; ownWordsLike: string; everyday: string; ownWordsKind: string;
     needsStill: string; needsOptional: string; needsWait: string; needConnect: string; needInstall: string;
     needsChecking: string; needsOffline: string;
     needAccountMissing: string; needSoftwareMissing: string; needSoftwareUnknown: string; needFailed: string;
@@ -19,9 +19,9 @@ type Words = Readonly<{
     waitingOff: string; waitingFor: string; waitingHere: string; takeBack: string; useInstead: string; needNotGiven: string; giveAndSend: string;
 }>;
 
-const draftWords = {
+const draftWords: Record<SupportedLanguage, Words> = {
     en: {
-        ownWords: 'In your words', ownWordsMade: 'Made from your words', ownWordsKind: 'Your own Bot',
+        ownWords: 'In your words', ownWordsMade: 'Made from your words', ownWordsLike: 'Made from your words · like {name}', everyday: 'Everyday', ownWordsKind: 'Your own Bot',
         needsStill: 'Still needs', needsOptional: 'If you like', needsWait: 'Can wait', needConnect: 'Connect', needInstall: 'Install',
         needsChecking: 'Looking at what is on {machine}', needsOffline: 'What is on {machine} can’t be checked while it is off.',
         needAccountMissing: '{name} isn’t connected.', needSoftwareMissing: '{name} isn’t on {machine}.', needSoftwareUnknown: 'Happier can’t tell whether {name} is on {machine}.', needFailed: '{name} didn’t work.',
@@ -41,7 +41,7 @@ const draftWords = {
         waitingOff: '{machine} is off.', waitingFor: 'Waiting for {machine}.', waitingHere: 'It starts when that’s on. Your message is here and waits.', takeBack: 'Take it back', useInstead: 'Use {name} instead', needNotGiven: 'It can’t use {name} yet.', giveAndSend: 'Give {name} and send',
     },
     fr: {
-        ownWords: 'Avec vos mots', ownWordsMade: 'Créé à partir de vos mots', ownWordsKind: 'Votre propre Bot',
+        ownWords: 'Avec vos mots', ownWordsMade: 'Créé à partir de vos mots', ownWordsLike: 'Créé à partir de vos mots · comme {name}', everyday: 'Tous les jours', ownWordsKind: 'Votre propre Bot',
         needsStill: 'Il manque', needsOptional: 'Si vous voulez', needsWait: 'Peut attendre', needConnect: 'Connecter', needInstall: 'Installer',
         needsChecking: 'Vérification de ce qui se trouve sur {machine}', needsOffline: 'Impossible de vérifier ce qui se trouve sur {machine} tant qu’il est éteint.',
         needAccountMissing: '{name} n’est pas connecté.', needSoftwareMissing: '{name} n’est pas sur {machine}.', needSoftwareUnknown: 'Happier ne sait pas si {name} est sur {machine}.', needFailed: '{name} : échec.',
@@ -61,7 +61,7 @@ const draftWords = {
         waitingOff: '{machine} est éteinte.', waitingFor: 'En attente de {machine}.', waitingHere: 'Il démarre dès que la machine est allumée. Votre message est ici et attend.', takeBack: 'Le reprendre', useInstead: 'Utiliser plutôt {name}', needNotGiven: 'Il ne peut pas encore utiliser {name}.', giveAndSend: 'Donner {name} et envoyer',
     },
     de: {
-        ownWords: 'In deinen Worten', ownWordsMade: 'Aus deinen Worten gemacht', ownWordsKind: 'Dein eigener Bot',
+        ownWords: 'In deinen Worten', ownWordsMade: 'Aus deinen Worten gemacht', ownWordsLike: 'Aus deinen Worten gemacht · wie {name}', everyday: 'Für jeden Tag', ownWordsKind: 'Dein eigener Bot',
         needsStill: 'Braucht noch', needsOptional: 'Wenn du magst', needsWait: 'Kann warten', needConnect: 'Verbinden', needInstall: 'Installieren',
         needsChecking: 'Prüft, was auf {machine} ist', needsOffline: 'Was auf {machine} ist, lässt sich nicht prüfen, solange der Rechner aus ist.',
         needAccountMissing: '{name} ist nicht verbunden.', needSoftwareMissing: '{name} ist nicht auf {machine}.', needSoftwareUnknown: 'Happier weiß nicht, ob {name} auf {machine} ist.', needFailed: '{name} hat nicht geklappt.',
@@ -81,7 +81,7 @@ const draftWords = {
         waitingOff: '{machine} ist aus.', waitingFor: 'Wartet auf {machine}.', waitingHere: 'Es geht los, sobald der Rechner an ist. Deine Nachricht ist hier und wartet.', takeBack: 'Zurücknehmen', useInstead: 'Stattdessen {name} verwenden', needNotGiven: 'Er kann {name} noch nicht verwenden.', giveAndSend: '{name} geben und senden',
     },
     es: {
-        ownWords: 'Con tus palabras', ownWordsMade: 'Hecho con tus palabras', ownWordsKind: 'Tu propio Bot',
+        ownWords: 'Con tus palabras', ownWordsMade: 'Hecho con tus palabras', ownWordsLike: 'Hecho con tus palabras · como {name}', everyday: 'Para cada día', ownWordsKind: 'Tu propio Bot',
         needsStill: 'Aún necesita', needsOptional: 'Si quieres', needsWait: 'Puede esperar', needConnect: 'Conectar', needInstall: 'Instalar',
         needsChecking: 'Mirando qué hay en {machine}', needsOffline: 'No se puede comprobar qué hay en {machine} mientras esté apagada.',
         needAccountMissing: '{name} no está conectado.', needSoftwareMissing: '{name} no está en {machine}.', needSoftwareUnknown: 'Happier no sabe si {name} está en {machine}.', needFailed: '{name} no funcionó.',
@@ -101,7 +101,7 @@ const draftWords = {
         waitingOff: '{machine} está apagada.', waitingFor: 'Esperando a {machine}.', waitingHere: 'Empieza cuando se encienda. Tu mensaje está aquí y espera.', takeBack: 'Retirarlo', useInstead: 'Usar {name} en su lugar', needNotGiven: 'Todavía no puede usar {name}.', giveAndSend: 'Dar {name} y enviar',
     },
     it: {
-        ownWords: 'Con parole tue', ownWordsMade: 'Creato dalle tue parole', ownWordsKind: 'Il tuo Bot',
+        ownWords: 'Con parole tue', ownWordsMade: 'Creato dalle tue parole', ownWordsLike: 'Creato dalle tue parole · come {name}', everyday: 'Per ogni giorno', ownWordsKind: 'Il tuo Bot',
         needsStill: 'Serve ancora', needsOptional: 'Se vuoi', needsWait: 'Può aspettare', needConnect: 'Connetti', needInstall: 'Installa',
         needsChecking: 'Controllo di cosa c’è su {machine}', needsOffline: 'Non si può controllare cosa c’è su {machine} finché è spento.',
         needAccountMissing: '{name} non è connesso.', needSoftwareMissing: '{name} non è su {machine}.', needSoftwareUnknown: 'Happier non sa se {name} è su {machine}.', needFailed: '{name} non ha funzionato.',
@@ -121,7 +121,7 @@ const draftWords = {
         waitingOff: '{machine} è spento.', waitingFor: 'In attesa di {machine}.', waitingHere: 'Parte quando il computer si accende. Il tuo messaggio è qui e aspetta.', takeBack: 'Ritiralo', useInstead: 'Usa invece {name}', needNotGiven: 'Non può ancora usare {name}.', giveAndSend: 'Dai {name} e invia',
     },
     pt: {
-        ownWords: 'Nas tuas palavras', ownWordsMade: 'Feito com as tuas palavras', ownWordsKind: 'O teu próprio Bot',
+        ownWords: 'Nas tuas palavras', ownWordsMade: 'Feito com as tuas palavras', ownWordsLike: 'Feito com as tuas palavras · como {name}', everyday: 'Para o dia a dia', ownWordsKind: 'O teu próprio Bot',
         needsStill: 'Ainda precisa de', needsOptional: 'Se quiseres', needsWait: 'Pode esperar', needConnect: 'Ligar', needInstall: 'Instalar',
         needsChecking: 'A ver o que há em {machine}', needsOffline: 'Não é possível verificar o que há em {machine} enquanto estiver desligada.',
         needAccountMissing: '{name} não está ligado.', needSoftwareMissing: '{name} não está em {machine}.', needSoftwareUnknown: 'O Happier não sabe se {name} está em {machine}.', needFailed: '{name} não funcionou.',
@@ -141,7 +141,7 @@ const draftWords = {
         waitingOff: '{machine} está desligada.', waitingFor: 'À espera de {machine}.', waitingHere: 'Começa quando for ligada. A sua mensagem está aqui e espera.', takeBack: 'Retirá-la', useInstead: 'Usar antes {name}', needNotGiven: 'Ainda não pode usar {name}.', giveAndSend: 'Dar {name} e enviar',
     },
     ca: {
-        ownWords: 'Amb les teves paraules', ownWordsMade: 'Fet amb les teves paraules', ownWordsKind: 'El teu propi Bot',
+        ownWords: 'Amb les teves paraules', ownWordsMade: 'Fet amb les teves paraules', ownWordsLike: 'Fet amb les teves paraules · com {name}', everyday: 'Per a cada dia', ownWordsKind: 'El teu propi Bot',
         needsStill: 'Encara necessita', needsOptional: 'Si vols', needsWait: 'Pot esperar', needConnect: 'Connecta', needInstall: 'Instal·la',
         needsChecking: 'Mirant què hi ha a {machine}', needsOffline: 'No es pot comprovar què hi ha a {machine} mentre estigui apagada.',
         needAccountMissing: '{name} no està connectat.', needSoftwareMissing: '{name} no és a {machine}.', needSoftwareUnknown: 'Happier no sap si {name} és a {machine}.', needFailed: '{name} no ha funcionat.',
@@ -161,7 +161,7 @@ const draftWords = {
         waitingOff: '{machine} està apagada.', waitingFor: 'Esperant {machine}.', waitingHere: 'Comença quan s’engegui. El teu missatge és aquí i espera.', takeBack: 'Retira’l', useInstead: 'Utilitza {name} en lloc seu', needNotGiven: 'Encara no pot utilitzar {name}.', giveAndSend: 'Dona {name} i envia',
     },
     ja: {
-        ownWords: 'あなたの言葉で', ownWordsMade: 'あなたの言葉から作成', ownWordsKind: '自分のBot',
+        ownWords: 'あなたの言葉で', ownWordsMade: 'あなたの言葉から作成', ownWordsLike: 'あなたの言葉から作成 · {name}と同じ仕事', everyday: '毎日の用事', ownWordsKind: '自分のBot',
         needsStill: 'まだ必要', needsOptional: 'お好みで', needsWait: '後でも可', needConnect: '接続', needInstall: 'インストール',
         needsChecking: '{machine}にあるものを確認しています', needsOffline: '{machine}の電源が切れている間は、入っているものを確認できません。',
         needAccountMissing: '{name}は接続されていません。', needSoftwareMissing: '{name}は{machine}にありません。', needSoftwareUnknown: '{name}が{machine}にあるかどうか分かりません。', needFailed: '{name}はうまくいきませんでした。',
@@ -181,7 +181,7 @@ const draftWords = {
         waitingOff: '{machine}の電源が切れています。', waitingFor: '{machine}を待っています。', waitingHere: '電源が入ると始まります。メッセージはここで待っています。', takeBack: '取り消す', useInstead: '代わりに{name}を使う', needNotGiven: 'まだ{name}を使えません。', giveAndSend: '{name}を渡して送信',
     },
     ru: {
-        ownWords: 'Вашими словами', ownWordsMade: 'Создан из ваших слов', ownWordsKind: 'Ваш собственный бот',
+        ownWords: 'Вашими словами', ownWordsMade: 'Создан из ваших слов', ownWordsLike: 'Создан из ваших слов · как {name}', everyday: 'На каждый день', ownWordsKind: 'Ваш собственный бот',
         needsStill: 'Ещё нужно', needsOptional: 'По желанию', needsWait: 'Может подождать', needConnect: 'Подключить', needInstall: 'Установить',
         needsChecking: 'Проверяем, что есть на {machine}', needsOffline: 'Пока {machine} не в сети, проверить, что там есть, нельзя.',
         needAccountMissing: '{name} не подключён.', needSoftwareMissing: '{name} нет на {machine}.', needSoftwareUnknown: 'Happier не знает, есть ли {name} на {machine}.', needFailed: '{name}: не получилось.',
@@ -201,7 +201,7 @@ const draftWords = {
         waitingOff: '{machine} не в сети.', waitingFor: 'Ожидание: {machine}.', waitingHere: 'Работа начнётся, когда компьютер включится. Сообщение здесь и ждёт.', takeBack: 'Забрать обратно', useInstead: 'Использовать {name} вместо него', needNotGiven: '{name} ему пока недоступен.', giveAndSend: 'Дать {name} и отправить',
     },
     pl: {
-        ownWords: 'Twoimi słowami', ownWordsMade: 'Powstał z twoich słów', ownWordsKind: 'Twój własny bot',
+        ownWords: 'Twoimi słowami', ownWordsMade: 'Powstał z twoich słów', ownWordsLike: 'Powstał z twoich słów · jak {name}', everyday: 'Na co dzień', ownWordsKind: 'Twój własny bot',
         needsStill: 'Wciąż potrzebuje', needsOptional: 'Jeśli chcesz', needsWait: 'Może poczekać', needConnect: 'Połącz', needInstall: 'Zainstaluj',
         needsChecking: 'Sprawdzanie, co jest na {machine}', needsOffline: 'Nie można sprawdzić, co jest na {machine}, gdy jest wyłączony.',
         needAccountMissing: '{name}: brak połączenia.', needSoftwareMissing: '{name}: brak na {machine}.', needSoftwareUnknown: 'Happier nie wie, czy {name} jest na {machine}.', needFailed: '{name}: nie udało się.',
@@ -221,7 +221,7 @@ const draftWords = {
         waitingOff: '{machine} jest wyłączony.', waitingFor: 'Czeka na {machine}.', waitingHere: 'Zacznie, gdy komputer się włączy. Twoja wiadomość jest tutaj i czeka.', takeBack: 'Cofnij', useInstead: 'Użyj zamiast tego {name}', needNotGiven: 'Nie może jeszcze używać {name}.', giveAndSend: 'Daj {name} i wyślij',
     },
     'zh-Hans': {
-        ownWords: '用你的话', ownWordsMade: '根据你的话创建', ownWordsKind: '你自己的 Bot',
+        ownWords: '用你的话', ownWordsMade: '根据你的话创建', ownWordsLike: '根据你的话创建 · 类似{name}', everyday: '日常', ownWordsKind: '你自己的 Bot',
         needsStill: '还需要', needsOptional: '可选', needsWait: '可以稍后', needConnect: '连接', needInstall: '安装',
         needsChecking: '正在查看{machine}上有什么', needsOffline: '{machine}关机时无法查看上面有什么。',
         needAccountMissing: '{name}未连接。', needSoftwareMissing: '{machine}上没有{name}。', needSoftwareUnknown: '无法确定{machine}上是否有{name}。', needFailed: '{name}未成功。',
@@ -241,7 +241,7 @@ const draftWords = {
         waitingOff: '{machine}已关机。', waitingFor: '正在等待{machine}。', waitingHere: '开机后就开始。你的消息在这里等待。', takeBack: '撤回', useInstead: '改用{name}', needNotGiven: '它还不能使用{name}。', giveAndSend: '提供{name}并发送',
     },
     'zh-Hant': {
-        ownWords: '用你的話', ownWordsMade: '根據你的話建立', ownWordsKind: '你自己的 Bot',
+        ownWords: '用你的話', ownWordsMade: '根據你的話建立', ownWordsLike: '根據你的話建立 · 類似{name}', everyday: '日常', ownWordsKind: '你自己的 Bot',
         needsStill: '還需要', needsOptional: '可選', needsWait: '可以稍後', needConnect: '連接', needInstall: '安裝',
         needsChecking: '正在查看{machine}上有什麼', needsOffline: '{machine}關機時無法查看上面有什麼。',
         needAccountMissing: '{name}未連接。', needSoftwareMissing: '{machine}上沒有{name}。', needSoftwareUnknown: '無法確定{machine}上是否有{name}。', needFailed: '{name}未成功。',
@@ -260,7 +260,7 @@ const draftWords = {
         needGive: '提供', giveNamed: '提供{name}', computerOff: '{machine}已關機。你的訊息會在這裡等到它開機。', computerOffStarts: '{machine}已關機。你的訊息會等待，開機後就開始。', useComputer: '使用{name}', startRefused: '無法在{machine}上啟動。',
         waitingOff: '{machine}已關機。', waitingFor: '正在等待{machine}。', waitingHere: '開機後就開始。你的訊息在這裡等待。', takeBack: '收回', useInstead: '改用{name}', needNotGiven: '它還不能使用{name}。', giveAndSend: '提供{name}並傳送',
     },
-} satisfies Record<SupportedLanguage, Words>;
+};
 
 /** A Bot's draft: its own words in the New bot window, what it still needs, its instructions and its first message. */
 export function botDraftTranslations(language: SupportedLanguage) {
@@ -296,6 +296,7 @@ export function botDraftTranslations(language: SupportedLanguage) {
         useInstead: fillTranslation<{ name: string }>(w.useInstead),
         needNotGiven: fillTranslation<{ name: string }>(w.needNotGiven),
         giveAndSend: fillTranslation<{ name: string }>(w.giveAndSend),
+        ownWordsLike: fillTranslation<{ name: string }>(w.ownWordsLike),
         madeVersion: fillTranslation<{ version: string }>(w.madeVersion),
     };
 }

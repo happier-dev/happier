@@ -26,6 +26,8 @@ export function BotTemplateHeader(props: Readonly<{
     /** Happier's own template: its seal leads the byline, in the accent, where a person's avatar would stand. */
     fromHappier?: boolean;
     version: string;
+    /** The person described this Bot in their own words; the template named here is what it works like. */
+    madeFromWordsLike?: string;
     sharing?: string;
     presentation?: BotTemplateArtifactPresentationV1;
     leading?: React.ReactNode;
@@ -41,11 +43,12 @@ export function BotTemplateHeader(props: Readonly<{
         : props.presentation.shared === false ? t('botTemplates.private') : undefined : props.sharing;
     // Versions read as "v1.2" wherever a template names one (the update offer says "v1.3 available").
     const version = `v${props.version}`;
-    const byline = author && sharing
+    const byline = props.madeFromWordsLike ? t('botTemplates.ownWordsLike', { name: props.madeFromWordsLike })
+        : author && sharing
         ? t('botTemplates.byline', { author, version, sharing })
         : [author, version, sharing].filter(Boolean).join(' · ');
     // What the page is leads the title on its quiet line (lab session-orchestration G2: "Bot template").
-    return <PageHeader title={props.identity.name} kicker={t('botTemplates.title')}
+    return <PageHeader title={props.identity.name} kicker={t(props.madeFromWordsLike ? 'botTemplates.ownWordsKind' : 'botTemplates.title')}
         description={props.descriptionPlacement === 'body' ? undefined : props.identity.description}
         titleEditor={props.titleEditor} descriptionEditor={props.descriptionPlacement === 'body' ? undefined : props.descriptionEditor}
         leading={<PageHeaderMarkSlot testID="bot-template-header-mark">{props.leading
@@ -53,7 +56,7 @@ export function BotTemplateHeader(props: Readonly<{
         details={<View style={styles.identityLines}>
             {/* The byline leads with the author's own mark (lab r2 R10 header); a template with no known author has none. */}
             <View style={styles.bylineRow}>
-                {props.fromHappier ? <Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} testID="bot-template-byline-seal" />
+                {props.madeFromWordsLike ? null : props.fromHappier ? <Icon name="seal-check" size={ICON_SIZE.sm} color={theme.colors.accent.blue} testID="bot-template-byline-seal" />
                     : author ? <Avatar id={author} monogram={author} title size={ICON_SIZE.md} /> : null}
                 <Text variant="body" style={styles.byline} testID="bot-template-byline">{byline}</Text>
             </View>

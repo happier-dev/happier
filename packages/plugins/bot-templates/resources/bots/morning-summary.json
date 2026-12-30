@@ -1,0 +1,167 @@
+{
+  "v": 1,
+  "version": "1.0.0",
+  "releasedAtMs": 0,
+  "changelog": "First release.",
+  "content": {
+    "v": 1,
+    "identity": {
+      "name": "Morning summary",
+      "description": "Tell me what happened since yesterday, in a few lines.",
+      "face": {
+        "seed": "Morning summary"
+      }
+    },
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "morning-summary",
+        "name": "Morning summary",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Morning summary",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Tell me what happened since yesterday. Start with the numbers, then what needs me. Never more than five lines. Look at the pages, folders and messages I gave you. If I haven’t given you any yet, ask me what to look at."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "morning-summary",
+          "title": "Sums up a day in five lines",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IG1vcm5pbmctc3VtbWFyeQpkZXNjcmlwdGlvbjogQ29tcGFyZSB3aXRoIHllc3RlcmRheSwgYW5kIHB1dCB3aGF0IG5lZWRzIGFuIGFuc3dlciBsYXN0LgotLS0KCkNvbXBhcmUgZWFjaCBwYWdlLCBmb2xkZXIgYW5kIG1lc3NhZ2Ugd2l0aCB0aGUgc3VtbWFyeSBvZiB5ZXN0ZXJkYXkuCgpXcml0ZSB0aGUgbnVtYmVycyBmaXJzdCwgdGhlbiB3aGF0IGNoYW5nZWQsIHRoZW4gd2hvIGlzIHdhaXRpbmcgZm9yIGFuIGFuc3dlci4KCkxlYXZlIG91dCB3aGF0IHN0YXllZCB0aGUgc2FtZS4gTmFtZSB3aGF0IHlvdSBjb3VsZG7igJl0IG9wZW4uCg=="
+            }
+          ]
+        }
+      ]
+    },
+    "memoryRules": [
+      {
+        "key": "job-context",
+        "text": "If nothing happened, say so in one line."
+      }
+    ],
+    "needs": {
+      "software": [],
+      "connectedAccounts": [],
+      "mcpServers": [],
+      "channels": [
+        {
+          "key": "email",
+          "name": "Email",
+          "requirement": "optional",
+          "purpose": "Forward orders and questions to it.",
+          "skipConsequence": "It doesn’t see what comes in by email.",
+          "providerKinds": [
+            "email"
+          ]
+        },
+        {
+          "key": "messages",
+          "name": "Messaging channel",
+          "requirement": "optional",
+          "purpose": "What people write there.",
+          "skipConsequence": "It doesn’t see what people write there.",
+          "providerKinds": [
+            "telegram",
+            "slack",
+            "discord"
+          ]
+        }
+      ]
+    },
+    "pausedWorkflows": [
+      {
+        "kind": "inline",
+        "key": "morning-summary",
+        "title": "Writes your summary",
+        "definition": {
+          "version": 1,
+          "defaults": {
+            "conversation": {
+              "kind": "origin_session"
+            }
+          },
+          "inputs": [],
+          "blocks": [
+            {
+              "kind": "step",
+              "id": "check",
+              "name": "Writes your summary",
+              "document": {
+                "text": "Tell me what happened since yesterday.",
+                "references": [],
+                "attachments": []
+              },
+              "input": [],
+              "result": {
+                "kind": "text"
+              }
+            }
+          ],
+          "finalOutput": {
+            "kind": "result",
+            "producer": {
+              "blockId": "check",
+              "scope": {
+                "kind": "current"
+              }
+            },
+            "path": []
+          }
+        },
+        "trigger": {
+          "kind": "schedule",
+          "schedule": {
+            "kind": "cron",
+            "scheduleExpr": "0 8 * * *",
+            "everyMs": null,
+            "timezone": null
+          }
+        }
+      },
+      {
+        "kind": "memoryUpkeep",
+        "key": "weekly-memory-upkeep"
+      }
+    ],
+    "workedExample": {
+      "request": "What happened since yesterday?",
+      "reply": "3 new orders, €146 together. Two customers ask something: the dishwasher and a gift card.\n\nThe tall vase is sold out since yesterday.",
+      "sources": [
+        { "kind": "shop", "name": "Your shop" },
+        { "kind": "mail", "name": "Email" }
+      ]
+    },
+    "moreExamples": {
+      "caption": "You could ask",
+      "items": [
+        {
+          "request": "What needs me first?",
+          "reply": "The gift card. Somebody wants to give it tonight, and I don’t know whether you sell them.\n\nThe question about the dishwasher can wait until noon.",
+          "sources": [
+            { "kind": "mail", "name": "Email" }
+          ]
+        }
+      ]
+    },
+    "firstTask": "Tell me what happened since yesterday."
+  }
+}

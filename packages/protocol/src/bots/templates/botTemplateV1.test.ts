@@ -257,8 +257,11 @@ describe('Bot template release boundary', () => {
     const readWithExamples = (moreExamples: unknown) =>
       readBotTemplateReleaseV1({ ...release, content: { ...release.content, moreExamples } });
     expect(readWithExamples({ items }).content.moreExamples).toEqual({ items });
-    const withLabel = { label: 'Example label', items };
+    const withLabel = { label: 'Example label', caption: 'Who asks', items };
     expect(readWithExamples(withLabel).content.moreExamples).toEqual(withLabel);
+    const withSources = { items: [{ ...items[0], sources: [{ kind: 'shop', name: 'A page' }] }] };
+    expect(readWithExamples(withSources).content.moreExamples).toEqual(withSources);
+    expect(() => readWithExamples({ items: [{ ...items[0], sources: [{ kind: 'elsewhere', name: 'A page' }] }] })).toThrowError('invalid_request');
     expect(() => readWithExamples({ items, extra: true })).toThrowError('invalid_request');
     expect(() => readWithExamples({ items: [{ ...items[0], extra: true }] })).toThrowError('invalid_request');
   });

@@ -15,6 +15,21 @@ const words = {
     'zh-Hant': ["從範本建立…", "從範本建立你自己的 Bot。它的記憶、登入和 Machine 都歸你。", "搜尋 Bot 範本", "來自商店", "與你分享", "此伺服器上的人給你的範本副本。", "以外掛形式發佈。每個都會建立你自己的 Bot。", "範本是可以複製的 Bot", "它帶有別人的指令、技能和面孔。要分享你的 Bot，打開它的 ⋯ 並選擇「提供副本」。", "描述一項工作或搜尋範本", "空白 Bot", "給它命名，並告訴它要照看什麼", "描述工作，Happier 和你一起起草", "選擇一個範本，看看它做什麼並變成你自己的。"],
 } as const satisfies Record<SupportedLanguage, readonly string[]>;
 
+const ASK_HAPPIER_WORDS_HINT: Record<SupportedLanguage, string> = {
+    "en": "Takes your words along",
+    "fr": "Reprend vos mots",
+    "de": "Nimmt deine Worte mit",
+    "es": "Se lleva tus palabras",
+    "it": "Porta con sé le tue parole",
+    "pt": "Leva as tuas palavras",
+    "ca": "S’emporta les teves paraules",
+    "ja": "書いた言葉を引き継ぎます",
+    "ru": "Возьмёт ваши слова с собой",
+    "pl": "Zabierze twoje słowa ze sobą",
+    "zh-Hans": "带上你写的话",
+    "zh-Hant": "帶上你寫的話"
+};
+
 export function botStoreTranslations(language: SupportedLanguage) {
     const [fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
         newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle] = words[language];
@@ -23,7 +38,7 @@ export function botStoreTranslations(language: SupportedLanguage) {
         automationDraftTitle: AUTOMATION_DRAFT[language].title, automationDraftProposed: AUTOMATION_DRAFT[language].proposed,
         automationDraftOff: AUTOMATION_DRAFT[language].off, automationDraftState: AUTOMATION_DRAFT[language].state,
         automationDraftOffUntilOn: AUTOMATION_DRAFT[language].offUntilOn, automationDraftNothingRuns: AUTOMATION_DRAFT[language].nothingRuns, fromTemplate, storeDescription, storeSearch, fromStore, sharedWithYou, sharedWithYouDescription, fromStoreDescription, sharedEmptyTitle, sharedEmptyBody,
-        newBotSearch, blankBot, blankBotHint, askHappierHint, newBotIdle,
+        newBotSearch, blankBot, blankBotHint, askHappierHint, askHappierWordsHint: ASK_HAPPIER_WORDS_HINT[language], newBotIdle,
         newGroup: 'New group with Bots…', roomWhenMentioned: 'When mentioned', roomEveryMessage: 'To every message',
         roomWhenMentionedBody: 'The Bot answers when you @-mention it.',
         roomEveryMessageBody: 'The Bot answers each message a person posts.',

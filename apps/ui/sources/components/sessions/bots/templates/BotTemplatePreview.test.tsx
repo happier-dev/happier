@@ -153,12 +153,16 @@ describe('BotTemplatePreview', () => {
 
     it('shows the next example on request, and only one of them to assistive technology', async () => {
         const content = { ...release.content, workedExample: { request: 'First request', reply: 'First reply' },
-            moreExamples: { label: 'Another check', items: [{ request: 'Second request', reply: 'Second reply' }] } };
+            moreExamples: { label: 'Another check', items: [{ request: 'Second request', reply: 'Second reply', sources: [{ kind: 'shop' as const, name: 'The delivery page' }] }] } };
         const screen = await renderScreen(<BotTemplatePreview content={content} />);
+        const shownReply = () => screen.getTextContent(screen.findByTestId('bot-template-example-reply')!);
         const current = () => [...new Set(screen.findAll((node) => typeof node.props.markdown === 'string' && !isHidden(node)).map((node) => node.props.markdown))];
         expect(current()).toEqual(['First request', 'First reply']);
+        expect(shownReply()).not.toContain('The delivery page');
         await screen.pressByTestIdAsync('bot-template-try-another');
         expect(current()).toEqual(['Second request', 'Second reply']);
+        // What an answer was read from stands under it.
+        expect(shownReply()).toContain('The delivery page');
         await screen.pressByTestIdAsync('bot-template-try-another');
         expect(current()).toEqual(['First request', 'First reply']);
     });

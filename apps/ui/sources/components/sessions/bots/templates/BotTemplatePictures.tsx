@@ -17,6 +17,9 @@ type SuggestedAutomation = NonNullable<BotTemplateContentV1['pausedWorkflows']>[
 /** The picture column of a template's parts (lab agents-at-work story 5): a small page, a clock, a quotation mark. */
 export const TEMPLATE_PICTURE_PX = 48;
 const MARK_PX = 30;
+// The example shop's own colours (lab agents-at-work story 5), the same on light and dark.
+const SHOP_WALL = '#c47a5e';
+const SHOP_DOOR = '#fffdf8';
 
 /** When a suggested Automation runs, as a picture: its hour and its days, or who starts it. */
 export function AutomationPicture({ workflow, accounts }: Readonly<{
@@ -55,6 +58,20 @@ export function AutomationPicture({ workflow, accounts }: Readonly<{
 function SourceMark({ pluginId, accounts }: Readonly<{ pluginId: string; accounts: readonly string[] }>) {
   const service = accounts.map(accountServiceIdentity).find((entry) => entry?.pluginId === pluginId);
   return service ? <ConnectedServiceMark legacyServiceId={null} service={service} size="page" /> : <InstalledPluginMarkById pluginId={pluginId} size={MARK_PX} />;
+}
+
+type ExampleSource = NonNullable<NonNullable<BotTemplateContentV1['workedExample']>['sources']>[number];
+
+/** Where an example's answer comes from: a shop has a small house of its own, a folder and a mailbox their icons. */
+export function ExampleSourceMark({ kind, size }: Readonly<{ kind: ExampleSource['kind']; size: number }>) {
+  const { theme } = useUnistyles();
+  if (kind !== 'shop') return <Icon name={kind === 'files' ? 'folder' : 'envelope'} size={size} color={theme.colors.text.secondary} />;
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24" aria-hidden>
+      <Path d="M4 21V11a8 8 0 0 1 16 0v10Z" fill={SHOP_WALL} />
+      <Path d="M9 21v-5a3 3 0 0 1 6 0v5Z" fill={SHOP_DOOR} />
+    </Svg>
+  );
 }
 
 const handEnd = (turn: number, length: number) => {

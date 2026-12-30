@@ -1,0 +1,181 @@
+{
+  "v": 1,
+  "version": "1.0.0",
+  "releasedAtMs": 0,
+  "changelog": "First release.",
+  "content": {
+    "v": 1,
+    "identity": {
+      "name": "Customer help",
+      "description": "Answer our customers’ questions.",
+      "face": {
+        "seed": "Customer help",
+        "pet": {
+          "kind": "builtIn",
+          "petId": "blink"
+        }
+      }
+    },
+    "startsAs": {
+      "preset": {
+        "v": 3,
+        "id": "customer-help",
+        "name": "Customer help",
+        "createdAt": 0,
+        "updatedAt": 0
+      },
+      "role": {
+        "name": "Customer help",
+        "instructions": [
+          {
+            "kind": "inline",
+            "id": "inline",
+            "scope": "session",
+            "text": "Answer our customers’ questions. Look in our own pages and files first. If you don’t know yet where they are, ask for the address or the folder. If something isn’t written anywhere, ask me. Never promise money back. Write every answer as a draft for me and don’t send it to a customer yourself."
+          }
+        ],
+        "runsAs": {
+          "kind": "session"
+        },
+        "workspaceWrites": "allow",
+        "secondOpinion": "off",
+        "enabled": true
+      },
+      "skills": [
+        {
+          "key": "customer-help",
+          "title": "Answers the way you write",
+          "bundleSchemaId": "skills.skill_md_v1",
+          "entries": [
+            {
+              "path": "SKILL.md",
+              "contentKind": "utf8",
+              "contentBase64": "LS0tCm5hbWU6IGN1c3RvbWVyLWhlbHAKZGVzY3JpcHRpb246IFJlYWQgdGhlIHF1ZXN0aW9uIHR3aWNlLCBsb29rIGl0IHVwLCBhbmQgYW5zd2VyIGluIGEgZmV3IHNlbnRlbmNlcy4KLS0tCgpSZWFkIHRoZSBxdWVzdGlvbiB0d2ljZS4gTG9vayBvbiB0aGUgc2hvcCBwYWdlcywgdGhlbiBpbiB3aGF0IHdhcyBzZW50IGJlZm9yZS4KCkFuc3dlciBpbiB0aHJlZSBzZW50ZW5jZXMgYXQgbW9zdCwgaW4gdGhlIHNhbWUgdG9uZS4KClNheSB3aGVyZSB0aGUgYW5zd2VyIGNvbWVzIGZyb20uIElmIHR3byBwbGFjZXMgZGlzYWdyZWUsIGFzay4K"
+            }
+          ]
+        }
+      ]
+    },
+    "memoryRules": [
+      {
+        "key": "job-context",
+        "text": "What one customer wrote stays out of the answers to others."
+      }
+    ],
+    "needs": {
+      "software": [],
+      "connectedAccounts": [],
+      "mcpServers": [],
+      "channels": [
+        {
+          "key": "email",
+          "name": "Email",
+          "requirement": "optional",
+          "purpose": "Forward a question to it, and the draft comes back to you.",
+          "skipConsequence": "You paste a question, and it answers here.",
+          "providerKinds": [
+            "email"
+          ]
+        },
+        {
+          "key": "messages",
+          "name": "Messaging channel",
+          "requirement": "optional",
+          "purpose": "Ask it from your phone.",
+          "skipConsequence": "You ask it here in Happier.",
+          "providerKinds": [
+            "telegram",
+            "slack",
+            "discord"
+          ]
+        }
+      ]
+    },
+    "pausedWorkflows": [
+      {
+        "kind": "inline",
+        "key": "customer-help",
+        "title": "Writes the answers, you send them",
+        "definition": {
+          "version": 1,
+          "defaults": {
+            "conversation": {
+              "kind": "origin_session"
+            }
+          },
+          "inputs": [],
+          "blocks": [
+            {
+              "kind": "step",
+              "id": "check",
+              "name": "Writes the answers, you send them",
+              "document": {
+                "text": "Read the questions I gave you since yesterday and write the answers. Don’t send anything.",
+                "references": [],
+                "attachments": []
+              },
+              "input": [],
+              "result": {
+                "kind": "text"
+              }
+            }
+          ],
+          "finalOutput": {
+            "kind": "result",
+            "producer": {
+              "blockId": "check",
+              "scope": {
+                "kind": "current"
+              }
+            },
+            "path": []
+          }
+        },
+        "trigger": {
+          "kind": "schedule",
+          "schedule": {
+            "kind": "cron",
+            "scheduleExpr": "0 8 * * *",
+            "everyMs": null,
+            "timezone": null
+          }
+        }
+      },
+      {
+        "kind": "memoryUpkeep",
+        "key": "weekly-memory-upkeep"
+      }
+    ],
+    "workedExample": {
+      "request": "Do you deliver to Norway, and what does it cost?",
+      "reply": "Yes, we deliver to Norway. It costs €14.90 and takes 4 to 6 days.",
+      "sources": [
+        { "kind": "shop", "name": "Your delivery page" }
+      ]
+    },
+    "moreExamples": {
+      "caption": "A customer could ask",
+      "items": [
+        {
+          "request": "Can the breakfast mug go in the dishwasher?",
+          "reply": "Yes, the breakfast mug can go in the dishwasher. Leave a little space around it, so the glaze isn’t scratched.",
+          "sources": [
+            { "kind": "shop", "name": "The page of the breakfast mug" }
+          ]
+        },
+        {
+          "request": "Do you still have the tall vase in green?",
+          "reply": "Yes, there are three left in green.",
+          "sources": [
+            { "kind": "files", "name": "Stock list" }
+          ]
+        },
+        {
+          "request": "My teapot arrived with a broken lid. What now?",
+          "reply": "I don’t know yet what you do when something arrives broken.\n\nI’d ask you first, and remember what you say."
+        }
+      ]
+    },
+    "firstTask": "Look through our shop pages and tell me which questions you can answer already."
+  }
+}

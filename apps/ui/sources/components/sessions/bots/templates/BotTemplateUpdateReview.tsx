@@ -118,7 +118,7 @@ export function BotTemplateUpdateForm({ review, update, ready, setup, isCurrent 
             ...changed(t('botTemplateRecipient.suggestedAutomations'), accepted.pausedWorkflows, offered.pausedWorkflows,
                 workflows => workflows?.map(workflowLine).join('\n')),
             ...changed(t('botTemplateRecipient.workedExample'), accepted.workedExample, offered.workedExample,
-                example => example && `${example.request}\n\n${example.reply}`),
+                example => example && [example.request, example.reply, example.sources?.map(source => source.name).join(' · ')].filter(Boolean).join('\n\n')),
         ];
     }, [accepted, offered]);
     const busy = ['applying', 'skipping', 'stopping'].includes(update.mutation.kind);

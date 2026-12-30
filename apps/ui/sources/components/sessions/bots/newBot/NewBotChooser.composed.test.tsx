@@ -38,6 +38,7 @@ const { waitForHomeGovernance } =
   await import('@/dev/testkit/harness/homeGovernanceHarness');
 const botFeatures = createRootLayoutFeaturesResponse({ features: { bots: { enabled: true } } });
 const { NewBotChooser } = await import('./NewBotChooser');
+const { createOwnWordsMatcher } = await import('./ownWordsBot');
 const { listBundledBotTemplates, readBundledBotTemplate } = await import('@happier-dev/plugins-bot-templates/catalog');
 const { BotTemplateRecipientContent } =
   await import('@/components/sessions/bots/templates/BotTemplateRecipientScreen');
@@ -184,7 +185,7 @@ it('opens exact templates and returns to the chooser list when the collection st
   ).toBe(false);
   // The templates that ship with Happier lead the list; one opens its exact shipped release.
   const shipped = listBundledBotTemplates();
-  expect(shipped).toHaveLength(10);
+  expect(shipped).toHaveLength(14);
   for (const { source } of shipped) {
     expect(screen.findByTestId(`new-bot.template.bundled.${source.contributionId}`)).not.toBeNull();
   }
@@ -249,6 +250,7 @@ async function renderChooserWithDrafts(
   width: number,
   prepareReceived?: (fixture: Awaited<ReturnType<typeof createPlainPromptLibraryCatalogHomeFixture>>) => void,
   handleRequest?: (path: string) => Promise<Response | null>,
+  chooser: Partial<React.ComponentProps<typeof NewBotChooser>> = {},
 ) {
   viewport(width);
   const fixture = await createPlainPromptLibraryCatalogHomeFixture('https://new-bot-drafts.test', {
@@ -282,7 +284,7 @@ async function renderChooserWithDrafts(
   const credentials = await TokenStorage.getCredentialsForServerUrl(fixture.home.serverUrl);
   const screen = await renderScreen(
     <InjectedAuthProvider credentials={credentials}>
-      <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} /></AppPaneProvider></MainAppTabStateProvider>
+      <MainAppTabStateProvider><AppPaneProvider><NewBotChooser onClose={vi.fn()} {...chooser} /></AppPaneProvider></MainAppTabStateProvider>
     </InjectedAuthProvider>,
   );
   await measureChooser(screen, width);
@@ -316,7 +318,7 @@ it('switches the split chooser preview', async () => {
     });
   };
   const select = (selected: typeof release) => screen.pressByTestIdAsync(`new-bot.template.bundled.${selected.source.contributionId}`);
-  await expectPreview(release);
+  await expectPreview(templates[0]!);
   await select(release);
   await expectPreview(release);
   await select(spec);
@@ -341,6 +343,89 @@ it('previews a named template, and the Bot the person describes for any other wo
   await act(async () => { screen.changeTextByTestId('new-bot.search', ''); });
   expect(screen.findByTestId('new-bot.own-words')).toBeNull();
   expect(shownTemplate(screen)).toEqual(listBundledBotTemplates()[0]!.source);
+});
+
+it('leads with the everyday Bots, before the ones for building software', async () => {
+  const screen = await renderChooserWithDrafts(1000);
+  const order = screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
+    && /^new-bot\.(bundled$|template\.bundled\.[a-z-]+$)/u.test(node.props.testID)).map(node => node.props.testID as string);
+  const seen = [...new Set(order)];
+  expect(seen.slice(0, 5)).toEqual(['customer-help', 'morning-summary', 'shop-watch', 'notes']
+    .map(id => `new-bot.template.bundled.${id}`).concat('new-bot.bundled'));
+  expect(seen).toHaveLength(15);
+});
+
+it('makes a Bot from the described job: like the matching template, with its own name and the words as first message', async () => {
+  const onClose = vi.fn();
+  const template = listBundledBotTemplates().find(({ source }) => source.contributionId === 'customer-help')!;
+  const words = '  Answer our customers\u2019 mail.  ';
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, {
+    onClose, matchOwnWords: createOwnWordsMatcher(listBundledBotTemplates(), 'en'),
+  });
+  const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  // The matching template stays in reach below the person's own Bot, though its name isn't in the words.
+  expect(screen.findByTestId('new-bot.template.bundled.customer-help')).not.toBeNull();
+  await waitForHomeGovernance(() => expect(screen.findByTestId('bot-template-make-own')).not.toBeNull());
+  expect(shownTemplate(screen)).toEqual(template.source);
+  const header = screen.getTextContent(screen.findByTestId('bot-template-header')!);
+  expect(header).toContain(template.identity.name);
+  expect(header).toContain('botTemplates.ownWordsLike');
+  expect(screen.getTextContent(screen.findByTestId('bot-template-recipient')!)).toContain(words.trim());
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const before = new Set(listNewSessionDraftProjections(scope).map(draft => draft.draftId));
+  await screen.pressByTestIdAsync('bot-template-make-own');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const created = listNewSessionDraftProjections(scope).filter(draft => !before.has(draft.draftId));
+  expect(created).toHaveLength(1);
+  expect(readNewSessionDraftFromRepository({ scope, draftId: created[0]!.draftId })).toMatchObject({
+    sessionName: template.identity.name, input: words.trim(),
+    initialSessionFacts: { bot: { kind: 'bot' }, botFace: template.identity.face },
+    botTemplate: { source: template.source },
+  });
+});
+
+it('creates the short-form Bot from the trimmed sentence when no template matches', async () => {
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, {
+    onClose, matchOwnWords: createOwnWordsMatcher(listBundledBotTemplates(), 'en'),
+  });
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const sentence = 'Find a cinema in the city.';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', `  ${sentence}  `); });
+  await screen.pressByTestIdAsync('new-bot.own-words.make');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the short-form Bot draft');
+  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+    sessionName: 'Find a cinema', input: sentence,
+    initialSessionFacts: { bot: { kind: 'bot' } },
+  });
+});
+
+it('carries the search sentence into the Ask Happier draft', async () => {
+  const onClose = vi.fn();
+  const screen = await renderChooserWithDrafts(1000, undefined, undefined, { onClose });
+  const { router } = await import('expo-router');
+  const { readNewSessionDraftFromRepository } = await import('@/components/sessions/composer/newSessionDraftRepositoryAdapter');
+  const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+  const { scope } = captureActiveServerAccountScopeLifetime()!;
+  const words = '  How can I organise my notes?  ';
+  await act(async () => { screen.changeTextByTestId('new-bot.search', words); });
+  await screen.pressByTestIdAsync('new-bot.ask');
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  const route = vi.mocked(router.push).mock.lastCall?.[0];
+  const draftId = route && typeof route === 'object' ? route.params?.draftId : undefined;
+  if (typeof draftId !== 'string') throw new Error('Expected navigation to the Ask Happier draft');
+  expect(readNewSessionDraftFromRepository({ scope, draftId })).toMatchObject({
+    sessionName: 'Happier', input: words.trim(),
+  });
 });
 
 it('offers Retry for an initial Shared with you failure, then opens the recovered template', async () => {

@@ -16,14 +16,14 @@ import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useDeviceType } from '@/utils/platform/responsive';
 
-/** The Bot the typed words describe, on a template's own page anatomy: what it is, and the message it will start from. */
-export function OwnWordsBotDetail(props: Readonly<{ words: string; face: SessionBotFaceV1; onMake: () => void }>) {
+/** The Bot the typed words describe when no template does that job, on a template's own page anatomy: what it is, and the message it will start from. */
+export function OwnWordsBotDetail(props: Readonly<{ words: string; name: string; face: SessionBotFaceV1; onMake: () => void }>) {
   const phone = useDeviceType() === 'phone';
   const make = <RoundButton testID="new-bot.own-words.make" title={t('botTemplates.makeOwnEllipsis')} onPress={props.onMake} />;
   const page = (
     <ItemList pageColumn="wide" containerStyle={styles.end} testID="new-bot.own-words.page">
       <PageHeader
-        title={t('bots.name.placeholder')}
+        title={props.name}
         kicker={t('botTemplates.ownWordsKind')}
         alwaysShowTitle
         leading={<PageHeaderMarkSlot>
