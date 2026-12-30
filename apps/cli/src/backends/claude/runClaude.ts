@@ -115,7 +115,8 @@ import { serializeAxiosErrorForLog } from '@/api/client/serializeAxiosErrorForLo
 import type { SessionRuntimeActivityContributionHandle } from '@/session/runtimeActivity/types';
 import type { RuntimeActivityApplicability } from '@/session/runtimeActivity/types';
 import { createClaudeProviderRuntimeActivityBindingOwner } from './providerActivity/createClaudeProviderRuntimeActivityAdapter';
-import { createPendingFirstInputCommitter } from '@/daemon/spawn/pendingFirstInput';
+import { createPendingFirstInputCommitter, type PendingFirstInputCommitter } from '@/daemon/spawn/pendingFirstInput';
+import { readResumedClaudeSessionTitle } from './directSessions/readResumedClaudeSessionTitle';
 
 function routeClaudeSessionHookAtCallerBoundary(params: Readonly<{
     session: Pick<import('./session').Session, 'onSessionFound' | 'onClaudeSessionHook'>;
@@ -334,12 +335,15 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         await ensureManagedJavaScriptRuntimeCommand(process.env);
     }
 
+    const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, {
+        existingSession: Boolean(existingSessionId),
+        readResumedConversationTitle: () => readResumedClaudeSessionTitle({ claudeArgs: options.claudeArgs, workingDirectory }),
+    });
+
     if (shouldUseFastStart) {
-        await runClaudeLocalFastStart(credentials, options);
+        await runClaudeLocalFastStart(credentials, options, { workingDirectory, pendingFirstInputCommitter });
         return;
     }
-
-    const pendingFirstInputCommitter = await createPendingFirstInputCommitter(process.env, { existingSession: Boolean(existingSessionId) });
 
     logger.infoFile('[CLAUDE_STARTUP] stage=backend_api_context_started');
     const { api, machineId } = await initializeBackendApiContext({
@@ -431,7 +435,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
         // Note: connectionState.notifyOffline() was already called by api.ts with error details
         if (!response) {
             if (initialClaudeRemoteMetaState.claudeUnifiedTerminalEnabled === true) {
-                await runClaudeLocalFastStart(credentials, options);
+                await runClaudeLocalFastStart(credentials, options, { workingDirectory, pendingFirstInputCommitter });
                 return;
                 }
             if (options.initialPrompt !== undefined) {
@@ -449,6 +453,7 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
                     await claimSessionRunnerOwnership(resp.id);
                     const session = api.sessionSyncClient(resp, runtimeActivity.lifecycle.clientConfig());
                     await runtimeActivity.lifecycle.attachSession(session);
+                    void pendingFirstInputCommitter.seedResumedConversationTitle(session);
                     const turnDiffBridge = createClaudeRawMessageTurnDiffBridge({
                         getSessionId: () => session.sessionId ?? 'unknown',
                     });
@@ -597,6 +602,8 @@ export async function runClaude(credentials: Credentials, options: StartOptions 
             mode: 'start',
         });
     }
+
+    void pendingFirstInputCommitter.seedResumedConversationTitle(session);
 
     let currentPermissionMode: PermissionMode = options.permissionMode ?? 'default';
     let currentModel = options.model; // Track current model state
@@ -1479,8 +1486,14 @@ function cleanupClaudeSessionBestEffort(session: unknown): void {
     }
 }
 
-async function runClaudeLocalFastStart(credentials: Credentials, options: StartOptions): Promise<void> {
-    const workingDirectory = resolveRequestedSessionDirectory();
+async function runClaudeLocalFastStart(
+    credentials: Credentials,
+    options: StartOptions,
+    { workingDirectory, pendingFirstInputCommitter }: Readonly<{
+        workingDirectory: string;
+        pendingFirstInputCommitter: PendingFirstInputCommitter;
+    }>,
+): Promise<void> {
     const sessionTag = randomUUID();
 
     const startedBy: 'terminal' | 'daemon' = options.startedBy ?? 'terminal';
@@ -2075,6 +2088,7 @@ async function runClaudeLocalFastStart(credentials: Credentials, options: StartO
                     terminalHostOwner: unifiedTerminalRuntimeActive ? 'runtime' : 'startup',
                     runtimeActivityLifecycle: runtimeActivity.lifecycle,
                     deferPendingFirstInputCommitUntilRuntimeReady: true,
+                    pendingFirstInputCommitter,
                     onSessionSwap: wireServerSession,
                 });
                 stopCreateSpan();

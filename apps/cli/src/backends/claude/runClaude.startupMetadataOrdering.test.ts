@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { access, mkdtemp, rm } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { createInitialSessionTitleFile } from '@/daemon/sessionAttachFile';
 import axios from 'axios';
@@ -11,6 +11,7 @@ import type { Metadata } from '@/api/types';
 import type { initializeRuntimeOverridesSynchronizer as initializeRuntimeOverridesSynchronizerFn } from '@/agent/runtime/runtimeOverridesSynchronizer';
 import { reportSessionToDaemonIfRunning } from '@/agent/runtime/startupSideEffects';
 import { partitionClaudeSessionArgs } from './cli/partitionClaudeSessionArgs';
+import { resolveClaudeSessionTranscriptPath } from './utils/claudeCheckSession';
 
 const agentStateUpdateSnapshots = vi.hoisted(() => [] as Array<{
     reason: string;
@@ -65,6 +66,7 @@ let lastSessionClient: {
     sendSessionEvent: ReturnType<typeof vi.fn>;
     enqueueSessionUserMessage: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
+    updateMetadata: ReturnType<typeof vi.fn<(update: (metadata: Metadata) => Metadata) => Promise<void>>>;
 } | null = null;
 const runtimeActivityPublisherCloseMock = vi.fn(async () => {});
 const sessionCloseMock = vi.fn(async () => {});
@@ -133,6 +135,7 @@ vi.mock('@/agent/runtime/initializeBackendApiContext', () => ({
                     sendSessionEvent: vi.fn(),
                     enqueueSessionUserMessage: enqueueSessionUserMessageMock,
                     close: sessionCloseMock,
+                    updateMetadata: vi.fn(async () => {}),
                 };
                 return {
                 sessionId: 'session-start',
@@ -143,7 +146,7 @@ vi.mock('@/agent/runtime/initializeBackendApiContext', () => ({
                 onUserMessage: lastSessionClient.onUserMessage,
                 sendSessionEvent: lastSessionClient.sendSessionEvent,
                 enqueueSessionUserMessage: lastSessionClient.enqueueSessionUserMessage,
-                updateMetadata: vi.fn(),
+                updateMetadata: lastSessionClient.updateMetadata,
                 updateAgentState: vi.fn(),
                 getRuntimeActivitySnapshotPublisher: vi.fn(() => ({
                     publish: vi.fn(async () => {}),
@@ -775,6 +778,73 @@ describe('runClaude startup metadata ordering', () => {
             expect(process.env.HAPPIER_DAEMON_PENDING_FIRST_INPUT).toBeUndefined();
         } finally {
             vi.unstubAllEnvs();
+        }
+    });
+
+    it.each([
+        {
+            name: 'names a new session after the Claude conversation it resumes',
+            record: { type: 'ai-title', aiTitle: 'Renovate grouping check' },
+            title: 'Renovate grouping check',
+        },
+        {
+            name: 'names a resumed session after its first message when Claude has not named it',
+            record: { type: 'user', message: { role: 'user', content: 'Check the renovate groups' } },
+            title: 'Check the renovate groups',
+        },
+    ])('$name', async ({ record, title }) => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+        const resumeId = '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5';
+        const transcriptPath = resolveClaudeSessionTranscriptPath(resumeId, process.cwd(), null, configDir);
+        await mkdir(dirname(transcriptPath), { recursive: true });
+        await writeFile(transcriptPath, `${JSON.stringify({ ...record, sessionId: resumeId })}\n`);
+        const { runClaude } = await import('./runClaude');
+
+        try {
+            const runPromise = runClaude(testCredentials, {
+                startedBy: 'daemon',
+                startingMode: 'remote',
+                claudeArgs: ['--resume', resumeId],
+            }).catch((error) => error);
+            await waitFor(() => applyStartupMetadataUpdateToSessionMock.mock.calls.length === 1);
+            metadataUpdateDeferred.resolve();
+            expect(await runPromise).toBe(stopAfterSeed);
+
+            const { metadata } = getOrCreateSessionMock.mock.calls[0]![0];
+            expect(metadata.summary).toBeUndefined();
+            await vi.waitFor(() => {
+                const published = lastSessionClient?.updateMetadata.mock.calls.reduce(
+                    (previous, [update]) => update(previous), metadata,
+                );
+                expect(published?.summary?.text).toBe(title);
+            });
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(configDir, { recursive: true, force: true });
+        }
+    });
+
+    it('leaves the session unnamed after a missing Claude transcript lookup finishes', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'happier-claude-resume-title-'));
+        vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+        try {
+            const { readResumedClaudeSessionTitle } = await import('./directSessions/readResumedClaudeSessionTitle');
+            const { createPendingFirstInputCommitter } = await import('@/daemon/spawn/pendingFirstInput');
+            const updateMetadata = vi.fn(async () => {});
+            const committer = await createPendingFirstInputCommitter({}, {
+                readResumedConversationTitle: () => readResumedClaudeSessionTitle({
+                    claudeArgs: ['--resume', '0f55ba2b-7e07-4fcc-8b1a-1b65c5342ea5'],
+                    workingDirectory: process.cwd(),
+                }),
+            });
+
+            await committer.seedResumedConversationTitle({ updateMetadata });
+
+            expect(updateMetadata).not.toHaveBeenCalled();
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(configDir, { recursive: true, force: true });
         }
     });
 

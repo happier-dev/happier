@@ -355,6 +355,9 @@ Anthropic controls subscription metering. The effect of custom entrypoint labels
 
 Claude Code must still use the same configuration directory and project directory as Happier. The setting does not rewrite existing transcripts or remove other history filters, such as Claude-native daemon session kinds. Existing hidden sessions can still be resumed by ID with `claude --resume <session-id>`. Availability in a released Happier build depends on that build including this setting.
 
+
+In development builds, starting a new Happier Session with a specific Claude conversation can reuse its saved title. Choose the conversation when creating a Session in Happier, or run `happier claude --resume <session-id>`. A title you choose for the new Session takes precedence. If Claude has no saved title, Happier can use the conversation’s first user message as a fallback.
+
 ## Agent Teams (Claude swarms) in Happier
 
 When Agent Teams are enabled in Claude, Happier can:
