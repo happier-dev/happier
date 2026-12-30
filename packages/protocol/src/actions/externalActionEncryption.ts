@@ -62,6 +62,7 @@ import {
   projectExternalActionDeploymentMetadataEnvironmentIdV1,
   projectExternalActionDeploymentMetadataReceiptIdV1, projectExternalActionDeploymentStopReceiptV1,
   projectExternalActionProjectSessionDefaultsAdmissionV1,
+  projectExternalActionQuietReportHomeReadV1,
   projectExternalActionProjectSourceCheckoutIdV1,
   projectExternalActionProjectSourceSetupReadV1,
   projectExternalActionInPlaceWorkspaceIdV1,
@@ -319,6 +320,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
   const deploymentNativeAdmission = projectDeploymentNativeAdmissionV1(payload.actionId, payload.input);
   const registryAppUpdateAdmission = projectRegistryAppUpdateAdmissionV1(payload.actionId, payload.input);
   const projectSessionDefaultsAdmission = projectExternalActionProjectSessionDefaultsAdmissionV1(payload.actionId, payload.input);
+  const quietReportHomeRead = projectExternalActionQuietReportHomeReadV1(payload.actionId, payload.input);
   const projectSourceSetupRead = projectExternalActionProjectSourceSetupReadV1(payload.actionId, payload.input);
   const projectSourceCheckoutId = projectExternalActionProjectSourceCheckoutIdV1(payload.actionId, payload.input);
   const inPlaceWorkspaceId = 'credentialId' in params.binding && payload.target.kind === 'machine'
@@ -371,6 +373,7 @@ export function sealExternalActionRequestV2(params: RequestSealOptions & Readonl
     ...(deploymentNativeAdmission ? { deploymentNativeAdmission } : {}),
     ...(registryAppUpdateAdmission ? { registryAppUpdateAdmission } : {}),
     ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+    ...(quietReportHomeRead ? { quietReportHomeRead } : {}),
     ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
     ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
     ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),
@@ -404,7 +407,7 @@ export function openExternalActionRequestV2(params: Readonly<{
   onFailure?: (failure: Readonly<{
     phase: 'envelope_parse' | 'envelope_binding' | 'ciphertext_open' | 'plaintext_parse'
       | 'plaintext_binding' | 'limited_api_token' | 'contributed_action_admission' | 'external_session_cloud_binding' | 'browser_session_admission' | 'terminal_session_admission' | 'machine_runtime_demand' | 'reset_admission' | 'approval_decision_admission' | 'deployment_read_admission' | 'deployment_link_admission' | 'deployment_metadata_admission' | 'deployment_preparation_admission'
-      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission'
+      | 'deployment_native_admission' | 'registry_app_update_admission' | 'project_session_defaults_admission' | 'in_place_workspace_admission' | 'quiet_report_home_read'
       | 'managed_admission' | 'discussion_admission' | 'session_batch_admission' | 'plaintext_limit';
     error?: unknown;
   }>) => void;
@@ -517,6 +520,9 @@ export function openExternalActionRequestV2(params: Readonly<{
     phase = 'project_session_defaults_admission';
     const sessionDefaults = projectExternalActionProjectSessionDefaultsAdmissionV1(decoded.data.actionId, decoded.data.input);
     if (!sameStrictJsonValue(sessionDefaults, envelope.projectSessionDefaultsAdmission)) return refused();
+    phase = 'quiet_report_home_read';
+    if (!sameStrictJsonValue(projectExternalActionQuietReportHomeReadV1(decoded.data.actionId, decoded.data.input),
+      envelope.quietReportHomeRead)) return refused();
     if (projectExternalActionProjectSourceCheckoutIdV1(decoded.data.actionId, decoded.data.input)
       !== envelope.projectSourceCheckoutId) return refused();
     if (!sameStrictJsonValue(projectExternalActionProjectSourceSetupReadV1(decoded.data.actionId, decoded.data.input),

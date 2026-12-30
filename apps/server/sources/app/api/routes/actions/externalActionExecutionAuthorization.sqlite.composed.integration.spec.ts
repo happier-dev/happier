@@ -14345,6 +14345,7 @@ describe("external Action execution authorization", () => {
             routes => {
                 registerAutomationActionIndexRoutes(routes);
                 registerSessionPatchRoute(routes);
+                homeGovernanceRoutes(routes);
             });
         const actionId = 'session.title.set';
         const input = getActionSpec(actionId).inputSchema.parse({ sessionId: session.id, title: 'Signed metadata title' });
@@ -14402,10 +14403,46 @@ describe("external Action execution authorization", () => {
                         method, path, body, privateKey: fixture.keyPair.secretKey }) });
                     expect(refused.statusCode).toBe(401);
                 }
+                const metadataToken = preparedToken!;
+                const quietActionId = 'settings.get';
+                const quietAnchor = 'coordination.helperQuietReport';
+                const readQuietReport = (serverId: string) => execute({ kind: 'action.execute', actionId: quietActionId,
+                    input: { anchor: quietAnchor, target: { kind: 'home', serverId } },
+                    requestId: crypto.randomUUID(),
+                    witness: { turnId: 'quiet-settings-turn', inputId: crypto.randomUUID(), userMessageSeq: 2, userMessageSeqs: [2], workDepth: 0,
+                        agentStartCaller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 } } },
+                    { sessionId: session.id, isCurrent: async () => true });
+                const quiet = await readQuietReport(homeId);
+                expect(quiet, JSON.stringify(quiet)).toMatchObject({ ok: true, result: { anchor: quietAnchor, unset: true } });
+                expect(preparedToken).toBeDefined();
+                expect(preparedToken).not.toBe(metadataToken);
+                const quietToken = preparedToken!;
+
+                const governancePath = '/v1/home/governance/get';
+                const readGovernance = (body: { projection?: 'session_defaults' }, overrideTarget?: ExternalActionRequestEnvelopeV1['target']) =>
+                    app.inject({ method: 'POST', url: governancePath, payload: JSON.stringify(body),
+                        headers: { 'content-type': 'application/json', ...machineHeaders({
+                            authorizationToken: quietToken, effectActionId: 'home.governance.get', method: 'POST',
+                            path: governancePath, body, privateKey: fixture.keyPair.secretKey, target: overrideTarget,
+                        }) } });
+                expect((await readGovernance({})).statusCode).toBe(401);
+                expect((await readGovernance({ projection: 'session_defaults' }, {
+                    kind: 'machine', machineId: crypto.randomUUID(),
+                })).statusCode).toBe(401);
+                expect(await readQuietReport(crypto.randomUUID())).toMatchObject({ ok: false });
+
+                await db.account.update({ where: { id: fixture.account.id }, data: { status: 'suspended' } });
+                try {
+                    const refused = await readGovernance({ projection: 'session_defaults' });
+                    expect(refused.statusCode, refused.body).toBe(401);
+                } finally {
+                    await db.account.update({ where: { id: fixture.account.id }, data: { status: 'active' } });
+                }
+
                 await db.machine.update({ where: { id: fixture.machine.id }, data: { revokedAt: new Date() } });
                 const path = '/v1/account/encryption/currentness';
                 expect((await app.inject({ method: 'GET', url: path, headers: machineHeaders({
-                    authorizationToken: preparedToken!, effectActionId: actionId, target,
+                    authorizationToken: metadataToken, effectActionId: actionId, target,
                     method: 'GET', path, body: undefined, privateKey: fixture.keyPair.secretKey }) })).statusCode).toBe(401);
             });
         } finally { await app.close(); }

@@ -1,3 +1,7 @@
+import {
+  changeQuietReportChoice, describeQuietReportChoice, HELPER_QUIET_REPORT_SETTING_ANCHOR, HELPER_QUIET_REPORT_SETTING_ID,
+  executeLeveledTeamSettingDeclaration, executeQuietReportHomeSetting, executeQuietReportProjectSetting, prepareQuietReportSettingIntent, readQuietReportAccountChoice, readQuietReportHomeContext,
+} from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import { getSettingsDeclarationCatalogV1, readSettingsCatalogDeclarationV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationCatalog';
 import { projectSettingsDeclarationDescriptorV1, projectSettingsDeclarationDiscoveryV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarationDiscovery';
 import { createSettingsCatalogSearch, readSettingsCatalogLabel, readSettingsCatalogSearchText } from '@happier-dev/protocol/actions/settings/settingsCatalogSearch';
@@ -275,6 +279,81 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     const parsed = SettingsDeclarationActionInputSchemasV1[actionId].parse(input);
     const declaration = readSettingsCatalogDeclarationV1(declarations, parsed.anchor);
     if (!declaration) return refuse('setting_not_found');
+    if (parsed.anchor === HELPER_QUIET_REPORT_SETTING_ANCHOR && actionId !== 'settings.invoke') {
+      const intent = prepareQuietReportSettingIntent(parsed);
+      if (!intent.ok) return intent;
+      const { target, value, expectedRevision } = intent;
+      if (target && target.serverId !== context.serverIdentityId
+        && !await isServerProfileHomeIdentity(params.serverId ?? context.serverId ?? '', target.serverId)) {
+        return refuse('setting_target_mismatch');
+      }
+      if (target && refusalOnly) return null;
+      const execute: typeof executeOwnerAction = async request => {
+        context.signal?.throwIfAborted();
+        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) return refuse('credential_scope_retired');
+        return executeOwnerAction(request);
+      };
+      const custody = await resolveSettingsAccountCustody(context, params.credentials, installedReader);
+      if (custody.kind === 'unavailable') return refuse(custody.errorCode);
+      if (custody.kind === 'installed' && params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+        return refuse('credential_scope_retired');
+      }
+      if (target) {
+        const current = await custody.reader.readSettings(context.signal, true);
+        if (!current.raw) return refuse('account_settings_content_unavailable');
+        const memberSettings = readQuietReportAccountChoice(current.raw);
+        if (target.kind === 'home') {
+          return executeQuietReportHomeSetting({ execute, context, actionId, value, memberSettings,
+            expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+        }
+        if (target.kind === 'project') {
+          return executeQuietReportProjectSetting({ execute, context, actionId, target, value, expectedRevision, memberSettings });
+        }
+        return executeLeveledTeamSettingDeclaration({ execute, context, actionId, target, value, memberSettings,
+          expectedRevision: typeof expectedRevision === 'number' ? expectedRevision : undefined });
+      }
+      const readHomeContext = () => readQuietReportHomeContext(execute, context);
+      const describe = async (choices: ReturnType<typeof readQuietReportAccountChoice>, version: number,
+        home?: Awaited<ReturnType<typeof readHomeContext>>) => describeQuietReportChoice(choices, { settingsVersion: version }, {
+          ...(home ?? (choices && Object.hasOwn(choices, HELPER_QUIET_REPORT_SETTING_ID) ? {} : await readHomeContext())),
+          memberDefaults: { settings: choices },
+        });
+      if (actionId === 'settings.get') {
+        const current = await custody.reader.readSettings(context.signal, true);
+        if (!current.raw || current.version === undefined) return refuse('account_settings_content_unavailable');
+        return describe(readQuietReportAccountChoice(current.raw), current.version);
+      }
+      if (custody.kind !== 'installed') return refuse('requester_account_material_unavailable');
+      if (refusalOnly) return null;
+      const expectedVersion = typeof expectedRevision === 'number' ? expectedRevision : undefined;
+      const prepareMutation = async (raw: Readonly<Record<string, unknown>>) => {
+        if (params.isCredentialCurrent && !await params.isCredentialCurrent()) {
+          throw new RejectedSettingMutation('credential_scope_retired');
+        }
+        const current = readQuietReportAccountChoice(raw);
+        if (changeQuietReportChoice(current, value) === current) return null;
+        return AccountSettingMutationV1Schema.parse({ operations: [{
+          key: HELPER_QUIET_REPORT_SETTING_ID, ...(value === undefined ? { op: 'reset' } : { op: 'set', value }),
+        }] });
+      };
+      try {
+        const { updateAccountSettingsV2OnceAgainstLatest, updateAccountSettingsV2Once } =
+          await import('@/settings/accountSettings/updateAccountSettingsV2WithRetry');
+        const home = value === undefined ? await readHomeContext() : {};
+        const options = { credentials: custody.credentials, prepareMutation, signal: context.signal };
+        const written = expectedVersion === undefined ? await updateAccountSettingsV2OnceAgainstLatest(options)
+          : await updateAccountSettingsV2Once({ ...options, expectedVersion });
+        if (written.status === 'conflict') return { ...refuse('account_settings_mutation_conflict'), details: written };
+        if (written.status !== 'applied' && written.status !== 'unchanged' && written.status !== 'satisfied') {
+          return { ...refuse(written.status === 'unavailable' && written.reason || `account_settings_${written.status}`), details: written };
+        }
+        return describe(value === undefined ? undefined : { [HELPER_QUIET_REPORT_SETTING_ID]: value }, written.version, home);
+      } catch (error) {
+        if (error instanceof RejectedSettingMutation) return refuse(error.errorCode);
+        throw error;
+      }
+    }
+    if ('expectedRevision' in parsed && parsed.expectedRevision !== undefined) return refuse('setting_conditional_mutation_unsupported');
     // A UI draft is the answering client's captured controller, never an Account preference.
     if ('target' in parsed && parsed.target?.kind === 'public_profile_draft') {
       return declaration.targetKinds.includes('public_profile_draft') ? clientActionUnavailable(actionId) : refuse('setting_target_mismatch');
@@ -351,7 +430,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       : undefined;
     if (resetValue && !resetValue.success) return refuse('setting_reset_unsupported');
     const resetRequest = actionId === 'settings.reset' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input) : undefined;
-    const { expected: resetExpected, key: _resetKey, ...resetInput } = resetRequest ?? {};
+    const { expected: resetExpected, key: _resetKey, expectedRevision: _expectedRevision, ...resetInput } = resetRequest ?? {};
     const requested = actionId === 'settings.set' ? SettingsDeclarationActionInputSchemasV1[actionId].parse(input)
       : actionId === 'settings.reset' && resetValue?.success ? SettingsDeclarationActionInputSchemasV1['settings.set'].parse({
         ...resetInput, value: resetValue.value,
@@ -372,7 +451,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
       };
       const request = { actionId: ownerActionId, anchor: declaration.anchor, value: requested?.value, execute: executeScopedOwner, context, isCurrent };
       if (binding.scope === 'team') {
-        if (!target || target.kind === 'home' || target.kind === 'project') return refuse('setting_target_mismatch');
+        if (!target || target.kind !== 'team' && target.kind !== 'team_identity_connection') return refuse('setting_target_mismatch');
         return await executeTeamSettingDeclaration({ ...request, binding, target });
       }
       if (binding.kind === 'sessionAutoFollowPreferences') return await executeSessionAutoFollowSetting({ ...request, field: binding.field });

@@ -1,13 +1,15 @@
 import { HomeAccountDeleteResultV1Schema, HomeAccountDetailV1Schema, HomeAccountGetInputV1Schema, HomeAccountListInputV1Schema, HomeAccountListResultV1Schema, HomeAccountRoleSetInputV1Schema, HomeAccountRowV1Schema, HomeAccountSearchInputV1Schema, HomeAccountSearchResultV1Schema, HomeAccountTargetInputV1Schema, HomeGovernanceErrorV1Schema, HomeGovernancePolicySetInputV1Schema, homeGovernanceErrorHttpStatusV1, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { HomeGovernanceClaimInputV1Schema, HomeGovernanceClaimResultV1Schema } from '@happier-dev/protocol/home/governance/claim';
 import { HomeGovernanceEligibilityGetInputV1Schema, HomeGovernanceGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
-import { HomeGovernanceEligibilityV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { HomeGovernanceEligibilityV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema, type HomeGovernancePolicyProjectionV1, type HomeGovernanceProjectionV1, type HomeSessionDefaultsProjectionV1 } from '@happier-dev/protocol/home/governance/projection';
 import { HomeAccountDeleteInputV1Schema } from '@happier-dev/protocol/home/governance';
 import { HomeEmptinessGetInputV1Schema } from '@happier-dev/protocol/home/governance/actionsV1';
 import { HomeEmptinessV1Schema } from '@happier-dev/protocol/home/governance/projection';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, projectLegacyManagedSessionDefaultsV1 } from '@happier-dev/protocol/teams';
 
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
+import { appendHttpVaryHeader } from "@/app/api/utils/httpEntityTagOnSend";
 import { isServerFeatureEnabledForRequest } from "@/app/features/catalog/serverFeatureGate";
 import { setAccountStatusInTx } from "@/app/home/governance/accountLifecycle";
 import { setHomeGovernancePolicy } from "@/app/home/governance/governancePolicy";
@@ -42,6 +44,22 @@ const ERROR_RESPONSES = {
     409: HomeGovernanceErrorV1Schema,
     503: HomeGovernanceErrorV1Schema,
 } as const;
+
+function projectPredecessorHomeGovernancePolicy(value: HomeGovernancePolicyProjectionV1): HomeGovernancePolicyProjectionV1 {
+    if (!value.sessionDefaults) return value;
+    const sessionDefaults = projectLegacyManagedSessionDefaultsV1(value.sessionDefaults);
+    return sessionDefaults === value.sessionDefaults ? value : { ...value, sessionDefaults };
+}
+
+function projectPredecessorHomeGovernanceRead(
+    value: HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1,
+): HomeGovernanceProjectionV1 | HomeSessionDefaultsProjectionV1 {
+    if ("policy" in value) {
+        const policy = projectPredecessorHomeGovernancePolicy(value.policy);
+        return policy === value.policy ? value : { ...value, policy };
+    }
+    return value.homeDefaults === null ? value : { homeDefaults: projectLegacyManagedSessionDefaultsV1(value.homeDefaults) };
+}
 
 /**
  * The Home Administration transport.
@@ -119,7 +137,10 @@ export function homeGovernanceRoutes(app: Fastify): void {
                         : 409;
                 return await reply.code(status).send({ error: projection.code });
             }
-            return await reply.send(projection.result);
+            appendHttpVaryHeader(reply, "Accept");
+            const response = request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+                ? projection.result : projectPredecessorHomeGovernanceRead(projection.result);
+            return await reply.send(response);
         },
     );
 
@@ -432,7 +453,10 @@ export function homeGovernanceRoutes(app: Fastify): void {
                     .code(homeGovernanceErrorHttpStatusV1("home_policy_widening_unconfirmed"))
                     .send({ error: "home_policy_widening_unconfirmed" as const });
             }
-            return await reply.send(projectHomeGovernancePolicyV1(outcome.policy));
+            appendHttpVaryHeader(reply, "Accept");
+            const response = projectHomeGovernancePolicyV1(outcome.policy);
+            return await reply.send(request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+                ? response : projectPredecessorHomeGovernancePolicy(response));
         },
     );
 

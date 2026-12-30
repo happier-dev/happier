@@ -12,6 +12,7 @@ export {
   type TeamRoleV1,
 };
 import { ManagedDefaultsV1Schema, ManagedSessionDefaultsV1Schema } from './managedDefaults.js';
+import { LeveledSettingChoicesV1Schema } from './leveledSettingChoicesV1.js';
 import { TeamUsageBudgetChangeV1Schema } from './teamUsageBudgetV1.js';
 import { BrowserUserBrowserExtensionPolicyV1Schema } from '../browser/permissions/v1.js';
 import { z } from '../zodRuntimePolicy.js';
@@ -74,6 +75,8 @@ export type TeamAdmissionModeV1 = z.infer<typeof TeamAdmissionModeV1Schema>;
  */
 export const TEAM_DEFAULT_SESSION_HISTORY_ACCESS_V1: SessionHistoryAccessV1 = 'from_membership';
 
+export const TeamManagedDefaultsRevisionV1Schema = lazyZodSchema(() => z.number().check(z.int(), z.minimum(0)));
+
 /**
  * The complete Team policy projection: closed enums with named downstream
  * consumers and managed Session defaults. Group default entries retain their
@@ -98,6 +101,10 @@ export const TeamPolicyV1Schema = lazyZodSchema(() => z.strictObject({
   authenticationPolicyStatus: z.optional(z.enum(['available', 'repair_required'])),
   managedDefaults: z.optional(z.nullable(ManagedDefaultsV1Schema)),
   managedDefaultsStatus: z.optional(z.enum(['available', 'repair_required'])),
+  /** Only settings-aware Team reads and sparse saves request the revision. */
+  managedDefaultsRevision: z.optional(TeamManagedDefaultsRevisionV1Schema),
+  /** Whether this projection shows every Group choice or only this viewer's effective Groups. */
+  managedDefaultsGroupReadScope: z.optional(z.enum(['all', 'applicable'])),
   userBrowserExtension: z.optional(BrowserUserBrowserExtensionPolicyV1Schema),
   /** Home-administered Session defaults, readable as a preselect by Team members. */
   homeDefaults: z.optional(z.nullable(ManagedSessionDefaultsV1Schema)),
@@ -230,10 +237,12 @@ export function countTeamManagedDefaultsEditsV1(input: Readonly<{
   managedDefaults?: unknown;
   managedTeamDefaults?: unknown;
   managedGroupDefaults?: unknown;
+  managedSettings?: unknown;
 }>): number {
   return Number(input.managedDefaults !== undefined)
     + Number(input.managedTeamDefaults !== undefined)
-    + Number(input.managedGroupDefaults !== undefined);
+    + Number(input.managedGroupDefaults !== undefined)
+    + Number(input.managedSettings !== undefined);
 }
 
 export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
@@ -256,6 +265,14 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
   managedGroupDefaults: z.optional(z.strictObject({
     teamGroupId: TeamIdV1Schema,
     defaults: z.nullable(ManagedSessionDefaultsV1Schema),
+  })),
+  managedSettings: z.optional(z.strictObject({
+    target: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('team') }),
+      z.strictObject({ kind: z.literal('group'), groupId: TeamIdV1Schema }),
+    ]),
+    settings: LeveledSettingChoicesV1Schema,
+    expectedRevision: TeamManagedDefaultsRevisionV1Schema,
   })),
 }).check(z.superRefine((input, context) => {
   if (countTeamManagedDefaultsEditsV1(input) > 1) {
@@ -280,12 +297,16 @@ export const TeamPolicySetInputV1Schema = lazyZodSchema(() => z.strictObject({
     || input.authenticationPolicy !== undefined, { message: 'Team policy patch changes nothing' })));
 export type TeamPolicySetInputV1 = z.infer<typeof TeamPolicySetInputV1Schema>;
 
-/** `teams.get`, `teams.archive`, `teams.restore`, `teams.logo.remove`. */
+/** `teams.archive`, `teams.restore`, `teams.logo.remove`. */
 export const TeamRefInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdV1Schema,
 }));
 export type TeamRefInputV1 = z.infer<typeof TeamRefInputV1Schema>;
+
+export const TeamGetInputV1Schema = lazyZodSchema(() => z.extend(TeamRefInputV1Schema, {
+  includeManagedDefaultsRevision: z.optional(z.literal(true)),
+}));
 
 /**
  * The client/navigation/cache identity. Home-local persistence and server API

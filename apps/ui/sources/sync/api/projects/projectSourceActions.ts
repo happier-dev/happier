@@ -8,6 +8,7 @@ import {
     ProjectSourcesDeleteInputV1Schema, ProjectSourcesDeleteOutputV1Schema,
     type ProjectSourceListItemV1, type ProjectSourcesFailureV1,
 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -47,7 +48,7 @@ async function readProjectSourceBatch(transport: CapturedServerReadTransport, so
     const results = await sourceBatchReads.run('project-source-detail-v1', [sourceId], async (ids, sharedSignal) => {
         if (ids.length === 1) return new Map([[ids[0]!, undefined]]);
         return transport.read(PROJECT_SOURCES_READ_BATCH_PATH_V1, {
-            method: 'POST', headers: { 'content-type': 'application/json' },
+            method: 'POST', headers: { 'content-type': 'application/json', accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 },
             body: JSON.stringify({ sourceIds: ids }), signal: sharedSignal,
         }, undefined, async response => {
             const body: unknown = await response.json().catch(() => null);
@@ -109,7 +110,8 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
             account.assertCurrent();
             context?.signal?.throwIfAborted();
             const response = await account.request(path, { method,
-                ...(input === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) }),
+                headers: { accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ...(input === undefined ? {} : { 'content-type': 'application/json' }) },
+                ...(input === undefined ? {} : { body: JSON.stringify(input) }),
                 ...(context?.signal ? { signal: context.signal } : {}),
             }, { onIssued: () => { issued = true; } });
             // A Source refusal is a domain result, including its current conflict row.

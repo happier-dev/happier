@@ -2,6 +2,7 @@ import { PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protoc
 import { HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+    LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1,
     teamDirectoryQueryKeyV1,
     type TeamSummaryV1,
     type TeamsListInputV1,
@@ -105,7 +106,14 @@ describe('teamsDirectoryEngine', () => {
             const path = new URL(request.url).pathname;
             expect(path).toBe(supportsBatch ? '/v1/teams/read-batch' : '/v1/teams/get');
             const requestBody = String(request.init?.body);
-            const projection = (teamId: string) => team(teamId, `Team ${teamId} revision ${revision}`);
+            const projection = (teamId: string) => {
+                const summary = team(teamId, `Team ${teamId} revision ${revision}`);
+                if (new Headers(request.init?.headers).get('accept') !== LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1) {
+                    return summary;
+                }
+                const teamDefaults = { settings: { coordinationHelperQuietReport: { afterMinutes: 10 + revision } } };
+                return { ...summary, policy: { ...summary.policy, managedDefaults: { team: teamDefaults, groups: {} } } };
+            };
             const body = JSON.parse(requestBody);
             const responseBody = JSON.stringify(path === '/v1/teams/read-batch'
                 ? { v: 1, results: (body.teamIds as string[]).map(projection) }
@@ -117,7 +125,10 @@ describe('teamsDirectoryEngine', () => {
         const release = addresses.map(address => observeTeam(scope, address));
         const settle = () => waitForHomeGovernance(() => {
             for (const address of addresses) {
-                expect(getTeamSnapshot(scope, address)?.data?.name).toBe(`Team ${address.teamId} revision ${revision}`);
+                const summary = getTeamSnapshot(scope, address)?.data;
+                expect(summary?.name).toBe(`Team ${address.teamId} revision ${revision}`);
+                expect(summary?.policy.managedDefaults?.team.settings?.coordinationHelperQuietReport)
+                    .toEqual({ afterMinutes: 10 + revision });
             }
         });
         try {

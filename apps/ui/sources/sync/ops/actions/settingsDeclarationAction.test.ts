@@ -850,6 +850,7 @@ function createOwner(host: { os: 'web' | 'ios'; desktop: boolean } = { os: 'web'
         } },
         readAccountSettings: async () => { lifetime?.onReadAccount?.(); return account; },
         writeAccountSettings: async (delta) => { rawAccount = { ...rawAccount, ...delta }; account = applySettings(account, delta); },
+        readAccountSettingsSnapshot: async () => ({ raw: rawAccount, version: 1 }),
         mutateAccountSettings: async (mutate, options) => {
             const before = rawAccount;
             rawAccount = mutate(rebase ? rebase(account) : account);
@@ -3741,7 +3742,7 @@ describe('declared settings owner', () => {
                         continue;
                     }
                     if ('unset' in current) {
-                        expect(current).toEqual({ anchor: item.anchor, unset: true });
+                        expect(current).toMatchObject({ anchor: item.anchor, unset: true });
                         continue;
                     }
                     if (!('value' in current)) throw new Error(`${item.anchor}: ${'errorCode' in current ? current.errorCode : 'Missing value'}`);

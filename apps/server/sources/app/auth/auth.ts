@@ -47,7 +47,7 @@ import { ExternalActionExecutionAuthorizationBindingV1Schema, ExternalActionExec
 import { AutomationRunNowSocialTargetSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { WORKFLOW_TRIGGER_RUN_NOW_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { ACCOUNT_SIGN_INS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
-import { projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
+import { projectExternalActionQuietReportHomeReadEnvelopeV1, projectExternalActionReviewCommentPublicationEnvelopeSelectionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId, type QualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { selectDeploymentReviewedChildPlanV1 } from '@happier-dev/protocol/actions/specs/deploymentPreparationScope';
 import {
@@ -1356,6 +1356,13 @@ class AuthModule {
             throw refuse('project_source_setup_read');
         }
         const envelope = context.requestEnvelope;
+        if (input.quietReportHomeRead !== undefined) throw refuse('quiet_report_home_read_supplied', 'invalid_envelope');
+        let quietReportHomeRead;
+        try {
+            quietReportHomeRead = envelope ? projectExternalActionQuietReportHomeReadEnvelopeV1({ actionId: input.actionId, envelope }) : undefined;
+        } catch {
+            throw refuse('quiet_report_home_read', 'invalid_envelope');
+        }
         const inPlaceWorkspaceId = 'credentialId' in input && input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1
             && input.target.kind === 'machine' && envelope
             ? envelope.v === 1 ? projectExternalActionInPlaceWorkspaceIdV1(input.actionId, envelope.input) : envelope.inPlaceWorkspaceId
@@ -1443,6 +1450,7 @@ class AuthModule {
             ...(sessionPluginChild ? { sessionPluginChild } : {}),
             ...(presetPreparationAdmission ? { presetPreparationAdmission } : {}),
             ...(projectSessionDefaultsAdmission ? { projectSessionDefaultsAdmission } : {}),
+            ...(quietReportHomeRead ? { quietReportHomeRead } : {}),
             ...(projectSourceCheckoutId === undefined ? {} : { projectSourceCheckoutId }),
             ...(projectSourceSetupRead === undefined ? {} : { projectSourceSetupRead }),
             ...(inPlaceWorkspaceId === undefined ? {} : { inPlaceWorkspaceId }),

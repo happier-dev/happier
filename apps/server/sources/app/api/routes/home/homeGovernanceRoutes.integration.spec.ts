@@ -3,7 +3,9 @@ import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture"
 import Fastify from "fastify";
 import { type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { HomeAccountListResultV1Schema, HomeGovernanceProjectionV1Schema } from "@happier-dev/protocol/home/governance";
+import { HomeAccountListResultV1Schema, HomeGovernancePolicyProjectionV1Schema, HomeGovernanceProjectionV1Schema, HomeSessionDefaultsProjectionV1Schema } from "@happier-dev/protocol/home/governance";
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, ManagedSessionDefaultsV1Schema } from "@happier-dev/protocol/teams";
+import { z } from "zod/mini";
 
 import { registerNativeEmailPasswordRoutes } from "@/app/api/routes/auth/registerNativeEmailPasswordRoutes";
 import { auth } from "@/app/auth/auth";
@@ -72,11 +74,12 @@ async function post(
     url: string,
     token: string,
     payload?: unknown,
+    accept?: string,
 ) {
     return await app.inject({
         method: "POST",
         url,
-        headers: { authorization: `Bearer ${token}` },
+        headers: { authorization: `Bearer ${token}`, ...(accept === undefined ? {} : { accept }) },
         ...(payload === undefined ? {} : { payload }),
     });
 }
@@ -151,6 +154,62 @@ describe("Home governance routes", () => {
         const adminRead = await post(app, "/v1/home/governance/get", member.token, {});
         expect(adminRead.statusCode).toBe(403);
         expect(adminRead.json()).toEqual({ error: "home_governance_forbidden" });
+    });
+
+    it("lets a predecessor read and save Home defaults while a current reader still sees its newer choice", async () => {
+        // The predecessor at 3e54fdd70e8b uses a strict Session defaults object
+        // in each of these three envelopes. Its known keys predate settings.
+        const { settings: _settings, ...predecessorDefaultsShape } = ManagedSessionDefaultsV1Schema.shape;
+        const predecessorDefaults = z.strictObject(predecessorDefaultsShape);
+        const predecessorPolicy = z.extend(HomeGovernancePolicyProjectionV1Schema, {
+            sessionDefaults: z.optional(z.nullable(predecessorDefaults)),
+        });
+        const predecessorAdmin = z.extend(HomeGovernanceProjectionV1Schema, { policy: predecessorPolicy });
+        const predecessorMember = z.extend(HomeSessionDefaultsProjectionV1Schema, { homeDefaults: z.nullable(predecessorDefaults) });
+        const accept = LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1;
+        const app = createTestApp();
+        const owner = await createAccount("owner");
+        const member = await createAccount("member");
+        const adminPath = "/v1/home/governance/get";
+        const savePath = "/v1/home/policy/set";
+        const defaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "read-only" } };
+        const settings = { coordinationHelperQuietReport: { afterMinutes: 25 } };
+
+        const written = await post(app, savePath, owner.token, {
+            expectedRevision: 0, sessionDefaults: { ...defaults, settings },
+        }, accept);
+        expect(written.statusCode, written.body).toBe(200);
+        const currentPolicy = HomeGovernancePolicyProjectionV1Schema.parse(written.json());
+        expect(currentPolicy.sessionDefaults).toEqual({ ...defaults, settings });
+
+        const oldAdminRead = await post(app, adminPath, owner.token, {});
+        expect(oldAdminRead.statusCode, oldAdminRead.body).toBe(200);
+        const oldPolicy = predecessorAdmin.parse(oldAdminRead.json()).policy;
+        expect(oldPolicy.sessionDefaults).toEqual(defaults);
+        expect(oldPolicy.revision).toBe(currentPolicy.revision);
+
+        const oldMemberRead = await post(app, adminPath, member.token, { projection: "session_defaults" });
+        expect(oldMemberRead.statusCode, oldMemberRead.body).toBe(200);
+        expect(predecessorMember.parse(oldMemberRead.json()).homeDefaults).toEqual(defaults);
+
+        const editedDefaults = { permissionModeByAgentTargetKey: { "agent:example.agent/example": "default" } };
+        const oldSave = await post(app, savePath, owner.token, {
+            expectedRevision: oldPolicy.revision, sessionDefaults: editedDefaults,
+        });
+        expect(oldSave.statusCode, oldSave.body).toBe(200);
+        const saved = predecessorPolicy.parse(oldSave.json());
+        expect(saved.sessionDefaults).toEqual(editedDefaults);
+        expect(saved.revision).toBe(oldPolicy.revision + 1);
+
+        const currentAdminRead = await post(app, adminPath, owner.token, {}, accept);
+        expect(currentAdminRead.statusCode, currentAdminRead.body).toBe(200);
+        const currentAdmin = HomeGovernanceProjectionV1Schema.parse(currentAdminRead.json());
+        expect(currentAdmin.policy.sessionDefaults).toEqual({ ...editedDefaults, settings });
+        expect(currentAdmin.policy.revision).toBe(saved.revision);
+
+        const currentMemberRead = await post(app, adminPath, member.token, { projection: "session_defaults" }, accept);
+        expect(currentMemberRead.statusCode, currentMemberRead.body).toBe(200);
+        expect(HomeSessionDefaultsProjectionV1Schema.parse(currentMemberRead.json()).homeDefaults).toEqual({ ...editedDefaults, settings });
     });
 
     it("refuses the Session defaults projection when the authenticated principal is missing or suspended", async () => {

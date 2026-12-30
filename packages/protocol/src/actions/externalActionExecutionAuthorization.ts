@@ -43,6 +43,7 @@ import { ExternalActionRequestEnvelopeSchema, ExternalActionRequestIdV1Schema, E
   projectExternalActionDeploymentMetadataEnvelopeReceiptIdV1, projectExternalActionDeploymentStopEnvelopeReceiptV1,
   projectExternalActionRegistryAppUpdateEnvelopeAdmissionV1,
   projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1,
+  projectExternalActionQuietReportHomeReadEnvelopeV1,
   projectExternalActionProjectSourceCheckoutEnvelopeIdV1,
   readExternalActionProjectSourceSetupEnvelopeV1,
   projectExternalActionGitHubAppCloneEnvelopeSelectionV1,
@@ -132,6 +133,7 @@ export function isExternalActionAuthorizationBoundToEnvelope(binding: ExternalAc
       && sameStrictJsonValue(binding.deploymentStopReceipt, projectExternalActionDeploymentStopEnvelopeReceiptV1(input))
       && sameStrictJsonValue(binding.deploymentReadAdmission, projectExternalActionDeploymentReadEnvelopeAdmissionV1(input))
       && sameStrictJsonValue(binding.projectSessionDefaultsAdmission, projectExternalActionProjectSessionDefaultsEnvelopeAdmissionV1(input))
+      && sameStrictJsonValue(binding.quietReportHomeRead, projectExternalActionQuietReportHomeReadEnvelopeV1(input))
       && binding.projectSourceCheckoutId === projectExternalActionProjectSourceCheckoutEnvelopeIdV1(input)
       && sameStrictJsonValue(binding.projectSourceSetupRead, readExternalActionProjectSourceSetupEnvelopeV1(input))
       && sameStrictJsonValue(binding.gitHubAppCloneSelection,

@@ -10,7 +10,7 @@ import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/acc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { prepareSessionOrganizationDisplayEnvelopeForAccountModeV1 } from '@happier-dev/protocol/sessions/organization/content';
-import { NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, NO_TEAM_CAPABILITIES_V1 } from '@happier-dev/protocol/teams';
 
 import { createTwiceReplacedRecoveryAccount } from '@/testkit/auth/rotatedRecoveryAccount';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
@@ -563,6 +563,17 @@ describe('Home family CLI adapter', () => {
     admission: { historyChoice: { admin: 'choice', member: 'choice', guest: 'hidden' } },
     counts: null,
   };
+
+  it('loads current managed defaults through the Team Action and its Home transport', async () => {
+    const settings = { coordinationHelperQuietReport: { afterMinutes: 21 } };
+    app.post('/v1/teams/get', async request => request.headers.accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+      ? { ...summary, policy: { ...summary.policy, managedDefaults: { team: { settings }, groups: {} } } }
+      : summary);
+    const deps = createAccountServerActionDeps({ token: 'bound', serverId: 'home', serverHttpBaseUrl: 'http://home.test' });
+    await expect(deps.homeDomainAction!({
+      actionId: 'teams.get', input: { v: 1, teamId: 'team-1' }, context: { surface: 'cli' } as never,
+    })).resolves.toMatchObject({ policy: { managedDefaults: { team: { settings } } } });
+  });
 
   it('reads and writes headless declared Home and Team settings through their canonical domain Actions', async () => {
     const key = 'HAPPIER_API_CORS_MAX_AGE_SECONDS';

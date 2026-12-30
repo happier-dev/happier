@@ -28,6 +28,9 @@ import { FriendsMutationErrorSchema } from '../social/friends.js';
 
 import { HOME_GOVERNANCE_ACTION_IDS_V1 } from '../home/governance/actionsV1.js';
 import { TEAM_HOME_ACTION_IDS_V1 } from '../teams/actionsV1.js';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '../teams/managedSessionDefaultsV1.js';
+import { TeamSummaryV1Schema, TeamsPageV1Schema } from '../teams/projections.js';
+import { HomeGovernancePolicyProjectionV1Schema, HomeGovernanceReadResultV1Schema } from '../home/governance/projection.js';
 import { MANAGED_IDENTITY_PROVIDER_ACTION_IDS_V1 } from '../identity/providers.js';
 import {
   MANAGED_GITHUB_APP_ACTION_IDS_V1,
@@ -403,6 +406,15 @@ export function homeDomainActionOutputSchemaV1(actionId: HomeDomainActionIdV1, p
     throw new TypeError(`Home family Action declares no result schema: ${actionId}`);
   }
   return outputSchema;
+}
+
+/** Current Home and Team clients request the leveled choices in these wire projections. */
+export function leveledSessionSettingsHttpProjectionForOutputSchemaV1(
+  schema: z.ZodMiniType,
+): typeof LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 | undefined {
+  return schema === TeamSummaryV1Schema || schema === TeamsPageV1Schema
+    || schema === HomeGovernanceReadResultV1Schema || schema === HomeGovernancePolicyProjectionV1Schema
+    ? LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 : undefined;
 }
 
 /** The strict domain input this intent declared on its Action row. */

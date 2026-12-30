@@ -1,4 +1,6 @@
 import { doesExternalActionConsumeRequesterAccountContentV1, projectExternalActionMachineRuntimeDemandV1, readExternalActionMachineRuntimeDemandV1 } from './actionSpecs.js';
+import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ANCHOR } from './settingsDeclarationGetInputV1.js';
 import { DATABASE_STATEMENT_RUN_ACTION_ID_V1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from './actionIdsDatabaseV1.js';
 import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { FORGE_REVIEW_PUBLICATION_ACTIONS_V1 } from '../reviews/comments/actions.js';
@@ -303,6 +305,31 @@ describe('whole external Action encryption', () => {
     expect(open({ ...request, projectSessionDefaultsAdmission: { primaryTeamId: 'substituted-team' } })).toBeNull();
     const { projectSessionDefaultsAdmission: _scope, ...withoutScope } = request;
     expect(open(withoutScope)).toBeNull();
+  });
+
+  it('binds only the selected Home of a Quiet Report settings read through its sealed input', () => {
+    const readBinding = { ...binding, actionId: SETTINGS_GET_ACTION_ID_V1 };
+    const input = { anchor: HELPER_QUIET_REPORT_SETTING_ANCHOR, target: { kind: 'home', serverId: readBinding.serverIdentityId } };
+    const seal = (declaredInput: unknown) => sealExternalActionRequestV2({
+      writePolicy: predecessorPolicy, projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding: readBinding, input: declaredInput, material, randomBytes,
+    });
+    const open = (envelope: unknown) => openExternalActionRequestV2({
+      projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, envelope, binding: readBinding, material,
+    });
+
+    const quiet = seal(input);
+    expect(quiet.quietReportHomeRead).toEqual({ serverId: input.target.serverId });
+    expect(open(quiet)).toEqual({ input });
+    expect(open({ ...quiet, quietReportHomeRead: { serverId: 'another-home' } })).toBeNull();
+    const { quietReportHomeRead, ...withoutHome } = quiet;
+    expect(open(withoutHome)).toBeNull();
+
+    const ordinaryInput = { ...input, anchor: 'profile.appearance' };
+    const ordinary = seal(ordinaryInput);
+    expect(ordinary.quietReportHomeRead).toBeUndefined();
+    expect(open(ordinary)).toEqual({ input: ordinaryInput });
+    expect(open({ ...ordinary, quietReportHomeRead })).toBeNull();
   });
 
   it('seals an own-Machine terminal read byte-identically to the envelope before the session operand', () => {

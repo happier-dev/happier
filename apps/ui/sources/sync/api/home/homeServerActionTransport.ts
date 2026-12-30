@@ -20,6 +20,7 @@ import {
     TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1, TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchResultV1Schema,
 } from '@happier-dev/protocol/teams/projections';
 import {
+    LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1,
     TEAM_GROUPS_LIST_BATCH_MAX_TEAMS_V1,
     TEAM_GROUPS_LIST_BATCH_PATH_V1,
     TeamGroupsListBatchResultV1Schema,
@@ -220,7 +221,8 @@ function readTeamSummaryBatch(readTransport: CapturedServerReadTransport, teamId
         for (let start = 0; start < ids.length; start += TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1) {
             const teamIds = ids.slice(start, start + TEAM_DIRECTORY_PAGE_LIMIT_MAX_V1);
             const chunk = await readTransport.read(TEAM_SUMMARIES_READ_BATCH_PATH_V1, {
-                method: 'POST', headers: { 'content-type': 'application/json' },
+                method: 'POST',
+                headers: { 'content-type': 'application/json', Accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 },
                 body: JSON.stringify({ v: 1, teamIds }), signal: sharedSignal,
             }, undefined, async response => {
                 const body = await readJsonBody(response);

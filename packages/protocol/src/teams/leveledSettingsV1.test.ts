@@ -52,6 +52,15 @@ describe('a work setting on several levels', () => {
       .toMatchObject({ status: 'available', source: 'policy', value: { afterMinutes: 2 } });
   });
 
+  it('does not claim a Team fallback when the selected Group cannot be read', () => {
+    const failure = { ok: false as const, effectAttempted: false, errorCode: 'setting_value_unavailable', error: 'Group settings unavailable' };
+    const context = { id, readFailures: { group: failure }, groupIds: ['hidden'],
+      teamDefaults: { team: quiet(9), groups: {} } };
+    expect(resolveLeveledSettingV1(context)).toMatchObject({ status: 'unavailable', source: 'group', failure });
+    expect(resolveLeveledSettingV1({ ...context, memberDefaults: quiet(3) }))
+      .toMatchObject({ status: 'available', source: 'member', value: { afterMinutes: 3 } });
+  });
+
   it('skips Groups that disagree and says so', () => {
     const teamDefaults = { team: quiet(9), groups: { a: quiet(1), b: quiet(2) } };
     expect(resolveLeveledSettingV1({ id, teamDefaults, groupIds: ['a', 'b'] }))

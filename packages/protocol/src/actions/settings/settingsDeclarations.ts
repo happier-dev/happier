@@ -1,5 +1,7 @@
 import { ACCOUNT_SETTING_DEFINITIONS, accountSettingsParse, type AccountSettingKey } from '../../account/settings/accountSettings.js';
 import { SettingsDeclarationActionInputSchemasV1, SettingsDeclarationValueV1Schema, type SettingsDeclarationActionIdV1, type SettingsDeclarationOperationInputV1, type SettingsDeclarationTargetKindV1 } from '../settingsDeclarationActionFamily.js';
+export * from './leveledSettingsDeclarationAction.js';
+export { executeLeveledTeamSettingDeclaration } from './leveledTeamSettingsDeclarationAction.js';
 import { BUILT_IN_SETTINGS_METADATA_V1 } from './builtInSettingsMetadata.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import type { TeamSettingBindingV1 } from './settingsOwnerActions.js';

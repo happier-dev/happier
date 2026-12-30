@@ -60,6 +60,17 @@ export type ManagedSessionDefaultsV1 = z.infer<typeof ManagedSessionDefaultsV1Sc
 
 export const StoredManagedSessionDefaultsV1Schema = createStoredReadSchema(ManagedSessionDefaultsV1Schema);
 
+export const LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 = 'application/json; happier-leveled-settings=1';
+
+/** Predecessor clients use strict managed defaults schemas. */
+export function projectLegacyManagedSessionDefaultsV1<Defaults extends ManagedSessionDefaultsV1>(
+  defaults: Defaults,
+): Omit<Defaults, 'settings'> {
+  if (defaults.settings === undefined) return defaults;
+  const { settings: _settings, ...previous } = defaults;
+  return previous;
+}
+
 /** Older replacements omit the extensible settings map. An explicit empty map resets it. */
 export function replaceStoredSessionDefaultsV1(
   previous: unknown, replacement: ManagedSessionDefaultsV1 | null, shape = ManagedSessionDefaultsV1Schema.shape,

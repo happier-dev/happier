@@ -2,7 +2,10 @@ import { z } from "zod/mini";
 import type { Prisma } from "@prisma/client";
 
 import { resolveTeamAdmissionProjectionV1, type TeamSummaryCountsV1, type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
-import { isTeamPrincipalRoleV1, type TeamCapabilitiesV1, type TeamPolicyV1 } from '@happier-dev/protocol/teams';
+import {
+    isTeamPrincipalRoleV1, LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1, projectLegacyManagedSessionDefaultsV1,
+    type TeamCapabilitiesV1, type TeamPolicyV1,
+} from '@happier-dev/protocol/teams';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 
 import type { HomeGovernanceAuthority } from "@/app/home/governance/homeCapabilities";
@@ -119,8 +122,12 @@ export function projectTeamLogoRefV1(team: Pick<TeamRecord, "id" | "logo">): Tea
 }
 
 /** The closed policy projection; the stored columns are already the contract. */
-export function projectTeamPolicyV1(team: TeamRecord, homeDefaults?: TeamPolicyV1['homeDefaults']): TeamPolicyV1 {
-    const { managedDefaults, userBrowserExtension } = readStoredTeamPolicyDocument(team.managedDefaults);
+export function projectTeamPolicyV1(
+    team: TeamRecord,
+    homeDefaults?: TeamPolicyV1['homeDefaults'],
+    includeManagedDefaultsRevision?: true,
+): TeamPolicyV1 {
+    const { managedDefaults, managedDefaultsRevision, userBrowserExtension } = readStoredTeamPolicyDocument(team.managedDefaults);
     const parsedAuthenticationPolicy = team.authenticationPolicy === null
         ? null
         : TeamAuthenticationPolicyV1Schema.safeParse(team.authenticationPolicy);
@@ -142,8 +149,32 @@ export function projectTeamPolicyV1(team: TeamRecord, homeDefaults?: TeamPolicyV
             : "available",
         managedDefaults: managedDefaults.defaults,
         managedDefaultsStatus: managedDefaults.status,
+        ...(includeManagedDefaultsRevision ? { managedDefaultsRevision } : {}),
         ...(userBrowserExtension === undefined ? {} : { userBrowserExtension }),
         ...(homeDefaults !== undefined ? { homeDefaults } : {}),
+    };
+}
+
+/** The HTTP representation for predecessor clients with strict managed defaults decoders. */
+export function projectTeamSummaryForWireV1(summary: TeamSummaryV1, accept: string | undefined): TeamSummaryV1 {
+    if (accept === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 || summary.policy.managedDefaultsRevision !== undefined) {
+        return summary;
+    }
+    const { managedDefaults, homeDefaults } = summary.policy;
+    if (!managedDefaults && homeDefaults?.settings === undefined) return summary;
+    return {
+        ...summary,
+        policy: {
+            ...summary.policy,
+            ...(managedDefaults && {
+                managedDefaults: {
+                    team: projectLegacyManagedSessionDefaultsV1(managedDefaults.team),
+                    groups: Object.fromEntries(Object.entries(managedDefaults.groups).map(([id, defaults]) =>
+                        [id, projectLegacyManagedSessionDefaultsV1(defaults)])),
+                },
+            }),
+            ...(homeDefaults?.settings !== undefined && { homeDefaults: projectLegacyManagedSessionDefaultsV1(homeDefaults) }),
+        },
     };
 }
 
@@ -198,19 +229,26 @@ export function projectTeamSummaryV1(input: Readonly<{
     counts: TeamSummaryCountFacts;
     managedDefaultsGroupIds?: readonly string[];
     homeDefaults?: TeamPolicyV1['homeDefaults'];
+    includeManagedDefaultsRevision?: true;
 }>): TeamSummaryV1 {
-    const policy = projectTeamPolicyV1(input.team, input.homeDefaults);
+    const policy = projectTeamPolicyV1(input.team, input.homeDefaults, input.includeManagedDefaultsRevision);
     if (!input.capabilities.viewTeam) {
         policy.managedDefaults = null;
         policy.homeDefaults = null;
+        delete policy.managedDefaultsRevision;
     } else if (input.viewerRole !== null && !isTeamPrincipalRoleV1(input.viewerRole)) {
         policy.managedDefaults = null;
-    } else if (policy.managedDefaults && !input.capabilities.manageSettings && !input.teamCapabilities.manageGroups) {
-        const applicable = new Set(input.managedDefaultsGroupIds ?? []);
-        policy.managedDefaults = {
-            team: policy.managedDefaults.team,
-            groups: Object.fromEntries(Object.entries(policy.managedDefaults.groups).filter(([id]) => applicable.has(id))),
-        };
+        delete policy.managedDefaultsRevision;
+    } else {
+        const showAllGroups = input.capabilities.manageSettings || input.teamCapabilities.manageGroups;
+        if (input.includeManagedDefaultsRevision) policy.managedDefaultsGroupReadScope = showAllGroups ? "all" : "applicable";
+        if (policy.managedDefaults && !showAllGroups) {
+            const applicable = new Set(input.managedDefaultsGroupIds ?? []);
+            policy.managedDefaults = {
+                team: policy.managedDefaults.team,
+                groups: Object.fromEntries(Object.entries(policy.managedDefaults.groups).filter(([id]) => applicable.has(id))),
+            };
+        }
     }
     return {
         id: input.team.id,

@@ -362,6 +362,23 @@ For `machines.pools.resolve`, current Apps ask for precise refusal codes with
 unavailable reply uses `acquisition_disabled` for a Home or Team size refusal.
 Older Homes can still process the request.
 
+## Work settings on Home, Team and Project defaults (unreleased 0.3)
+
+Home, Team, Group and shared Project defaults can carry a `settings` map with
+work settings such as when a lead hears about a quiet helper. Earlier 0.3
+clients decode these defaults strictly, so Home and Team policy answers and
+Project Source answers contain the map only when the request says
+`Accept: application/json; happier-leveled-settings=1`. All other callers get
+the earlier shape.
+
+A save that omits `settings` keeps the stored map, including settings of a newer
+release. An empty map removes the choices. `teams.policy.set` can change just
+this map with `managedSettings` and the revision that `teams.get` returns for
+`includeManagedDefaultsRevision: true`; a changed revision answers
+`team_conflict`. An earlier 0.3 development build that saves a private Project's
+encrypted defaults can still drop settings it doesn't know. Released 0.2 has no
+such writer.
+
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
 A 0.2 computer's request for the Account's current content root carries `accountKeyProof`, and

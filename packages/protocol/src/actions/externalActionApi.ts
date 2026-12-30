@@ -36,6 +36,8 @@ import { ExternalActionWorkflowSessionLeafV1Schema } from './workflowSessionChil
 export { ExternalActionWorkflowSessionLeafV1Schema, projectExternalActionWorkflowSessionLeafContextV1, type ExternalActionWorkflowSessionLeafV1,
   type InstalledWorkflowSessionLeafAdmission } from './workflowSessionChildV1.js';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_MODEL_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WorkflowActionIdV1Schema, isProjectSessionDefaultsPreparationReadActionIdV1, isSessionSpawnHomeDefaultsReadEffectV1, readSessionActionOriginalTargetFramingV1 } from './actionIds.js';
+import { SETTINGS_GET_ACTION_ID_V1 } from './settingsDeclarationActionIdsV1.js';
+import { HELPER_QUIET_REPORT_SETTING_ANCHOR, SettingsDeclarationGetInputV1Schema } from './settingsDeclarationGetInputV1.js';
 import { isRequesterOperationActionIdV1 } from './operations/actionIdsV1.js';
 import { ProjectSessionDefaultsAdmissionV1Schema, ProjectSessionDefaultsContextSelectionV1Schema, ProjectSessionDefaultsGetInputV1Schema, type ProjectSessionDefaultsAdmissionV1 } from '../projects/projectSessionDefaultsSelectionV1.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../bots/templates/botTemplateActionIdsV1.js';
@@ -1211,6 +1213,7 @@ export const ExternalActionRequestEnvelopeV2Schema = lazyZodSchema(() => z.stric
   deploymentNativeAdmission: z.optional(DeploymentNativeAdmissionV1Schema),
   registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
   projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
+  quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
   projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
   projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
   /** Opaque row selector for an encrypted PAT spawn. The Workspace address stays sealed. */
@@ -1507,6 +1510,31 @@ export function projectExternalActionContributedActionEnvelopeV1(input: Readonly
   }
   return contributed;
 }
+
+const QuietReportHomeReadAdmissionV1Schema = lazyZodSchema(() => z.strictObject({
+  serverId: ExternalActionTargetIdV1Schema,
+}));
+type QuietReportHomeReadAdmissionV1 = z.infer<typeof QuietReportHomeReadAdmissionV1Schema>;
+
+/** The public projection binds only an exact Quiet Report read to its selected Home. */
+export function projectExternalActionQuietReportHomeReadV1(actionId: string, input: unknown): QuietReportHomeReadAdmissionV1 | undefined {
+  if (actionId !== SETTINGS_GET_ACTION_ID_V1) return undefined;
+  const parsed = SettingsDeclarationGetInputV1Schema.safeParse(input);
+  if (!parsed.success || parsed.data.anchor !== HELPER_QUIET_REPORT_SETTING_ANCHOR
+    || parsed.data.key !== undefined || parsed.data.target?.kind !== 'home') return undefined;
+  return { serverId: parsed.data.target.serverId };
+}
+
+export function projectExternalActionQuietReportHomeReadEnvelopeV1(input: Readonly<{
+  actionId: string; envelope: ExternalActionRequestEnvelope;
+}>): QuietReportHomeReadAdmissionV1 | undefined {
+  if (input.envelope.v === 1) return projectExternalActionQuietReportHomeReadV1(input.actionId, input.envelope.input);
+  if (input.envelope.quietReportHomeRead && input.actionId !== SETTINGS_GET_ACTION_ID_V1) {
+    throw new TypeError('Unexpected Quiet Report Home read admission');
+  }
+  return input.envelope.quietReportHomeRead;
+}
+
 /** One selection projection for editable defaults and creation preparation. */
 export function projectExternalActionProjectSessionDefaultsAdmissionV1(actionId: string, input: unknown): ProjectSessionDefaultsAdmissionV1 | undefined {
   if (actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) return ProjectSessionDefaultsGetInputV1Schema.parse(input);
@@ -2111,6 +2139,7 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     deploymentBackupHistoryAudience: z.optional(z.enum(['reader', 'operator'])),
     registryAppUpdateAdmission: z.optional(RegistryAppUpdateAdmissionV1Schema),
     projectSessionDefaultsAdmission: z.optional(ProjectSessionDefaultsAdmissionV1Schema),
+    quietReportHomeRead: z.optional(QuietReportHomeReadAdmissionV1Schema),
     projectSourceCheckoutId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
     projectSourceSetupRead: z.optional(ProjectSourcesReadInputV1Schema),
     inPlaceWorkspaceId: z.optional(ProjectAccountWorkspaceRefKeyV1Schema.shape.id),
@@ -2257,6 +2286,10 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
     || [projectDefaults.projectRef, projectDefaults.sourceRef].some(ref => ref && ref.serverId !== value.serverIdentityId)
     : value.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
     context.addIssue({ code: 'custom', path: ['projectSessionDefaultsAdmission'], message: 'Project defaults bind their exact selected Home operands.' });
+  }
+  if (value.quietReportHomeRead && (value.actionId !== SETTINGS_GET_ACTION_ID_V1
+    || value.quietReportHomeRead.serverId !== value.serverIdentityId)) {
+    context.addIssue({ code: 'custom', path: ['quietReportHomeRead'], message: 'A Quiet Report read binds its selected Home.' });
   }
   const setupRead = value.projectSourceSetupRead;
   if (setupRead ? value.actionId !== PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1

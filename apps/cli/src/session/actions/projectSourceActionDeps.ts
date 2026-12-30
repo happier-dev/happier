@@ -8,6 +8,7 @@ import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/pro
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { admitProjectSourceAttachmentV1, changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { isReviewRecordWriteActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
@@ -88,7 +89,8 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       context.signal?.throwIfAborted();
       issued = true;
       context.onTransportIssued?.();
-      const response = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`, method, headers,
+      const response = await axios.request<unknown>({ url: `${params.serverHttpBaseUrl}${path}`, method,
+        headers: { ...headers, accept: LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 },
         ...(body === undefined ? {} : { data: body }), ...(context.signal ? { signal: context.signal } : {}), validateStatus: () => true });
       if (preserveReadTransportErrors && response.status >= 400) {
         throw createHttpStatusError(response.status, 'Project Source read failed');

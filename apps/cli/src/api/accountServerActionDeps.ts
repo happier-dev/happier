@@ -56,7 +56,7 @@ import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V
 import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
-import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1, describeHomeDomainRefusalV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { USAGE_COACH_DISMISS_ACTION_ID, USAGE_PRICE_ACTION_IDS, USAGE_QUERY_ACTION_ID_V1 } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { bindPublicProfileActionPorts } from '@happier-dev/protocol/actions/executor/publicProfileActions';
 import { buildPublicProfileSnapshot } from '@happier-dev/protocol/account/publicProfileSnapshot';
@@ -2127,12 +2127,14 @@ export function createAccountServerActionDeps(input: Readonly<{
           ...(request.body === undefined ? {} : { body: request.body }),
         });
         if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+        const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const dispatch = await dispatchAccountServerActionHttpRequest({
           headers: requestHeaders.headers,
           method: request.method,
           path: request.path,
           ...(request.body === undefined ? {} : { body: request.body }),
           ...(signal ? { signal } : {}),
+          ...(accept ? { accept } : {}),
           ...(certificateGateway ? { exactEndpointUrl: certificateGateway } : {}),
           ...(actionId === TEAM_CREDENTIAL_ENTITLED_LIST_ACTION_ID_V1 && input.credentialEntitlementReadTimeoutMs !== undefined
             ? { timeoutMs: input.credentialEntitlementReadTimeoutMs } : {}),

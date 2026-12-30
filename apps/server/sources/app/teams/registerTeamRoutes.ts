@@ -1,6 +1,6 @@
 import { registerTeamComputeRoutes } from '@/app/sandboxes/registerHomeComputeRoutes';
 import { TEAM_LOGO_REQUEST_MAX_BODY_BYTES_V1, TeamLogoSetInputV1Schema } from '@happier-dev/protocol/teams/logo';
-import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
+import { TeamCreateInputV1Schema, TeamErrorV1Schema, TeamGetInputV1Schema, TeamPolicySetInputV1Schema, TeamRefInputV1Schema, TeamUpdateInputV1Schema, teamErrorHttpStatusV1, type TeamErrorCodeV1, type TeamErrorV1 } from '@happier-dev/protocol/teams';
 import { TEAM_SUMMARIES_READ_BATCH_PATH_V1, TeamSummariesReadBatchInputV1Schema, TeamSummariesReadBatchResultV1Schema, TeamSummaryV1Schema, TeamsListInputV1Schema, TeamsPageV1Schema } from '@happier-dev/protocol/teams/projections';
 import { TeamSharedResourcesSummaryInputV1Schema, TeamSharedResourcesSummaryV1Schema } from '@happier-dev/protocol/teams/teamShareableResourceKindV1';
 import { TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, TEAM_SHARED_USAGE_GET_ACTION_ID_V1, TEAM_UPDATE_ACTION_ID_V1, TEAM_USAGE_GET_ACTION_ID_V1,
@@ -29,6 +29,7 @@ import {
 } from "./lifecycle";
 import { removeTeamLogo, setTeamLogo } from "./logo";
 import { setTeamPolicyInTx } from "./policy";
+import { projectTeamSummaryForWireV1 } from "./projections";
 import { listTeamsForActorInTx } from "./queries";
 import {
     registerTeamIdentityRoutes,
@@ -268,26 +269,30 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }));
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.page);
+        return reply.send({
+            ...result.page,
+            items: result.page.items.map(team => projectTeamSummaryForWireV1(team, request.headers.accept)),
+        });
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
         config: { allowAdmittedRemoteMcpAction: true },
-        schema: { body: TeamRefInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
+        schema: { body: TeamGetInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
 
         const result = await inReadSnapshot(tx => readTeamSummaryForActorInTx(tx, {
             teamId: request.body.teamId,
+            includeManagedDefaultsRevision: request.body.includeManagedDefaultsRevision,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }));
         // An unreadable Team and an absent one are the same answer, so Team
         // existence cannot be probed.
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(TEAM_SUMMARIES_READ_BATCH_PATH_V1, {
@@ -308,7 +313,7 @@ export function registerTeamRoutes(
             authentication,
         }));
         return reply.send({ v: 1, results: [...entries].map(([teamId, result]) =>
-            result.ok ? result.team : { teamId, error: result.error }) });
+            result.ok ? projectTeamSummaryForWireV1(result.team, request.headers.accept) : { teamId, error: result.error }) });
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.create", "POST"), {
@@ -344,7 +349,7 @@ export function registerTeamRoutes(
             throw error;
         }
         if (!result.ok) return sendTeamError(reply, result.error, result.details);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_UPDATE_ACTION_ID_V1, "POST"), {
@@ -364,7 +369,7 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }), { isolationLevel: "ReadCommitted" /* Ordered Account admission and the Team lock precede fresh authority reads and the audience recheck. */ });
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.policy.set", "POST"), {
@@ -382,7 +387,7 @@ export function registerTeamRoutes(
             ...request.body,
         }), { isolationLevel: "ReadCommitted" /* Team lock and admitted Account cohort cover current policy, provider viability and actor authority. */ });
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.archive", "POST"), {
@@ -399,7 +404,7 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }), { transactionClass: "teams.archive", isolationLevel: "ReadCommitted" /* Exclusive complete Account admission and the Team lock precede authority/access reads; audience rechecks cover discovery races. */ });
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.restore", "POST"), {
@@ -416,7 +421,7 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         }), { transactionClass: "teams.restore", isolationLevel: "ReadCommitted" /* Restore uses the same exclusive Account admission, Team lock and audience rechecks as archive. */ });
         if (!result.ok) return sendTeamError(reply, result.error, result.details);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.logo.set", "POST"), {
@@ -438,7 +443,7 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         });
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 
     teamsApp.post(homeDomainActionPathForMethod("teams.logo.remove", "POST"), {
@@ -455,6 +460,6 @@ export function registerTeamRoutes(
             authentication: readTeamOperationAuthenticationFromRequest(request, env),
         });
         if (!result.ok) return sendTeamError(reply, result.error);
-        return reply.send(result.team);
+        return reply.send(projectTeamSummaryForWireV1(result.team, request.headers.accept));
     });
 }

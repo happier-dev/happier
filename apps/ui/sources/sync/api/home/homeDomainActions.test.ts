@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { NO_HOME_CAPABILITIES_V1 } from '@happier-dev/protocol/home/governance';
+import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import { ActionExecuteFailureSchema, parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readReviewJsonResponse } from '@/sync/api/reviews/readReviewJsonResponse';
 import { projectApprovalRequestForPublicRead } from '@happier-dev/protocol/actions/actionApprovalPresentation';
@@ -379,9 +380,17 @@ describe('createHomeDomainActionExecutorForScope', () => {
                 errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 },
         });
     });
-    it('carries a family intent to the path its Action row declares', async () => {
+    it('reads current Home defaults through the governance Action', async () => {
         const { scope } = await scopeForNewHome('https://home-a.example');
-        runtimeFetchMock.mockResolvedValue(jsonResponse(projection(), 200));
+        const legacy = projection();
+        const current = { ...legacy, policy: { ...legacy.policy,
+            sessionDefaults: { settings: { coordinationHelperQuietReport: { afterMinutes: 21 } } },
+        } };
+        runtimeFetchMock.mockImplementation(async request => jsonResponse(
+            new Headers(request.init?.headers).get('accept') === LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1
+                ? current : legacy,
+            200,
+        ));
 
         const execute = createHomeDomainActionExecutorForScope(scope);
         const result = await execute({
@@ -390,7 +399,7 @@ describe('createHomeDomainActionExecutorForScope', () => {
             context: { surface: 'ui', authority: 'present_user' } as never,
         });
 
-        expect(result).toEqual(projection());
+        expect(result).toEqual(current);
         expect(String(runtimeFetchMock.mock.calls[0]?.[0]?.url))
             .toBe('https://home-a.example/v1/home/governance/get');
     });

@@ -31,6 +31,7 @@ import { machinePoolActionEndpointPathV1 } from '@happier-dev/protocol/machines/
 import { MACHINE_POOL_RESOLVE_ACTION_ID_V1, MACHINE_POOL_CREATE_ACTION_ID_V1, MACHINE_POOL_GET_ACTION_ID_V1, MACHINE_POOL_LIST_ACTION_ID_V1, MACHINE_POOL_UPDATE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/pools/actionIdsV1';
 import { MachinePoolGetInputV1Schema, MachinePoolListInputV1Schema, MachinePoolResolveInputV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { isSessionSpawnHomeDefaultsReadEffectV1 } from '@happier-dev/protocol/actions/actionIds';
+import { HOME_GOVERNANCE_GET_ACTION_ID_V1 } from '@happier-dev/protocol/home/governance';
 import { decodeMachineStoredContent } from '@/storage/sessionMachineStoredContent';
 import { PLUGIN_COLLECTION_SHARING_ACTION_IDS_BY_OPERATION_V1 as collectionSharingIds,
     isPluginCollectionSharingActionIdV1 } from '@happier-dev/protocol/plugins/data/collectionSharingActionIdsV1';
@@ -2746,6 +2747,9 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             || binding.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1
                 && (effectActionId === WORKFLOW_RUN_GET_ACTION_ID_V1 || effectActionId === WORKFLOW_RUN_START_ACTION_ID_V1),
         projectSessionDefaults: isExternalActionProjectSessionDefaultsReadAdmittedV1(binding, effectActionId),
+        quietReportHomeRead: binding.actionId === SETTINGS_GET_ACTION_ID_V1 && effectActionId === HOME_GOVERNANCE_GET_ACTION_ID_V1
+            && binding.quietReportHomeRead !== undefined && 'authentication' in binding && !!binding.sessionActionOrigin
+            && !!binding.sessionActionSource && isHomeSessionDefaultsHttpRead(proof),
         registryRead: isRegistryAppUpdateReadEffect(binding, effectActionId),
         sectionArchive: isSessionSectionArchiveEffectV1(binding.actionId, effectActionId),
         stopChild: isSessionStopChildEffectV1(binding.actionId, effectActionId),
@@ -2807,7 +2811,7 @@ async function readSignedChildPurpose(binding: ExternalActionExecutionAuthorizat
             && (isContributedActionRoot(binding.actionId)
                 || !('authentication' in binding) && binding.actionId === 'approval.request.create'
                 || Object.values(sibling).some(Boolean) || crossesEffectFamily || templateDeployEffect));
-    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || movePreparationEffect || domainAlertsDefaults
+    const usesRootCredential = klipyMediaPurpose === true || managedProvisionerCatalog || managedExecWake !== undefined || deploymentReferenceServices || databaseReadAccessBindings || telemetryFunnelEnvironmentUpdate || Boolean(rolloutRecoveryScope) || sibling.docDecision || templateDeployEffect || sibling.deploymentRead || sibling.projectSessionDefaults || sibling.quietReportHomeRead || movePreparationEffect || domainAlertsDefaults
         || reviewedSetupRead || sibling.registryRead || sibling.secondOpinion || sibling.memory || sibling.memoryAttachment || reviewedManagedAcquirePurpose || sibling.machineSetupPlanRead
         || sibling.declaredEffect || sibling.environmentInventory || sibling.personalUsage || sibling.personalSavedSecret || sibling.connectedCredentialPromotion
         || sibling.publicProfile || sibling.artifactCurrentRead || prepareSession !== null || deploymentWorkspaceRead
@@ -5559,15 +5563,17 @@ async function readDeploymentNativeReviewHttpPurpose(verified: Pick<VerifiedExte
         && review.data.materialization.contentArtifactId === candidate.contentArtifactId;
 }
 
+function isHomeSessionDefaultsHttpRead(proof: ExternalActionExecutionRequestProof): boolean {
+    return sameManagedInput(proof.routeInput ?? proof.body, { projection: 'session_defaults' })
+        && isAccountActionHttpOperation(HOME_GOVERNANCE_GET_ACTION_ID_V1, proof);
+}
+
 /** A signed root spends its declared operation and required preparation reads. */
 async function isProjectSessionDefaultsHttpPurpose(verified: VerifiedExternalActionExecutionRequest,
     proof: ExternalActionExecutionRequestProof): Promise<boolean> {
     const selection = verified.binding.projectSessionDefaultsAdmission;
     const effect = verified.effectActionId;
-    if (isSessionSpawnHomeDefaultsReadEffectV1(verified.binding.actionId, effect)) {
-        return isAccountActionHttpOperation(effect, proof)
-            && sameManagedInput(proof.routeInput ?? proof.body, { projection: 'session_defaults' });
-    }
+    if (isSessionSpawnHomeDefaultsReadEffectV1(verified.binding.actionId, effect)) return isHomeSessionDefaultsHttpRead(proof);
     if (!selection) return false;
     if (effect === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1 && verified.binding.actionId === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1) {
         const read = proof.method.toUpperCase() === 'POST' && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/read`
@@ -6091,6 +6097,7 @@ async function isAccountActionHttpPurpose(verified: VerifiedSignedChildRequest,
         }
         return false;
     }
+    if (verified.signedChildPurpose.sibling.quietReportHomeRead) return true;
     if (root === PROJECT_SESSION_DEFAULTS_GET_ACTION_ID_V1
         || verified.signedChildPurpose.sibling.projectSessionDefaults)
         return isProjectSessionDefaultsHttpPurpose(verified, proof);

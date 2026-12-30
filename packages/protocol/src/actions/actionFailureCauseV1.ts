@@ -59,6 +59,7 @@ const STRICT_OPEN_STEP = {
   deployment_native_admission: 'authorization',
   registry_app_update_admission: 'authorization',
   project_session_defaults_admission: 'authorization',
+  quiet_report_home_read: 'authorization',
   in_place_workspace_admission: 'authorization',
   managed_admission: 'authorization',
   discussion_admission: 'authorization',

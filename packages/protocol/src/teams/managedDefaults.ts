@@ -23,6 +23,8 @@ export {
   ManagedConnectedServiceDefaultV1Schema,
   ManagedSessionDefaultsV1Schema,
   StoredManagedSessionDefaultsV1Schema,
+  LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1,
+  projectLegacyManagedSessionDefaultsV1,
   replaceStoredSessionDefaultsV1,
   type ManagedSessionPlacementV1,
   type ManagedConnectedServiceDefaultV1,
@@ -76,6 +78,7 @@ const ManagedSessionDefaultsReadFailuresV1Schema = lazyZodSchema(() => z.strictO
   'personal-project': z.optional(ActionExecuteFailureSchema),
   project: z.optional(ActionExecuteFailureSchema),
   member: z.optional(ActionExecuteFailureSchema),
+  group: z.optional(ActionExecuteFailureSchema),
   team: z.optional(ActionExecuteFailureSchema),
   home: z.optional(ActionExecuteFailureSchema),
 }));
@@ -197,6 +200,7 @@ export function projectManagedSessionDefaultsLayers<Placement extends ManagedSes
       ? [{ source: 'project' as const, defaults: input.projectDefaults ?? null, readFailure: input.readFailures?.project }]
       : []),
     { source: 'member', defaults: input.memberDefaults ?? null, readFailure: input.readFailures?.member },
+    ...(input.readFailures?.group ? [{ source: 'group' as const, defaults: null, readFailure: input.readFailures.group }] : []),
     ...groups.map(defaults => ({ source: 'group' as const, defaults })),
     { source: 'team', defaults: input.teamDefaults?.team ?? null, readFailure: input.readFailures?.team },
     { source: 'home', defaults: input.homeDefaults ?? null, readFailure: input.readFailures?.home },

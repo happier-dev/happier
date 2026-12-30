@@ -1,7 +1,7 @@
 import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
-import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { HomeApplicationOriginV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -305,12 +305,15 @@ export function createHomeDomainActionExecutorForScope(
             // HTTP binding already parsed this Action's exact wire schema.
             batchableTeamRead = { kind: 'groups', query: request.body as TeamGroupsListInputV1 };
         }
+        const outputSchema = homeDomainActionOutputSchemaV1(actionId, preparedRequest);
+        const accept = leveledSessionSettingsHttpProjectionForOutputSchemaV1(outputSchema);
         const result = await requestHomeDomain<unknown, string>({
             scope,
             method: request.method,
             path: request.path,
             input: request.body,
-            schema: homeDomainActionOutputSchemaV1(actionId, preparedRequest),
+            schema: outputSchema,
+            ...(accept ? { preference: { headerName: 'Accept', headerValue: accept } } : {}),
             ...(requestAuthority ? { requestAuthority } : {}),
             effect: spec.sideEffectClass === 'read' ? 'read' : 'write',
             ...(actionId === 'home.mtls.test' ? { certificateEvidence: true as const } : {}),

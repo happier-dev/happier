@@ -96,6 +96,7 @@ import {
 } from '../../teams/projections.js';
 import {
   TeamCreateInputV1Schema,
+  TeamGetInputV1Schema,
   TeamPolicySetInputV1Schema,
   TeamRefInputV1Schema,
   TeamUpdateInputV1Schema,
@@ -161,6 +162,7 @@ const TEAM_POLICY_INPUT_HINTS = {
   approvalField('managedDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedTeamDefaults', 'Team member defaults', { widget: 'json' }),
   approvalField('managedGroupDefaults', 'Group member defaults', { widget: 'json' }),
+  approvalField('managedSettings', 'Member setting choices', { widget: 'json' }),
 ] };
 /** The review reads the replaced defaults by the words the Team page uses. */
 const TEAM_POLICY_DEFAULTS_TITLES: Readonly<Record<string, string>> = {
@@ -523,7 +525,7 @@ export type TeamActionSpecs = readonly [
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.stopMachine, typeof TeamComputeMachineStopInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<typeof TEAM_COMPUTE_ACTION_IDS_V1.deleteMachine, typeof TeamComputeMachineDeleteInputV1Schema, typeof HomeComputeMachineStopResultV1Schema>,
   ActionSpec<'teams.list', typeof TeamsListInputV1Schema, typeof TeamsPageV1Schema>,
-  ActionSpec<'teams.get', typeof TeamRefInputV1Schema, typeof TeamSummaryV1Schema>,
+  ActionSpec<'teams.get', typeof TeamGetInputV1Schema, typeof TeamSummaryV1Schema>,
   ActionSpec<typeof TEAM_SEATS_GET_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamSeatsV1Schema>,
   ActionSpec<typeof TEAM_BILLING_CANCEL_ACTION_ID_V1, typeof TeamRefInputV1Schema, typeof TeamBillingCancellationV1Schema>,
   ActionSpec<typeof TEAM_SEAT_REQUEST_DECIDE_ACTION_ID_V1, typeof TeamSeatRequestDecisionInputV1Schema, typeof TeamSeatRequestDecisionResultV1Schema>,
@@ -986,7 +988,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     sideEffectClass: 'read',
     cliPath: ['teams', 'get'],
     path: '/v1/teams/get',
-    inputSchema: TeamRefInputV1Schema,
+    inputSchema: TeamGetInputV1Schema,
     outputSchema: TeamSummaryV1Schema,
     inputHints: { description: 'Read one Team as the authenticated Account sees it.', fields: [TEAM_ID_FIELD] },
   }),
@@ -1193,7 +1195,10 @@ function createTeamActionSpecs(): TeamActionSpecs {
     },
     // The default approval profile decides what members' later Sessions may do without asking. These saves
     // replace the stored defaults, so leaving the profile out removes it.
-    permissionChangingForInput: input => countTeamManagedDefaultsEditsV1(readRecord(input)) > 0,
+    permissionChangingForInput: input => {
+      const patch = readRecord(input);
+      return patch.managedSettings === undefined && countTeamManagedDefaultsEditsV1(patch) > 0;
+    },
     mcp: true,
     voiceClientToolName: 'teams_policy_set',
     approvalPolicy: { uiConfirmation: 'direct' },

@@ -1,7 +1,7 @@
 import { normalizeTeamAuthenticationPolicyV1, type TeamAuthenticationPolicyV1, type TeamRestrictedAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema } from '@happier-dev/protocol/auth/entry';
 import { type TeamAuthenticationPolicyComparisonBasisV1 } from '@happier-dev/protocol/teams';
 import type { TeamCapabilitiesV1 } from "@happier-dev/protocol/teams";
-import { countTeamManagedDefaultsEditsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
+import { countTeamManagedDefaultsEditsV1, replaceStoredSessionDefaultsV1, type ManagedDefaultsV1, type ManagedSessionDefaultsV1, type TeamPolicySetInputV1 } from "@happier-dev/protocol/teams";
 import type { TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { changeTeamUsageBudgetsV1 } from '@happier-dev/protocol/teams/teamUsageBudgetV1';
@@ -38,7 +38,7 @@ import { toTeamViewer } from "./viewer";
 import { applyTeamSessionAuthenticationContextEffectsInTx } from "./memberships/sessionAccessEffects";
 import { resolveTeamAdmissionModeApplicabilityInTx } from "./identity/teamAdmissionModeApplicability";
 import { listTeamIdentityConnectionsInTx } from "./identity/teamIdentityConnectionLifecycle";
-import { authorizeTeamGroupDefaultsInTx } from "./groups/groupService";
+import { canManageTeamGroups, validateTeamGroupDefaultsTargetInTx } from "./groups/groupService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { managedPlacementsAudienceInTx, type ManagedPlacementAudienceCheck } from "./managedPlacementAudience";
 import { readStoredTeamPolicyDocument, writeStoredTeamPolicyDocument } from './storedPolicyDocument';
@@ -64,6 +64,7 @@ export type TeamPolicyError =
     | "invalid_team_input"
     | "invalid_team_authentication_policy"
     | "team_authentication_policy_conflict"
+    | "team_conflict"
     | "team_authentication_policy_unavailable"
     | "team_authentication_unavailable"
     | "team_authentication_required"
@@ -74,7 +75,7 @@ export type TeamPolicyResult =
     | Readonly<{ ok: true; team: TeamSummaryV1 }>
     | Readonly<{ ok: false; error: TeamPolicyError }>;
 
-export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults'> & {
+export type SetTeamPolicyInput = Readonly<Pick<TeamPolicySetInputV1, 'userBrowserExtension' | 'autoApproveSeats' | 'usageBudgets' | 'managedTeamDefaults' | 'managedSettings'> & {
     actorAccountId: string;
     teamId: string;
     env?: NodeJS.ProcessEnv;
@@ -123,7 +124,7 @@ type TeamPolicyPatch = Pick<SetTeamPolicyInput,
     | "authenticationPolicy"
     | "managedDefaults"
     | "managedTeamDefaults"
-    | "managedGroupDefaults"
+    | "managedSettings"
     | "userBrowserExtension"
     | "autoApproveSeats"
     | "usageBudgets"
@@ -141,7 +142,7 @@ async function managedDefaultsAreMemberUsableInTx(tx: Tx, teamId: string, defaul
     return managedPlacementsAudienceInTx(tx, checks);
 }
 
-/** Every changed field is authorized before any field is written. */
+/** Policy fields owned by the Team. Scoped Group edits use Group management. */
 export function authorizeTeamPolicyPatch(
     capabilities: TeamCapabilitiesV1,
     patch: TeamPolicyPatch,
@@ -154,10 +155,11 @@ export function authorizeTeamPolicyPatch(
         || patch.usageBudgets !== undefined;
     const changesAuthentication = patch.admissionMode !== undefined
         || patch.authenticationPolicy !== undefined;
+    const changesTeamDefaults = patch.managedDefaults !== undefined || patch.managedTeamDefaults !== undefined
+        || patch.managedSettings?.target.kind === "team";
     return (!changesResourcePolicy || capabilities.managePolicy)
         && (!changesAuthentication || capabilities.manageAuthentication)
-        && ((patch.managedDefaults === undefined && patch.managedTeamDefaults === undefined) || capabilities.manageSettings)
-        && (patch.managedGroupDefaults === undefined || capabilities.manageGroups)
+        && (!changesTeamDefaults || capabilities.manageSettings)
         // It agrees to pay for later seats, so it takes who approves a seat.
         && (patch.autoApproveSeats === undefined || capabilities.manageOwners);
 }
@@ -179,7 +181,11 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
     if (viewer === null) return { ok: false, error: "team_not_found" };
 
     const changesAuthenticationPolicy = input.authenticationPolicy !== undefined;
-    if (!authorizeTeamPolicyPatch(context!.capabilities, input)) {
+    const scopedTeamDefaults = input.managedTeamDefaults;
+    const scopedGroupDefaults = input.managedGroupDefaults;
+    const sparseEdit = input.managedSettings;
+    const groupId = sparseEdit?.target.kind === "group" ? sparseEdit.target.groupId : scopedGroupDefaults?.teamGroupId;
+    if (!authorizeTeamPolicyPatch(context!.capabilities, input) || (groupId !== undefined && !canManageTeamGroups(context!))) {
         // "Archived" is only the honest reason for someone who would otherwise
         // hold the capability. Home administration never confers `managePolicy`,
         // so an administrator is refused as forbidden on an archived Team too.
@@ -229,26 +235,38 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
 
     let managedDefaults = input.managedDefaults;
     const changesOtherPolicy = input.userBrowserExtension !== undefined || input.usageBudgets !== undefined;
+    // Sparse edits depend on the same readable settings map the caller observed.
     const storedPolicy = defaultsEdits > 0 || changesOtherPolicy
-        ? readStoredTeamPolicyDocument(viewer.team.managedDefaults, { forPreservingReplacement: true })
+        ? readStoredTeamPolicyDocument(viewer.team.managedDefaults,
+            sparseEdit === undefined ? { forPreservingReplacement: true } : undefined)
         : null;
     const stored = storedPolicy?.managedDefaults;
     if (changesOtherPolicy && managedDefaults === undefined && stored?.status === 'repair_required') {
         return { ok: false, error: 'invalid_team_input' };
     }
-    if (input.managedGroupDefaults !== undefined) {
-        const error = await authorizeTeamGroupDefaultsInTx(tx, {
-            context: context!, teamGroupId: input.managedGroupDefaults.teamGroupId,
-        });
+    if (groupId !== undefined) {
+        const error = await validateTeamGroupDefaultsTargetInTx(tx, { teamId: input.teamId, groupId });
         if (error) return { ok: false, error };
     }
     // A scoped edit preserves the other layers. An unreadable document needs a full replacement.
-    const scopedTeamDefaults = input.managedTeamDefaults;
-    const scopedGroupDefaults = input.managedGroupDefaults;
-    if ((scopedTeamDefaults !== undefined || scopedGroupDefaults !== undefined) && stored?.status === "repair_required") {
+    if ((scopedTeamDefaults !== undefined || scopedGroupDefaults !== undefined || sparseEdit !== undefined)
+        && stored?.status === "repair_required") {
         return { ok: false, error: "invalid_team_input" };
     }
-    if (scopedTeamDefaults !== undefined) {
+    if (sparseEdit !== undefined) {
+        if (sparseEdit.expectedRevision !== storedPolicy?.managedDefaultsRevision) {
+            return { ok: false, error: "team_conflict" };
+        }
+        const currentDefaults: ManagedDefaultsV1 = stored?.defaults ?? { team: {}, groups: {} };
+        const target = sparseEdit.target;
+        const selected = target.kind === "team" ? currentDefaults.team : currentDefaults.groups[target.groupId];
+        if (!sameStrictJsonValue(selected?.settings ?? {}, sparseEdit.settings)) {
+            const edited = { ...selected, settings: sparseEdit.settings };
+            managedDefaults = target.kind === "team"
+                ? { ...currentDefaults, team: edited }
+                : { ...currentDefaults, groups: { ...currentDefaults.groups, [target.groupId]: edited } };
+        }
+    } else if (scopedTeamDefaults !== undefined) {
         managedDefaults = { team: scopedTeamDefaults, groups: stored?.defaults?.groups ?? {} };
     } else if (scopedGroupDefaults !== undefined) {
         const groups = { ...stored?.defaults?.groups };
@@ -267,9 +285,10 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         for (const group of groups) {
             // A full Team save may carry a retained preference for restoration;
             // an archived Group still cannot receive a changed preference.
-            if (group.archivedAt !== null && !sameStrictJsonValue(
-                stored?.defaults?.groups[group.id], managedDefaults.groups[group.id],
-            )) return { ok: false, error: "group_archived" };
+            if (group.archivedAt === null) continue;
+            const previous = stored?.defaults?.groups[group.id];
+            const replacement = replaceStoredSessionDefaultsV1(previous, managedDefaults.groups[group.id]!);
+            if (!sameStrictJsonValue(previous, replacement)) return { ok: false, error: "group_archived" };
         }
     }
     if (managedDefaults !== undefined && managedDefaults !== null) {
@@ -353,6 +372,7 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
                 userBrowserExtension: input.userBrowserExtension ?? storedPolicy.userBrowserExtension,
                 usageBudgets: changeTeamUsageBudgetsV1(storedPolicy.usageBudgets, input.usageBudgets ?? []),
                 computeMemberLimit: storedPolicy.computeMemberLimit,
+                managedDefaultsRevision: storedPolicy.managedDefaultsRevision,
             },
         ),
         sessionCreationPolicy: input.sessionCreationPolicy,
@@ -364,11 +384,12 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         authenticationPolicy: input.authenticationPolicy == null
             ? input.authenticationPolicy : normalizeTeamAuthenticationPolicyV1(input.authenticationPolicy),
     };
+    const includeManagedDefaultsRevision = sparseEdit === undefined ? undefined : true;
     const supplied = (Object.keys(next) as (keyof typeof next)[]).filter(key => next[key] !== undefined);
     if (supplied.length === 0) return { ok: false, error: "invalid_team_input" };
     const changed = supplied.filter(key => !sameStrictJsonValue(viewer.team[key], next[key]));
     if (changed.length === 0) {
-        return { ok: true, team: await projectForActorInTx(tx, viewer.team, input.actorAccountId, input.authentication) };
+        return { ok: true, team: await projectForActorInTx(tx, viewer.team, input.actorAccountId, input.authentication, includeManagedDefaultsRevision) };
     }
     const data = {
         ...next,
@@ -386,5 +407,5 @@ export async function setTeamPolicyInTx(tx: Tx, input: SetTeamPolicyInput): Prom
         await applyTeamSessionAuthenticationContextEffectsInTx(tx, { teamIds: [input.teamId] });
     }
 
-    return { ok: true, team: await projectForActorInTx(tx, updated, input.actorAccountId, input.authentication) };
+    return { ok: true, team: await projectForActorInTx(tx, updated, input.actorAccountId, input.authentication, includeManagedDefaultsRevision) };
 }
