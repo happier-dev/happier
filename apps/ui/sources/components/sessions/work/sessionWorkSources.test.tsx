@@ -865,7 +865,12 @@ describe('the Session Work source owner: own trigger runs (ORC R-09, INT §6 I4)
 
             // 2. With an active report session, unrelated store mutations do 0 report context work,
             // while a real machine displayName update still propagates into the Work projection.
+            // Start the sample with the report's list name already loaded.
+            const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
             storage.getState().applySessions([lead, report]);
+            storage.setState({ sessionListRowsByServerId: {
+                [serverId]: { [report.id]: buildSessionListRenderableFromSession(report) },
+            } });
             const hook = await renderHook(() => useSessionWorkSourcesOwner({
                 sessionId: lead.id, serverId, ownerMetadata: null,
                 agentActivity: idleAgentActivity,
