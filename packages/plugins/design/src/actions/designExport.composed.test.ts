@@ -174,7 +174,7 @@ describe('Design export through the registered Actions', () => {
         const scene = { ...work.frames.icon!, layerTree: importDesignHtml('<div style="position:absolute;left:12px;top:8px"></div>'), stylesheet: '' };
         const position = (styles: typeof scene.styles) => {
             const { code } = exportDesignCode(format, { frame: { ...scene, styles }, viewport: { width: 390, height: 240 }, tokens: {} });
-            const wrapper = code.split('return <div')[1]!.split('><div')[0]!;
+            const wrapper = /<div\b[^>]*>/u.exec(code)?.[0];
             expect(code).toContain('"left":"12px"');
             expect(code).toContain('"top":"8px"');
             return wrapper;

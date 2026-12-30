@@ -9,6 +9,7 @@ import { exportDesignCode } from '../artifacts/designExport.js';
 import { createDesignMediaSourceAsset } from '../artifacts/designMediaImport.js';
 import { DESIGN_UNSPLASH_PHOTO_ATTRIBUTE, writeDesignUnsplashPhoto } from '../artifacts/designUnsplashPhoto.js';
 import { DesignWorkV1Schema, editLayers } from '../artifacts/designWorkV1.js';
+import { designShapeLayer } from '../ui/editor/designLayerCommands.js';
 import { compileDesignRenderDocument, compileDesignRenderSvg } from './compileDesignRenderDocument.js';
 import designPreviewBrowser from './designPreviewBrowser.js';
 
@@ -106,6 +107,35 @@ function edited(
   edit(next.nodes, next.roots);
   return next;
 }
+
+it('exports a padded Stack with border-box sizing and respects authored sizing', () => {
+  const { layerTree, layerId } = designShapeLayer('stack', { x: 0, y: 0 });
+  const stack = layerTree.nodes[layerId]!;
+  if (stack.kind !== 'element') throw new Error('Expected the Stack element');
+  stack.attributes.class = 'stack';
+  const base = { viewport: { width: 250, height: 120 }, tokens: {} };
+  const host = document.createElement('div');
+  const unrelated = document.createElement('div');
+  document.body.append(host, unrelated);
+  try {
+    host.innerHTML = exportDesignCode('html-css', { ...base, frame: frame(layerTree, { stylesheet: '' }) }).code;
+    const exported = host.querySelector<HTMLElement>('.stack')!;
+    const size = getComputedStyle(exported);
+    expect(size.width).toBe('240px');
+    expect(size.minHeight).toBe('96px');
+    expect(size.padding).toBe('16px');
+    expect(size.boxSizing).toBe('border-box');
+    expect(getComputedStyle(unrelated).boxSizing).not.toBe('border-box');
+
+    host.innerHTML = exportDesignCode('html-css', {
+      ...base, frame: frame(layerTree, { stylesheet: '.stack { box-sizing: content-box }' }),
+    }).code;
+    expect(getComputedStyle(host.querySelector<HTMLElement>('.stack')!).boxSizing).toBe('content-box');
+  } finally {
+    host.remove();
+    unrelated.remove();
+  }
+});
 
 it('only loads linked photos on a standalone frozen preview with network access', () => {
   const img = createDesignPackageAssetV1('image/gif', Uint8Array.of(71, 73, 70, 56, 57, 97));

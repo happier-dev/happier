@@ -15,6 +15,7 @@
  */
 import { computeSha256HexDigest } from '@happier-dev/plugin-sdk';
 import { designStylesheetDataUri } from './stylesheetDataUri.js';
+import { DESIGN_FRAME_ATTRIBUTE, DESIGN_FRAME_BOX_SIZING_CSS } from './designFrameSizing.js';
 import type { DesignLayerV1 } from '../artifacts/designMarkup.js';
 import type { DesignPackageAssetV1 } from '../artifacts/designPackageV1.js';
 import { DESIGN_BLOCK_BASE_ATTRIBUTE, DESIGN_LAYER_ATTRIBUTE, DESIGN_TARGET_ATTRIBUTE } from '../artifacts/designMarkup.js';
@@ -102,8 +103,8 @@ export function designFrameQueryCss(stylesheet: string): string {
 // uncoloured text would inherit white ink on the white paper. The paper is light in either appearance, so is its ink.
 export const DESIGN_FRAME_ISOLATION_CSS = [
   ':host { all: initial; color-scheme: light; display: block; position: relative; contain: strict; overflow: clip; container-type: size; }',
-  '[data-sc-frame] { position: relative; overflow: clip; box-sizing: border-box; }',
-  '[data-sc-frame] *, [data-sc-frame] *::before, [data-sc-frame] *::after { box-sizing: border-box; }',
+  `[${DESIGN_FRAME_ATTRIBUTE}] { position: relative; overflow: clip; }`,
+  DESIGN_FRAME_BOX_SIZING_CSS,
 ].join('\n');
 
 type Drawn =
@@ -243,7 +244,7 @@ export function attachDesignFrameRenderer(
   frameCss.setAttribute('data-sc-frame-css', '');
   frameCss.href = designStylesheetDataUri('');
   const root = doc.createElement('div');
-  root.setAttribute('data-sc-frame', '');
+  root.setAttribute(DESIGN_FRAME_ATTRIBUTE, '');
   shadow.replaceChildren(isolation, frameCss, root);
 
   const drawn = new Map<string, Drawn>();

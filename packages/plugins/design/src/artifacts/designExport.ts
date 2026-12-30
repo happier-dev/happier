@@ -1,4 +1,5 @@
 import valueParser from 'postcss-value-parser';
+import { DESIGN_FRAME_ATTRIBUTE, DESIGN_FRAME_BOX_SIZING_CSS } from '../render/designFrameSizing.js';
 import { designMediaCreditParts, readDesignUnsplashPhoto } from './designUnsplashPhoto.js';
 import {
     designStylesheetLayerIdAttribute, escapeDesignXmlText, generateDesignCode, projectDesignFrameReferences, serializeDesignAttributes, serializeDesignFontFaces,
@@ -127,10 +128,10 @@ export function serializeDesignSvgDocument(input: FrameExport, css: string, styl
         ...(input.assets === undefined ? {} : { assets: input.assets }),
     });
     const styleTag = css ? `<style>${escapeDesignXmlText(css)}</style>` : '';
-    const attributes = serializeDesignAttributes({ style }, escapeDesignXmlText);
+    const attributes = serializeDesignAttributes({ [DESIGN_FRAME_ATTRIBUTE]: '', style }, escapeDesignXmlText);
     const html = htmlContainerStyle === undefined
         ? `<div xmlns="http://www.w3.org/1999/xhtml"${attributes}>${layers}</div>`
-        : `<div xmlns="http://www.w3.org/1999/xhtml"${serializeDesignAttributes({ style: htmlContainerStyle }, escapeDesignXmlText)}><div data-sc-frame=""${attributes}>${layers}</div></div>`;
+        : `<div xmlns="http://www.w3.org/1999/xhtml"${serializeDesignAttributes({ style: htmlContainerStyle }, escapeDesignXmlText)}><div${attributes}>${layers}</div></div>`;
     const scene = rootsInHtml
         ? `<foreignObject width="${width}" height="${height}">${html}</foreignObject>`
         : `<g${attributes}>${layers}</g>`;
@@ -144,7 +145,7 @@ export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExp
     }
     const { viewport, tokens } = input;
     const frame = projectDesignFrameReferences(input.frame, referenceScope, input.nodeId);
-    const css = serializeDesignFontFaces(input) + frame.stylesheet;
+    const css = DESIGN_FRAME_BOX_SIZING_CSS + serializeDesignFontFaces(input) + frame.stylesheet;
     const style = serializeDesignInlineStyles({
         width: `${viewport.width}px`, height: `${viewport.height}px`, position: 'relative', 'container-type': 'size',
         ...tokens, ...frame.styles,
@@ -156,7 +157,7 @@ export function exportDesignCode(format: DesignCodeExportFormat, input: FrameExp
         ...(format === 'html-css' ? {} : { syntax: 'template' }),
         ...(input.assets === undefined ? {} : { assets: input.assets }),
     });
-    const component = `<div${format === 'vue' ? ' v-pre' : ''}${serializeDesignAttributes({ style })}>${layers}</div>`;
+    const component = `<div${format === 'vue' ? ' v-pre' : ''}${serializeDesignAttributes({ [DESIGN_FRAME_ATTRIBUTE]: '', style })}>${layers}</div>`;
     const styleTag = css ? `<style>${serializeDesignStyleBlock(css)}</style>\n` : '';
     const code = format === 'html-css'
         ? `<!doctype html>\n<html><head><meta charset="utf-8">${styleTag}</head><body style="margin:0">${component}</body></html>\n`

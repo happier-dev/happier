@@ -1,3 +1,4 @@
+import { DESIGN_FRAME_ATTRIBUTE, DESIGN_FRAME_BOX_SIZING_CSS } from '../render/designFrameSizing.js';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { encodeBase64 } from '@happier-dev/plugin-sdk/protocol';
 import { compile } from 'css-select';
@@ -761,8 +762,9 @@ export function generateDesignCode(
     const dimensions: DesignStylesV1 = options ? { width: `${options.viewport.width}px`, height: `${options.viewport.height}px` } : {};
     const wrapper = props({
         position: 'relative', ...dimensions, ...(preserveStylesheet ? { 'container-type': 'size' } : {}), ...tokens, ...frame.styles,
-    }, {});
-    const css = (options ? serializeDesignFontFaces(options) : '') + (preserveStylesheet ? serializeDesignStyleBlock(frame.stylesheet) : '');
+    }, options ? { [DESIGN_FRAME_ATTRIBUTE]: '' } : {});
+    const css = (options ? DESIGN_FRAME_BOX_SIZING_CSS + serializeDesignFontFaces(options) : '')
+        + (preserveStylesheet ? serializeDesignStyleBlock(frame.stylesheet) : '');
     const typeImport = options ? "import type { CSSProperties } from 'react';\n\n" : '';
     const component = `<div${wrapper}>${chunks}</div>`;
     const body = css ? `<><style>{${codeString(css)}}</style>${component}</>` : component;
