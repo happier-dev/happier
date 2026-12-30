@@ -15,7 +15,8 @@ import {
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import { foldTriagePostMutationObservation, type TriageListLaneV1, type TriageListRowV1 } from '../../projection/listWindow.js';
-import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
+import { INTERNAL_TASK_SOURCE_LABEL_V1, INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../internalTasks/identity.js';
 import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1, readTriageDetailLeadV1 } from './header.js';
 
 /**
@@ -183,6 +184,38 @@ describe('projectTriageDetailHeaderV1', () => {
             .toEqual(['tidewater/checkout-web', '#2476']);
         // A kind with no designation still says where it lives.
         expect(projected({ title: 'Write the release notes', scopeLabel: 'Personal tasks' })).toEqual(['Personal tasks']);
+    });
+
+    it.each([
+        ['issue', 'octo-org/example-app#7', null],
+        ['issue', 'octo-org/example-app #7', null],
+        ['issue', 'example-app#7', ['octo-org/example-app', '#7']],
+        ['pull-request', 'octo-org/example-app#7', ['octo-org/example-app', '#7']],
+    ] as const)('gives an %s addressed as "%s" the breadcrumb %j', (kindId, displayPath, breadcrumb) => {
+        const outcome = testkitPresentOutcome({ locator: testkitLocator({ displayPath }),
+            snapshot: testkitSnapshot({ title: 'Reconnect loop', scopeLabel: 'octo-org/example-app', designation: '#7' }), viewer: testkitViewer() });
+        const projected = projectTriageDetailHeaderV1({
+            row: { ...row(), entryRef: { ...row().entryRef, kindId }, content: { sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome },
+                observations: [{ sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome }] },
+            lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: DESCRIPTOR,
+            linkedSessions: [], linkedSessionsHasMore: false,
+        });
+        expect(projected.addressLabel).toBe(displayPath);
+        expect(projected.breadcrumb).toEqual(breadcrumb);
+    });
+
+    it('names a Happier task\'s place once, in its facts line', () => {
+        const outcome = testkitPresentOutcome({ locator: testkitLocator({ displayPath: 'New checkout' }),
+            snapshot: testkitSnapshot({ title: 'New checkout', scopeLabel: INTERNAL_TASK_SOURCE_LABEL_V1, scopeDisplayName: INTERNAL_TASK_SOURCE_LABEL_V1 }),
+            viewer: testkitViewer() });
+        const projected = projectTriageDetailHeaderV1({
+            row: { ...row(), entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('t1') },
+                content: { sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome }, observations: [{ sourceInstanceId: INSTANCE, observedAtMs: 1_000, outcome }] },
+            lanes: [HEALTHY_LANE], connectionLabel: null, sourceDescriptor: INTERNAL_TASK_DESCRIPTOR_V1,
+            linkedSessions: [], linkedSessionsHasMore: false,
+        });
+        expect(projected.addressLabel).toBe(INTERNAL_TASK_SOURCE_LABEL_V1);
+        expect(projected.breadcrumb).toBeNull();
     });
 
     it('carries neither name while no admitted contribution has answered', () => {

@@ -85,7 +85,7 @@ export type TriageDetailHeaderV1 = Readonly<{
   /**
    * The breadcrumb above the title, outermost first: the entry's scope, then its own designation
    * (["tidewater/checkout-web", "#2476"]). Read from the source's own two facts, never by splitting the
-   * address. `null` with no present answer.
+   * address. `null` with no present answer, and for an issue or Task whose address below the title already says it.
    */
   breadcrumb: readonly string[] | null;
   /**
@@ -241,6 +241,15 @@ export function projectTriageDetailHeaderV1(
   const { kind } = identity;
   // The row's own display owner: the "You" rule and the mark's facts are read there, never re-derived here.
   const display = projectTriageEntryDisplay(row, input.text);
+  // A source may address an entry by its own title (a personal task): saying it twice is not an address.
+  const addressLabel = (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
+    ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel;
+  const breadcrumb = present === null ? null : Object.freeze([
+    present.snapshot.scopeLabel,
+    ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
+  ]);
+  const addressSaysBreadcrumb = kind?.workflowSubject === 'issue'
+    && breadcrumb?.join('') === addressLabel?.replace(/\s+(?=#)/u, '');
 
   return Object.freeze({
     title: present?.snapshot.title ?? row.content?.outcome.snapshot.title ?? identity.title,
@@ -255,13 +264,8 @@ export function projectTriageDetailHeaderV1(
     lifecyclePresentation: present?.snapshot.state.presentation ?? null,
     connectionLabel: input.connectionLabel,
     sourcePluginId: row.entryRef.source.pluginId,
-    // A source may address an entry by its own title (a personal task): saying it twice is not an address.
-    addressLabel: (present?.locator.displayPath !== undefined && present.locator.displayPath !== present.snapshot.title
-      ? present.locator.displayPath : undefined) ?? present?.snapshot.scopeDisplayName ?? present?.snapshot.scopeLabel ?? identity.sourceLabel,
-    breadcrumb: present === null ? null : Object.freeze([
-      present.snapshot.scopeLabel,
-      ...(present.snapshot.designation === undefined ? [] : [present.snapshot.designation]),
-    ]),
+    addressLabel,
+    breadcrumb: addressSaysBreadcrumb ? null : breadcrumb,
     // A row read may not carry the branch names; the live status read that states the diff size does.
     branches: present?.snapshot.branches ?? readStatusBranches(input.pullRequestStatus),
     authorLabel: display.authorLabel,
