@@ -562,7 +562,7 @@ const stylesheet = StyleSheet.create((theme) => ({
         borderBottomLeftRadius: SURFACE_CARD_RADIUS_PX, borderBottomRightRadius: SURFACE_CARD_RADIUS_PX,
     },
     answersPhone: { paddingLeft: theme.space.s12, paddingRight: theme.space.s8, paddingBottom: theme.space.s10 },
-    footerPhone: { columnGap: theme.space.s6 },
+    footerPhone: { columnGap: theme.space.s4 },
     phoneState: { color: theme.colors.text.secondary, ...Typography.variant('meta') },
     editRow: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     editSteps: { gap: theme.space.s12 },
