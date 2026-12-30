@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, stat, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 
@@ -6,26 +6,28 @@ import {
   DEFAULT_PROVIDER_SETTINGS_V1,
   ProviderConnectionIdSchema,
   buildBackendTargetKeyV2,
-  deriveSettingsSecretsKeyV1,
-  sealSecretsDeepV1,
   type ProviderConnectionId,
 } from '@happier-dev/protocol';
-import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
-import { deriveSavedSecretImportResourceIdV1 } from '@happier-dev/protocol/account/settings/savedSecretMutationOwner';
-import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import type { AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { normalizeCustomProviderTemplateV1 } from '@happier-dev/protocol/providers/connections/normalizeCustomTemplateV1';
 import { PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowReadResponseV1Schema,
   openProviderConnectionsContentV1, type ProviderConnectionsCatalogV1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
-import { createTestAuth } from '../../src/testkit/auth';
-import { seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
+import { createPqEnrolledTestAccount, createTestAccountRecoveryAuth, createTestAuth } from '../../src/testkit/auth';
+import { buildTestAccountCliAuthCredentials, readTestHomeServerIdentityId, seedCliAuthForTestAccount } from '../../src/testkit/cliAuth';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { startTestDaemon, type StartedDaemon } from '../../src/testkit/daemon/daemon';
+import { enrollProjectDaemonHome } from '../../src/testkit/daemon/projectDaemonEnrollment';
 import { fetchJson } from '../../src/testkit/http';
+import { reserveAvailablePort } from '../../src/testkit/network/reserveAvailablePort';
 import { startServerLight, type StartedServer } from '../../src/testkit/process/serverLight';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { createRunDirs } from '../../src/testkit/runDir';
 import {
   runCliJson,
@@ -53,6 +55,51 @@ function readConnectionId(envelope: JsonEnvelope): ProviderConnectionId {
   return ProviderConnectionIdSchema.parse(connectionId);
 }
 
+function createAuthoringCli(testDir: string, cliHomeDir: string, serverUrl: string) {
+  function run(label: string, args: string[], options?: Pick<Parameters<typeof runCliJson>[0], 'acceptedExitCodes' | 'stdin'>) {
+    return runCliJson({
+      testDir,
+      cliHomeDir,
+      serverUrl,
+      webappUrl: serverUrl,
+      env: {
+        ...process.env,
+        CI: '1',
+        HAPPIER_VARIANT: 'dev',
+      },
+      label,
+      args: [...args, '--json'],
+      ...options,
+      timeoutMs: 120_000,
+      launchOptions: { preferSourceEntrypoint: true },
+    });
+  }
+
+  function requireSuccess(label: string, result: JsonEnvelope) {
+    if (result.ok) return;
+    const { code } = readRecord(result.error);
+    const reason = typeof code === 'string' && /^[a-z][a-z0-9_]*$/u.test(code) ? code : 'unknown';
+    throw new Error(`${label} refused (${reason})`);
+  }
+
+  return {
+    async runProviderCli(label: string, args: string[], acceptedExitCodes?: readonly number[]) {
+      const result = await run(label, ['providers', ...args], { acceptedExitCodes: acceptedExitCodes ?? [1] });
+      if (!acceptedExitCodes) requireSuccess(label, result);
+      return result;
+    },
+    async createSavedSecret(name: string, value: string) {
+      const result = await run(`secrets.create.${name}`, ['secrets', 'create', name, '--kind', 'apiKey'], {
+        stdin: value,
+        acceptedExitCodes: [1],
+      });
+      requireSuccess('Fixture Saved Secret creation', result);
+      expect(result.kind).toBe('secrets_create');
+      return PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'].parse(result.data);
+    },
+  };
+}
+
 async function writeAgentLaunchSentinelExecutable(params: Readonly<{
   directory: string;
 }>): Promise<string> {
@@ -73,7 +120,7 @@ async function writeAgentLaunchSentinelExecutable(params: Readonly<{
 async function readProviderCatalog(params: Readonly<{
   baseUrl: string;
   token: string;
-  secret: Uint8Array;
+  material: AccountScopedContentCryptoMaterial;
 }>): Promise<ProviderConnectionsCatalogV1> {
   const response = await fetchJson<unknown>(`${params.baseUrl}${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
     headers: { Authorization: `Bearer ${params.token}` },
@@ -82,8 +129,7 @@ async function readProviderCatalog(params: Readonly<{
   expect(response.status).toBe(200);
   const row = ProviderConnectionsRowReadResponseV1Schema.parse(response.data);
   if (row.status !== 'present') throw new Error('Expected active Provider row authority');
-  const opened = openProviderConnectionsContentV1({ mode: 'e2ee',
-    material: { type: 'legacy', secret: params.secret }, content: row.content });
+  const opened = openProviderConnectionsContentV1({ mode: 'e2ee', material: params.material, content: row.content });
   if (opened.status !== 'opened') throw new Error('Expected a complete encrypted Provider catalog');
   return opened.catalog;
 }
@@ -101,74 +147,44 @@ describe('core e2e: terminal-only Provider authoring', () => {
 
   it('manages built-in and custom connections, grants, SavedSecrets, models, probes, and removal through the real CLI', async () => {
     const testDir = run.testDir(`providers-cli-authoring-${randomUUID()}`);
+    const port = await reserveAvailablePort();
     server = await startServerLight({
       testDir,
+      port,
       dbProvider: 'sqlite',
+      extraEnv: { HAPPIER_PUBLIC_SERVER_URL: `http://127.0.0.1:${port}` },
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const homeId = await readTestHomeServerIdentityId(server.baseUrl);
+    const enrolled = await createPqEnrolledTestAccount(server.baseUrl, homeId);
+    const auth = await createTestAccountRecoveryAuth(server.baseUrl, enrolled.auth, 'ml-dsa-65');
     const cliHome = resolve(join(testDir, 'cli-home'));
     await mkdir(cliHome, { recursive: true });
 
-    const accountSecret = auth.accountSigningSeed;
-    const { machineId } = await seedCliAuthForTestAccount({
-      cliHome,
+    const daemonEnv = {
+      ...process.env,
+      CI: '1',
+      HAPPIER_VARIANT: 'dev',
+      HAPPIER_DISABLE_CAFFEINATE: '1',
+      HAPPIER_HOME_DIR: cliHome,
+      HAPPIER_SERVER_URL: server.baseUrl,
+      HAPPIER_WEBAPP_URL: server.baseUrl,
+      HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
+    };
+    const { machineId } = await enrollProjectDaemonHome({
+      testDir,
+      homeDir: cliHome,
       serverUrl: server.baseUrl,
-      auth,
-      mode: 'legacy',
+      serverId: homeId,
+      sourceOptions: withWorkspaceSourceRuntime(process.env).NODE_OPTIONS,
+      account: { auth, uiCredentials: buildTestAccountCliAuthCredentials({ auth, mode: 'dataKey' }) },
+      env: daemonEnv,
     });
 
-    const savedSecretId = `secret_${randomUUID()}`;
-    const replacementSavedSecretId = `secret_${randomUUID()}`;
+    const { runProviderCli, createSavedSecret } = createAuthoringCli(testDir, cliHome, server.baseUrl);
     const plaintextSecret = `provider-e2e-secret-${randomUUID()}`;
     const replacementPlaintextSecret = `provider-e2e-replacement-${randomUUID()}`;
-    const now = Date.now();
-    const seededSettings = sealSecretsDeepV1({
-      schemaVersion: 7,
-      providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1,
-      secrets: [{
-        id: savedSecretId,
-        name: 'Provider E2E API key',
-        kind: 'apiKey' as const,
-        encryptedValue: { _isSecretValue: true as const, value: plaintextSecret },
-        createdAt: now,
-        updatedAt: now,
-      }, {
-        id: replacementSavedSecretId,
-        name: 'Provider E2E replacement API key',
-        kind: 'apiKey' as const,
-        encryptedValue: { _isSecretValue: true as const, value: replacementPlaintextSecret },
-        createdAt: now,
-        updatedAt: now,
-      }],
-    }, deriveSettingsSecretsKeyV1(accountSecret), (length) => Uint8Array.from(randomBytes(length)));
-    await upsertEncryptedAccountSettingsV2({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      secret: accountSecret,
-      settings: seededSettings,
-    });
-
-    const runProviderCli = async (label: string, args: string[], acceptedExitCodes?: readonly number[]): Promise<JsonEnvelope> => await runCliJson({
-      testDir,
-      cliHomeDir: cliHome,
-      serverUrl: server!.baseUrl,
-      webappUrl: server!.baseUrl,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
-      },
-      label,
-      args: ['providers', ...args, '--json'],
-      acceptedExitCodes,
-      timeoutMs: 120_000,
-      launchOptions: {
-        preferSourceEntrypoint: true,
-        skipSourceFreshnessCheck: true,
-        skipSharedDepsBuild: true,
-      },
-    });
+    const { secretId: savedSecretId, secretRef: sharedSecretRef } = await createSavedSecret('Provider E2E API key', plaintextSecret);
+    const { secretId: replacementSavedSecretId } = await createSavedSecret('Provider E2E replacement API key', replacementPlaintextSecret);
 
     const custom = await runProviderCli('providers.add.custom', [
       'add', '--custom', '--name', 'Company gateway', '--protocol', 'openai-responses',
@@ -214,6 +230,14 @@ describe('core e2e: terminal-only Provider authoring', () => {
       ok: true,
       kind: 'providers_edit',
       data: { connectionId: customConnectionId, name: 'Company gateway renamed' },
+    });
+
+    // Machine grants and saved-connection probes require a registered, reachable daemon.
+    daemon = await startTestDaemon({
+      testDir,
+      happyHomeDir: cliHome,
+      env: daemonEnv,
+      requireMachineControlReady: true,
     });
 
     const enabled = await runProviderCli('providers.enable.custom', ['enable', customConnectionId]);
@@ -283,15 +307,10 @@ describe('core e2e: terminal-only Provider authoring', () => {
     expect(JSON.stringify([probe, test])).not.toContain(plaintextSecret);
     expect(JSON.stringify([probe, test])).not.toContain(replacementPlaintextSecret);
 
-    const providerSettings = await readProviderCatalog({ baseUrl: server.baseUrl, token: auth.token, secret: accountSecret });
-    const profileResponse = await fetchJson<unknown>(`${server.baseUrl}/v1/account/profile`, {
-      headers: { Authorization: `Bearer ${auth.token}` }, timeoutMs: 20_000,
+    const providerSettings = await readProviderCatalog({
+      baseUrl: server.baseUrl, token: auth.token,
+      material: { type: 'dataKey', machineKey: auth.accountMachineKey, contentRoot: deriveAccountContentRootV2(auth.accountSigningSeed) },
     });
-    expect(profileResponse.status).toBe(200);
-    const sharedSecretRef = formatSharedSavedSecretRefV1(deriveSavedSecretImportResourceIdV1({
-      accountId: AccountProfileSchema.parse(profileResponse.data).id,
-      source: { kind: 'personal-saved-secret', secretId: savedSecretId },
-    }));
     const materialsResponse = await fetchJson<unknown>(`${server.baseUrl}/v1/account/saved-secrets/resources/materials`, {
       headers: { Authorization: `Bearer ${auth.token}` }, timeoutMs: 20_000,
     });
@@ -334,7 +353,7 @@ describe('core e2e: terminal-only Provider authoring', () => {
         })],
       },
     });
-  }, 480_000);
+  });
 
   it('persists two same-contribution connections and exposes both identities through real CLI edit/list', async () => {
     const testDir = run.testDir(`providers-cli-multi-connection-${randomUUID()}`);
@@ -342,7 +361,8 @@ describe('core e2e: terminal-only Provider authoring', () => {
       testDir,
       dbProvider: 'sqlite',
     });
-    const auth = await createTestAuth(server.baseUrl);
+    const homeId = await readTestHomeServerIdentityId(server.baseUrl);
+    const { auth, terminal } = await createPqEnrolledTestAccount(server.baseUrl, homeId);
     const cliHome = resolve(join(testDir, 'cli-home'));
     await mkdir(cliHome, { recursive: true });
 
@@ -350,51 +370,12 @@ describe('core e2e: terminal-only Provider authoring', () => {
     await seedCliAuthForTestAccount({
       cliHome,
       serverUrl: server.baseUrl,
-      auth,
+      auth: terminal,
       mode: 'legacy',
     });
-    const savedSecretId = `secret_${randomUUID()}`;
+    const { runProviderCli, createSavedSecret } = createAuthoringCli(testDir, cliHome, server.baseUrl);
     const plaintextSecret = `provider-e2e-secret-${randomUUID()}`;
-    const now = Date.now();
-    const seededSettings = sealSecretsDeepV1({
-      schemaVersion: 7,
-      providerSettingsV1: DEFAULT_PROVIDER_SETTINGS_V1,
-      secrets: [{
-        id: savedSecretId,
-        name: 'OpenRouter E2E API key',
-        kind: 'apiKey' as const,
-        encryptedValue: { _isSecretValue: true as const, value: plaintextSecret },
-        createdAt: now,
-        updatedAt: now,
-      }],
-    }, deriveSettingsSecretsKeyV1(accountSecret), (length) => Uint8Array.from(randomBytes(length)));
-    await upsertEncryptedAccountSettingsV2({
-      baseUrl: server.baseUrl,
-      token: auth.token,
-      secret: accountSecret,
-      settings: seededSettings,
-    });
-
-    const runProviderCli = async (label: string, args: string[]): Promise<JsonEnvelope> => await runCliJson({
-      testDir,
-      cliHomeDir: cliHome,
-      serverUrl: server!.baseUrl,
-      webappUrl: server!.baseUrl,
-      env: {
-        ...process.env,
-        CI: '1',
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_E2E_CLI_SNAPSHOT_NODE_MODULES_MODE: 'symlink',
-      },
-      label,
-      args: ['providers', ...args, '--json'],
-      timeoutMs: 120_000,
-      launchOptions: {
-        preferSourceEntrypoint: true,
-        skipSourceFreshnessCheck: true,
-        skipSharedDepsBuild: true,
-      },
-    });
+    const { secretId: savedSecretId } = await createSavedSecret('OpenRouter E2E API key', plaintextSecret);
 
     const defaultOpenRouter = await runProviderCli('providers.add.openrouter.default', [
       'add', OPENROUTER_CANONICAL_CONTRIBUTION_KEY, '--saved-secret-id', savedSecretId,
@@ -427,7 +408,10 @@ describe('core e2e: terminal-only Provider authoring', () => {
       },
     });
 
-    const providerSettings = await readProviderCatalog({ baseUrl: server.baseUrl, token: auth.token, secret: accountSecret });
+    const providerSettings = await readProviderCatalog({
+      baseUrl: server.baseUrl, token: auth.token,
+      material: { type: 'legacy', secret: accountSecret, contentRoot: deriveAccountContentRootV2(accountSecret) },
+    });
     expect(providerSettings.connections.map((connection) => connection.id)).toEqual(
       expect.arrayContaining([defaultConnectionId, namedConnectionId]),
     );
