@@ -1132,7 +1132,7 @@ describe('the GitHub detail as Triage panels', () => {
 
     await expect(detail.getByText('This normalizer is duplicated.')).resolves.toBeDefined();
     const before = document.body.textContent ?? '';
-    const order = ['Force-pushed the head branch', 'This normalizer is duplicated.', 'Added a label'].map((part) => before.indexOf(part));
+    const order = ['Force-pushed the head branch', 'This normalizer is duplicated.', 'Added the label p1'].map((part) => before.indexOf(part));
     expect(order.every((position) => position >= 0)).toBe(true);
     expect([...order].sort((left, right) => left - right)).toEqual(order);
     // Only the comment read supplies comments, including when the timeline knows about an earlier one.
@@ -1142,7 +1142,7 @@ describe('the GitHub detail as Triage panels', () => {
     await act(async () => { await detail.press(await detail.getByRole('button', { name: 'Load more events' })); });
     expect(timelineCalls).toEqual([undefined, 'timeline-page-2']);
     const after = document.body.textContent ?? '';
-    expect(after.indexOf('Closed')).toBeGreaterThan(after.indexOf('Added a label'));
+    expect(after.indexOf('Closed')).toBeGreaterThan(after.indexOf('Added the label p1'));
   });
   it('renders only the requested panel, with no tab strip of its own', async () => {
     const detail = await mountPanel('checks');

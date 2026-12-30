@@ -1201,7 +1201,7 @@ describe('the mounted Sentry issue detail body', () => {
           expect(cursors).toEqual([null]);
           return;
         }
-        const omitted = '1 record(s) could not be shown.';
+        const omitted = 'Entries that couldn’t be shown: 1.';
         const loadMore = async () => {
           await act(async () => { await page.press(await page.getByRole('button', { name: 'Load more values' })); });
         };
@@ -1273,7 +1273,8 @@ describe('the mounted Sentry issue detail body', () => {
     await loadMore();
     // The refused page keeps the events already read, and the control stays
     // mounted and enabled — which is the walk offering a retry.
-    await expect(page.getByText('1 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.queryByText('1 retained event(s) read.')).resolves.toBeUndefined();
     expect(harness.countOf(SENTRY_ACTION_IDS.listIssueEvents)).toBe(2);
 
     await loadMore();
@@ -1282,7 +1283,8 @@ describe('the mounted Sentry issue detail body', () => {
     expect(harness.invocations.filter(
       (entry) => entry.localId === SENTRY_ACTION_IDS.listIssueEvents,
     ).at(-1)?.input).toMatchObject({ continuation: 'sentry-events-page-2' });
-    await expect(page.getByText('2 retained event(s) read.')).resolves.toBeDefined();
+    await expect(page.getByText('card was declined')).resolves.toBeDefined();
+    await expect(page.getByText('card expired')).resolves.toBeDefined();
   });
 
   it('states when an oversized provider continuation made the occurrence walk stop short', async () => {

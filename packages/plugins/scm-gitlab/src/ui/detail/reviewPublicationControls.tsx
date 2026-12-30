@@ -5,6 +5,7 @@ import {
   Form,
   Stack,
   Text,
+  usePluginTheme,
   usePluginTranslation,
   type PluginActionExecution,
   type PluginTranslate,
@@ -258,8 +259,29 @@ export function GitlabMergeRequestPublicationControls({
   );
 }
 
-/** One proposed comment, chosen and published on its own. */
-function SingleProposalPublication({ proposals, buildInput, localId, title, selectLabel, publishTitle, variant }: Readonly<{
+/** What stands above Activity's first event, followed by the page's own pause between sections. */
+export function GitlabActivityHeaderSection({ children }: Readonly<{ children: React.ReactNode }>): React.ReactElement {
+  const theme = usePluginTheme();
+  return <Stack gap="large" style={{ paddingBottom: theme.spacing.large }}>{children}</Stack>;
+}
+
+/** Whether the proposals' read has something to say on its own: it failed, or another page may hold one. */
+function proposalReadSpeaks(read: GitlabReviewProposalReadV1): boolean {
+  return read.status === 'failed' || read.loadMore !== undefined;
+}
+
+/** The proposed replies' read, said once above the conversations instead of in each of them. */
+export function GitlabThreadReplyProposalNotice({ proposals }: Readonly<{
+  proposals: GitlabReviewProposalReadV1;
+}>): React.ReactElement | null {
+  return proposalReadSpeaks(proposals) ? <TriageReviewProposalReadState read={proposals} /> : null;
+}
+
+/**
+ * One proposed comment, chosen and published on its own. Without a proposal there is nothing to publish and no
+ * control; what the last publication answered stays, because the proposal it posted leaves the list.
+ */
+function SingleProposalPublication({ proposals, buildInput, localId, title, selectLabel, publishTitle, variant, notice = null, section = false }: Readonly<{
   proposals: readonly GitlabStringReviewProposalV1[];
   buildInput: (proposal: GitlabStringReviewProposalV1) => ReturnType<
     typeof buildGitlabMergeRequestThreadReplyInputV1 | typeof buildGitlabIssueCommentPublicationInputV1
@@ -269,34 +291,45 @@ function SingleProposalPublication({ proposals, buildInput, localId, title, sele
   selectLabel: string;
   publishTitle: string;
   variant: 'primary' | 'secondary';
-}>): React.ReactElement {
+  /** What the proposals' read itself has to say here, shown without a proposal too. */
+  notice?: React.ReactElement | null;
+  /** It opens the Activity rather than closing a conversation. */
+  section?: boolean;
+}>): React.ReactElement | null {
+  const [answered, setAnswered] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string | null>(null);
   const action = useTriageReviewPublicationActionV1({
     forgeName: 'GitLab', readAnswer: readPublicationAnswer, onPublished: ({ complete }) => { if (complete) setSelectedId(null); },
   });
   const selected = proposals.find((proposal) => proposal.id === selectedId) ?? null;
   const payload = selected === null ? null : buildInput(selected);
-  return (
+  const offered = proposals.length > 0;
+  if (!offered && !answered && notice === null) return null;
+  const publication = (
     <Stack gap="small">
-      {title}
-      {proposals.length === 0 ? null : (
+      {offered ? title : null}
+      {notice}
+      {offered ? (
         <Form.Select
           label={selectLabel}
           options={proposals.map((proposal) => ({ value: proposal.id, label: proposal.body }))}
           {...(selectedId === null ? {} : { value: selectedId })}
           onChange={(value) => setSelectedId(typeof value === 'string' ? value : null)}
         />
-      )}
-      <Action.Control
-        title={publishTitle}
-        variant={variant}
-        disabled={payload === null || action.mustReload}
-        action={{ pluginId: GITLAB_PLUGIN_ID, localId }}
-        controller={action.controllerFor(() => payload)}
-      />
-      {action.outcome}
+      ) : null}
+      {offered ? (
+        <Action.Control
+          title={publishTitle}
+          variant={variant}
+          disabled={payload === null || action.mustReload}
+          action={{ pluginId: GITLAB_PLUGIN_ID, localId }}
+          controller={action.controllerFor(() => payload, () => setAnswered(true))}
+        />
+      ) : null}
+      {offered || answered ? action.outcome : null}
     </Stack>
   );
+  return section ? <GitlabActivityHeaderSection>{publication}</GitlabActivityHeaderSection> : publication;
 }
 
 export function GitlabThreadReplyPublicationControl({ input, discussionId, proposals }: Readonly<{
@@ -328,10 +361,9 @@ export function GitlabIssueCommentPublicationControl({ input, proposals }: Reado
       proposals={proposals.proposals}
       buildInput={(proposal) => buildGitlabIssueCommentPublicationInputV1(input, proposal)}
       localId={GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment}
-      title={<Stack gap="small">
-        <Text variant="label" valueKey="plugins.gitlab.ui.publication.issue.title" fallback="Publish a proposed comment" />
-        <TriageReviewProposalReadState read={proposals} />
-      </Stack>}
+      title={<Text variant="label" valueKey="plugins.gitlab.ui.publication.issue.title" fallback="Publish a proposed comment" />}
+      notice={proposalReadSpeaks(proposals) ? <TriageReviewProposalReadState read={proposals} /> : null}
+      section
       selectLabel={text('plugins.gitlab.ui.publication.issue.proposal', 'Proposed comment')}
       publishTitle={text('plugins.gitlab.ui.publication.issue.publish', 'Publish comment')}
       variant="primary"

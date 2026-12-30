@@ -44,6 +44,7 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  HappierBodyEdgeContext,
   HappierReviewRoundChanges,
   Item,
   ItemGroup,
@@ -145,8 +146,10 @@ import {
 } from '@happier-dev/triage-sources/ui';
 import { GitlabDiscussionResolutionControl, GitlabMutationControls } from './detail/mutationControls.js';
 import {
+  GitlabActivityHeaderSection,
   GitlabIssueCommentPublicationControl,
   GitlabMergeRequestPublicationControls,
+  GitlabThreadReplyProposalNotice,
   GitlabThreadReplyPublicationControl,
 } from './detail/reviewPublicationControls.js';
 import { projectGitlabActivityTimelineV1 } from './detail/activityTimeline.js';
@@ -228,30 +231,22 @@ function RefreshRow({
   );
 }
 
-/** What a walk read and what it could not: the summary every paged collection owes its reader. */
-function ReadSummary({
-  state,
-  summary,
-  summaryKey,
-  summaryValues,
-}: Readonly<{
-  state: GitlabPagedStateV1<unknown>;
-  /** Absent where the section header already carries the count. */
-  summary?: string;
-  summaryKey?: string;
-  summaryValues?: Readonly<Record<string, string | number>>;
-}>): React.ReactElement {
-  const incomplete = incompleteDescription(state.incomplete);
+/** What a paged collection could not show, said once and only when true, however many walks it merges. */
+function ReadNotices({
+  states,
+}: Readonly<{ states: readonly GitlabPagedStateV1<unknown>[] }>): React.ReactElement | null {
+  const unreadable = states.reduce((count, state) => count + state.omittedRowCount, 0);
+  const incomplete = incompleteDescription(states.find((state) => state.incomplete !== null)?.incomplete ?? null);
+  if (unreadable === 0 && incomplete === null) return null;
   return (
     <Stack gap="small">
-      {summary === undefined ? null : <Text variant="micro" tone="neutral" valueKey={summaryKey} fallback={summary} values={summaryValues} />}
-      {state.omittedRowCount === 0 ? null : (
+      {unreadable === 0 ? null : (
         <Text
           variant="micro"
           tone="neutral"
           valueKey="plugins.gitlab.ui.rowsUnreadable"
-          fallback="{count} row(s) on the pages read could not be understood."
-          values={{ count: state.omittedRowCount }}
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: unreadable }}
         />
       )}
       {incomplete === null ? null : (
@@ -266,16 +261,13 @@ function ReadSummary({
   );
 }
 
-/** The footer every paged panel shares: what was read, what was not, and how to ask for more. */
+/** The footer every paged panel shares: what could not be shown, and how to ask for more. */
 function PagedFooter({
   state,
   loadMoreTitle,
   onLoadMore,
   onRefresh,
   refreshLabel,
-  summary,
-  summaryKey,
-  summaryValues,
 }: Readonly<{
   state: GitlabPagedStateV1<unknown>;
   loadMoreTitle: string;
@@ -283,14 +275,10 @@ function PagedFooter({
   /** Absent where the page's one refresh re-reads this panel (`useTriagePageRefresh`). */
   onRefresh?: () => void;
   refreshLabel?: string;
-  summary?: string;
-  summaryKey?: string;
-  summaryValues?: Readonly<Record<string, string | number>>;
 }>): React.ReactElement {
   return (
     <Stack gap="small">
-      <ReadSummary state={state}
-        {...(summary === undefined ? {} : { summary, ...(summaryKey === undefined ? {} : { summaryKey }), ...(summaryValues === undefined ? {} : { summaryValues }) })} />
+      <ReadNotices states={[state]} />
       {state.canLoadMore
         ? (
           <Button
@@ -498,18 +486,13 @@ function OverviewPanel({
 
 /* --------------------------------------------------------------------- Activity */
 
-/**
- * GitLab serves a state change as a "system note" on the notes collection AND as a typed row on
- * its resource-event collections. The reader is told which it is looking at, because a system
- * note rendered as somebody's remark reads as a person saying "added label bug".
- */
+/** Who wrote a reply, and that it was edited. */
 function noteHeadline(
   text: ReturnType<typeof usePluginTranslation>,
   row: GitlabProjectedNoteRowV1,
 ): string {
   const author = row.author ?? text('plugins.gitlab.ui.someone', 'Someone');
-  const base = row.system ? `${author} · ${text('plugins.gitlab.ui.activity', 'activity')}` : author;
-  return row.editedAtMs === undefined ? base : `${base} · ${text('plugins.gitlab.ui.edited', 'edited')}`;
+  return row.editedAtMs === undefined ? author : `${author} · ${text('plugins.gitlab.ui.edited', 'edited')}`;
 }
 
 const EVENT_SOURCE_TITLES: Readonly<Record<string, string>> = Object.freeze({
@@ -527,6 +510,48 @@ const EVENT_KIND: Readonly<Record<string, TriageActivityKindV1>> = Object.freeze
 type GitlabEventWalksV1 = readonly GitlabPagedControllerV1<GitlabProjectedActivityEventRowV1>[];
 const NO_EVENT_WALKS: GitlabEventWalksV1 = Object.freeze([]);
 
+/** GitLab's own words as a sentence of the rail: they start with a capital and are otherwise untouched. */
+function gitlabSentence(words: string): string {
+  const [first = ''] = words;
+  return `${first.toUpperCase()}${words.slice(first.length)}`;
+}
+
+/**
+ * What happened, as one finished phrase after the actor's name, worded like the same event from GitHub.
+ * GitLab's action words are closed lists; one this build does not know stays as GitLab says it.
+ */
+function activityEventSentence(
+  text: PluginTranslate,
+  { source, action, subject }: GitlabProjectedActivityEventRowV1,
+): Pick<TriageActivityEventV1, 'summary' | 'detail'> {
+  if (source === 'state') {
+    switch (action) {
+      case 'opened': return { summary: text('plugins.gitlab.ui.event.opened', 'Opened') };
+      case 'closed': return { summary: text('plugins.gitlab.ui.event.closed', 'Closed') };
+      case 'reopened': return { summary: text('plugins.gitlab.ui.event.reopened', 'Reopened') };
+      case 'merged': return { summary: text('plugins.gitlab.ui.event.merged', 'Merged') };
+    }
+  }
+  // GitLab keeps the event of a label or milestone that was deleted since, without its name.
+  if (source === 'label' && action === 'add') {
+    return { summary: subject === undefined ? text('plugins.gitlab.ui.event.labeled', 'Added a label')
+      : text('plugins.gitlab.ui.event.labeledNamed', 'Added the label {label}', { label: subject }) };
+  }
+  if (source === 'label' && action === 'remove') {
+    return { summary: subject === undefined ? text('plugins.gitlab.ui.event.unlabeled', 'Removed a label')
+      : text('plugins.gitlab.ui.event.unlabeledNamed', 'Removed the label {label}', { label: subject }) };
+  }
+  if (source === 'milestone' && action === 'add') {
+    return { summary: subject === undefined ? text('plugins.gitlab.ui.event.milestoned', 'Added to a milestone')
+      : text('plugins.gitlab.ui.event.milestonedNamed', 'Added to the milestone {milestone}', { milestone: subject }) };
+  }
+  if (source === 'milestone' && action === 'remove') {
+    return { summary: subject === undefined ? text('plugins.gitlab.ui.event.demilestoned', 'Removed from a milestone')
+      : text('plugins.gitlab.ui.event.demilestonedNamed', 'Removed from the milestone {milestone}', { milestone: subject }) };
+  }
+  return { summary: gitlabSentence(action), detail: subject ?? null };
+}
+
 /** A remark quotes its words; a system note is GitLab's own record, never somebody's remark. */
 function noteEvent(
   text: PluginTranslate,
@@ -536,11 +561,12 @@ function noteEvent(
   kind: TriageActivityKindV1,
 ): TriageActivityEventV1 {
   const edited = note?.editedAtMs === undefined ? null : text('plugins.gitlab.ui.edited', 'edited');
-  if (note?.system === true) {
+  if (note?.system === true && note.body !== '') {
+    // GitLab's own sentence, never parsed or translated; what follows its first paragraph (a push's commits) is quoted.
+    const [sentence = note.body, ...rest] = note.body.split('\n\n');
     return {
       id, atMs: note.atMs ?? null, kind: 'other', actor: note.author ?? null,
-      summary: text('plugins.gitlab.ui.activity', 'activity'),
-      detail: note.body === '' ? edited : note.body,
+      summary: gitlabSentence(sentence), quote: rest.length === 0 ? null : rest.join('\n\n'),
     };
   }
   return {
@@ -583,14 +609,12 @@ function GitlabActivityStream({
       loadMoreTitle: text('plugins.gitlab.ui.showEarlierNotes', 'Show earlier notes'),
       // Notes are read newest first (`sort=desc`), so the next page is earlier remarks.
       reads: 'earlier' as const,
-      summary: 'note(s) read.', summaryKey: 'plugins.gitlab.ui.notesRead',
     }]),
     ...(discussions === null ? [] : [{
       key: 'discussions', controller: discussions as GitlabPagedControllerV1<unknown>,
       // Deliberately not "earlier": the Discussions API documents pagination but no temporal
       // order control, so claiming the next page is older would be a fact this product invented.
       loadMoreTitle: text('plugins.gitlab.ui.showMoreDiscussions', 'Show more discussions'),
-      summary: 'discussion(s) read.', summaryKey: 'plugins.gitlab.ui.discussionsRead',
     }]),
     ...events.map((controller, index) => {
       const source = GITLAB_ACTIVITY_EVENT_SOURCES_V1[index] ?? 'state';
@@ -600,7 +624,6 @@ function GitlabActivityStream({
           event: text(`plugins.gitlab.ui.eventSource.${source}`, EVENT_SOURCE_TITLES[source] ?? 'Activity')
             .toLocaleLowerCase(locale),
         }),
-        summary: 'event(s) read.', summaryKey: 'plugins.gitlab.ui.eventsRead',
       };
     }),
   ];
@@ -610,7 +633,7 @@ function GitlabActivityStream({
     events: events.flatMap((controller) => controller.state.kind === 'ready' ? controller.state.rows : []),
   }).map((row): TriageActivityEventV1 => {
     if (row.kind === 'note') {
-      return noteEvent(text, `note:${row.id}`, row.row, text('plugins.gitlab.ui.discussion.comment', 'comment'), 'comment');
+      return noteEvent(text, `note:${row.id}`, row.row, text('plugins.gitlab.ui.discussion.comment', 'Commented'), 'comment');
     }
     if (row.kind === 'discussion') {
       const event = noteEvent(
@@ -618,8 +641,8 @@ function GitlabActivityStream({
         `discussion:${row.id}`,
         row.row.notes[0],
         row.row.individualNote
-          ? text('plugins.gitlab.ui.discussion.comment', 'comment')
-          : text('plugins.gitlab.ui.discussion.thread', 'thread'),
+          ? text('plugins.gitlab.ui.discussion.comment', 'Commented')
+          : text('plugins.gitlab.ui.discussion.thread', 'Started a thread'),
         row.row.individualNote ? 'comment' : 'review',
       );
       return { ...event, inset: discussions === null ? null : (
@@ -630,7 +653,7 @@ function GitlabActivityStream({
     return {
       id: `event:${row.row.source}:${row.id}`, atMs: row.row.atMs ?? null,
       kind: EVENT_KIND[row.row.source] ?? 'other',
-      actor: row.row.actor ?? null, summary: row.row.action, detail: row.row.subject ?? null,
+      actor: row.row.actor ?? null, ...activityEventSentence(text, row.row),
     };
   });
 
@@ -638,7 +661,10 @@ function GitlabActivityStream({
     return <LoadingState title="Reading activity from GitLab" titleKey="plugins.gitlab.ui.readingActivity" />;
   }
   const readFailed = text('plugins.gitlab.ui.readFailed', 'GitLab could not complete this read.');
+  const readStates = walks.map(({ controller }) => controller.state).filter((state) => state.kind === 'ready');
   return (
+    // The stream's header, notices and empty line stand on the title's edge, beside the rail's own markers.
+    <HappierBodyEdgeContext.Provider value>
     <TriageActivityTimeline
       events={timeline}
       locale={locale}
@@ -680,19 +706,7 @@ function GitlabActivityStream({
         }]
         : [])}
       footer={(
-        <Stack gap="small">
-          {walks.map(({ key, controller, summary, summaryKey }) => controller.state.kind === 'ready'
-            ? (
-              <ReadSummary
-                key={key}
-                state={controller.state}
-                summary={`${String(controller.state.rows.length)} ${summary}`}
-                summaryKey={summaryKey}
-                summaryValues={{ count: controller.state.rows.length }}
-              />
-            )
-            : null)}
-        </Stack>
+        <ReadNotices states={readStates} />
       )}
       refresh={{
         label: text('plugins.gitlab.ui.rereadActivity', 'Re-read activity from GitLab'),
@@ -700,6 +714,7 @@ function GitlabActivityStream({
         onRefresh: () => { for (const { controller } of walks) controller.refresh(); },
       }}
     />
+    </HappierBodyEdgeContext.Provider>
   );
 }
 
@@ -727,7 +742,7 @@ function MergeRequestActivityPanel(props: Readonly<{ input: TriageDetailSurfaceI
       notes={notes}
       discussions={discussions}
       events={events}
-      header={<MergeRequestReviewHeader input={props.input} approvals={props.approvals} />}
+      header={<MergeRequestReviewHeader input={props.input} proposals={proposals} approvals={props.approvals} />}
     />
   );
 }
@@ -1048,9 +1063,6 @@ function PipelinesPanel({
           onLoadMore={loadMore}
           onRefresh={controller.refresh}
           refreshLabel={text('plugins.gitlab.ui.rereadPipelines', 'Re-read the pipelines from GitLab')}
-          summary={`${String(state.rows.length)} pipeline(s) read.`}
-          summaryKey="plugins.gitlab.ui.pipelinesRead"
-          summaryValues={{ count: state.rows.length }}
         />
       )}
       renderItem={(row) => (
@@ -1290,17 +1302,19 @@ function MergeRequestActionsPanel({ input }: Readonly<{ input: TriageDetailSurfa
 }
 
 /** The merge request's review state above its Activity. */
-function MergeRequestReviewHeader({ input, approvals }: Readonly<{
+function MergeRequestReviewHeader({ input, proposals, approvals }: Readonly<{
   input: TriageDetailSurfaceInputV1;
+  proposals: ReviewCommentProposalReadV1;
   approvals?: GitlabApprovalsControllerV1;
 }>): React.ReactElement {
   return (
-    <Stack gap="large">
+    <GitlabActivityHeaderSection>
       {input.admittedReview ? <TriageHappierReviewSummary admittedReview={input.admittedReview}
         observedHead={input.observation.snapshot.reviewRevision?.headSha} /> : null}
       {approvals === undefined
         ? <StandaloneApprovalsSection input={input} /> : <ApprovalsSection controller={approvals} />}
-    </Stack>
+      <GitlabThreadReplyProposalNotice proposals={proposals} />
+    </GitlabActivityHeaderSection>
   );
 }
 
@@ -1325,7 +1339,7 @@ function ReviewsPanel({ input, locale, nowMs }: Readonly<{
       notes={null}
       discussions={discussions}
       events={NO_EVENT_WALKS}
-      header={<MergeRequestReviewHeader input={input} />}
+      header={<MergeRequestReviewHeader input={input} proposals={proposals} />}
     />
   );
 }

@@ -224,14 +224,51 @@ describe('the mounted GitLab detail-panel lifecycle', () => {
       }
       return { kind: 'unavailable', failure: { class: 'transient', code: 'fixture-unavailable' } };
     }, 'activity');
-    await expect(detail.getByText('closed')).resolves.toBeDefined();
+    await expect(detail.getByText('Closed')).resolves.toBeDefined();
     const text = document.body.textContent ?? '';
     // One remark, one event: the notes walk and the discussions walk return the same note.
     expect(text.split('Source-only discussion.').length - 1).toBe(1);
-    expect(text.indexOf('Source-only discussion.')).toBeLessThan(text.indexOf('closed'));
+    expect(text.indexOf('Source-only discussion.')).toBeLessThan(text.indexOf('Closed'));
     // Activity is the host tab, not a numbered step inside it.
     await expect(detail.queryByRole('heading', { name: 'Activity' })).resolves.toBeUndefined();
     await expect(detail.queryByRole('tab')).resolves.toBeUndefined();
+  });
+  it('says what happened on GitLab in finished phrases, and never how much was read', async () => {
+    const systemNote = (id: string, body: string, atMs: number) => ({ id, author: 'Mara', body, system: true, atMs, editedAtMs: atMs + 5 });
+    const event = (id: string, source: string, action: string, subject?: string) => ({
+      id, source, action, actor: 'Jonas', atMs: 1_760_000_200_000, ...(subject === undefined ? {} : { subject }) });
+    const events: Readonly<Record<string, readonly JsonValue[]>> = {
+      state: [event('s1', 'state', 'reopened'), event('s2', 'state', 'locked')],
+      label: [event('l1', 'label', 'add', 'bug'), event('l2', 'label', 'remove', 'later'), event('l3', 'label', 'add')],
+      milestone: [event('m1', 'milestone', 'add', '1.4')],
+    };
+    await mountDetail(async ({ action, input }) => {
+      const localId = (action as Readonly<{ localId?: string }>).localId;
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listNotes) return {
+        kind: 'notes', omittedRowCount: 2, projectionTruncated: false, rows: [
+          systemNote('n1', 'changed due date to December 28, 2026', 1_760_000_100_000),
+          systemNote('n2', 'added 1 commit\n\n<ul><li>1a2b3c - Guard the count</li></ul>', 1_760_000_110_000),
+        ],
+      };
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions) return {
+        kind: 'discussions', rows: [], omittedRowCount: 0, projectionTruncated: false };
+      if (localId === GITLAB_TRIAGE_DETAIL_ACTION_IDS.listActivityEvents) {
+        const source = (input as Readonly<{ eventSource?: string }>).eventSource ?? 'state';
+        return { kind: 'activityEvents', source, rows: events[source] ?? [], omittedRowCount: source === 'label' ? 1 : 0,
+          projectionTruncated: false } as JsonValue;
+      }
+      return unavailableChanges();
+    }, 'activity');
+    const text = document.body.textContent ?? '';
+    for (const sentence of [
+      'Mara · Changed due date to December 28, 2026', 'Mara · Added 1 commit', 'Jonas · Reopened', 'Jonas · Locked',
+      'Jonas · Added the label bug', 'Jonas · Removed the label later', 'Jonas · Added a label', 'Jonas · Added to the milestone 1.4',
+    ]) expect.soft(text).toContain(sentence);
+    expect(text).toContain('Guard the count');
+    // Three entries over two walks: said once.
+    expect(text.split('Entries that couldn’t be shown: 3.').length - 1).toBe(1);
+    expect(text).not.toMatch(/\d+ \S+\(s\) read/u);
+    expect(text).not.toContain('· activity');
   });
   it.each([
     [1, 2, 3, '1 failed', '· 3 passed · 2 running'],

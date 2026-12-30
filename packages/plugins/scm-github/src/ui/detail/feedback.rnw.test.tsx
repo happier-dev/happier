@@ -925,7 +925,7 @@ describe('the mounted GitHub Feedback plane', () => {
     });
 
     await expect(detail.getByText(
-      '0 comment(s) read. 2 row(s) on the pages read could not be understood.',
+      'Entries that couldn’t be shown: 2.',
     )).resolves.toMatchObject({ content: expect.any(String) });
     await expect(detail.getByText(
       'GitHub offered another page in a form this build will not follow, so this list stops here.',
@@ -1062,6 +1062,22 @@ describe('the mounted GitHub Feedback plane', () => {
     }]);
     await expect(detail.queryByRole('textbox', { label: 'Review thread ID' }))
       .resolves.toBeUndefined();
+  });
+
+  it('offers no reply control in a conversation without a proposed reply', async () => {
+    answers.threads = {
+      kind: 'threads',
+      rows: [{
+        id: 'PRRT_1', isResolved: false, path: 'src/pump.ts', line: 42,
+        firstReply: { id: 'PRRC_1', author: 'line-reviewer', body: 'The tail is dropped.' }, replyCount: 1,
+        replies: [{ id: 'PRRC_1', author: 'line-reviewer', body: 'The tail is dropped.' }],
+      }],
+    };
+    const detail = await mountFeedback(launchInput('pull-request'));
+    await openFeedback(detail);
+    await expect.poll(() => detail.queryByText('The tail is dropped.')).toBeDefined();
+    expect(githubControls.get(detail)!.presentation('Post selected reply')).toBeUndefined();
+    await expect(detail.queryByText('No proposed review comment is linked to this entry yet.')).resolves.toBeUndefined();
   });
 
   it('publishes one canonical proposal into the exact conversation from its row', async () => {

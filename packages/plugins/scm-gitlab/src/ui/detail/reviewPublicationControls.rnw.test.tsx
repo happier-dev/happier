@@ -226,8 +226,8 @@ async function mountControl(kind: MountedControl, options?: Readonly<{
               </Tabs.Item>
             </Tabs>
             : kind === 'thread-reply'
-              ? <GitlabThreadReplyPublicationControl input={INPUT} discussionId="discussion-7" proposals={PROPOSALS} />
-              : <GitlabIssueCommentPublicationControl input={issueInput} proposals={PROPOSALS} />}
+              ? <GitlabThreadReplyPublicationControl input={INPUT} discussionId="discussion-7" proposals={options?.proposals ?? PROPOSALS} />
+              : <GitlabIssueCommentPublicationControl input={issueInput} proposals={options?.proposals ?? PROPOSALS} />}
         </TriagePostMutationCompletionProvider>
         </TriageEvidenceDisclosureProvider>
       )),
@@ -466,6 +466,21 @@ describe('mounted GitLab Review publication controls', () => {
     await detail.press(await detail.getByRole('button', { name: 'Use the shared persisted finding' }));
     await expect(detail.getByText('Persisted current body after a decision.')).resolves.toBeDefined();
     await expect(detail.getByText('Leave it')).resolves.toBeDefined();
+  });
+  it.each([
+    ['issue-comment', 'Publish comment', 'Publish a proposed comment'],
+    ['thread-reply', 'Publish reply', 'Publish a proposed reply'],
+  ] as const)('draws no %s control without a proposal, and says when an issue’s proposals could not be read', async (kind, publish, title) => {
+    for (const status of ['ready', 'loading'] as const) {
+      const none = await mountControl(kind, { input: INPUT, proposals: { status, proposals: [] } });
+      expect(none.controls.presentation(publish)).toBeUndefined();
+      await expect(none.queryByText(title)).resolves.toBeUndefined();
+    }
+    const failed = await mountControl(kind, { input: INPUT, proposals: { status: 'failed', proposals: [] } as GitlabReviewProposalReadV1 });
+    expect(failed.controls.presentation(publish)).toBeUndefined();
+    const said = await failed.queryByText('Proposed review comments are unavailable');
+    // A conversation leaves it to the one notice above them all.
+    expect(said !== undefined).toBe(kind === 'issue-comment');
   });
   it('reaches all four controls through the real GitLab MR/issue surface compositions', async () => {
     const mergeRequest = await mountRenderedDetail(INPUT);

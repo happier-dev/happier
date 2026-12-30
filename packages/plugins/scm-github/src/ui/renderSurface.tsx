@@ -102,7 +102,7 @@ import {
 } from '@happier-dev/triage-protocol/v1';
 import { GithubChecksRunDrilldown } from './detail/checksRunDrilldown.js';
 import { describeGithubReadFailure, GithubReadFailure, GithubReadFailureDetails, incompleteDescription, isRetryableGithubReadFailure } from './detail/readFailure.js';
-import { PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
+import { GithubThreadReplyProposalNotice, PullRequestReviewPublicationWrite, SingleProposalPublicationWrite, singleProposalPublicationApplies } from './detail/reviewPublicationControls.js';
 import { useGithubWrite, type GithubObservedEntryHandlerV1, type GithubWriteControllerV1 } from './detail/useGithubWrite.js';
 import { describeGithubWriteFailure, githubOperationCapabilityReason, UnavailableOperationWrite } from './detail/writeFeedback.js';
 import { GithubEntryPropertyPicker } from './detail/entryPropertyPicker.js';
@@ -2205,6 +2205,12 @@ function timelineHeadline(text: PluginTranslate, row: GithubProjectedTimelineRow
   // is not translated, because it is a provider fact and not this product's
   // sentence about one.
   const modelled = GITHUB_TIMELINE_HEADLINES_V1[row.kind];
+  if (row.kind === 'labeled' && row.summary !== undefined) {
+    return text('plugins.github.ui.event.labeledNamed', 'Added the label {label}', { label: row.summary });
+  }
+  if (row.kind === 'unlabeled' && row.summary !== undefined) {
+    return text('plugins.github.ui.event.unlabeledNamed', 'Removed the label {label}', { label: row.summary });
+  }
   return modelled === undefined
     ? row.rawKind
     : text(githubTimelineHeadlineKey(row.kind), modelled);
@@ -2282,7 +2288,8 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
         kind: GITHUB_TIMELINE_ACTIVITY_KINDS[row.kind] ?? 'other',
         actor: row.actor ?? null,
         summary: headline,
-        detail: row.summary ?? null,
+        // A label row's sentence already names its label.
+        detail: row.kind === 'labeled' || row.kind === 'unlabeled' ? null : row.summary ?? null,
         href: row.webUrl ?? null,
         hrefLabel: text('plugins.github.ui.openOnGithub', 'Open {item} on GitHub', { item: headline }),
       };
@@ -2305,9 +2312,9 @@ function useGithubTimelineStream(): GithubActivityStreamV1 {
         {state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.eventsReadWithUnreadable"
-          fallback="{count} event(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: state.omittedRowCount }}
         />}
         {incomplete === null ? null : <Text variant="micro" tone="neutral">{incomplete}</Text>}
       </Stack>
@@ -2593,9 +2600,9 @@ function FilesPanel({
             <Text
               variant="micro"
               tone="neutral"
-              valueKey="plugins.github.ui.filesReadWithUnreadable"
-              fallback="{count} changed file(s) read. {unreadable} row(s) on the pages read could not be understood."
-              values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+              valueKey="plugins.github.ui.rowsUnreadable"
+              fallback="Entries that couldn’t be shown: {count}."
+              values={{ count: state.omittedRowCount }}
             />
           )}
         {state.canLoadMore
@@ -3476,9 +3483,9 @@ function useGithubCommentsStream(
         {state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.commentsReadWithUnreadable"
-          fallback="{count} comment(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: state.omittedRowCount }}
         />}
         {state.projectionTruncated
           ? (
@@ -4054,6 +4061,8 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
               )}
             /><GithubReadFailureDetails failures={failedReads.map(read => read.failure)} /></Stack>
           )}
+        {threads.state.kind === 'ready' && threads.state.rows.length > 0
+          ? <GithubThreadReplyProposalNotice proposals={context.publicationProposals} /> : null}
       </Stack>
     ),
     events: view.findings.map((finding) => feedbackFindingEvent(text, finding, eventContext)),
@@ -4077,9 +4086,9 @@ function useGithubFeedbackStream(context: GithubFeedbackWriteContextV1): GithubA
         {conversation.state.omittedRowCount === 0 ? null : <Text
           variant="micro"
           tone="neutral"
-          valueKey="plugins.github.ui.commentsReadWithUnreadable"
-          fallback="{count} comment(s) read. {unreadable} row(s) on the pages read could not be understood."
-          values={{ count: conversation.state.rows.length, unreadable: conversation.state.omittedRowCount }}
+          valueKey="plugins.github.ui.rowsUnreadable"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: conversation.state.omittedRowCount }}
         />}
         {conversation.state.projectionTruncated
           ? (

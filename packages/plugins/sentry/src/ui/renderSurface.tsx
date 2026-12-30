@@ -586,19 +586,12 @@ function TagValuesSection({
           ))}
         </ItemGroup>
       )}
-      <Text
-        variant="micro"
-        tone="neutral"
-        valueKey="plugins.sentry.ui.valuesRead"
-        fallback="{count} value(s) read."
-        values={{ count: state.rows.length }}
-      />
       {state.omittedRowCount > 0 && (
         <Text
           variant="micro"
           tone="neutral"
           valueKey="plugins.sentry.ui.recordsNotShown"
-          fallback="{count} record(s) could not be shown."
+          fallback="Entries that couldn’t be shown: {count}."
           values={{ count: state.omittedRowCount }}
         />
       )}
@@ -1058,17 +1051,15 @@ function OccurrencesFooter({
   }, commands);
   return (
     <Stack gap="small">
-      <Text
-        variant="micro"
-        tone="neutral"
-        valueKey={state.omittedRowCount === 0
-          ? 'plugins.sentry.ui.retainedEventsRead'
-          : 'plugins.sentry.ui.retainedEventsReadWithUnreadable'}
-        fallback={state.omittedRowCount === 0
-          ? '{count} retained event(s) read.'
-          : '{count} retained event(s) read. {unreadable} row(s) on the pages read could not be understood.'}
-        values={{ count: state.rows.length, unreadable: state.omittedRowCount }}
-      />
+      {state.omittedRowCount === 0 ? null : (
+        <Text
+          variant="micro"
+          tone="neutral"
+          valueKey="plugins.sentry.ui.recordsNotShown"
+          fallback="Entries that couldn’t be shown: {count}."
+          values={{ count: state.omittedRowCount }}
+        />
+      )}
       <IncompleteWalkNotice incomplete={state.incomplete} />
       {state.canLoadMore
         ? (
@@ -1836,7 +1827,7 @@ function ActivityBody({
                 variant="micro"
                 tone="neutral"
                 valueKey="plugins.sentry.ui.recordsNotShown"
-                fallback="{count} record(s) could not be shown."
+                fallback="Entries that couldn’t be shown: {count}."
                 values={{ count: history.malformedItemCount + history.omittedItemCount }}
               />
             )}
