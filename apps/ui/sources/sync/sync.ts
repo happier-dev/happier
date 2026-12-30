@@ -1,5 +1,5 @@
 import Constants from 'expo-constants';
-import { parsePermissionIntentAlias, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
+import { parsePermissionIntentAlias, resolveAgentIdFromSessionMetadata, resolvePermissionIntentFromSessionMetadata } from '@happier-dev/agents';
 import { apiSocket } from '@/sync/api/session/apiSocket';
 import { fetchSessionTranscriptLocalIdPresence } from '@/sync/api/session/sessionMessagesApi';
 import { ensureSessionRuntimeForPendingInput } from '@/sync/ops';
@@ -2368,20 +2368,7 @@ class Sync {
             if (storage.getState().sessionMessages[sessionId]?.isLoaded === true) {
                 this.explicitSessionTailProbeIds.add(sessionId);
             }
-            if (hasStaleTranscriptMarkers(this.deferredTranscriptState, sessionId)) {
-                // C6/D2a: a row was edited while hidden. Refetch only the stale region and merge
-                // it in place (applyMessages upserts) instead of wiping the whole transcript —
-                // the previous full reset discarded all paginated older history to repair an edit.
-                const staleMinSeq = readStaleTranscriptMinSeq(this.deferredTranscriptState, sessionId);
-                const staleMessageIds = readStaleTranscriptMessageIds(this.deferredTranscriptState, sessionId);
-                fireAndForget(this.repairDeferredStaleTranscriptRegion(sessionId, {
-                    minSeq: staleMinSeq,
-                    messageIds: staleMessageIds,
-                    messageSeqs: readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId),
-                }), {
-                    tag: 'Sync.onSessionVisible.staleRefetch',
-                });
-            }
+            this.requestDeferredStaleTranscriptRepair(sessionId);
             if (hasDeferredSessionStateHydration(this.deferredSessionStateHydrationState, sessionId)) {
                 fireAndForget(this.ensureSessionVisibleForMessageRoute(sessionId, { forceRefresh: true }), {
                     tag: 'Sync.onSessionVisible.deferredSessionStateHydration',
@@ -7842,6 +7829,18 @@ class Sync {
           return new Set();
       }
 
+      private requestDeferredStaleTranscriptRepair(sessionId: string): void {
+          if (!hasStaleTranscriptMarkers(this.deferredTranscriptState, sessionId)) return;
+          // Merge the stale rows in place and preserve paginated history.
+          fireAndForget(this.repairDeferredStaleTranscriptRegion(sessionId, {
+              minSeq: readStaleTranscriptMinSeq(this.deferredTranscriptState, sessionId),
+              messageIds: readStaleTranscriptMessageIds(this.deferredTranscriptState, sessionId),
+              messageSeqs: readStaleTranscriptMessageSeqs(this.deferredTranscriptState, sessionId),
+          }), {
+              tag: 'Sync.repairDeferredStaleTranscriptRegion',
+          });
+      }
+
       private async repairDeferredStaleTranscriptRegion(
           sessionId: string,
           staleSnapshot: Readonly<{ minSeq: number | null; messageIds: readonly string[]; messageSeqs?: Readonly<Record<string, number>> }>,
@@ -8388,6 +8387,7 @@ class Sync {
         const stagedSessionDataKeys = new Map(this.sessionDataKeys);
         const stagedSessionDataKeyEnvelopes = new Map(this.sessionDataKeyEnvelopes);
         fireAndForget((async () => {
+            let existingSessionNeededAgent = false;
             const result = await fetchSessionByIdWithServerScope({
                 sessionId: normalized,
                 serverId: scopedServerId,
@@ -8399,6 +8399,8 @@ class Sync {
                 getExistingSession: (targetSessionId) => storage.getState().sessions[targetSessionId] ?? null,
                 applySessions: (sessions) => {
                     if (!shouldContinue()) return;
+                    const previousSession = storage.getState().sessions[normalized];
+                    existingSessionNeededAgent = !!previousSession && !resolveAgentIdFromSessionMetadata(previousSession.metadata);
                     this.applySessions(sessions);
                 },
                 log,
@@ -8423,6 +8425,12 @@ class Sync {
             const activeServerId = String(getActiveServerSnapshot().serverId ?? '').trim();
             if (!hydratedServerId || areServerProfileIdentifiersEquivalent(hydratedServerId, activeServerId)) {
                 this.activeServerSessionIds.add(normalized);
+            }
+            // An already-mounted Session does not get another visibility event when its Agent arrives.
+            if (existingSessionNeededAgent
+                && resolveAgentIdFromSessionMetadata(storage.getState().sessions[normalized]?.metadata)
+                && resolveSessionLiveConsumption(normalized, scopedServerId).isFullContentConsumer) {
+                this.requestDeferredStaleTranscriptRepair(normalized);
             }
         })(), {
             tag: `Sync.socketHydrateSession.${reason}`,

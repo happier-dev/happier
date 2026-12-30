@@ -58,6 +58,8 @@ import type { DeferredTranscriptMarker, DeferredTranscriptState } from './domain
 import { registerSessionVisibleSurface } from './domains/session/activeViewingSession';
 
 type SyncStaleReopenTestAccess = {
+    credentials: { token: string; secret: string };
+    handleUpdate: (update: unknown) => Promise<void>;
     encryption: { getSessionEncryption: (sessionId: string) => null };
     activeServerSessionIds: Set<string>;
     hasFetchedSessionsSnapshotForActiveServer: boolean;
@@ -392,6 +394,49 @@ describe('sync stale-reopen targeted refetch (C6/D2a)', () => {
 
         expect(syncForTest.deferredTranscriptState.staleMessageIdsBySessionId[SESSION_ID]).toEqual(['mm15']);
         expect(syncForTest.deferredTranscriptState.staleMessageSeqsBySessionId[SESSION_ID]).toEqual({ mm15: 15 });
+    });
+
+    it('repairs a deferred shell row when a mounted Session learns its Agent', async () => {
+        const { sync } = await seedLoadedHistorySession();
+        const syncForTest = sync as unknown as SyncStaleReopenTestAccess;
+        syncForTest.credentials = { token: 'hdr.eyJzdWIiOiJ0ZXN0In0.sig', secret: 'secret' };
+        const row = {
+            id: 'shell-21', seq: 21, localId: null, createdAt: 21, updatedAt: 21,
+            content: { t: 'plain', v: {
+                role: 'user', content: { type: 'text', text: '<bash-input>pwd</bash-input>' }, meta: { sentFrom: 'cli' },
+            } },
+        };
+        requestMock.mockImplementation(async (path: string) => {
+            if (path === `/v2/sessions/${SESSION_ID}`) {
+                return Response.json({ session: {
+                    ...createSession(SESSION_ID, 21),
+                    dataEncryptionKey: null,
+                    metadata: JSON.stringify({ path: '/workspace', host: 'dev', flavor: 'claude' }),
+                    metadataVersion: 2,
+                    share: null,
+                } });
+            }
+            if (path.includes('/messages')) {
+                return Response.json({ messages: [row], hasMore: false, nextAfterSeq: null });
+            }
+            return emptyMessagesResponse();
+        });
+        const releaseVisibleSurface = registerSessionVisibleSurface(SESSION_ID);
+        try {
+            await syncForTest.handleUpdate({
+                id: 'new-shell-21', seq: 21, createdAt: 21,
+                body: { t: 'new-message', sid: SESSION_ID, message: row },
+            });
+            await expect.poll(() => storage.getState().sessions[SESSION_ID]?.metadata?.flavor).toBe('claude');
+            await expect.poll(() => {
+                const transcript = storage.getState().sessionMessages[SESSION_ID];
+                return Object.values(transcript?.messagesById ?? {}).find((message) => message.realID === row.id);
+            }).toMatchObject({ text: '!pwd' });
+            expect(storage.getState().sessionMessages[SESSION_ID].messageIdsOldestFirst).toHaveLength(21);
+        } finally {
+            releaseVisibleSurface();
+            sync.disconnectServer();
+        }
     });
 
     it('preserves loaded older history when reopening a session with a single stale row', async () => {
