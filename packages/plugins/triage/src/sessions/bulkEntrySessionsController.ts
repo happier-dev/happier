@@ -48,6 +48,7 @@ import {
 } from '../ui/header/newSessionDestination.js';
 import {
     requestTriageNewSessionDraft,
+    type TriageNewSessionDraftResultV1,
     type TriageNewSessionDraftHostV1,
 } from '../ui/header/newSessionDraftCommand.js';
 import {
@@ -904,26 +905,37 @@ export function createTriageBulkEntrySessionsController(
                     return;
                 }
 
-                // A shared destination asks once. A per-entry destination asks
-                // once per resulting Session so a checkout for repository A is
+                // Entries that start in the same place are asked about once, and
+                // a different place asks again, so a checkout for repository A is
                 // never silently reused for repository B. All choices settle
                 // before the first side effect; cancellation therefore still
                 // has an honest "nothing started" outcome.
                 const inputs: Array<TriageBulkRetryContextV1['inputs'][number]> = [];
-                let previousChoice: unknown;
-                for (const { unit, explicitSettlement } of units) {
+                const settledByPlace = new Map<string, Extract<TriageNewSessionDraftResultV1, { status: 'settled' }>>();
+                const questions = units.map(({ unit, explicitSettlement }) => {
                     const placement = placementFor(unit.entries);
+                    // A Review whose own code can't be placed has no place to share, so each is asked about.
+                    const place = explicitSettlement !== undefined || (placement.kind === 'none'
+                        && unit.entries.some((entry) => isReviewTriageEntryRefV1(entry.entryRef))) ? undefined
+                        : JSON.stringify([placement, unit.entries.map((entry) => entry.repository ?? null)]);
+                    return { unit, explicitSettlement, placement, place };
+                });
+                let previousChoice: unknown;
+                for (const { unit, explicitSettlement, placement, place } of questions) {
                     const placementCandidates = placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1);
                     const projectQuery = checkoutIntent === 'preparedReviewWorkspace'
                         ? unit.entries[0]?.repository === undefined ? undefined : { kind: 'repository' as const, repository: unit.entries[0].repository }
                         : { kind: 'saved' as const };
                     setPhase(CHOOSING);
-                    const draft = explicitSettlement === undefined ? await requestTriageNewSessionDraft(
+                    const others = place === undefined ? 0 : questions.filter((question) => question.place === place).length - 1;
+                    const label = request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined;
+                    const answered = place === undefined ? undefined : settledByPlace.get(place);
+                    const draft = answered ?? (explicitSettlement === undefined ? await requestTriageNewSessionDraft(
                         host,
                         {
                             preference: {},
                             placement: placement.kind === 'exact' ? placement.placement : undefined,
-                            subjectLabel: request.destination === 'oneSessionPerEntry' ? unit.entries[0]?.presentation.label : undefined,
+                            subjectLabel: label !== undefined && others > 0 ? `${label} +${others}` : label,
                             actionContext: {
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,
@@ -939,7 +951,7 @@ export function createTriageBulkEntrySessionsController(
                             } }),
                         },
                         { signal: controller.signal },
-                    ) : { status: 'settled' as const, settlement: explicitSettlement };
+                    ) : { status: 'settled' as const, settlement: explicitSettlement });
                     if (retired.current) return;
                     if (draft.status === 'cancelled' || stopped || controller.signal.aborted) {
                         setPhase(IDLE);
@@ -952,6 +964,7 @@ export function createTriageBulkEntrySessionsController(
                         return;
                     }
                     previousChoice = draft.settlement;
+                    if (place !== undefined) settledByPlace.set(place, draft);
                     const admitted = projectTriageNewSessionDestinationV1({
                         workspaceMode: action.workspaceMode,
                         creationKey: unit.creationKey,

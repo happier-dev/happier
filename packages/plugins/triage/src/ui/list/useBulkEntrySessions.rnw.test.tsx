@@ -646,6 +646,40 @@ describe('bulk placement ownership', () => {
         expect(controller?.phase.kind).toBe('settled');
     });
 
+    it('asks once for all entries that start in the same place, and names how many the answer is for', async () => {
+        const labels: unknown[] = [];
+        const starts: Array<Readonly<{ entryRef: { entryId: string }; destination: { creationKey: string; materialization: unknown } }>> = [];
+        await mount({
+            executeAction: async (id: string, input: typeof starts[number]) => {
+                if (id === 'projects.list') return { items: [], truncated: false };
+                starts.push(input);
+                return { v: 1, type: 'linked', sessionId: `session-${starts.length}`, disposition: 'created', delivery: 'accepted', finalOpen: 'suppressed' };
+            },
+            selectActionInput: async (request: Readonly<{ draft?: Readonly<{ subjectLabel?: string }> }>) => {
+                labels.push(request.draft?.subjectLabel);
+                return { kind: 'serverStartDraft', draft: {
+                    executionTarget: { serverId: 'server-a', machineId: 'machine-a' },
+                    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } },
+                    directory: { kind: 'path', path: `/workspaces/answer-${labels.length}` },
+                } };
+            },
+        } as unknown as BoundaryHost);
+        const named = <T extends object>(entry: T, label: string) => ({ ...entry, presentation: { label } });
+        const task = (entryId: string) => named({ ...ENTRY, key: `entry-${entryId}`, entryRef: { ...ENTRY.entryRef, entryId } }, `Task ${entryId}`);
+        await act(async () => { controller?.run({ action: { ...action(null), appliesTo: ['pullRequest', 'issue'] }, destination: 'oneSessionPerEntry',
+            entries: [task('1'), named(repositoryEntry('2', REPOSITORY_A), 'Task 2'), task('3'), task('4')] }); });
+        await flush();
+
+        expect(labels).toEqual(['Task 1 +2', 'Task 2']);
+        expect(starts.map((start) => [start.entryRef.entryId, start.destination.materialization])).toEqual([
+            ['1', { kind: 'referenceOnly', directory: '/workspaces/answer-1' }],
+            ['2', { kind: 'referenceOnly', directory: '/workspaces/answer-2' }],
+            ['3', { kind: 'referenceOnly', directory: '/workspaces/answer-1' }],
+            ['4', { kind: 'referenceOnly', directory: '/workspaces/answer-1' }],
+        ]);
+        expect(new Set(starts.map((start) => start.destination.creationKey)).size).toBe(4);
+    });
+
     it('offers the first Agent and model again without carrying a different repository or Review folder', async () => {
         const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.test.agent', localId: 'agent' } };
         const modelSelection = { v: 1, updatedAt: 12, ref: {
@@ -674,7 +708,7 @@ describe('bulk placement ownership', () => {
             return seeds;
         };
         const task = (entryId: string) => ({ ...ENTRY, key: `entry-${entryId}`, entryRef: { ...ENTRY.entryRef, entryId } });
-        const [, second] = await seedsFor([task('17'), task('18')]);
+        const [, second] = await seedsFor([repositoryEntry('17', REPOSITORY_A), task('18')]);
         expect(second).toMatchObject({ existingDraft: { directory: { kind: 'path', path: '/workspaces/chosen' } } });
         // The Session folder belongs to the first choice's workspace, so each row places its own.
         expect(second).not.toHaveProperty('existingDraft.organizationPlacement');
