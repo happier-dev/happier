@@ -425,9 +425,14 @@ function evaluateBridgeExpression(expression: string, documentValue: Readonly<{ 
       return !!element && typeof element === 'object' && 'tagName' in element;
     }
   }
+  class PageSelectElement {
+    static [Symbol.hasInstance](element: unknown): boolean {
+      return element instanceof PageElement && (element as FakeBridgeElement).tagName === 'SELECT';
+    }
+  }
   const getComputedStyle = () => ({ visibility: 'visible', getPropertyValue: () => 'none' });
-  return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', `return ${expression};`)(
-    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement,
+  return Function('document', 'getComputedStyle', 'window', 'Element', 'HTMLElement', 'HTMLSelectElement', `return ${expression};`)(
+    documentValue, getComputedStyle, { getComputedStyle }, PageElement, PageElement, PageSelectElement,
   );
 }
 

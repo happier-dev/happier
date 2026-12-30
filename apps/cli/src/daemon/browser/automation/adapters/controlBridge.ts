@@ -152,10 +152,18 @@ const focusedFieldProtectedExpression = `(() => {
   })()`;
 
 // Reads the matched element's center and optionally focuses it. Never carries field values.
-function elementCenterReader(locator: ParsedLocator, prepareInput: boolean, requireFocus: boolean, visible: boolean, observeOperand: boolean): string {
+function elementCenterReader(
+  locator: ParsedLocator,
+  prepareInput: boolean,
+  requireFocus: boolean,
+  visible: boolean,
+  observeOperand: boolean,
+  rejectSelect = false,
+): string {
   return `(target => {
     if ('errorCode' in target) return target;
     const el = target.element;
+    ${rejectSelect ? "if (el instanceof HTMLSelectElement) return { errorCode: 'field_value_rejected' };" : ''}
     ${prepareInput ? "el.scrollIntoView({ block: 'center', inline: 'center' });" : ''}
     ${prepareInput ? "if (typeof el.focus === 'function') { try { el.focus(); } catch {} }" : ''}
     const r = el.getBoundingClientRect();
@@ -977,13 +985,17 @@ export function createControlAdapterAutomationTransport(input: Readonly<{
       const parsed = parseLocator(locator);
       const legacyFirstMatch = command.actionKind === 'upload';
       const target = synthesizeLocatorTargetExpression(parsed, !visible, legacyFirstMatch);
-      const center = elementCenterReader(parsed, prepareInput, requireFocus, visible, observeOperand);
+      const center = elementCenterReader(parsed, prepareInput, requireFocus, visible, observeOperand, command.actionKind === 'type');
       const value = await lookWhileLoading(
         async () => evaluateValue(await readAndCheck(`${center}(${target})`, prepareInput)),
-        found => !readPoint(found) && record(found)?.errorCode !== 'selector_ambiguous');
+        found => {
+          const errorCode = record(found)?.errorCode;
+          return !readPoint(found) && (errorCode === undefined || errorCode === 'selector_not_found');
+        });
       const point = readPoint(value);
-      if (!point) return { ok: false, errorCode: record(value)?.errorCode === 'selector_ambiguous'
-        ? 'selector_ambiguous' : 'selector_not_found' } as const;
+      const errorCode = record(value)?.errorCode;
+      if (!point) return { ok: false, errorCode: errorCode === 'selector_ambiguous' || errorCode === 'field_value_rejected'
+        ? errorCode : 'selector_not_found' } as const;
       publishActiveTarget(value);
       return { ok: true, point, protectedOperand: record(value)?.protectedOperand === true } as const;
     };

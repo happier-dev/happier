@@ -305,6 +305,8 @@ including a native select hidden behind a styled dropdown. Otherwise the result 
 Managed pointer input uses a nonempty fragment of the match. `setValue` replaces existing content,
 while `type` appends by default. Both Browser engines reject invalid `setValue` input to a numeric
 field before changing its value or moving focus. An explicit empty value clears the field.
+Targeted `type` on a native select returns `field_value_rejected` before scrolling, focusing, or
+dispatching input. Use `select` to choose an option on a CDP-owned page.
 Managed keyboard input establishes focus before dispatch and
 refuses an unfocusable target. Uploads can target hidden file inputs. Injected uploads attach the
 complete admitted file set or return a typed refusal. `waitFor` uses the containing Action's deadline, and cancellation retires its page timer.

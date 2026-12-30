@@ -673,12 +673,10 @@ it.skipIf(!executable)('shows safe row identities in the serialized Agent Action
                             .addEventListener(event, () => effects.push(event));
                         document.querySelector('#fixture-focus').focus();`);
                     const quantity = (await readElements()).find(el => el.name === 'Quantity')!.selector;
-                    if (installed) {
-                        expect.soft(await runCommand('type', { selector: quantity, text: 'x' }))
-                            .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
-                        expect.soft(await evaluatePage("[document.querySelector('select').value, document.activeElement.id, effects]"))
-                            .toEqual(['old', 'fixture-focus', []]);
-                    }
+                    expect.soft(await runCommand('type', { selector: quantity, text: 'x' }))
+                        .toMatchObject({ ok: false, errorCode: 'field_value_rejected' });
+                    expect.soft(await evaluatePage("[document.querySelector('select').value, document.activeElement.id, effects]"))
+                        .toEqual(['old', 'fixture-focus', []]);
                     if (!installed) expect.soft(await runCommand('select', { selector: quantity, value: 'new' })).toMatchObject({ ok: true });
                     if (!installed) expect.soft(await evaluatePage("document.querySelector('select').value")).toBe('new');
 
