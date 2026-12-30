@@ -709,12 +709,23 @@ describe('default Action executor mode and catalog contracts', () => {
       // The person's sign-in never leaves for that computer.
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.goal.set'))).toEqual([]);
       expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('session.rollback'))).toEqual([]);
-      // This device starts a Review itself. It asks that computer for its Agents and the Session for its changes.
+      // A single attached Review on a Full Machine needs the requester's Home admission.
       asked.length = 0;
+      const reviewPath = bindExternalActionExecutionAuthorizationHttpPathV1('review.start');
+      homes.answer(serverId, reviewPath, { select: input => {
+        const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(input);
+        return { status: 409, body: { error: 'invalid_request', code: 'target_unavailable', requestId: envelope.requestId } };
+      } });
       const review = await executor.execute('review.start', { sessionId, instructions: 'Check it', permissionMode: 'read_only',
         reviewers: [{ kind: 'engine', engineId: 'agent:happier.agent.claude/claude' }], source: { kind: 'workingTree' } }, context());
-      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.engines.list')), JSON.stringify({ review, asked })).not.toEqual([]);
-      expect.soft(homes.requestsFor(bindExternalActionExecutionAuthorizationHttpPathV1('review.start'))).toEqual([]);
+      expect.soft(review).toMatchObject({ ok: false, errorCode: 'target_unavailable', effectAttempted: false });
+      expect.soft(homes.requestsFor(reviewPath)).toEqual([expect.objectContaining({ serverId, method: 'POST',
+        input: expect.objectContaining({ envelope: expect.objectContaining({
+          target: { kind: 'machine', machineId: 'machine-a' }, input: expect.objectContaining({ sessionId }),
+        }) }),
+      })]);
+      expect.soft(homes.requestsFor('/v1/actions/review.start')).toEqual([]);
+      expect.soft(asked).toEqual([]);
       // This device keeps the permission mode, which that computer can't write into the person's record.
       asked.length = 0;
       const { ensureSessionDraftRepositoryHydrated } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
@@ -1511,7 +1522,7 @@ describe('default Action executor mode and catalog contracts', () => {
       ...context(), authority: scenario === 'automation' ? 'account_automation' : 'present_user',
     });
     expect(result, JSON.stringify(result)).toMatchObject(scenario === 'accepted' ? { ok: true }
-      : scenario === 'refused' ? { ok: false, errorCode: 'access_denied', error: 'Forbidden' }
+      : scenario === 'refused' ? { ok: false, errorCode: 'access_denied', effectAttempted: false }
         : { ok: true, result: { status: 'rejected', code: 'session_input_archived' } });
     expect(homes.requests.filter(request => request.method === 'POST'
       && (request.path === archivePath || request.path === pendingPath)).map(request => request.path))
@@ -2914,7 +2925,7 @@ describe('default Action executor mode and catalog contracts', () => {
       } });
     }
     daemonAnswer = request => {
-      expect(request).toEqual({ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId, stopIntent: 'explicit_stop' } });
+      expect(request).toEqual({ method: `machine-a:${RPC_METHODS.STOP_SESSION}`, params: { sessionId } });
       effects.push(`stop:${sessionId}`);
       if (outcome === 'lost-ack') throw new Error('socket has been disconnected');
       if (outcome === 'refused') return { status: 'incomplete', reason: 'destroy_failed' };

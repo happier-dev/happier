@@ -374,7 +374,8 @@ describe('serverFetch auth invalidation', () => {
             recovery: { pending: { accountEncryptionFirstKey: { migrationSubmissionAttempted: true,
                 rejectedCredentialTokenDigest: expect.any(String) } } } });
         const { peekServerReachabilityToken } = await import('@/sync/runtime/connectivity/serverReachabilitySupervisorPool');
-        expect(peekServerReachabilityToken(serverUrl, null)).toBeNull();
+        // Rejecting a bearer must not create an idle anonymous reachability monitor.
+        expect(peekServerReachabilityToken(serverUrl, null)).toBeUndefined();
 
         expect((await serverFetch('/v1/machines')).status).toBe(401);
         expect((await serverFetch('/v1/machines', { headers: { Authorization: `Bearer ${rejectedToken}` } }, { includeAuth: false })).status).toBe(401);
