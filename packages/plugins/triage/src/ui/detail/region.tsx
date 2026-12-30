@@ -1339,6 +1339,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   const taskReview = detail?.kind === 'ready' && isInternalTaskReferenceV1(row.entryRef) ? readInternalTaskDetailDataV1(detail.input.detailData) : null;
   const claimRelease = taskReview?.claim === undefined ? null : readTriageTaskClaimReleaseV1(taskReview.claim,
     linkedSessionStates.get(taskReview.claim.attemptBinding.sessionId)?.state?.taskClaimFacts);
+  const assignedSessionId = taskReview?.assignedAgent?.sessionId;
+  const questionSessionId = taskReview?.claim !== undefined
+    ? claimRelease === null ? taskReview.claim.attemptBinding.sessionId : null
+    : assignedSessionId !== undefined && linkedSessionIds.includes(assignedSessionId) ? assignedSessionId : liveSessionId;
   const assignedAgent = taskReview?.assignedAgent === undefined ? undefined
     : linkedSessionStates.get(taskReview.assignedAgent.sessionId ?? '')?.state?.agent?.displayName ?? text('plugins.triage.surface.column.agent', 'Agent');
   // An Agent holds the task, or a linked Session is working or waiting for an answer.
@@ -1519,6 +1523,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         configuredActions={props.actions}
         review={taskReview}
         claimRelease={claimRelease}
+        questionSessionId={questionSessionId}
         // The agent section holds a place only for work to show or an agent entry to offer, so the story draws no
         // hairline over an empty section.
         renderAgentStep={() => header.linkedSessions.length === 0 && agentEntry === null ? null : (

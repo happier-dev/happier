@@ -88,6 +88,7 @@ function JobStory(props: StoryProps & Readonly<{
     const brand = activity?.get(piece.key)?.brandPluginId;
     return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
   }, [activity, self]);
+  const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
   const editing = useTriageJobEditing(useTriageJobEdits(model, sourceInstanceId, props.onApplied), words);
   const start = useTriageJobStart({ model, sourceInstanceId, canStart: props.canEdit, configuredActions: props.configuredActions });
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
@@ -113,7 +114,8 @@ function JobStory(props: StoryProps & Readonly<{
         renderLabel={item => <Text variant="meta" tone="secondary" value={item.label} numberOfLines={1} />} />
     ),
     top: model === null ? null
-      : <TriageJobTop model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho} />,
+      : <TriageJobTop model={model} around={around} words={words} onOpen={open} onSeeCanStart={seeCanStart} start={start} renderWho={renderWho}
+        questionSessionId={questionSessionId} />,
     subTasks: model === null ? null
       : <TriageJobSubTasks model={model} words={words} viewerAccountId={accountScope?.accountId} view={view} onViewChange={setView}
         filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,

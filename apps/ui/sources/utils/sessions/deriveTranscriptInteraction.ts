@@ -60,6 +60,11 @@ export type TranscriptPermissionDisabledReason = 'public' | 'readOnly' | 'histor
     /** This one request can't be answered before the Session's computer is back (`requestWaitsForMachine`). */
     | 'machineAway';
 
+/** A Session's tray retains read-only prompts, but hides runtime prompts while its Session is inactive. */
+export function shouldShowSessionRuntimePrompts(reason: TranscriptPermissionDisabledReason | undefined): boolean {
+    return reason !== 'inactive';
+}
+
 export function isReadOnlyTranscriptPermissionReason(
     reason: TranscriptPermissionDisabledReason | undefined,
 ): reason is 'readOnly' | 'historicalReadOnly' {

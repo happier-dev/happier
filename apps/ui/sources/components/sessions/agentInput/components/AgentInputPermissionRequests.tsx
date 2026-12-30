@@ -26,7 +26,7 @@ import type { PermissionToolCallMessageLocation } from '@/utils/sessions/permiss
 import type { Metadata } from '@happier-dev/session-core/state';
 import type { OpenApprovalAttentionArtifactForSession } from '@/sync/domains/artifacts/approvalArtifacts';
 import { useSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
-import { isPendingRequestAnswerableHere, requestWaitsForMachine, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
+import { isPendingRequestAnswerableHere, requestWaitsForMachine, shouldShowSessionRuntimePrompts, type TranscriptPermissionDisabledReason } from '@/utils/sessions/deriveTranscriptInteraction';
 import { t } from '@/text';
 import { useSessionDisplayTitles } from '@/utils/sessions/sessionDisplayTitle';
 import { isLeftBehindWithoutCall } from '@/components/approvals/approvalLeftBehind';
@@ -158,8 +158,9 @@ type AgentInputPermissionRequestsBodyProps = AgentInputPermissionRequestsProps &
 }>;
 
 export const AgentInputPermissionRequests = React.memo(function AgentInputPermissionRequests(props: AgentInputPermissionRequestsProps) {
-    const permissionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : props.permissionRequests;
-    const questionRequests = props.disabledReason === 'inactive' ? NO_PENDING_REQUESTS : (props.questionRequests ?? NO_PENDING_REQUESTS);
+    const showRuntimePrompts = shouldShowSessionRuntimePrompts(props.disabledReason);
+    const permissionRequests = showRuntimePrompts ? props.permissionRequests : NO_PENDING_REQUESTS;
+    const questionRequests = showRuntimePrompts ? (props.questionRequests ?? NO_PENDING_REQUESTS) : NO_PENDING_REQUESTS;
     const approvalRequests = props.approvalRequests ?? NO_APPROVAL_REQUESTS;
     if (permissionRequests.length === 0 && questionRequests.length === 0 && approvalRequests.length === 0) {
         return null;

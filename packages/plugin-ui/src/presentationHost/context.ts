@@ -523,6 +523,8 @@ export type PluginUiPresentationHost = Readonly<{
    * Keys, decryption, audience and admission stay with the Discussions owner.
    */
   renderAnchoredDiscussionThread?(input: Omit<import('../components/AnchoredDiscussionThread.js').AnchoredDiscussionThreadProps, 'fallback'>): ReactNode;
+  /** The first readable question a Session waits with, answered through the Session's own card and grants. */
+  renderSessionQuestion?(input: import('../components/SessionQuestion.js').SessionQuestionProps): ReactNode;
   /** One incumbent checklist owns selection, disclosure and log-body presentation. */
   renderPlanChecklistCard?(input: Omit<PlanChecklistCardProps, 'fallback'>): ReactNode;
   renderPageAsideColumns?(input: Omit<PageAsideColumnsProps, 'fallback'>): ReactNode;

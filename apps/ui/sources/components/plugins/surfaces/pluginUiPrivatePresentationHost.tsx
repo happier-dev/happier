@@ -166,6 +166,9 @@ import {
 } from '@/components/plugins/shared/installedPluginBrandPresentation';
 
 // Item comments and Run reports load their Discussion and transcript owners only where a plugin draws one.
+const LazySessionQuestion = retryableLazy(async () => ({
+    default: (await import('./PluginSessionQuestion')).PluginSessionQuestion,
+}));
 const LazyItemDiscussionThread = retryableLazy(async () => ({
     default: (await import('@/components/discussions/ItemDiscussionThread')).ItemDiscussionThread,
 }));
@@ -1082,6 +1085,11 @@ export function createPluginUiPrivatePresentationHost(
                 return <React.Suspense fallback={input.fallback ?? null}>
                     <LazyRunReportCard serverId={lifetime.scope.serverId} run={input.run} fallback={input.fallback} />
                 </React.Suspense>;
+            },
+            renderSessionQuestion(input: Parameters<NonNullable<PluginUiPresentationHost['renderSessionQuestion']>>[0]) {
+                const lifetime = automations.isCurrent() ? automations.accountLifetime : null;
+                if (!lifetime || input.candidates.length === 0) return null;
+                return <React.Suspense fallback={null}><LazySessionQuestion {...input} lifetime={lifetime} /></React.Suspense>;
             },
             renderAnchoredDiscussionThread(input: Parameters<NonNullable<PluginUiPresentationHost['renderAnchoredDiscussionThread']>>[0]) {
                 const lifetime = automations.isCurrent() ? automations.accountLifetime : null;

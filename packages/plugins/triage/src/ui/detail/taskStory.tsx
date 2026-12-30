@@ -15,6 +15,7 @@ import {
   usePluginTranslation,
   WorkerUpdateCard,
 } from '@happier-dev/plugin-ui';
+import { SessionQuestion } from '@happier-dev/plugin-ui/components';
 import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { InternalTaskDetailDataV1 } from '../../internalTasks/detailData.js';
 import type { TriageTaskClaimReleaseReasonV1 } from '../../internalTasks/claimRelease.js';
@@ -53,6 +54,8 @@ export function TriageTaskStory(
     review?: InternalTaskDetailDataV1 | null;
     /** The positive fact that released this Task's claim (its Run ended or its Machine went offline); `null` while held. */
     claimRelease?: TriageTaskClaimReleaseReasonV1 | null;
+    /** The Task's working Session, where a question of its agent would wait. */
+    questionSessionId?: string | null;
     /** The connection this Task is read through: a Happier Task with Tasks inside opens as a job through it. */
     sourceInstanceId?: string;
     /** The Task stands inside another one. */
@@ -152,6 +155,8 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   return (
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
       {job?.path}
+      {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
+        : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}
       {released}
       {hero}
       {job?.top}
