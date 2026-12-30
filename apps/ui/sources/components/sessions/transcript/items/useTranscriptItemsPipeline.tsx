@@ -66,6 +66,7 @@ import {
 } from '@/components/sessions/transcript/viewport/entryRestore/entryPresentation';
 import { useCommittedTranscriptProjectionSnapshot } from '@/components/sessions/transcript/items/useCommittedTranscriptProjectionSnapshot';
 import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
+import { placeAnswerResults } from '@/components/sessions/transcript/markers/answerResults';
 import { insertTranscriptMarkers, type TranscriptMarkerInputs } from '@/components/sessions/transcript/markers/transcriptMarkers';
 import {
     isTranscriptPlanStepActive,
@@ -288,11 +289,12 @@ export function useTranscriptItemsPipeline(deps: TranscriptItemsPipelineDeps) {
             latestNonRenderableSeq,
             isSeqRangeLoaded,
         });
+        const withResults = placeAnswerResults({ items, rows: marked, getMessageById: getTurnMessageById });
         const grouped = groupThinking ? groupAdjacentThinkingRows({
-            items: marked,
+            items: withResults,
             getMessageById: getTurnMessageById,
             rollbackActionsByMessageId: deps.rollbackActionsByMessageId,
-        }) : marked;
+        }) : withResults;
         const retained = retainKeyedRows(previousDecomposedItemsRef.current, grouped, (item) => item.id, { freeze: false });
         previousDecomposedItemsRef.current = retained;
         return retained as ChatTranscriptListItem[];

@@ -40,6 +40,8 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
     layout?: WhatCameBackLayout;
     /** The narrow pane beside a conversation takes the phone's smaller picture. */
     pictures?: ResultPictureSize;
+    /** One quiet line under the sheet that is about these results together. */
+    footer?: React.ReactNode;
     testID?: string;
 }>) {
     const layout = props.layout ?? 'sheet';
@@ -53,12 +55,13 @@ export const WhatCameBack = React.memo(function WhatCameBack(props: Readonly<{
     if (layout === 'cards' && checks.length === 0) {
         return <View testID={props.testID} style={styles.cards}>{results.map((item, index) => <ResultSheet key={item.key}>{row(item, index)}</ResultSheet>)}</View>;
     }
-    return <ResultSheet testID={props.testID} spaced>
+    const sheet = <ResultSheet testID={props.testID} spaced>
         {results.map(row)}
         {checks.length ? <View style={[styles.checks, results.length ? styles.divided : null]}>
             {checks.map(item => <CheckLine key={item.key} item={item} />)}
         </View> : null}
     </ResultSheet>;
+    return props.footer ? <View style={styles.withFooter}>{sheet}{props.footer}</View> : sheet;
 });
 
 /** What was checked: a quiet line; one that failed says so in the tone of a failure. */
@@ -170,6 +173,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     spaced: { marginTop: theme.space.s12 },
     cards: { gap: theme.space.s8 },
+    withFooter: { gap: theme.space.s8 },
     row: {
         flexDirection: 'row',
         alignItems: 'center',

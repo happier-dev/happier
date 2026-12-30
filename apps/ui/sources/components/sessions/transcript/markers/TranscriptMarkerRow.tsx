@@ -21,6 +21,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { t } from '@/text';
+import { AnswerResults } from './AnswerResults';
 import { TranscriptQuietLine, TranscriptQuietLineName } from './TranscriptQuietLine';
 
 /**
@@ -79,6 +80,13 @@ export const TranscriptMarkerRow = React.memo(function TranscriptMarkerRow(
           || marker.issue.code === SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE
           ? <CloudAnswerNotice issue={marker.issue} />
           : <CutOffAnswerNotice issue={marker.issue} />}
+      </View>
+    );
+  }
+  if (marker.type === 'results') {
+    return (
+      <View style={[styles.column, columnStyle]}>
+        <View style={styles.results}><AnswerResults results={marker.results} /></View>
       </View>
     );
   }
@@ -144,6 +152,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.space.s16,
   },
   quietLine: {
+    paddingHorizontal: theme.space.s16,
+    paddingBottom: theme.space.s16,
+  },
+  // The sheet keeps its own space above.
+  results: {
     paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s16,
   },

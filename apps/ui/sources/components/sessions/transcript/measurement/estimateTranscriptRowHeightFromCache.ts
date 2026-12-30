@@ -193,6 +193,10 @@ export function resolveCommittedUtteranceIdentityForEstimate(
 // transcript by 53% in the live reopen capture 2026-07-23); measurement replaces them
 // the moment a row mounts.
 const ESTIMATE_COMPACT_ROW_PX = 56;
+/** A result's row: its picture (`RESULT_PICTURE_SIZE.regular`) with the row's air. */
+const ESTIMATE_RESULT_ROW_PX = 56 + 2 * 12;
+/** The space above and below a sheet of results. */
+const ESTIMATE_RESULTS_AIR_PX = 12 + 16;
 
 /**
  * How many characters of transcript body text this model wraps onto one painted line. It is WIDTH
@@ -612,6 +616,9 @@ export function estimateTranscriptRowHeightFromContent(params: Readonly<{
     }
     if (item.kind === 'transcript-plan-step') {
         return params.runPitchPx + (params.runRowTrailingGapPx ?? 0);
+    }
+    if (item.kind === 'transcript-marker' && item.marker.type === 'results') {
+        return item.marker.results.length * ESTIMATE_RESULT_ROW_PX + ESTIMATE_RESULTS_AIR_PX;
     }
     if (
         item.kind === 'pending-user-action'

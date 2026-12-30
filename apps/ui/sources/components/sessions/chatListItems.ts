@@ -6,6 +6,7 @@ import { resolveTranscriptMessageItemId } from '@/components/sessions/transcript
 import { filterVisibleTranscriptMessageIds } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
 import type { TranscriptWorkflowRunStarts } from '@/sync/store/latestWorkerUpdates';
 import type { PendingPermissionRequest } from '@/utils/sessions/sessionUtils';
+import type { AnswerResult } from '@/components/sessions/transcript/markers/answerResults';
 import { projectPendingTranscriptItems } from '@/components/sessions/transcript/items/projectPendingTranscriptItems';
 import type { PendingMessagesPresentationByRecipient } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -31,7 +32,9 @@ export type TranscriptMarker =
     /** `joinsChanges`: the line sits directly above its turn's changes card, as one turn-end block. */
     | Readonly<{ type: 'turn-end'; outcome: 'worked' | 'stopped' | 'failed'; durationMs: number; joinsChanges: boolean }>
     /** The turn's host died mid-answer and could write nothing itself. */
-    | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>;
+    | Readonly<{ type: 'turn-cut-off'; issue: SessionRuntimeIssueV1 }>
+    /** What this answer made, placed by `placeAnswerResults`. */
+    | Readonly<{ type: 'results'; results: readonly AnswerResult[] }>;
 
 export type ChatListItem =
     | {
