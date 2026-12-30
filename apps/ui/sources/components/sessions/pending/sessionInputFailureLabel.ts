@@ -1,3 +1,4 @@
+import type { EncryptionPolicyRejectionCode } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { MODEL_IMAGE_INPUT_UNSUPPORTED_CODE, type SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -18,7 +19,7 @@ export const terminalInputFailureLabelKeys = {
     invalid_prompt_text: 'session.pendingMessages.deliveryBlockedReasons.invalidPromptText',
 } satisfies Record<string, TranslationKeyNoParams>;
 
-export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode
+export type SessionInputFailureCode = SessionInputAdmissionRejectionCodeV1 | ExecutionRunLaunchFailureCode | EncryptionPolicyRejectionCode
     | 'session_attachment_upload_checkpoint_stale' | 'permission_request_not_found' | typeof SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1;
 
 /**
@@ -53,6 +54,9 @@ export const sessionInputFailureLabelKeys = {
     session_input_source_authority_mismatch: 'session.pendingMessages.admissionRejected.sourceAuthorityMismatch',
     session_input_permission_ceiling_rejected: 'session.pendingMessages.admissionRejected.permissionCeilingRejected',
     session_input_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
+    session_encryption_mode_mismatch: 'session.pendingMessages.admissionRejected.encryptionModeMismatch',
+    storage_policy_requires_e2ee: 'settingsAccount.encryptionRequiredByHome',
+    storage_policy_requires_plaintext: 'settingsAccount.encryptionPlainOnlyHome',
     execution_run_target_changed: 'sessionDrafts.executionRunStart.targetChanged',
     execution_run_secret_reference_overlay_update_required: 'sessionDrafts.executionRunStart.secretReferenceOverlayUpdateRequired',
     model_structured_output_unsupported: 'walkthrough.generationFailure.modelUnavailable',
@@ -85,7 +89,7 @@ export function getHomeSessionPictureFailureLabelKey(code: unknown): Translation
         case 'session_input_picture_target_unavailable':
             return 'attachments.alerts.homePictureUploadUnavailable';
         case 'storage_policy_requires_e2ee':
-            return 'settingsAccount.encryptionRequiredByHome';
+            return sessionInputFailureLabelKeys[code];
         case PRIVATE_BINARY_STORAGE_UNAVAILABLE_CODE_V1:
             return 'artifacts.storageUnavailable';
         default:

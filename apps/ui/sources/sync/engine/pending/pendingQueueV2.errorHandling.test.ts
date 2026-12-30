@@ -402,20 +402,22 @@ describe('pendingQueueV2 error handling', () => {
     });
 
     it.each([
-        { body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
-        { body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' },
+        { status: 403, body: { error: 'forbidden' }, refusal: { code: 'forbidden' }, says: 'errors.permissionDenied' },
+        { status: 403, body: { error: 'team_seat_required' }, refusal: { code: 'team_seat_required' },
             says: 'session.startFailure.teamCredentialBinding.presetSeatRequired' },
-        { body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
+        { status: 403, body: { error: 'machine_reach_denied', details: { rule: 'only_own' } },
             refusal: { code: 'machine_reach_denied', details: { rule: 'only_own' } }, says: 'errors.permissionDenied' },
         // What the Home answers a person with view access.
-        { body: { error: 'forbidden', code: 'session_access_forbidden' }, refusal: { code: 'session_access_forbidden' },
+        { status: 403, body: { error: 'forbidden', code: 'session_access_forbidden' }, refusal: { code: 'session_access_forbidden' },
             says: 'session.pendingMessages.admissionRejected.steerAccessRequired' },
-    ] as const)('keeps the Home’s reason for refusing a send: $refusal.code', async ({ body, refusal, says }) => {
+        { status: 400, body: { error: 'invalid-params', code: 'storage_policy_requires_e2ee' },
+            refusal: { code: 'storage_policy_requires_e2ee' }, says: 'settingsAccount.encryptionRequiredByHome' },
+    ] as const)('keeps the Home’s reason for refusing a send: $refusal.code', async ({ status, body, refusal, says }) => {
         const sessionId = `s_test_enqueue_refused_${refusal.code}`;
         storage.getState().applySessions([buildSession({ sessionId, overrides: { encryptionMode: 'plain' } })]);
         const encryption = await createPendingQueueEncryption({ sessionId, seedByte: 9 });
         const error: unknown = await enqueuePendingMessageV2({ sessionId, text: 'hello', encryption, outboxScope,
-            request: async () => Response.json(body, { status: 403 }) }).catch((caught: unknown) => caught);
+            request: async () => Response.json(body, { status }) }).catch((caught: unknown) => caught);
         expect(error).toMatchObject(refusal);
         expect(isTerminalAuthError(error)).toBe(false);
         // What typed chat then tells the person.

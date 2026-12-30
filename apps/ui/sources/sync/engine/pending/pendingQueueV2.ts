@@ -1,3 +1,4 @@
+import { EncryptionPolicyRejectionCodeSchema } from '@happier-dev/protocol/features/payload/capabilities/encryptionCapabilities';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { HOME_PICTURE_UPLOAD_IDS_META_KEY, HomePictureUploadIdsV1Schema } from '@happier-dev/protocol/sessions/messages/homePictureUploadIdsV1';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -825,10 +826,11 @@ async function readPendingAdmissionRejectionError(response: Response) {
     const refusal = parseActionExecuteFailure(body);
     if (refusal) return createActionExecuteFailureError(refusal);
     if (!isPlainObject(body)) return null;
-    const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code);
-    if (!code.success) return null;
+    const code = SessionInputAdmissionRejectionCodeV1Schema.safeParse(body.code).data
+        ?? EncryptionPolicyRejectionCodeSchema.safeParse(body.code).data;
+    if (!code) return null;
     const cause = ActionFailureCauseV1Schema.safeParse(body.failureCause);
-    return createActionExecuteFailureError({ ok: false, errorCode: code.data, error: code.data,
+    return createActionExecuteFailureError({ ok: false, errorCode: code, error: code,
         ...(cause.success ? { failureCause: cause.data } : {}),
         ...(typeof body.requestId === 'string' && body.requestId ? { requestId: body.requestId } : {}),
     });
