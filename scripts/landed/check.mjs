@@ -362,7 +362,7 @@ export async function types({ entry, sha, tell, large }) {
   const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
     onStart: i => { starts[i] = Date.now(); tell({ now: [due[i]] }); }, onEnd: (i, run) => finish(due[i], starts[i], run) });
   if (!begun) throw new Error(`the small packages: ${reason}`);
-  entry.notes = [`${begun} of ${due.length} small packages in one run on ${worker}, ${Math.round((Date.now() - started) / 1000)} s with waiting, at most ${(peak / 2 ** 30).toFixed(1)} GB of memory`];
+  entry.notes = [`${begun} of ${due.length} small packages in one run at ${sha.slice(0, 11)} on ${worker}, ${Math.round((Date.now() - started) / 1000)} s with waiting, at most ${(peak / 2 ** 30).toFixed(1)} GB of memory`];
   tell({});
 }
 
@@ -802,7 +802,7 @@ function firstLook(sha) {
   return spawnSync('git', ['merge-base', '--is-ancestor', FIRST_LOOK, sha], { cwd: root }).status === 0 ? FIRST_LOOK : lines(git('rev-list', '--max-count=300', sha)).at(-1);
 }
 function lastChange(file) {
-  const [sha, subject, lane] = file ? git('log', '-1', '--no-merges', '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', '--', file).trim().split('\x02') : [];
+  const [sha, subject, lane] = file ? git('log', '-1', '--no-merges', '--invert-grep', `--grep=^Lane: ${OWN_LANE}$`, '--format=%h%x02%s%x02%(trailers:key=Lane,valueonly,separator=%x2C)', '--', file).trim().split('\x02') : [];
   return sha ? { sha, subject, lane, why: `last changed this file, before ${FIRST_LOOK}`, before: true } : undefined;
 }
 
