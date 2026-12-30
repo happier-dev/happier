@@ -866,8 +866,14 @@ describe('Design collaboration', () => {
         expect(onComment.mock.calls[2]?.[4]).toBeUndefined();
     });
 
-    it.each(['refused', 'accepted', 'uncertain'] as const)(
-        'retries Alex’s exact reply after Bella’s older sticker is %s', async outcome => {
+    it.each([
+        { outcome: 'refused', replyTo: 'Alex', replyOutcome: 'already uncertain' },
+        { outcome: 'accepted', replyTo: 'Alex', replyOutcome: 'already uncertain' },
+        { outcome: 'uncertain', replyTo: 'Alex', replyOutcome: 'already uncertain' },
+        { outcome: 'refused', replyTo: 'Bella', replyOutcome: 'uncertain' },
+        { outcome: 'refused', replyTo: 'Bella', replyOutcome: 'accepted' },
+    ] as const)(
+        'keeps $replyTo’s $replyOutcome reply separate after Bella’s older sticker is $outcome', async ({ outcome, replyTo, replyOutcome }) => {
             const work = createPricingWork();
             const frameId = 'pricing-page';
             const layerId = layerIdByName(work, frameId, 'Start a Team');
@@ -880,9 +886,10 @@ describe('Design collaboration', () => {
             const comments = projectDesignLinkReview([alex, { ...bella, replyTo: alex.id }],
                 { artifactId: 'work-1', shareId: 'share-1' }, work);
             const sticker = Promise.withResolvers<{ accepted: boolean; outcomeUnknown?: true }>();
+            const reply = Promise.withResolvers<{ accepted: boolean; outcomeUnknown?: true }>();
             const onComment = vi.fn<NonNullable<DesignCanvasEditorProps['onComment']>>()
                 .mockReturnValueOnce(sticker.promise)
-                .mockResolvedValueOnce({ accepted: false, outcomeUnknown: true })
+                .mockReturnValueOnce(replyOutcome === 'already uncertain' ? Promise.resolve({ accepted: false, outcomeUnknown: true }) : reply.promise)
                 .mockResolvedValue({ accepted: true });
             let stored = { text: '' };
             const request: PluginUiHostApi['deviceState'] = async mutation => {
@@ -912,30 +919,39 @@ describe('Design collaboration', () => {
             await close();
 
             await open();
-            await choose('Alex');
-            const text = 'Reply for Alex';
+            await choose(replyTo);
+            const text = `Reply for ${replyTo}`;
             await writeNote(thread(), text);
             await act(async () => editor.button('Post comment')!.click());
-            const alexAttempt = onComment.mock.calls[1];
-            expect(alexAttempt?.[1]).toBe(text);
-            expect(alexAttempt?.[4]).toBeUndefined();
-            expect(alexAttempt?.[5]).toEqual(expect.any(String));
+            const replyAttempt = onComment.mock.calls[1];
+            expect(replyAttempt?.[1]).toBe(text);
+            expect(replyAttempt?.[4]).toBe(replyTo === 'Bella' ? bella.id : undefined);
+            expect(replyAttempt?.[5]).toEqual(expect.any(String));
             await close();
             await act(async () => sticker.resolve(outcome === 'uncertain'
                 ? { accepted: false, outcomeUnknown: true }
                 : { accepted: outcome === 'accepted' }));
+            if (replyOutcome !== 'already uncertain') {
+                await act(async () => reply.resolve(replyOutcome === 'accepted'
+                    ? { accepted: true } : { accepted: false, outcomeUnknown: true }));
+            }
 
             await open();
-            expect(thread().querySelector('textarea')?.value).toBe(text);
+            expect(thread().querySelector('textarea')?.value).toBe(replyOutcome === 'accepted' ? '' : text);
             const retainedRecipient = recipient().getAttribute('aria-label');
             const remove = editor.button('Remove Wave') ?? editor.button('Wave ×');
             if (outcome !== 'accepted') {
                 expect(remove).toBeDefined();
                 await act(async () => remove!.click());
             } else expect(remove).toBeUndefined();
-            await act(async () => editor.button('Post comment')!.click());
-            expect(onComment.mock.calls[2]).toEqual(alexAttempt);
             expect(retainedRecipient).toBe(outcome === 'accepted' ? 'Alex' : 'Bella');
+            if (replyOutcome === 'accepted') {
+                expect(editor.button('Post comment')?.disabled).toBe(true);
+                expect(onComment).toHaveBeenCalledTimes(2);
+            } else {
+                await act(async () => editor.button('Post comment')!.click());
+                expect(onComment.mock.calls[2]).toEqual(replyAttempt);
+            }
         });
 
     it.each(['Alex', 'Bella'])('reopens a guest reply after a lost response and posts to %s', async finalGuest => {

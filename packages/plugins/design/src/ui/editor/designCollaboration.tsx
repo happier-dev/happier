@@ -1079,12 +1079,13 @@ export function DesignCommentPopover(props: {
             } else if (post && !replay) {
                 const sticker = post;
                 await settleDraft(async () => {
-                    if (result?.outcomeUnknown) {
+                    // A failed device write can leave the newest note or its submission ID only in this composer.
+                    if (result?.outcomeUnknown || (composer.current && await draftRecovery.current.note === false)) {
                         return keepStandalonePost(sticker, await readStoredDraft().catch(() => undefined));
                     }
                     const { same, draft: kept } = await readSubmittedDraft(submitted);
-                    // The other note owns its recipient and any unresolved submission identity.
-                    if (kept.outcomeUnknown || kept.linkReplyTo !== sticker.linkReplyTo) {
+                    // A prepared note owns its ID even before the host returns an outcome.
+                    if (kept.localId || kept.linkReplyTo !== sticker.linkReplyTo) {
                         return keepStandalonePost(sticker, kept);
                     }
                     const next: FeedbackDraft = {

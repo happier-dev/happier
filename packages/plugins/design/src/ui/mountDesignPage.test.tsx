@@ -590,6 +590,109 @@ it.each(['refused edit', 'late refusal', 'lost sticker answer'] as const)(
         expect(receipts.size).toBe(1);
     });
 
+const standaloneMedia = [
+    { kind: 'pack_asset', packId: 'waves', assetId: 'wave', version: '2', label: 'Wave' },
+    { kind: 'linked_gif', providerId: 'klipy', vendorId: 'wave-gif', label: 'Waving', attribution: 'via KLIPY' },
+] as const;
+
+it.each(standaloneMedia.flatMap(choice => (['edit', 'creation ID'] as const).map(failedSave => ({ choice, failedSave }))))(
+    'recovers a System comment after a failed $failedSave save and a refused $choice.kind', async ({ choice, failedSave }) => {
+        const { root, artifact, context } = studioFixture(390);
+        const home = await createDesignMixFixture();
+        onTestFinished(home.dispose);
+        const system = {
+            v: 1, kind: DESIGN_SYSTEM_ARTIFACT_KIND_V1, designMarkdown: '# Studio kit',
+            tokenModes: [], provenance: [], assets: [], specimens: [],
+        };
+        const stored = new Map<string, Record<string, JsonValue>>();
+        let failNextSave = false;
+        const deviceState: PluginUiHostApi['deviceState'] = async request => {
+            const value = stored.get(request.key);
+            if (request.operation === 'update') {
+                if (failNextSave) {
+                    failNextSave = false;
+                    return { status: 'unavailable', reason: 'scope_unavailable' };
+                }
+                stored.set(request.key, { ...(value ?? request.initial), ...request.set });
+            }
+            return { status: 'ready', value: stored.get(request.key) ?? null };
+        };
+        const textAttempts: Array<ReturnType<typeof DiscussionCreateInputV1Schema.parse>> = [];
+        const created = new Map<string, unknown>();
+        const mediaAttempts: Array<ReturnType<typeof DiscussionCreateInputV1Schema.parse>> = [];
+        const executeAction = async (id: string, input: Parameters<typeof home.executeNative>[1]) => {
+            if (id === 'artifact.get') return { artifact: { ...artifact, artifactId: 'system', storageMode: 'plain',
+                header: { kind: system.kind, title: 'Studio kit' }, body: JSON.stringify(system) } };
+            if (id !== 'discussion.create') return home.executeNative(id, input);
+            const attempt = DiscussionCreateInputV1Schema.parse(input);
+            if (attempt.firstMessage.content.parts.some(part => part.t === 'expression')) {
+                mediaAttempts.push(attempt);
+                throw new PluginError({ code: 'action_refused' });
+            }
+            textAttempts.push(attempt);
+            const key = JSON.stringify(attempt);
+            if (created.has(key)) return created.get(key);
+            const result = await home.executeNative(id, input);
+            created.set(key, result);
+            if (textAttempts.length === 1 && failedSave === 'creation ID') {
+                throw new PluginError({ code: 'action_outcome_unknown' });
+            }
+            return result;
+        };
+        const hostApi = {
+            version: () => ({ apiVersion: '1.10.0', wireVersion: 1, methods: ['openExpressionPicker'] }),
+            openExpressionPicker: async () => ({ kind: 'compose', delivery: 'send', choice }),
+            executeAction, deviceState,
+        } satisfies Partial<PluginUiHostApi>;
+        await act(() => mountDesignPageFixture({ ...context, subPath: 'system/system',
+            launchInput: undefined, hostApi }));
+        const control = (label: string) => [...root.querySelectorAll('button')]
+            .find(button => button.getAttribute('aria-label') === label || button.textContent?.trim() === label);
+        const click = (button: HTMLButtonElement | null | undefined) => act(async () => {
+            expect(button).toBeDefined();
+            button!.click();
+        });
+        const field = () => root.querySelector<HTMLTextAreaElement>('.dce-thread textarea[aria-label="Comment"]')!;
+        const write = (value: string) => act(async () => {
+            const note = field();
+            Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, value);
+            note.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+
+        await click(control('Comment'));
+        const sheet = control('Add a comment')!.closest('.dce')!;
+        await click(control('Add a comment'));
+        const finalNote = 'Final revision';
+        if (failedSave === 'edit') {
+            await write('Old draft');
+            failNextSave = true;
+            await write(finalNote);
+        } else {
+            await write(finalNote);
+            failNextSave = true;
+            await click(control('Post comment'));
+            expect(textAttempts.map(attempt => attempt.firstMessage.content.parts)).toEqual([[{ t: 'text', text: finalNote }]]);
+        }
+        await click(control('Add expression'));
+        expect(mediaAttempts.map(attempt => attempt.firstMessage.content.parts.map(part => part.t))).toEqual([['expression']]);
+
+        const retry = sheet.querySelector<HTMLButtonElement>('.dce-thread .tell.failed button');
+        await click(retry);
+        await click(control(`Remove ${choice.label}`) ?? control(`${choice.label} ×`));
+        await click(sheet.querySelector<HTMLButtonElement>('button[aria-label="Back"]'));
+        await click(control('Add a comment'));
+
+        expect(field().value).toBe(finalNote);
+        if (failedSave === 'creation ID') {
+            await click(control('Post comment'));
+            expect(textAttempts).toEqual([textAttempts[0], textAttempts[0]]);
+            expect(created.size).toBe(1);
+        } else {
+            expect(textAttempts).toEqual([]);
+        }
+    },
+);
+
 it.each(['comment', 'reply'] as const)('retries the same System %s after the answer is lost and the System changes', async kind => {
     const first = studioFixture(1440);
     const home = await createDesignMixFixture();
