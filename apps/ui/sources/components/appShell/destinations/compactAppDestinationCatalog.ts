@@ -1865,11 +1865,15 @@ function selectFocusedSessionPage(route: WorkspaceFocusedRoute | null): Readonly
         ? { sessionId: route.target.params.id, serverId: route.target.params.serverId ?? null } : null;
 }
 
+function selectFocusedArtifactId(route: WorkspaceFocusedRoute | null): string | null {
+    return route?.target.kind === 'artifacts' || route?.target.kind === 'workflow' ? route.target.params.id ?? null : null;
+}
+
 /** Strips subscribe in the tab leaf; grouped content demand stays at this owner. */
 export function useDestinationInstanceTitleSources(
     catalog: readonly CompactAppDestination[],
     entries: readonly DestinationInstanceTitleEntry[],
-    /** The entries whose Session content is demanded (the tabs a strip has mounted); every entry when omitted. */
+    /** The entries whose Session or Artifact content is demanded (the tabs a strip has mounted); every entry when omitted. */
     contentDemandKeys?: ReadonlySet<string> | null,
 ): ReadonlyMap<string, DestinationInstanceTitleSource> {
     const destinationTitles = useWorkspaceDestinationTitles();
@@ -1944,6 +1948,45 @@ export function useDestinationInstanceTitleSources(
             return owner.refreshWorkflowRunSummaries(unreadRunIds.map(runId => ({ runId })));
         }), { tag: 'Workspace.runTitles' });
     }, [accountLifetime, unreadRunIds]);
+    // A restored Artifact or Workflow tab is named from its row, which no mounted page has read yet. The focused
+    // page reads its own; an approval is named from the subject saved with its tab.
+    const focusedArtifactId = useWorkspaceFocusedRouteSelector(selectFocusedArtifactId);
+    const artifactEntries = React.useMemo(() => projections.filter(({ artifactId, entry }) => artifactId
+        && !isApprovalInstanceRef(entry.ref) && (!contentDemandKeys || contentDemandKeys.has(entry.key))), [projections, contentDemandKeys]);
+    const unreadArtifactScope = React.useMemo(() => artifactEntries.length === 0 ? EMPTY_STORAGE_SCOPE
+        : { profileScope: true as const, artifacts: artifactEntries.map(entry => entry.artifactId!) }, [artifactEntries]);
+    const unreadArtifactIds = useStorage(useShallow(state => {
+        const { profileScope } = state;
+        if (artifactEntries.length === 0 || !profileScope) return EMPTY_STRING_ARRAY;
+        const unread = artifactEntries.flatMap(({ artifactId, entry: { ref } }) => !state.artifacts[artifactId!]
+            && (!ref.params.serverId || areServerProfileIdentifiersEquivalent(ref.params.serverId, profileScope.serverId)) ? [artifactId!] : []);
+        return unread.length === 0 ? EMPTY_STRING_ARRAY : [...new Set(unread)].sort();
+    }), unreadArtifactScope);
+    const requestedArtifacts = React.useRef<{ lifetime: typeof accountLifetime; ids: Set<string> }>({ lifetime: null, ids: new Set() });
+    const [absentArtifacts, setAbsentArtifacts] = React.useState<{ lifetime: typeof accountLifetime; ids: readonly string[] } | null>(null);
+    React.useEffect(() => {
+        if (!accountLifetime?.isCurrent()) return;
+        if (requestedArtifacts.current.lifetime !== accountLifetime) requestedArtifacts.current = { lifetime: accountLifetime, ids: new Set() };
+        const requested = requestedArtifacts.current.ids;
+        const ids = unreadArtifactIds.filter(id => id !== focusedArtifactId && !requested.has(id));
+        if (ids.length === 0) return;
+        for (const id of ids) requested.add(id);
+        fireAndForget(import('@/sync/sync').then(async ({ sync }) => {
+            if (!accountLifetime.isCurrent()) return;
+            await sync.refreshArtifactsByIds(ids);
+            if (!accountLifetime.isCurrent()) return;
+            // Only a completed read proves an entry gone; a failed one leaves its tab unnamed.
+            const held = readRegisteredStorageState()?.artifacts;
+            const absent = ids.filter(id => !held?.[id]);
+            if (absent.length > 0) setAbsentArtifacts(current => ({ lifetime: accountLifetime,
+                ids: [...(current?.lifetime === accountLifetime ? current.ids : []), ...absent] }));
+        }).catch(error => {
+            for (const id of ids) requested.delete(id);
+            throw error;
+        }), { tag: 'Workspace.artifactTitles' });
+    }, [accountLifetime, focusedArtifactId, unreadArtifactIds]);
+    const absentArtifactIds = React.useMemo(() => new Set(absentArtifacts?.lifetime === accountLifetime
+        ? absentArtifacts?.ids.filter(id => unreadArtifactIds.includes(id)) : []), [absentArtifacts, accountLifetime, unreadArtifactIds]);
     const sessionEntries = React.useMemo(() => projections.filter(entry => entry.session && entry.entry.ref.params.id
         && (!contentDemandKeys || contentDemandKeys.has(entry.entry.key))).map(entry => entry.entry), [projections, contentDemandKeys]);
     const addresses = React.useMemo(() => sessionEntries.map((entry) => ({
@@ -2012,7 +2055,9 @@ export function useDestinationInstanceTitleSources(
             const address = readDestinationSessionAddress(entry.ref);
             const published = destinationTitles?.[entry.instanceKey ?? entry.key];
             const boardItem = boardItemByKey.get(entry.key);
-            const content = boardItem?.title ?? discussionTitleByKey.get(entry.key);
+            const content = projection.artifactId && absentArtifactIds.has(projection.artifactId)
+                ? t(entry.ref.kind === 'artifacts' ? 'artifacts.notFound' : 'common.unavailable')
+                : boardItem?.title ?? discussionTitleByKey.get(entry.key);
             const icon = boardItem?.icon ?? projection.route.presentation?.icon;
             const old = previousSources.current.get(entry.key);
             const pending = catalogPending && !projection.route.destination
@@ -2044,5 +2089,5 @@ export function useDestinationInstanceTitleSources(
         }
         previousSources.current = next;
         return sources;
-    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible, runProfileScope]);
+    }, [catalogPending, projections, discussionEntries, discussionTitles, boardItemEntries, boardItems, destinationTitles, isBoardItemVisible, runProfileScope, absentArtifactIds]);
 }
