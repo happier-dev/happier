@@ -10787,6 +10787,7 @@ const ja: typeof en = {
         unavailableTitle: "この Home では Community の報告を利用できません",
         title: "Community の報告",
         description: "この Home の Store にある掲載への報告、著作権通知、異議申し立て。",
+        filterOpen: "未対応",
         noticesTitle: "通知と異議申し立て",
         noticesDescription: "掲載に対する著作権通知と、制限に対する公開者の異議申し立て。",
         reportsTitle: "報告",

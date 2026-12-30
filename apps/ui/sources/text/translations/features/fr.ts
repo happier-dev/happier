@@ -10863,6 +10863,7 @@ const fr: typeof en = {
         unavailableTitle: "Les signalements de Community ne sont pas disponibles sur ce Home",
         title: "Signalements Community",
         description: "Signalements, avis de droit d’auteur et recours concernant les fiches du Store de ce Home.",
+        filterOpen: "Ouverts",
         noticesTitle: "Avis et recours",
         noticesDescription: "Avis de droit d’auteur visant une fiche, et recours des éditeurs contre une restriction.",
         reportsTitle: "Signalements",

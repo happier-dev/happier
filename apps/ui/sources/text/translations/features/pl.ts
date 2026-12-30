@@ -10858,6 +10858,7 @@ const pl: typeof en = {
         unavailableTitle: "Zgłoszenia Community są niedostępne w tym Home",
         title: "Zgłoszenia Community",
         description: "Zgłoszenia, zawiadomienia o prawach autorskich i odwołania dotyczące wpisów w Store tego Home.",
+        filterOpen: "Otwarte",
         noticesTitle: "Zawiadomienia i odwołania",
         noticesDescription: "Zawiadomienia o prawach autorskich wobec wpisu i odwołania wydawców od ograniczenia.",
         reportsTitle: "Zgłoszenia",

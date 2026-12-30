@@ -10838,6 +10838,7 @@ const it: typeof en = {
         unavailableTitle: "Le segnalazioni di Community non sono disponibili su questo Home",
         title: "Segnalazioni Community",
         description: "Segnalazioni, avvisi di copyright e ricorsi sulle schede nello Store di questo Home.",
+        filterOpen: "Aperti",
         noticesTitle: "Avvisi e ricorsi",
         noticesDescription: "Avvisi di copyright contro una scheda e ricorsi degli editori contro una limitazione.",
         reportsTitle: "Segnalazioni",

@@ -10727,6 +10727,7 @@ const zhHans: typeof en = {
         unavailableTitle: "此 Home 不提供 Community 举报",
         title: "Community 举报",
         description: "关于此 Home 的 Store 中条目的举报、版权通知和申诉。",
+        filterOpen: "待处理",
         noticesTitle: "通知与申诉",
         noticesDescription: "针对条目的版权通知，以及发布者对限制的申诉。",
         reportsTitle: "举报",

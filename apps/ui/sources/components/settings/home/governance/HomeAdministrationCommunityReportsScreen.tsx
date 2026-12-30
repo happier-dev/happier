@@ -19,6 +19,7 @@ import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
 import { CollectionRows } from '@/components/ui/lists/collection/CollectionList';
 import { segmentVirtualizedRows } from '@/components/ui/lists/virtualizedRowSegments';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useHomeAdministrationRead } from '@/hooks/home/useHomeAdministrationRead';
@@ -368,6 +369,14 @@ function CommunityReportsQueue(
       : (reports?.find((report) => report.id === openId) ?? null);
   const addressedReportMissing = openId !== null && openId === props.reportId
     && reports !== null && !snapshot.failure && openReport === null;
+  // The one decision a restricted listing still offers is Restore; the queue holds open work only.
+  const restricted = React.useMemo(
+    () => reports?.filter((report) => report.listingOperation === 'restore') ?? [],
+    [reports],
+  );
+  const [restrictedChosen, setRestrictedChosen] = React.useState(false);
+  // The last one restored takes the filter with it, so the queue never stays empty behind a chip.
+  const restrictedOnly = restrictedChosen && restricted.length > 0;
 
   const rows = React.useMemo<readonly ReportsRow[]>(() => {
     // Ages are read when the queue is read; the next read moves them on.
@@ -429,18 +438,19 @@ function CommunityReportsQueue(
         },
       ];
     }
+    const shown = restrictedOnly ? restricted : reports;
     const groups = [
       {
         id: 'notices',
         title: t('homeGovernance.communityReports.noticesTitle'),
         description: t('homeGovernance.communityReports.noticesDescription'),
-        items: reports.filter((report) => isNotice(report.kind)),
+        items: shown.filter((report) => isNotice(report.kind)),
       },
       {
         id: 'reports',
         title: t('homeGovernance.communityReports.reportsTitle'),
         description: t('homeGovernance.communityReports.reportsDescription'),
-        items: reports.filter((report) => !isNotice(report.kind)),
+        items: shown.filter((report) => !isNotice(report.kind)),
       },
     ];
     const result: ReportsRow[] = [];
@@ -478,7 +488,7 @@ function CommunityReportsQueue(
       }
     }
     return result;
-  }, [reports, snapshot.failure, refresh, openId]);
+  }, [reports, restricted, restrictedOnly, snapshot.failure, refresh, openId]);
 
   const renderRow = React.useCallback(
     ({ item }: Readonly<{ item: ReportsRow }>) => item.render(),
@@ -549,6 +559,28 @@ function CommunityReportsQueue(
                 />
               ) : null}
               <CommunityListingVerificationControls context={context} onRestored={refresh} />
+              {reports !== null && restricted.length > 0 ? (
+                <SelectionListFilterChips
+                  placement="inline"
+                  filters={[
+                    {
+                      id: 'open',
+                      testID: 'home-community-reports-filter:open',
+                      label: t('homeGovernance.communityReports.filterOpen'),
+                      count: String(reports.length),
+                      selected: !restrictedOnly,
+                      onToggle: () => setRestrictedChosen(false),
+                    },
+                    {
+                      id: 'restricted',
+                      testID: 'home-community-reports-filter:restricted',
+                      label: t('capabilities.store.community.mine.status.restricted'),
+                      selected: restrictedOnly,
+                      onToggle: () => setRestrictedChosen(!restrictedOnly),
+                    },
+                  ]}
+                />
+              ) : null}
             </>
           )}
           initialNumToRender={6}

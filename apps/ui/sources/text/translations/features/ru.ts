@@ -10867,6 +10867,7 @@ const ru: typeof en = {
         unavailableTitle: "Жалобы Community недоступны на этом Home",
         title: "Жалобы Community",
         description: "Жалобы, уведомления об авторских правах и апелляции по записям в Store этого Home.",
+        filterOpen: "Открытые",
         noticesTitle: "Уведомления и апелляции",
         noticesDescription: "Уведомления об авторских правах на запись и апелляции издателей против ограничения.",
         reportsTitle: "Жалобы",

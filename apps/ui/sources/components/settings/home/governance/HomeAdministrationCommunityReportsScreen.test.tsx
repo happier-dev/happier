@@ -294,6 +294,18 @@ afterEach(() => {
 
 describe('HomeAdministrationCommunityReportsScreen', () => {
 
+  it('narrows the queue to listings that are restricted now, and back to everything open', async () => {
+    const screen = await renderReports(await addHome());
+    const rows = () => [...new Set(collectRenderedTestIds(screen.tree.toJSON()))].filter((id) => /^home-community-reports-row:[a-z-]+$/.test(id));
+    expect(rows()).toHaveLength(REPORTS.length);
+
+    await screen.pressByTestIdAsync('home-community-reports-filter:restricted');
+    expect(rows()).toEqual(['home-community-reports-row:report-appeal']);
+
+    await screen.pressByTestIdAsync('home-community-reports-filter:open');
+    expect(rows()).toHaveLength(REPORTS.length);
+  });
+
   it('explains why a direct link cannot open reports on an Index-disabled Home', async () => {
     const home = await addHome(undefined, false);
     harness.answer(home, `GET ${REPORTS_PATH}`, { status: 404, body: { error: 'not_found' } });

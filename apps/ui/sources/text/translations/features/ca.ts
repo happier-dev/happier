@@ -10830,6 +10830,7 @@ const ca: typeof en = {
         unavailableTitle: "Els informes de Community no estan disponibles en aquest Home",
         title: "Denúncies de Community",
         description: "Denúncies, avisos de drets d’autor i recursos sobre fitxes de la Store d’aquest Home.",
+        filterOpen: "Oberts",
         noticesTitle: "Avisos i recursos",
         noticesDescription: "Avisos de drets d’autor contra una fitxa i recursos d’editors contra una restricció.",
         reportsTitle: "Denúncies",

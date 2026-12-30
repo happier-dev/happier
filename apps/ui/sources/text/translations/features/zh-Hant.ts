@@ -10748,6 +10748,7 @@ const zhHant: typeof en = {
         unavailableTitle: "此 Home 不提供 Community 檢舉",
         title: "Community 檢舉",
         description: "關於此 Home 的 Store 中項目的檢舉、著作權通知和申訴。",
+        filterOpen: "待處理",
         noticesTitle: "通知與申訴",
         noticesDescription: "針對項目的著作權通知，以及發布者對限制的申訴。",
         reportsTitle: "檢舉",

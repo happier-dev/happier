@@ -10839,6 +10839,7 @@ const de: typeof en = {
         unavailableTitle: "Community-Meldungen sind auf diesem Home nicht verfügbar",
         title: "Community-Meldungen",
         description: "Meldungen, Urheberrechtshinweise und Einsprüche zu Einträgen im Store dieses Homes.",
+        filterOpen: "Offen",
         noticesTitle: "Hinweise und Einsprüche",
         noticesDescription: "Urheberrechtshinweise gegen einen Eintrag und Einsprüche von Herausgebern gegen eine Einschränkung.",
         reportsTitle: "Meldungen",

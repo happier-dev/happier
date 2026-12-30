@@ -1789,6 +1789,7 @@ export const en = {
         unavailableTitle: "Community reports are unavailable on this Home",
         title: "Community reports",
         description: "Reports, copyright notices and appeals about listings in this Home’s Store.",
+        filterOpen: "Open",
         noticesTitle: "Notices and appeals",
         noticesDescription: "Copyright notices against a listing, and publishers’ appeals against a restriction.",
         reportsTitle: "Reports",

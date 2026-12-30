@@ -10725,6 +10725,7 @@ const es: typeof en = {
         unavailableTitle: "Las denuncias de Community no están disponibles en este Home",
         title: "Denuncias de Community",
         description: "Denuncias, avisos de derechos de autor y apelaciones sobre fichas de la Store de este Home.",
+        filterOpen: "Abiertos",
         noticesTitle: "Avisos y apelaciones",
         noticesDescription: "Avisos de derechos de autor contra una ficha y apelaciones de editores contra una restricción.",
         reportsTitle: "Denuncias",
