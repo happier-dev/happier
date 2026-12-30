@@ -493,6 +493,25 @@ it('keeps a test that fails where the tester saw it fail, with its check unchang
   await screen.unmount();
 });
 
+/** The tester pressed Save filter, and the filter wasn't listed. */
+const NOT_LISTED: ReviewTryItReportV1 = { ...REPORT, steps: REPORT.steps.map(item => item.stepId !== 'save-2' ? item : { ...item, verdict: 'failed' as const, verification: 'checked' as const,
+  expected: 'Big dining', actions: [item.actions[0]!, { ...item.actions[1]!, check: { met: false, expected: 'visible', observed: 'not visible' } }] }) };
+it.each([
+  ['the check is not met again', { state: 'failed', at: 'step_3', code: 'browser_check_not_met', check: { expected: 'visible', observed: 'not visible' } }, true],
+  ['the button before it is gone', { state: 'failed', at: 'step_2', code: 'selector_not_found' }, false],
+] as const)('takes a failed step for the reviewed problem only when %s', async (_case, stand, proven) => {
+  actions.answer = (actionId, input) => home(actionId, input, NOT_LISTED);
+  stands['Saving a filter'] = stand;
+  const { screen } = await open([{ ...TESTER, report: NOT_LISTED }], CHECKOUT, 'save');
+  await tryThem(screen);
+  const words = screen.getTextContent();
+  expect(words.includes(t('reviewTests.failsLikeReview', { step: 2 }))).toBe(proven);
+  expect(words.includes(t('reviewTests.stopsAt', { step: 2 }))).toBe(!proven);
+  expect(words.includes(t('reviewTests.checkNotReached'))).toBe(!proven);
+  expect(screen.findHostByTestId(proven ? 'review-test:save' : 'review-test:save-anyway')).not.toBeNull();
+  await screen.unmount();
+});
+
 it('leads with another try when the test stops where the tester got past, and still lets it be saved', async () => {
   stands['Renaming keeps the filter’s results'] = MISMATCH;
   const { screen } = await open([TESTER], CHECKOUT, 'rename');

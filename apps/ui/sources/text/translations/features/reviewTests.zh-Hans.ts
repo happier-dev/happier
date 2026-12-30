@@ -69,6 +69,7 @@ export const reviewTests = createReviewTestTranslations({
     stepFailed: '无法执行此步骤',
     testerGotPast: ({ address }) => address === null ? '测试者当时通过了这一步。请检查应用是否处于与当时相同的状态。'
         : `测试者当时通过了这一步。请检查 ${address} 上的应用是否处于与当时相同的状态。`,
+    checkNotReached: '试运行在审查中失败的检查之前就停止了，因此不能证实该问题。',
     notOpened: '无法打开应用页面',
     checkApp: ({ address }) => `请检查应用是否在 ${address} 运行，或更改地址。`,
     saveAnyway: '仍然保存',

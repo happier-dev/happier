@@ -158,7 +158,7 @@ function specimenTrial(tried: ReviewTestTry, came: Tried): ReviewTestTrial {
   const steps = keys.map((key, index): [string, ReviewTestTryStep] => [key, { ms: STEP_MS[index % STEP_MS.length]!,
     mark: index < reached ? 'passed' : index > reached || came === 'unopened' ? live ? 'waiting' : 'not_run' : live ? 'running' : 'failed' }]);
   const failed = !all && !live && came !== 'unopened';
-  return { runId: 'specimen', outcome: live ? null : all ? 'passed' : failed ? 'failed' : 'unfinished', steps: new Map(steps), failedStep: failed ? keys[reached]! : null,
+  return { runId: 'specimen', outcome: live ? null : all ? 'passed' : failed ? 'failed' : 'unfinished', steps: new Map(steps), failedStep: failed ? keys[reached]! : null, reachedCheck: failed && came !== 'gone',
     seen: came === 'reviewed' ? '1,284 transactions' : came === 'elsewhere' ? '4 transactions' : null, reason: null, notOpened: came === 'unopened', notOnPage: came === 'gone',
     waits: came === 'waits' ? { label: describeWorkflowInvocationLifecycle('waiting_for_approval').label, stepKey: keys[reached]! } : null,
     ms: steps.reduce((total, [, step]) => total + (step.mark === 'passed' || step.mark === 'failed' ? step.ms : 0), 0) };

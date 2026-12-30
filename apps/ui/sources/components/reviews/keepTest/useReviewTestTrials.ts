@@ -30,6 +30,7 @@ export type ReviewTestTry = Readonly<{
   title: string;
   definition: WorkflowDefinitionV1;
   stepOf: ReadonlyMap<string, string>;
+  decidedBy: ReadonlySet<string>;
 }>;
 
 export type ReviewTestTryMark = 'waiting' | 'running' | 'passed' | 'failed' | 'not_run';
@@ -42,6 +43,8 @@ export type ReviewTestTrial = Readonly<{
   outcome: 'passed' | 'failed' | 'unfinished' | null;
   steps: ReadonlyMap<string, ReviewTestTryStep>;
   failedStep: string | null;
+  /** The failed step was carried out and came out wrong. Otherwise the try stopped on the way to its check. */
+  reachedCheck: boolean;
   /** What the page showed instead of what the failed check looks for. */
   seen: string | null;
   /** Why the failed step, or the whole try, stopped; `null` when nothing more is known than that it did. */
@@ -116,6 +119,8 @@ export function projectReviewTestTrial(params: Readonly<{
   const reading = progress ? readWorkflowActionStep({ execution: progress.execution, result: progress.result }) : null;
   return {
     runId: run.id, outcome, steps, failedStep,
+    reachedCheck: stopped !== undefined && tried.decidedBy.has(stopped.blockId)
+      && (reading?.check?.met === false || tried.definition.blocks.some(block => block.id === stopped.blockId && block.kind === 'step')),
     seen: reading?.check?.met === false ? reading.check.observed : null,
     reason: outcome === null || outcome === 'passed' ? null : params.unread ? resolveWorkflowProblemPresentation(params.unread).message : code ? describeKnownWorkflowRunFailure(code, progress?.reason?.message)?.message ?? null
       : outcome === 'unfinished' ? resolveWorkflowRunProblemPresentation(run)?.message ?? null : null,

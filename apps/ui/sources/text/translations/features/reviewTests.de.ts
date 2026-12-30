@@ -69,6 +69,7 @@ export const reviewTests = createReviewTestTranslations({
     stepFailed: 'Dieser Schritt ließ sich nicht ausführen',
     testerGotPast: ({ address }) => address === null ? 'Beim Tester ging es hier weiter. Prüfe, ob die App im selben Zustand ist wie damals.'
         : `Beim Tester ging es hier weiter. Prüfe, ob die App unter ${address} im selben Zustand ist wie damals.`,
+    checkNotReached: 'Der Versuch endete vor der Prüfung, die im Review fehlgeschlagen ist. Er bestätigt das Problem also nicht.',
     notOpened: 'Die Seite der App ließ sich nicht öffnen',
     checkApp: ({ address }) => `Prüfe, ob die App unter ${address} läuft, oder ändere die Adresse.`,
     saveAnyway: 'Trotzdem speichern',

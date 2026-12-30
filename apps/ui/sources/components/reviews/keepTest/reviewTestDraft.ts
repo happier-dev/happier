@@ -259,7 +259,9 @@ export function buildReviewTest(params: Readonly<{
   /** The step of the report that each block replays, by the block's id. */
   stepOf: ReadonlyMap<string, string>;
   /** How many of the tester's expectations each run measures. */
-  checks: number }> {
+  checks: number;
+  /** The blocks that settle their step: a check that wasn't met for the tester, or the Agent that does or checks the step. */
+  decidedBy: ReadonlySet<string> }> {
   const { address, agentId, decisions, definition, steps } = params;
   const kept: WorkflowDefinitionV1['blocks'][number][] = [];
   const defaults = new Map<string, WorkflowInputDefinition['default']>();
@@ -272,6 +274,7 @@ export function buildReviewTest(params: Readonly<{
     : { kind: 'result', producer: { blockId: 'open_app', scope: { kind: 'current' } },
       path: ['open_page', 'events', 'last', field] });
   const stepOf = new Map<string, string>();
+  const decidedBy = new Set<string>();
   const secrets: WorkflowInputDefinition[] = [];
   const captureNames = new Set(steps.flatMap(item => [...item.secretInputs.values()]));
   // An ordinary text the person takes out for a secret has no input of the capture's: it goes on in the capture's own count.
@@ -293,6 +296,7 @@ export function buildReviewTest(params: Readonly<{
           presentation: { title: entered === 1 ? item.step.title : `${item.step.title} (${entered})` } });
       }
       stepOf.set(id, item.key);
+      if (!secret) decidedBy.add(id);
       kept.push(agentStep(item, id, task, agentId, [...browser, ...(secret ? [input(secret)] : [])]));
     };
     if (decision === 'leave_out' || decision === 'agent') {
@@ -311,6 +315,7 @@ export function buildReviewTest(params: Readonly<{
       }
       if (!leaf) return;
       stepOf.set(leaf.id, item.key);
+      if (actionKind(action) === 'check' && action.check?.met !== true) decidedBy.add(leaf.id);
       const text = item.texts.find(own => own.at === at);
       kept.push(withoutLegacyCaptureGeneration(leaf, action, text));
       const written = text ? writtenText(text, address) : null;
@@ -332,5 +337,5 @@ export function buildReviewTest(params: Readonly<{
   if (kept.some(block => block.kind === 'step' && block.execution?.participant)) {
     inputs.push({ name: 'agent', valueType: 'json', required: true, inputType: { hostType: 'agentParticipant' } });
   }
-  return { definition: { ...definition, inputs, blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] }, stepOf, checks };
+  return { definition: { ...definition, inputs, blocks: [...definition.blocks.filter(block => block.kind !== 'action'), ...kept] }, stepOf, checks, decidedBy };
 }

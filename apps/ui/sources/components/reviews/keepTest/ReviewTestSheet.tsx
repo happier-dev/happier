@@ -161,9 +161,11 @@ const provesFailure = (draft: TestDraft) => {
 };
 
 const stepNumber = (draft: TestDraft, key: string) => draft.steps.findIndex(step => step.key === key) + 1;
-/** The test stops where the tester saw it fail: it proves what the Review found. */
-const failsAsReviewed = (draft: TestDraft, trial: ReviewTestTrial) => trial.failedStep !== null
+/** The try stopped in a step that the tester saw fail. */
+const stopsInFailedStep = (draft: TestDraft, trial: ReviewTestTrial) => trial.failedStep !== null
   && draft.steps.some(({ key, step }) => key === trial.failedStep && step.verdict === 'failed');
+/** Its check wasn't met again: it proves what the Review found. A button that is missing on the way there proves nothing. */
+const failsAsReviewed = (draft: TestDraft, trial: ReviewTestTrial) => trial.reachedCheck && stopsInFailedStep(draft, trial);
 /** The steps were tried, and what came of it is about the app and not about the test. */
 const isProven = (draft: TestDraft, trial: ReviewTestTrial | null) => trial !== null && (trial.outcome === 'passed' || trial.outcome === 'failed' && failsAsReviewed(draft, trial));
 /** The steps really ran, green or red. A start that was refused, or a Run that never got to them, tried nothing. */
@@ -186,6 +188,7 @@ function readStop(draft: TestDraft, trial: ReviewTestTrial | null): ReviewTestSt
   if (trial?.outcome !== 'failed' || trial.failedStep === null) return null;
   const why = trial.seen ? null : trial.notOnPage ? t('reviewTests.notOnPage') : trial.reason ?? t('reviewTests.stepFailed');
   return { stepKey: trial.failedStep, seen: trial.seen, lines: [why, failsAsReviewed(draft, trial) ? null
+    : stopsInFailedStep(draft, trial) ? t('reviewTests.checkNotReached')
     : t('reviewTests.testerGotPast', { address: draft.address.trim() ? formatReviewTryItAddress(draft.address) : null })].filter(line => line !== null) };
 }
 
