@@ -352,6 +352,11 @@ function rememberTodoWorker(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1
   todo.previousWorkerSessionIds = [...(todo.previousWorkerSessionIds ?? []), attempt.sessionId];
 }
 
+/** Takes the Task from the Session that had it. A job keeps its lead, and whoever was only assigned stays. */
+function clearTodoWorkerAssignee(todo: TodoItemV1, attempt: TodoClaimAttemptBindingV1 | undefined): void {
+  if (!todo.group && attempt && todo.assignee?.kind === 'session' && todo.assignee.sessionId === attempt.sessionId) delete todo.assignee;
+}
+
 /** Take and release keep the last published result. A new result replaces it whole, so two attempts' facts never mix. */
 export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
   claim: Extract<TodoClaimMutationV1, { kind: 'take' | 'release' | 'result' }>,
@@ -401,9 +406,7 @@ export function transitionTodoClaimV1(todo: TodoItemV1, state: TodoStateV1,
       claim.branch === undefined ? {} : { branch: claim.branch }, runId === undefined ? {} : { runLink: { sessionId, runId } });
   } else {
     rememberTodoWorker(updated, todo.attemptBinding);
-    if (updated.assignee?.kind === 'session' && updated.assignee.sessionId === todo.attemptBinding?.sessionId) {
-      delete updated.assignee;
-    }
+    clearTodoWorkerAssignee(updated, todo.attemptBinding);
   }
   return { ok: true, todo: updated };
 }
@@ -542,6 +545,7 @@ export function updateTodoItemV1(todo: TodoItemV1, patch: TodoItemPatchV1, now: 
 export function transitionTodoItemV1(todo: TodoItemV1, state: TodoStateV1, now: number): TodoItemV1 {
   const updated = { ...normalizeTodoResponsiblePerson(TodoItemV1StoredSchema.parse(todo)), state: TodoStateV1Schema.parse(state), updatedAt: now };
   updated.done = state === 'completed' || state === 'canceled';
+  if (state === 'canceled') clearTodoWorkerAssignee(updated, todo.attemptBinding ?? todo.settledClaim?.attempt);
   if (updated.done || state === 'ready_for_review') {
     rememberTodoWorker(updated, updated.attemptBinding);
     delete updated.attemptBinding;

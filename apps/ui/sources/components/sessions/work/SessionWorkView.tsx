@@ -1105,7 +1105,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
             </WriteToLeadContext.Provider>
             {/* One place in the tree for both, so the line isn't mounted again (and doesn't save again) when the view changes. */}
             <View style={writesHere ? [styles.overField, { bottom: fieldRise }] : null}>{savedWorkLine}</View>
-            {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} /> : null}
+            {projection && fullStateGroups ? <WorkSelectionBar groups={fullStateGroups} pieces={projection.pieces} rise={writesHere ? fieldRise : undefined} /> : null}
             {writesHere ? <WorkMessageField sessionId={props.sessionId} lifetime={lifetime} ground={theme.colors.surface.base} onRise={setFieldRise} /> : null}
         </View>
     );

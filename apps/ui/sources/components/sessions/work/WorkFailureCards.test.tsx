@@ -14,6 +14,7 @@ import { SessionWorkBoard } from './SessionWorkBoard';
 import { projectWork } from './workProjection';
 import { WorkPieceSection } from './WorkPieceRow';
 import type { WorkPieceSource } from './workPieces';
+import { useWorkPieceVerbs, type WorkPieceOutcome } from './useWorkPieceVerbs';
 import { useWorkSelection, WorkSelectionProvider } from './workSelection';
 import { WorkStopsProvider } from './workStops';
 
@@ -132,5 +133,25 @@ it('chooses in the List with the check of a row, and opens with a press unless s
     await act(async () => selection.end());
     await pressTestInstanceAsync(row());
     expect(onOpenItem).toHaveBeenCalledTimes(2);
+    await screen.unmount();
+}, 180_000);
+
+it('tries the chosen ones again that can go on, and says for each what came of it', async () => {
+    const work = readWork('turn-1');
+    const outcomes: WorkPieceOutcome[] = [];
+    let verbs!: ReturnType<typeof useWorkPieceVerbs>;
+    const { pieces } = work.projection;
+    const Probe = () => { verbs = useWorkPieceVerbs({ pieces, selection: new Set(pieces.slice(0, 3).map(({ key }) => key)), onOutcome: outcome => outcomes.push(outcome) }); return null; };
+    const screen = await renderScreen(<WorkStopsProvider sessionId="lead" binding={binding} rows={work.rows}><Probe /></WorkStopsProvider>);
+    // The background Run has no way to go on, and these aren't Tasks: nothing to accept or leave out.
+    expect(verbs.offers).toEqual([{ verb: 'again', applies: 2 }]);
+    boundary.sent.mockImplementationOnce(async () => ({ ok: false, errorCode: 'forbidden', error: 'forbidden' }));
+    await act(async () => { await verbs.run('again'); });
+    expect(outcomes[0]!.rows.map(({ title, status }) => [title, status])).toEqual([['Screen cart', 'failed'], ['Screen delivery', 'ok'], ['Screen payment', 'skipped']]);
+    expect(outcomes[0]!.rows[0]!.why).toBeTruthy();
+    boundary.sent.mockClear();
+    await act(async () => { await verbs.retry(outcomes[0]!); });
+    expect(boundary.sent.mock.calls.map(([, input]) => input.sessionId)).toEqual(['cart']);
+    expect(outcomes[1]!.rows.map(({ status }) => status)).toEqual(['ok', 'ok', 'skipped']);
     await screen.unmount();
 }, 180_000);

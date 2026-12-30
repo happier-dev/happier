@@ -1340,6 +1340,36 @@ describe('Internal Task Action revisions', () => {
     expect(task.current().version).toBe(8);
   });
 
+  it('leaves a waiting or returned Task out and takes it back as it was, still to be accepted', async () => {
+    const task = linkedTaskFixture();
+    for (const state of ['backlog', 'unstarted'] as const) {
+      const { version } = await task.transition(task.current().version, state, undefined).then(() => task.current());
+      expect(await task.transition(version, 'canceled', undefined)).toMatchObject({ status: 'applied', todo: { state: 'canceled', version: version + 1 } });
+      expect(await task.transition(version, state, undefined)).toEqual({ status: 'refused', reason: 'task_version_conflict' });
+      expect(await task.transition(version + 1, state, undefined)).toMatchObject({ status: 'applied', todo: { state, done: false } });
+    }
+    await task.transition(task.current().version, 'started', { kind: 'take' });
+    await task.transition(task.current().version, 'ready_for_review', { kind: 'result', report: 'Done' });
+    const returned = task.current().version;
+    await task.transition(returned, 'canceled', undefined);
+    expect(await task.transition(returned + 1, 'ready_for_review', undefined)).toMatchObject({ todo: { state: 'ready_for_review', lastReturned: { version: returned } } });
+    expect(await task.transition(returned + 2, 'completed', { kind: 'accept', returnVersion: returned }))
+      .toMatchObject({ status: 'applied', todo: { state: 'completed', returnAcceptances: [{ returnVersion: returned }] } });
+  });
+
+  it('gives up whoever had a Task that is left out, so that it comes back free and their late return changes nothing', async () => {
+    const task = linkedTaskFixture();
+    await task.transition(task.current().version, 'unstarted', { kind: 'release' });
+    expect(await task.transition(task.current().version, 'started', { kind: 'take' })).toMatchObject({ status: 'applied', todo: { assignee: { sessionId: task.attempt.sessionId } } });
+    await task.transition(task.current().version, 'canceled', undefined);
+    const back = await task.transition(task.current().version, 'unstarted', undefined);
+    expect(back).toMatchObject({ status: 'applied', todo: { state: 'unstarted' } });
+    expect((back as { todo: object }).todo).not.toHaveProperty('attemptBinding');
+    expect((back as { todo: object }).todo).not.toHaveProperty('assignee');
+    expect(await task.transition(task.current().version, 'completed', { kind: 'result', report: 'Late' })).toEqual({ status: 'refused', reason: 'task_claim_lost' });
+    expect(await task.transition(task.current().version, 'started', { kind: 'take' }, { ...task.attempt, sessionId: 'another' })).toMatchObject({ status: 'applied', todo: { state: 'started', assignee: { sessionId: 'another' } } });
+  });
+
   it('records ordinary completion of a moved return without claiming a merge', async () => {
     const task = linkedTaskFixture();
     await task.transition(1, 'ready_for_review', { kind: 'result', finish: { prRef: task.prRef, requireAccept: true } });

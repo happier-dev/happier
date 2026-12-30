@@ -1,4 +1,6 @@
+import { InternalTaskTransitionOutputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceV1';
+import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -7,7 +9,8 @@ import { t } from '@/text';
 
 const executeAction = createFrontDoorActionExecute();
 
-function describeRefusal(code: string, message?: string): string {
+/** Why a Task was not changed, in the words every change from Work uses. */
+export function describeTaskRefusal(code: string, message?: string): string {
     return code === 'task_lead_changed' || code === 'task_version_conflict' ? t('session.planOutput.saveConflict')
         : resolveActionExecutionErrorMessage({ code, message }, t('errors.operationFailed'));
 }
@@ -17,10 +20,31 @@ export async function editOwnTask(scope: ServerAccountScope, address: TaskResour
     try {
         const response = await executeAction('tasks.internal.edit', { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
             { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
-        if (!response.ok) return describeRefusal(response.errorCode, response.error);
+        if (!response.ok) return describeTaskRefusal(response.errorCode, response.error);
         const result = response.result as Readonly<{ status?: string; reason?: string }>;
-        return result.status === 'applied' ? null : describeRefusal(result.reason ?? 'invalid_action_output');
+        return result.status === 'applied' ? null : describeTaskRefusal(result.reason ?? 'invalid_action_output');
     } catch {
         return t('errors.operationFailed');
+    }
+}
+
+/** The same for one of several pieces, where each says its own. */
+export function describePieceRefusal(code: string, message?: string): string {
+    return code === 'task_version_conflict' ? t('stepIn.pieces.changed') : describeTaskRefusal(code, message);
+}
+
+/** Puts one Task into another state at the version the person saw. The answer names the version that change made. */
+export async function moveOwnTask(
+    scope: ServerAccountScope, address: TaskResourceAddressV1, change: Readonly<{ state: TodoStateV1; expectedVersion: number }>,
+): Promise<Readonly<{ version: number }> | Readonly<{ problem: string }>> {
+    try {
+        const response = await executeAction('tasks.internal.transition', { ownerAccountId: address.ownerAccountId, taskId: address.taskId, ...change },
+            { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: scope.serverId, expectedAccountId: scope.accountId });
+        if (!response.ok) return { problem: describePieceRefusal(response.errorCode, response.error) };
+        const result = InternalTaskTransitionOutputSchema.safeParse(response.result).data;
+        return result?.status === 'applied' && result.todo.version !== undefined ? { version: result.todo.version }
+            : { problem: describePieceRefusal(result && 'reason' in result ? result.reason : 'invalid_action_output') };
+    } catch {
+        return { problem: t('errors.operationFailed') };
     }
 }

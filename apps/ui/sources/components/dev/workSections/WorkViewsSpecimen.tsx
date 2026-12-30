@@ -130,11 +130,11 @@ const screensAnywhere = project([
 const COMPUTERS = { 'specimen-laptop': ['Nora’s laptop', 'darwin'], 'specimen-shop': ['Shop computer', 'linux'], 'specimen-mini': ['Workshop Mini', 'darwin'] } as const;
 const COMPUTER_IDS = Object.keys(COMPUTERS);
 const HOME = 'specimen-work-home';
-const screens: WorkProjection = { ...screensAnywhere, sessions: screensAnywhere.sessions.map((item, index) => ({ ...item, machineId: COMPUTER_IDS[index % 5 === 0 ? 0 : index % 5 < 3 ? 1 : 2]! })) };
-const HOME_BINDING = { scope: { serverId: HOME, accountId: 'nora' }, isCurrent: () => true };
+export const screens: WorkProjection = { ...screensAnywhere, sessions: screensAnywhere.sessions.map((item, index) => ({ ...item, machineId: COMPUTER_IDS[index % 5 === 0 ? 0 : index % 5 < 3 ? 1 : 2]! })) };
+export const HOME_BINDING = { scope: { serverId: HOME, accountId: 'nora' }, isCurrent: () => true };
 
 /** The strip reads its computers' names from the store, as in the App. */
-function useComputerNames(): void {
+export function useComputerNames(): void {
     React.useLayoutEffect(() => storage.getState().applyMachines(Object.entries(COMPUTERS).map(([id, [displayName, platform]]) =>
         createMachineFixture({ id, metadata: createMachineMetadataFixture({ host: id, displayName, platform }) })), true, { sourceServerId: HOME }), []);
 }

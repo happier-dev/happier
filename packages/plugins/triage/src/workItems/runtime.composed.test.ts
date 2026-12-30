@@ -122,7 +122,7 @@ describe('internal task Work Items batch', () => {
                 settledClaim: { attempt: { sessionId: 'session', runId: 'previous-run' } } } : {}),
             ...(index === 2 ? { state: 'ready_for_review', assignee: { kind: 'session', sessionId: 'session' },
                 runLink: { sessionId: 'session', runId: 'returned-run' },
-                settledClaim: { attempt: { sessionId: 'session', runId: 'returned-run' } } } : {}),
+                settledClaim: { attempt: { sessionId: 'session', runId: 'returned-run' }, expectedVersion: 0 } } : {}),
             linkedSessions: index === 2 ? {} : { session: { title: 'Current work', linkedAt: 3, session: { ...scope, sessionId: index < 3 ? 'session' : 'unrelated' } },
                 foreign: { title: 'Other Home', linkedAt: 4, session: { ...scope, serverId: 'other-home', sessionId: 'foreign' } } },
         }));
@@ -175,7 +175,8 @@ describe('internal task Work Items batch', () => {
                 expect(first[itemIds[1]!]!.task).toMatchObject({ claim: { sessionId: 'session' } });
                 expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnedBy');
                 expect(first[itemIds[2]!]!).toMatchObject({ linkedSessions: [],
-                    task: { assigneeSessionId: 'session', returnedBy: { sessionId: 'session', runId: 'returned-run' } } });
+                    task: { assigneeSessionId: 'session', returnedBy: { sessionId: 'session', runId: 'returned-run' }, version: 1, returnToAccept: 1 } });
+                expect(first[itemIds[1]!]!.task).not.toHaveProperty('returnToAccept');
                 rows.set('todo.task-0', { value: { ...todos[0]!, title: 'Updated task', linkedSessions: {} }, version: 2 });
                 // A refresh creates a new surface-load context, as the Board host does.
                 const second = await resolveTriageWorkItems({ serverId: scope.serverId, itemIds }, { ...context });

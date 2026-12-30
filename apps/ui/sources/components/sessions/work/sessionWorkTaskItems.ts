@@ -11,7 +11,7 @@ import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPa
 import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 
-import type { WorkPieceSource } from './workPieces';
+import { readWorkPieceKey, type WorkPieceSource } from './workPieces';
 import { readWorkSessionKey } from './workProjection';
 
 const EMPTY_REFS: readonly BoardItemRefV1[] = Object.freeze([]);
@@ -108,6 +108,29 @@ export function projectSessionWorkTaskPiece(
         ...(assigneeSessionId === undefined ? {} : { assignedKey: readWorkSessionKey(assigneeSessionId) }),
         ...(href === undefined ? {} : { href }),
     };
+}
+
+/** What a change of one Task has to name: the version the reader saw, and the return that waits for a person's Accept. */
+export type TaskPieceBasis = Readonly<{
+    address: TaskResourceAddressV1;
+    version: number;
+    state: NonNullable<PluginWorkItemV1['task']>['state'];
+    claimed: boolean;
+    returnToAccept?: number;
+}>;
+
+/** The Tasks shown as pieces, under the keys of those pieces. A Home that doesn't say the version offers no change. */
+export function readTaskPieceBases(taskItems: PresentedSessionTaskItems | null | undefined): ReadonlyMap<string, TaskPieceBasis> {
+    const bases = new Map<string, TaskPieceBasis>();
+    for (const item of taskItems?.items.items.values() ?? []) {
+        const task = item?.task;
+        if (!task || task.version === undefined || task.group) continue;
+        bases.set(readWorkPieceKey({ kind: 'task', ...task.address }), {
+            address: task.address, version: task.version, state: task.state, claimed: task.claim !== undefined,
+            ...(task.returnToAccept === undefined ? {} : { returnToAccept: task.returnToAccept }),
+        });
+    }
+    return bases;
 }
 
 export function readSavedTaskHandoverSelections(

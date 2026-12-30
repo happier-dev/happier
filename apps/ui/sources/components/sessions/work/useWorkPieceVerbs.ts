@@ -1,0 +1,224 @@
+import * as React from 'react';
+import type { TodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+
+import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
+import { t } from '@/text';
+
+import { describePieceRefusal, moveOwnTask } from './editOwnTask';
+import { useSessionWorkSources } from './sessionWorkSources';
+import { readTaskPieceBases, type TaskPieceBasis } from './sessionWorkTaskItems';
+import type { WorkPiece } from './workPieces';
+import { describeGoOnFailure, useWorkStops, type WorkStops } from './workStops';
+
+export type WorkPieceVerb = 'again' | 'accept' | 'leave';
+const VERBS = ['again', 'accept', 'leave'] as const;
+
+/** Where a piece that was left out stood before, and the version leaving it out made. */
+type Left = Readonly<{ state: TodoStateV1; version: number; held: boolean }>;
+
+export type WorkPieceOutcome = Readonly<{
+    verb: WorkPieceVerb | 'back';
+    /** What came of it for each chosen piece; a skipped one never fitted. */
+    rows: readonly Readonly<{ key: string; title: string; status: 'ok' | 'failed' | 'skipped'; word: string; why?: string }>[];
+    /** What one Undo takes back, while it stands here. */
+    left?: ReadonlyMap<string, Left>;
+    /** How many came back without whoever had them. */
+    freed?: number;
+}>;
+
+export type WorkPieceVerbs = Readonly<{
+    /** Only what fits at least one of them, with how many it fits. */
+    offers: readonly Readonly<{ verb: WorkPieceVerb; applies: number }>[];
+    busy: WorkPieceOutcome['verb'] | null;
+    run: (verb: WorkPieceVerb) => Promise<void>;
+    /** Once more for those that failed, as they stand now. */
+    retry: (outcome: WorkPieceOutcome) => Promise<void>;
+    /** Takes back everything that was left out. */
+    undo: (outcome: WorkPieceOutcome) => Promise<void>;
+}>;
+
+/** Those on a piece that can go on again: failed, or stopped by somebody. */
+function readRestartable({ failedHelpers, stoppedHelpers }: WorkStops, piece: WorkPiece): Readonly<{ failed: readonly string[]; stopped: readonly string[] }> {
+    if (piece.group !== 'failed' && piece.group !== 'stopped') return { failed: [], stopped: [] };
+    return {
+        failed: piece.workerKeys.filter(key => {
+            const helper = failedHelpers.get(key);
+            return helper !== undefined && helper.outcome?.status !== 'pending' && helper.outcome?.status !== 'done';
+        }),
+        stopped: piece.workerKeys.filter(key => stoppedHelpers.some(helper => helper.key === key)),
+    };
+}
+
+/** What waits, failed or came back. Work somebody is on right now is stopped, not left out. */
+const LEAVABLE: ReadonlySet<WorkPiece['group']> = new Set<WorkPiece['group']>(['waiting', 'can_start', 'failed', 'ready_for_review']);
+
+function fits(verb: WorkPieceOutcome['verb'], piece: WorkPiece, basis: TaskPieceBasis | undefined, stops: WorkStops): boolean {
+    switch (verb) {
+        case 'again': {
+            if (basis?.state === 'canceled') return true;
+            const { failed, stopped } = readRestartable(stops, piece);
+            return failed.length + stopped.length > 0;
+        }
+        case 'accept': return piece.group === 'ready_for_review' && basis?.returnToAccept !== undefined;
+        case 'leave': return basis?.state !== undefined && LEAVABLE.has(piece.group);
+        case 'back': return basis?.state === 'canceled';
+    }
+}
+
+export function describePieceVerb(verb: WorkPieceVerb): string {
+    return verb === 'again' ? t('sessionWork.workflowCapacity.retry') : verb === 'accept' ? t('stepIn.pieces.accept') : t('stepIn.pieces.leave');
+}
+
+/** What can be done with the chosen pieces themselves, each through whoever owns it: its Task, or the helper that has it. */
+export function useWorkPieceVerbs(input: Readonly<{
+    pieces: readonly WorkPiece[];
+    selection: ReadonlySet<string>;
+    onOutcome: (outcome: WorkPieceOutcome) => void;
+}>): WorkPieceVerbs {
+    const { pieces, selection, onOutcome } = input;
+    const sources = useSessionWorkSources();
+    const stops = useWorkStops();
+    const bases = React.useMemo(() => readTaskPieceBases(sources?.taskItems), [sources?.taskItems]);
+    const { acceptSelectedTaskReturns, binding } = useMountedActionExecution(stops.lead?.serverId);
+    const [busy, setBusy] = React.useState<WorkPieceOutcome['verb'] | null>(null);
+    const running = React.useRef(false);
+    const scope = binding?.scope;
+
+    const accept = async (chosen: readonly WorkPiece[]): Promise<ReadonlyMap<string, string>> => {
+        const problems = new Map(chosen.map(({ key }) => [key, t('errors.operationFailed')]));
+        if (!binding?.isCurrent()) return problems;
+        const answers = await acceptSelectedTaskReturns(binding, chosen.map(({ key }) => {
+            const { address, version, returnToAccept } = bases.get(key)!;
+            return { ...address, expectedVersion: version, returnVersion: returnToAccept! };
+        }));
+        answers.forEach(({ result }, index) => {
+            const { key } = chosen[index]!;
+            if (!result.ok) {
+                problems.set(key, describePieceRefusal(result.errorCode, result.error));
+                return;
+            }
+            const answer = result.result as Readonly<{ status?: string; reason?: string }>;
+            if (answer.status === 'applied') problems.delete(key);
+            else problems.set(key, describePieceRefusal(answer.reason ?? 'invalid_action_output'));
+        });
+        return problems;
+    };
+
+    /** Personal Tasks can share one list row: each write ends before the next begins. */
+    const move = async (chosen: readonly WorkPiece[], change: (key: string) => Readonly<{ state: TodoStateV1; expectedVersion: number }>) => {
+        const problems = new Map<string, string>();
+        const versions = new Map<string, number>();
+        for (const { key } of chosen) {
+            const answer = scope ? await moveOwnTask(scope, bases.get(key)!.address, change(key)) : { problem: t('errors.operationFailed') };
+            if ('problem' in answer) problems.set(key, answer.problem);
+            else versions.set(key, answer.version);
+        }
+        return { problems, versions };
+    };
+
+    const goOnAgain = async (chosen: readonly WorkPiece[]): Promise<ReadonlyMap<string, string>> => {
+        const leftOut = chosen.filter(({ key }) => bases.get(key)?.state === 'canceled');
+        const restartable = new Map(chosen.filter(piece => !leftOut.includes(piece)).map(piece => [piece.key, readRestartable(stops, piece)]));
+        const all = [...restartable.values()];
+        const [tried, wentOn, { problems }] = await Promise.all([
+            stops.tryAgain([...new Set(all.flatMap(({ failed }) => failed))]),
+            stops.goOn([...new Set(all.flatMap(({ stopped }) => stopped))]),
+            move(leftOut, key => ({ state: 'unstarted', expectedVersion: bases.get(key)!.version })),
+        ]);
+        const outcomes = new Map([...tried, ...wentOn].map(outcome => [outcome.target.key, outcome]));
+        for (const [key, { failed, stopped }] of restartable) {
+            const missed = [...failed, ...stopped].find(helper => outcomes.get(helper)?.status !== 'done');
+            if (missed !== undefined) problems.set(key, describeGoOnFailure(outcomes.get(missed)) ?? t('stepIn.noAnswer'));
+        }
+        return problems;
+    };
+
+    const act = async (verb: WorkPieceOutcome['verb'], chosen: readonly WorkPiece[], before?: WorkPieceOutcome) => {
+        if (running.current) return;
+        // What was just left out goes back from the version that made, whether or not this page has read it again.
+        const undoing = verb === 'back' && before?.verb === 'leave';
+        const fitting = chosen.filter(piece => undoing || fits(verb, piece, bases.get(piece.key), stops));
+        running.current = true;
+        setBusy(verb);
+        try {
+            let left = before?.left;
+            let problems: ReadonlyMap<string, string>;
+            if (verb === 'accept') problems = fitting.length === 0 ? new Map() : await accept(fitting);
+            else if (verb === 'again') problems = await goOnAgain(fitting);
+            else if (verb === 'back') {
+                ({ problems } = await move(fitting, key => {
+                    const known = left?.get(key);
+                    return { state: known?.state ?? 'unstarted', expectedVersion: undoing ? known!.version : bases.get(key)!.version };
+                }));
+            } else {
+                const moved = await move(fitting, key => ({ state: 'canceled', expectedVersion: bases.get(key)!.version }));
+                problems = moved.problems;
+                left = new Map([...(left ?? []), ...[...moved.versions].map(([key, version]) => {
+                    const { state, claimed } = bases.get(key)!;
+                    const held = claimed || state === 'started';
+                    return [key, { state: held ? 'unstarted' : state!, version, held }] as const;
+                })]);
+            }
+            const words = describeOutcomeWords(verb);
+            const now = chosen.map((piece): WorkPieceOutcome['rows'][number] => {
+                const { key, title } = piece;
+                if (!fitting.includes(piece)) return { key, title, status: 'skipped', word: describePieceGroup(piece.group) };
+                const why = problems.get(key);
+                return why === undefined ? { key, title, status: 'ok', word: words.done } : { key, title, status: 'failed', word: words.not, why };
+            });
+            const order = { failed: 0, ok: 1, skipped: 2 };
+            const again = new Set(now.map(({ key }) => key));
+            const rows = [...now, ...(undoing ? [] : before?.rows.filter(({ key }) => !again.has(key)) ?? [])].sort((a, b) => order[a.status] - order[b.status]);
+            const freed = verb === 'back' ? rows.filter(({ key, status }) => status === 'ok' && left?.get(key)?.held).length : 0;
+            onOutcome({ verb, rows, ...(left?.size ? { left } : {}), ...(freed > 0 ? { freed } : {}) });
+        } finally {
+            running.current = false;
+            setBusy(null);
+        }
+    };
+    const chosen = pieces.filter(({ key }) => selection.has(key));
+    return {
+        busy,
+        offers: VERBS.flatMap(verb => {
+            const applies = chosen.filter(piece => fits(verb, piece, bases.get(piece.key), stops)).length;
+            return applies > 0 ? [{ verb, applies }] : [];
+        }),
+        run: verb => act(verb, chosen),
+        retry: outcome => {
+            const failed = new Set(outcome.rows.filter(({ status }) => status === 'failed').map(({ key }) => key));
+            return act(outcome.verb, pieces.filter(({ key }) => failed.has(key)), outcome);
+        },
+        undo: outcome => act('back', pieces.filter(({ key }) => outcome.left?.has(key)), outcome),
+    };
+}
+
+function describeOutcomeWords(verb: WorkPieceOutcome['verb']): Readonly<{ done: string; not: string }> {
+    switch (verb) {
+        case 'again': return { done: t('stepIn.pieces.goesOn'), not: t('stepIn.pieces.notOn') };
+        case 'accept': return { done: t('stepIn.pieces.accepted'), not: t('stepIn.pieces.notAccepted') };
+        case 'leave': return { done: t('stepIn.pieces.left'), not: t('stepIn.pieces.notLeft') };
+        case 'back': return { done: t('stepIn.pieces.isBack'), not: t('stepIn.pieces.notBack') };
+    }
+}
+
+/** "3 accepted, 1 not": the whole of it in one line, by its name where it was one piece. */
+export function describePieceOutcome({ verb, rows }: WorkPieceOutcome): string {
+    const count = (wanted: typeof rows[number]['status']) => rows.filter(({ status }) => status === wanted).length;
+    const done = count('ok');
+    const failed = count('failed');
+    const skipped = count('skipped');
+    if (rows.length === 1) return `${rows[0]!.title}: ${rows[0]!.word}`;
+    const said = verb === 'again' ? t('stepIn.pieces.countOn', { count: done })
+        : verb === 'accept' ? t('stepIn.pieces.countAccepted', { count: done })
+        : verb === 'leave' ? t('stepIn.pieces.countLeft', { count: done }) : t('stepIn.pieces.countBack', { count: done });
+    return [said, failed > 0 ? t('stepIn.pieces.countNot', { count: failed }) : null, skipped > 0 ? t('stepIn.pieces.countSkipped', { count: skipped }) : null]
+        .filter(Boolean).join(', ');
+}
+
+/** What it means for them afterwards, where that isn't plain: left out isn't lost, and what came back may have nobody. */
+export function describePieceAftermath({ verb, rows, freed }: WorkPieceOutcome): string | null {
+    const count = rows.filter(({ status }) => status === 'ok').length;
+    if (verb === 'leave' && count > 0) return t('stepIn.pieces.stays', { count });
+    return freed ? t('stepIn.pieces.nobody', { count: freed, total: count }) : null;
+}

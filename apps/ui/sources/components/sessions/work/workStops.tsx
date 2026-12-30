@@ -209,12 +209,12 @@ export type WorkStops = Readonly<{
     goOn: (keys: readonly string[]) => Promise<readonly WorkGoOnOutcome[]>;
     failedHelpers: ReadonlyMap<string, FailedWorkHelper>;
     /** Goes on with helpers that failed, the way Go on does after a Stop. */
-    tryAgain: (keys: readonly string[]) => Promise<void>;
+    tryAgain: (keys: readonly string[]) => Promise<readonly WorkGoOnOutcome[]>;
 }>;
 
 const NO_STOPS: WorkStops = {
     lead: null, helpers: 'known', records: new Map(), stop: () => {}, stopAll: () => {}, stoppingAll: false, standstill: null, retryable: () => [], retry: () => {},
-    stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [], failedHelpers: new Map(), tryAgain: async () => {},
+    stoppedHelpers: [], goOnOutcomes: new Map(), goOn: async () => [], failedHelpers: new Map(), tryAgain: async () => [],
 };
 const WorkStopsContext = React.createContext<WorkStops>(NO_STOPS);
 const WorkStandstillContext = React.createContext<WorkStandstill | null>(null);
@@ -599,14 +599,15 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
         return failed ? [[item.key, { key: item.key, ...(attempt?.turnId === failed.turnId ? { outcome: attempt.outcome } : {}) }] as const] : [];
     })) : NO_STOPS.failedHelpers;
     const tryAgain = async (keys: readonly string[]) => {
-        if (!binding?.isCurrent() || !lead) return;
-        const wentOn = await Promise.all([...new Set(keys)].map(async key => {
+        if (!binding?.isCurrent() || !lead) return [];
+        const wentOn: string[] = [];
+        const outcomes = await Promise.all([...new Set(keys)].map(async key => {
             const failed = readFailedHelper(lead, currentRows.current.get(key), resumeFacts.get(key));
             if (!failed) return [];
             const { target, session, turnId } = failed;
             const previous = latestAttempts.current.get(key);
             const same = previous?.turnId === turnId ? previous : undefined;
-            if (same?.outcome.status === 'pending' || same?.outcome.status === 'done') return [];
+            if (same?.outcome.status === 'pending' || same?.outcome.status === 'done') return [same.outcome];
             // One failure is answered by one message, also when its first reply was lost.
             const localId = same?.localId ?? randomUUID();
             const publish = (outcome: WorkGoOnOutcome, nextId = localId) => {
@@ -617,9 +618,11 @@ export function WorkStopsProvider(props: React.PropsWithChildren<Readonly<{
             publish({ target, status: 'pending' });
             const { outcome, closed } = await sendGoOn(target, session, { localId, message: t('stepIn.goOnMessage') });
             publish(outcome, closed ? randomUUID() : localId);
-            return outcome.status === 'done' ? [key] : [];
+            if (outcome.status === 'done') wentOn.push(key);
+            return [outcome];
         }));
-        record('went_on', wentOn.flat());
+        record('went_on', wentOn);
+        return outcomes.flat();
     };
     return (
         <WorkStopsContext.Provider value={{ lead, helpers, records, stop, stopAll, stoppingAll, standstill, retryable, retry: keys => stop(retryable(keys)), stoppedHelpers, goOnOutcomes, goOn, failedHelpers, tryAgain }}>

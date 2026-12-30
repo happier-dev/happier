@@ -41,6 +41,10 @@ export const PluginWorkItemV1Schema = lazyZodSchema(() => z.strictObject({
     claim: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
     /** The last returner, only when there is no active claim. */
     returnedBy: z.optional(asProtocolZod(TodoClaimAttemptBindingV1ProtocolSchema)),
+    /** The version these facts were read at: what a change of this Task names. */
+    version: z.optional(TaskResourceVersionV1Schema),
+    /** The returned edition that waits for a person's Accept. */
+    returnToAccept: z.optional(TaskResourceVersionV1Schema),
     assigneeSessionId: z.optional(ItemId),
     savedTaskHandover: z.optional(z.readonly(z.strictObject({
       leadSessionId: ItemId, expectedVersion: TaskResourceVersionV1Schema,

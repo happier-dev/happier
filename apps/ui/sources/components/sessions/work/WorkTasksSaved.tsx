@@ -7,8 +7,9 @@ import type { PlanTaskSaveState } from '@/components/sessions/plans/planTaskSave
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
-import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
+
+import { WorkFootTray } from './WorkFootTray';
 
 export type WorkTasksCounts = Readonly<{ needsYou: number; review: number; working: number; open: number }>;
 
@@ -33,39 +34,29 @@ export function WorkTasksSaved(props: Readonly<{
     const said = counts === null ? t('session.planOutput.workAlreadySaved')
         : state.kind === 'saved' ? t('session.planOutput.workSaved', { count, ...counts }) : null;
     return (
-        <View style={styles.foot}>
-            <View testID="work-tasks-saved" style={styles.line}>
-                {said ? (
-                    <View style={styles.said}>
-                        <View style={styles.mark}><Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} /></View>
-                        <View style={styles.words}>
-                            {props.leadName === '' ? null : <Text variant="body" emphasis="semiBold">{props.leadName}</Text>}
-                            <Text variant="body" accessibilityLiveRegion="polite" style={styles.sentence}>{said}</Text>
-                        </View>
+        <WorkFootTray testID="work-tasks-saved">
+            {said ? (
+                <View style={styles.said}>
+                    <View style={styles.mark}><Icon name="check-circle" size={16} color={theme.colors.state.success.foreground} /></View>
+                    <View style={styles.words}>
+                        {props.leadName === '' ? null : <Text variant="body" emphasis="semiBold">{props.leadName}</Text>}
+                        <Text variant="body" accessibilityLiveRegion="polite" style={styles.sentence}>{said}</Text>
                     </View>
-                ) : (
-                    <View style={styles.answer}>
-                        <PlanTaskSave testID="work-tasks-save" of="work" flat state={state.kind === 'unsaved' ? { kind: 'saving' } : state} count={count}
-                            onSave={props.onSave} onCheck={props.onCheck} onOpen={props.onOpen} onSaveAsNew={props.onSaveAsNew} />
-                    </View>
-                )}
-                {pending ? null : (
-                    <IconButton testID="work-tasks-saved-close" iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.onClose} />
-                )}
-            </View>
-        </View>
+                </View>
+            ) : (
+                <View style={styles.answer}>
+                    <PlanTaskSave testID="work-tasks-save" of="work" flat state={state.kind === 'unsaved' ? { kind: 'saving' } : state} count={count}
+                        onSave={props.onSave} onCheck={props.onCheck} onOpen={props.onOpen} onSaveAsNew={props.onSaveAsNew} />
+                </View>
+            )}
+            {pending ? null : (
+                <IconButton testID="work-tasks-saved-close" iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.onClose} />
+            )}
+        </WorkFootTray>
     );
 }
 
 const styles = StyleSheet.create(theme => ({
-    foot: { paddingHorizontal: theme.space.s8 },
-    line: {
-        flexDirection: 'row', alignItems: 'center', gap: theme.space.s10,
-        width: '100%', maxWidth: 622, alignSelf: 'center',
-        marginBottom: theme.space.s8, paddingVertical: theme.space.s10, paddingLeft: theme.space.s14, paddingRight: theme.space.s10,
-        borderRadius: 14, borderWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.border.default,
-        backgroundColor: theme.colors.edge.floatingFill, ...shadowLevelStyle(theme.colors.shadowLevels[6]),
-    },
     said: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s10 },
     mark: { width: 16, alignItems: 'center' },
     words: { flex: 1, minWidth: 0 },

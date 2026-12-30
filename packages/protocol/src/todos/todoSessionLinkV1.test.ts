@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyTodoSessionLinkV1, buildTodoSessionLinkKeyV1, TodoItemV1Schema, TodoItemV1StoredSchema,
   TodoSessionLinkInputV1Schema, type TodoItemV1,
-  createTodoItemV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
+  bindTodoClaimV1, createTodoItemV1, updateTodoItemV1, changeTodoAskV1, transitionTodoItemV1, transitionTodoClaimV1, resolveTodoStateV1,
   projectTodoSessionLinkFailureV1,
   readTodoLeadSessionIdV1, resolveTodoSessionLinkInputV1,
 } from './todoSessionLinkV1.js';
@@ -90,6 +90,25 @@ describe('stored Todo session linking', () => {
     const edited = updateTodoItemV1(taken.todo, { assignee: { ...person, accountId: 'new-responsible' } }, 3);
     expect(edited).toMatchObject({ owner: 'new-responsible', assignee: { kind: 'session', ...worker }, attemptBinding: worker });
     expect(updateTodoItemV1(legacy, { owner: null }, 4).owner).toBeUndefined();
+  });
+
+  it('takes a canceled Task from the Session that worked on it, and from nobody else', () => {
+    const worker = { sessionId: 'worker', runId: 'run' };
+    const assignee = { kind: 'session' as const, sessionId: worker.sessionId };
+    const task = createTodoItemV1({ id: 'one', title: 'One' }, 1);
+    const taken = bindTodoClaimV1(task, worker, 2);
+    const returned = transitionTodoClaimV1(taken, 'ready_for_review', { kind: 'result', report: 'Done' }, worker, undefined, 3);
+    if (!returned.ok) throw new Error(returned.reason);
+    const lead = { ...task, group: true as const, assignee, attemptBinding: worker, settledClaim: { attempt: worker } };
+    const assignees = [
+      taken, { ...returned.todo, settledClaim: { attempt: worker } }, { ...task, assignee }, { ...taken, assignee: { ...assignee, sessionId: 'next' } }, lead,
+    ].map(todo => {
+      const canceled = transitionTodoItemV1(todo, 'canceled', 4);
+      return [canceled, transitionTodoItemV1(canceled, 'unstarted', 5)].map(item => item.assignee?.kind === 'session' ? item.assignee.sessionId : undefined);
+    });
+    // Its spending still counts: the job remembers who worked on it.
+    for (const todo of [taken, returned.todo]) expect(transitionTodoItemV1(todo, 'canceled', 4).previousWorkerSessionIds).toEqual(['worker']);
+    expect(assignees).toEqual([[undefined, undefined], [undefined, undefined], ['worker', 'worker'], ['next', 'next'], ['worker', 'worker']]);
   });
 
   it('creates a Task with Responsible and no ask', () => {

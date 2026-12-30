@@ -219,6 +219,8 @@ async function readWorkItems(
                 ...(snapshot.taskReadiness === undefined ? {} : { readiness: snapshot.taskReadiness }),
                 ...(detail?.claim !== undefined ? { claim: detail.claim.attemptBinding }
                     : detail?.earlierResult !== undefined ? { returnedBy: detail.earlierResult.by } : {}),
+                ...(expectedVersion === undefined ? {} : { version: expectedVersion }),
+                ...(detail?.acceptance?.asked ? { returnToAccept: detail.acceptance.returnVersion } : {}),
                 ...(detail?.assignedAgent?.sessionId === undefined ? {} : { assigneeSessionId: detail.assignedAgent.sessionId }),
                 ...(savedLeadSessionId === undefined || expectedVersion === undefined ? {} : {
                     savedTaskHandover: { leadSessionId: savedLeadSessionId, expectedVersion },
