@@ -93,7 +93,7 @@ it('uses the real source child evidence, reads once on presentation, and retains
     expect(sessionReads).toEqual(['session']);
     expect(current!.activity.get(before!.pieces[0]!.key)).toMatchObject({ sessionId: 'session', agentId: 'codex', lastAttempt: 'failed' });
     expect(current!.activity.get(before!.pieces[1]!.key)?.lastAttempt).toBeUndefined();
-    expect(before!.pieces[0]!.group).toBe('stopped');
+    expect(before!.pieces[0]!.group).toBe('failed');
     expect(before!.pieces[1]!.group).toBe('done');
     expect(current!.parent?.phases.map(item => item.task?.ref.entryId)).toEqual(['phase', 'sibling']);
     expect(current!.path.map(item => item.ref.entryId)).toEqual(['job']);

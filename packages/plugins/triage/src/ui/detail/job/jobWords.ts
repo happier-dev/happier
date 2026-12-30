@@ -20,11 +20,11 @@ export type TriageJobWords = Readonly<{
 
 /** The Task's own status mark: a piece's group says more in words, never in a second mark. */
 export const TRIAGE_JOB_GROUP_STATUS: Readonly<Record<PieceGroup, TaskStatusCategory>> = Object.freeze({
-  needs_you: 'started', working: 'started', ready_for_review: 'started', stopped: 'started',
+  needs_you: 'started', failed: 'started', working: 'started', ready_for_review: 'started', stopped: 'started',
   can_start: 'unstarted', waiting: 'unstarted', done: 'completed', canceled: 'canceled',
 });
 
-const NOW_ORDER = ['needs_you', 'ready_for_review', 'working', 'can_start', 'stopped'] as const satisfies readonly PieceGroup[];
+const NOW_ORDER = ['needs_you', 'failed', 'ready_for_review', 'working', 'can_start', 'stopped'] as const satisfies readonly PieceGroup[];
 const FINISHED: ReadonlySet<PieceGroup> = new Set(['done', 'canceled']);
 
 export function triageJobPhaseTally(pieces: readonly TriageJobPiece[], complete: boolean): Readonly<{
@@ -54,6 +54,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     const open = new Set(model.pieces.filter(piece => !FINISHED.has(piece.group)).map(piece => piece.key));
     const group: Record<PieceGroup, string> = {
       needs_you: text('plugins.triage.tasks.job.needsYou', 'Needs you'),
+      failed: text('plugins.triage.tasks.job.failed', 'Failed'),
       can_start: text('plugins.triage.tasks.job.canStart', 'Can start'),
       working: text('plugins.triage.tasks.job.working', 'Working'),
       waiting: text('plugins.triage.tasks.job.waiting', 'Waiting'),
@@ -64,6 +65,7 @@ export function useTriageJobWords(model: TriageJobModel): TriageJobWords {
     };
     const some: Record<(typeof NOW_ORDER)[number], (value: number) => string> = {
       needs_you: value => count('tasks.job.countNeedYou', value, { one: '{count} needs you', other: '{count} need you' }),
+      failed: value => count('tasks.job.countFailed', value, { one: '{count} failed', other: '{count} failed' }),
       ready_for_review: value => count('tasks.job.countReview', value, { one: '{count} ready for review', other: '{count} ready for review' }),
       working: value => count('tasks.job.countWorking', value, { one: '{count} working', other: '{count} working' }),
       can_start: value => count('tasks.job.countCanStart', value, { one: '{count} can start', other: '{count} can start' }),
