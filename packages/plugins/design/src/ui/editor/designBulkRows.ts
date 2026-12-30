@@ -4,7 +4,7 @@
  * as far as the text of a cell allows (a number, a switch, an option, a theme); `applyDesignParameters` stays the one
  * owner that accepts or refuses them.
  */
-import { parseCsv } from '@happier-dev/plugin-ui/presentation';
+import { parseCsv } from '@happier-dev/plugin-ui/data';
 import type { applyDesignParameters } from '../../artifacts/designParameters.js';
 import type {
   DesignParameterV1,

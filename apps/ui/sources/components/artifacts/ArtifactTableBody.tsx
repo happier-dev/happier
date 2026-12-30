@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { useWindowDimensions, View } from 'react-native';
-import { parseCsv } from '@happier-dev/plugin-ui/presentation';
+import { parseCsv } from '@happier-dev/plugin-ui/data';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { MarkdownTableAlignment } from '@/components/markdown/parseMarkdown';

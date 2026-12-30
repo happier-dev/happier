@@ -24,7 +24,6 @@ export {
   messageReactionKey, packAssetKey, summarizeMessageReactions,
   type MessageReactionPendingChange, type MessageReactionPillModel,
 } from '../data/messageReactionSummary.js';
-export { parseCsv } from '../data/parseCsv.js';
 export type { ThemeSelectionSurfaceBinding } from './themeSurface.js';
 export { ChartDatum, ChartMark, ChartInteractionProvider, type HappierChartDatum, type HappierChartDatumRenderer, type HappierChartDatumInteraction, type HappierChartDatumTrigger } from './data/ChartDatum.js';
 export type {
