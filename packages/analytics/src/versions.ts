@@ -131,6 +131,19 @@ function readAnswer(value: unknown): DeploymentVersionAnswer | undefined {
     return { ...(value.visitorId !== undefined ? { visitorId: value.visitorId } : {}), versions: value.versions };
 }
 
+function pinIsLive(pin: Pin, nowMs: number): boolean {
+    return pin.untilMs === null || pin.untilMs > nowMs;
+}
+
+function withoutExpiredVersions(answer: DeploymentVersionAnswer | undefined, nowMs: number): DeploymentVersionAnswer | undefined {
+    if (!answer) return undefined;
+    const versions = answer.versions.filter(version => {
+        const pin = version.assignment ?? version.retainedPin;
+        return !pin || pinIsLive(pin, nowMs);
+    });
+    return versions.length === answer.versions.length ? answer : { ...answer, versions };
+}
+
 function answerPins(answer: DeploymentVersionAnswer): Pin[] {
     return answer.versions.flatMap(({ assignment, retainedPin }) => {
         const pin = assignment ?? retainedPin;
@@ -224,10 +237,22 @@ export function createDeploymentVersions(options: Readonly<{
     function remember(allow: boolean) {
         try {
             if (allow && answer?.visitorId) {
+                const nowMs = Date.now();
                 globalThis.localStorage?.setItem(storageKey, JSON.stringify({
-                    visitorId: answer.visitorId, pins: answerPins(answer),
+                    visitorId: answer.visitorId, pins: answerPins(answer).filter(pin => pinIsLive(pin, nowMs)),
                 }));
             } else if (!allow) globalThis.localStorage?.removeItem(storageKey);
+        } catch {
+            // Access to local storage is optional, including in browsers.
+        }
+    }
+    function removeExpiredStoredPins(nowMs: number) {
+        const stored = readStored();
+        if (!isIdentifier(stored.visitorId) || !Array.isArray(stored.pins)) return;
+        const pins = stored.pins.filter(pin => isPin(pin) && pinIsLive(pin, nowMs));
+        if (pins.length === stored.pins.length) return;
+        try {
+            globalThis.localStorage?.setItem(storageKey, JSON.stringify({ visitorId: stored.visitorId, pins }));
         } catch {
             // Access to local storage is optional, including in browsers.
         }
@@ -250,6 +275,7 @@ export function createDeploymentVersions(options: Readonly<{
             if ((hydrated || sameHydrationView) && (allow || ordinaryAnswer) && !visit.signal?.aborted) {
                 if (hydrated) hydrationView = visit.view;
                 hydrated = false;
+                answer = withoutExpiredVersions(answer, Date.now());
                 remember(allow);
                 return answer;
             }
@@ -268,13 +294,21 @@ export function createDeploymentVersions(options: Readonly<{
                 pins: allow ? visit.pins ?? previousPins ?? stored.pins ?? [] : [],
             });
             if (currentVisit !== visit || visit.signal?.aborted || !result) return undefined;
-            answer = result;
+            answer = withoutExpiredVersions(result, Date.now());
             remember(allow);
             return answer;
         },
         variant<T>(key: string, original?: T): string | number | T | undefined {
             if (currentVisit?.signal?.aborted) return original;
-            return readValue(answer?.versions.find(version => version.key === key)?.value) ?? original;
+            const version = answer?.versions.find(version => version.key === key);
+            const pin = version?.assignment ?? version?.retainedPin;
+            const nowMs = Date.now();
+            if (pin && !pinIsLive(pin, nowMs)) {
+                answer = withoutExpiredVersions(answer, nowMs);
+                removeExpiredStoredPins(nowMs);
+                return original;
+            }
+            return readValue(version?.value) ?? original;
         },
     };
 }

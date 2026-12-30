@@ -34,11 +34,15 @@ export type DeploymentVersionRuleV1 = z.infer<typeof DeploymentVersionRuleV1Sche
 const shares = z.array(z.object({ versionId: identifier, percent }).strict()).min(2)
     .refine(items => Math.abs(items.reduce((total, item) => total + item.percent, 0) - 100) < 1e-9 &&
         new Set(items.map(item => item.versionId)).size === items.length, 'Version shares must be distinct and total 100%');
-const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nullable() };
+const testTiming = { newVisitorsUntilMs: time.nullable(), resultOnMs: time.nullable(), endsAtMs: time.optional() };
+export function deploymentVersionOuterEndIsValidV1(resultOnMs: number | null, endsAtMs: number | undefined): boolean {
+    return endsAtMs === undefined || (resultOnMs !== null && endsAtMs >= resultOnMs);
+}
 export const DeploymentVersionTestV1Schema = z.object({
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
+    startOperandsDigest: z.hash('sha256').optional(),
     reweightedFromAllocationRevision: revision.optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
 }).strict();
@@ -186,13 +190,19 @@ export const DeploymentVersionCountedResultsV1Schema = z.array(z.strictObject({
 export type DeploymentVersionCountedResultV1 = z.infer<typeof DeploymentVersionCountedResultsV1Schema>[number];
 export const DeploymentVersionStartInputV1Schema = z.object({
     ...writeFields, shares, ...testTiming, ruleId: identifier.optional(), counted: startCountedPlan.optional(),
-}).strict();
+}).strict().refine(({ resultOnMs, endsAtMs }) => deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs));
 export const DeploymentVersionPauseInputV1Schema = z.object({ ...writeFields, enrollmentPaused: z.boolean() }).strict();
-export const DeploymentVersionStopInputV1Schema = z.object(writeFields).strict();
+export const DeploymentVersionStopInputV1Schema = z.object({ ...writeFields, allocationRevision: revision.optional() }).strict();
 export const DeploymentVersionKeepInputV1Schema = z.object({ ...writeFields, versionId: identifier }).strict();
-export const DeploymentVersionTurnOffInputV1Schema = DeploymentVersionStopInputV1Schema;
+export const DeploymentVersionTurnOffInputV1Schema = z.object(writeFields).strict();
 export const DeploymentVersionSetAudienceInputV1Schema = z.object({ ...writeFields, rules: z.array(DeploymentVersionRuleV1Schema) }).strict();
-export const DeploymentVersionWriteResultV1Schema = z.object({ environmentId: identifier, key: storedText, revision }).strict();
+export const DeploymentVersionWriteResultV1Schema = z.object({
+    environmentId: identifier, key: storedText, revision,
+    testId: identifier.optional(), round: revision.optional(), allocationRevision: revision.optional(),
+}).strict();
+export const DeploymentVersionStartResultV1Schema = DeploymentVersionWriteResultV1Schema.extend({
+    testId: identifier, round: revision, allocationRevision: revision,
+});
 export const DeploymentVersionAskInputV1Schema = z.object({ serverId: identifier, environmentId: identifier, key: storedText }).strict();
 export const DeploymentVersionAskResultV1Schema = z.object({ status: z.enum(['asked', 'alreadyAsked']) }).strict();
 export const DeploymentVersionListInputV1Schema = z.object({
@@ -307,6 +317,15 @@ export type DeploymentVersionDecisionAudienceV1 = DeploymentVersionAudienceFacts
 
 const rulePriority = { team: 0, person: 1, group: 2, share: 3, everyone: 4 } as const;
 
+export function deploymentVersionReadingReachedV1(test: NonNullable<DeploymentVersionServingV1['test']>, nowMs: number): boolean {
+    return test.state === 'finished' || (test.resultOnMs !== null && nowMs >= test.resultOnMs);
+}
+
+export function deploymentVersionEnrollmentClosedV1(test: NonNullable<DeploymentVersionServingV1['test']>, nowMs: number): boolean {
+    return deploymentVersionReadingReachedV1(test, nowMs)
+        || (test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs);
+}
+
 export function decideDeploymentVersionV1(
     row: { key: string; revision: number; serving: DeploymentVersionServingV1 },
     visitor: DeploymentVersionAnswerInputV1,
@@ -347,7 +366,10 @@ export function decideDeploymentVersionV1(
     const reason = rule.off ? 'off' : rule.kind;
     const tested = test?.ruleId === rule.id && (test.state === 'running' || test.state === 'finished');
     if (!tested) return selected(ordinary, reason, groupName);
-    if (test.state === 'finished' || (test.resultOnMs !== null && nowMs >= test.resultOnMs)) {
+    const readingReached = deploymentVersionReadingReachedV1(test, nowMs);
+    const untilMs = test.endsAtMs ?? test.resultOnMs;
+    if ((test.endsAtMs !== undefined && nowMs >= test.endsAtMs)
+        || (readingReached && (test.endsAtMs === undefined || visitorId === undefined))) {
         return selected(originalVersionId, 'test', groupName);
     }
     if (visitorId === undefined) return selected(ordinary, reason, groupName);
@@ -359,7 +381,7 @@ export function decideDeploymentVersionV1(
     if (retained) {
         const versionId = test.shares.some(share => share.versionId === retained.versionId && share.percent > 0)
             ? retained.versionId : originalVersionId;
-        return selected(versionId, 'test', groupName, undefined, { ...retained, untilMs: test.resultOnMs });
+        return selected(versionId, 'test', groupName, undefined, { ...retained, untilMs });
     }
 
     let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
@@ -368,16 +390,15 @@ export function decideDeploymentVersionV1(
         return bucket < 0;
     })?.versionId;
     if (!versionId) return selected(ordinary, reason, groupName);
-    const previouslyAssigned = visitor.pins.some(pin => pin.testId === test.id && pin.visitorId === visitorId
+    const pin = visitor.pins.find(pin => pin.testId === test.id && pin.visitorId === visitorId
         && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);
-    const enrollmentClosed = test.enrollmentPaused === true
-        || (test.newVisitorsUntilMs !== null && nowMs >= test.newVisitorsUntilMs);
-    if (!previouslyAssigned && enrollmentClosed) {
+    if (readingReached && pin) return selected(versionId, 'test', groupName, undefined, { ...pin, untilMs });
+    if (!pin && (test.enrollmentPaused || deploymentVersionEnrollmentClosedV1(test, nowMs))) {
         return selected(originalVersionId, 'test', groupName);
     }
     return selected(versionId, 'test', groupName, {
         testId: test.id, visitorId, versionId, round: test.round,
-        allocationRevision: test.allocationRevision, untilMs: test.resultOnMs,
+        allocationRevision: test.allocationRevision, untilMs,
     });
 }
 

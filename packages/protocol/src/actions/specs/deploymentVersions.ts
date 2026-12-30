@@ -7,7 +7,7 @@ import {
     DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1, DeploymentVersionListInputV1Schema, DeploymentVersionListResultV1Schema,
     DeploymentVersionSaveInputV1Schema, DeploymentVersionStartInputV1Schema, DeploymentVersionPauseInputV1Schema, DeploymentVersionStopInputV1Schema,
     DeploymentVersionKeepInputV1Schema, DeploymentVersionTurnOffInputV1Schema, DeploymentVersionSetAudienceInputV1Schema,
-    DeploymentVersionWriteResultV1Schema,
+    DeploymentVersionWriteResultV1Schema, DeploymentVersionStartResultV1Schema,
     DEPLOYMENT_VERSION_ASK_HTTP_PATH_V1, DeploymentVersionAskInputV1Schema, DeploymentVersionAskResultV1Schema,
 } from '../../deployments/deploymentVersionsV1.js';
 import { homeDomainActionRow } from './homeDomainRow.js';
@@ -42,7 +42,7 @@ export function deploymentVersionActionSpecsV1() {
         { ...homeDomainActionRow({
             ...versionWrite, id: DEPLOYMENT_VERSION_START_ACTION_ID_V1, title: 'Start test with visitors', description: 'Start test with visitors',
             path: deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_START_ACTION_ID_V1), cliPath: ['deployments', 'versions', 'start'],
-            inputSchema: DeploymentVersionStartInputV1Schema, outputSchema: DeploymentVersionWriteResultV1Schema,
+            inputSchema: DeploymentVersionStartInputV1Schema, outputSchema: DeploymentVersionStartResultV1Schema,
         }), approvalScope: 'environment' as const },
         { ...homeDomainActionRow({
             ...versionWrite, id: DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1,

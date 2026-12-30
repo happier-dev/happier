@@ -167,3 +167,40 @@ describe('app-server audience', () => {
         expect(transport).toHaveBeenCalledTimes(2);
     });
 });
+
+it('uses the pinned version offline up to its deadline and replaces the stored pin on the next round', async () => {
+    const values = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+        getItem: (key: string) => values.get(key),
+        setItem: (key: string, value: string) => values.set(key, value),
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+        const endpoint = 'https://home.example.test/answer';
+        const first = { testId: 'trial', visitorId: 'visitor', versionId: 'b', allocationRevision: 2, untilMs: 30, round: 1 };
+        const second = { ...first, allocationRevision: 4, round: 2, versionId: 'c', untilMs: 60 };
+        const answer = (assignment: typeof first) => ({ visitorId: 'visitor', versions: [{ key: 'trial',
+            revision: assignment.allocationRevision, value: { kind: 'text' as const, text: assignment.versionId },
+            versionId: assignment.versionId, assignment }] });
+        const fetch = vi.fn<typeof globalThis.fetch>().mockResolvedValueOnce(Response.json(answer(second)));
+        const visit = { path: '/', consent: 'allowed' as const };
+        vi.setSystemTime(20);
+        const offline = Analytics.createDeploymentVersions({ endpoint, initialAnswer: answer(first) });
+        const stalePage = Analytics.createDeploymentVersions({ endpoint, initialAnswer: answer(first) });
+        await offline.load(visit);
+        expect(offline.variant('trial', 'original')).toBe('b');
+        expect(JSON.parse(values.get(`happier-versions:${endpoint}`)!).pins).toEqual([first]);
+        vi.setSystemTime(30);
+        expect.soft(offline.variant('trial', 'original')).toBe('original');
+        expect.soft(JSON.parse(values.get(`happier-versions:${endpoint}`)!).pins).toEqual([]);
+        const reopened = Analytics.createDeploymentVersions({ endpoint, fetch });
+        await reopened.load(visit);
+        expect(JSON.parse(String(fetch.mock.calls[0]?.[1]?.body)).pins).toEqual([]);
+        expect(reopened.variant('trial', 'original')).toBe('c');
+        expect(stalePage.variant('trial', 'original')).toBe('original');
+        expect(JSON.parse(values.get(`happier-versions:${endpoint}`)!).pins).toEqual([second]);
+    } finally {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+    }
+});

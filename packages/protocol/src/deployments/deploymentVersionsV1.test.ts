@@ -64,3 +64,42 @@ it('counts only rules that serve a change, on or off', () => {
         offFor: { us: false, people: [{ id: 'nora', name: null }], groups: [], share: 0 },
     });
 });
+
+it('separates enrollment, reading and outer expiry for new and pinned visitors', () => {
+    const test = {
+        id: 'trial', ruleId: 'everyone', round: 1, allocationRevision: 2, startedAtMs: 1,
+        shares: [{ versionId: 'a', percent: 0 }, { versionId: 'b', percent: 100 }],
+        newVisitorsUntilMs: 10, resultOnMs: 20, endsAtMs: 30,
+        state: 'running' as const, endedAtMs: null, keptVersionId: null,
+    };
+    const serving: DeploymentVersionServingV1 = {
+        versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } }, { id: 'b', value: { kind: 'text', text: 'Alternate' } }],
+        originalVersionId: 'a', allowedOrigins: [],
+        rules: [{ id: 'everyone', kind: 'everyone', off: true, versionId: 'a' }],
+        test,
+    };
+    const fresh = { path: '/', consent: 'allowed' as const, visitorId: 'visitor', pins: [] };
+    const pin = { testId: test.id, visitorId: 'visitor', versionId: 'b', allocationRevision: 2, untilMs: 30, round: 1 };
+    const returning = { ...fresh, pins: [pin] };
+    const refused = { ...returning, consent: 'refused' as const };
+    for (const [at, state, first, pinned] of [
+        [9, 'running', 'b', 'b'],
+        [10, 'running', 'a', 'b'],
+        [20, 'running', 'a', 'b'],
+        [20, 'finished', 'a', 'b'],
+        [19, 'finished', 'a', 'b'],
+        [30, 'finished', 'a', 'a'],
+        [30, 'running', 'a', 'a'],
+    ] as const) {
+        const row = { serving: { ...serving, test: { ...test, state } }, key: 'trial', revision: 2 };
+        expect.soft(decideDeploymentVersionV1(row, fresh, at)?.versionId).toBe(first);
+        expect.soft(decideDeploymentVersionV1(row, returning, at)?.versionId).toBe(pinned);
+        expect.soft(decideDeploymentVersionV1(row, refused, at)?.versionId).toBe('a');
+        if (at === 9) expect.soft(decideDeploymentVersionV1(row, fresh, at)?.assignment?.untilMs).toBe(30);
+        if (at === 20) {
+            const answer = decideDeploymentVersionV1(row, returning, at);
+            expect.soft(answer?.retainedPin).toEqual(pin);
+            expect.soft(answer?.assignment).toBeUndefined();
+        }
+    }
+});
