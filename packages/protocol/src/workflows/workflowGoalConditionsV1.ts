@@ -56,6 +56,7 @@ const measurementCriterion = z.strictObject({
 
 export const WorkflowGoalCriterionV1Schema = lazyZodSchema(() =>
   z.discriminatedUnion('kind', [qualitativeCondition, measurementCriterion]));
+export type WorkflowGoalCriterionV1 = z.infer<typeof WorkflowGoalCriterionV1Schema>;
 
 const namedMeasurementCriterion = z.extend(measurementCriterion, { measure: name, subject: name });
 

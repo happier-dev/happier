@@ -41,6 +41,27 @@ beforeEach(() => {
   vi.spyOn(installationStore, 'readOrCreateInstallationXWingSeed').mockImplementation(readMachineSecretGrantTestSeedForIdentity);
 });
 
+it('gives the computer the person whom the Home admitted to answer a goal condition of a stopped Session', async () => {
+  const machineId = 'machine';
+  // The installed daemon constructs this receiver without naming a Session scope.
+  const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain', logger: () => {} });
+  const seen: unknown[] = [];
+  for (const method of [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, RPC_METHODS.DAEMON_SESSION_GOAL_SET]) {
+    rpc.registerHandler(method, (_input, context) => { seen.push([method, context?.actingAccountId]); return { ok: true }; });
+  }
+  const send = async (method: string, source?: 'authenticated_home_socket') => await rpc.handleRequest({
+    method: `${machineId}:${method}`, params: {}, actingAccountId: 'colleague', callerAuthority: 'present_user',
+  }, undefined, source);
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'authenticated_home_socket');
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET, 'authenticated_home_socket');
+  await send(RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS);
+  expect(seen).toEqual([
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, 'colleague'],
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET, undefined],
+    [RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS, undefined],
+  ]);
+});
+
 it.each([
   { authority: 'present_user', mode: 'plain' }, { authority: 'account_automation', mode: 'plain' },
   { authority: 'present_user', mode: 'e2ee' }, { authority: 'account_automation', mode: 'e2ee' },

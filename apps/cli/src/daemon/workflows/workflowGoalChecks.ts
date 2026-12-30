@@ -68,7 +68,7 @@ export function createWorkflowGoalCheckSettlement(
     const retained = second ? await execution.producerBinding?.resolveWithBlock({
       blockId: KEEP_GOING_CHECK_STEP_ID, scope: { kind: 'outer', levels: 1 },
     }) : undefined;
-    if (second && (retained?.row?.lifecycle !== 'completed' || retained.block?.kind !== 'step'
+    if (second && (retained?.row?.lifecycle !== 'completed' || !retained.block || !('kind' in retained.block) || retained.block.kind !== 'step'
       || retained.block.document.text !== KEEP_GOING_CHECK_PROMPT)) return result;
     const check = retained?.row ?? invocation;
     const checkedOutput = second ? asObject(check.result) : output;

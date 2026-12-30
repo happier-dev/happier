@@ -5,7 +5,7 @@ import type { WorkflowAddressedReadingV1 } from './workflowReadingV1.js';
 import { atWorkflowDecimalPrecision, compareWorkflowDecimal, parseWorkflowMeasurementDecimal,
   type WorkflowExactDecimal } from './workflowDecimalV1.js';
 import { readCompleteWorkflowMetricWindowV1, type CompleteMetricPeriod } from './workflowMetricAnomalyV1.js';
-import type { WorkflowGoalConditionV1, WorkflowGoalConditionVerdictV1, WorkflowGoalEvidenceReasonV1,
+import type { WorkflowGoalCriterionV1, WorkflowGoalConditionVerdictV1, WorkflowGoalEvidenceReasonV1,
   WorkflowGoalEvidenceReferenceV1, WorkflowGoalSourceFailureV1, WorkflowGoalVerdictV1 } from './workflowGoalConditionsV1.js';
 
 export * from './workflowGoalConditionsV1.js';
@@ -43,13 +43,13 @@ export type WorkflowGoalEvidenceV1 = CriterionAddress & Readonly<{ revision: str
 );
 
 export type WorkflowGoalEvaluationInputV1 = Readonly<{
-  conditions: readonly WorkflowGoalConditionV1[];
+  conditions: readonly WorkflowGoalCriterionV1[];
   expected: Readonly<{ revision: string; basis: Basis; selections: readonly Selection[] }>;
   evidence: readonly WorkflowGoalEvidenceV1[];
 }>;
 
 type Outcome = Omit<WorkflowGoalConditionVerdictV1, 'conditionId' | 'coverage' | 'cases'>;
-type Measure = Extract<WorkflowGoalConditionV1, { kind: 'measure' }>;
+type Measure = Extract<WorkflowGoalCriterionV1, { kind: 'measure' }>;
 type ReadingBasis = Pick<Partial<Basis>, 'workload' | 'fixtures' | 'harness'> &
   Readonly<{ duration: number; sampleDuration?: number; expectedSamples?: number }>;
 type Measurement = Readonly<{ value: WorkflowExactDecimal; basis: ReadingBasis; invocation: InvocationAddress }>;
@@ -197,7 +197,7 @@ function evaluateSelectedProof(
 }
 
 function evaluateSelection(
-  condition: WorkflowGoalConditionV1,
+  condition: WorkflowGoalCriterionV1,
   selection: Selection,
   evidence: readonly WorkflowGoalEvidenceV1[],
   basis: Basis,
@@ -247,7 +247,7 @@ function aggregateOutcomes(outcomes: readonly Outcome[]): Outcome {
 }
 
 function evaluateScope(
-  condition: WorkflowGoalConditionV1,
+  condition: WorkflowGoalCriterionV1,
   selections: readonly Selection[],
   historical: readonly WorkflowGoalEvidenceV1[],
   expected: WorkflowGoalEvaluationInputV1['expected'],
@@ -277,7 +277,7 @@ export function assessWorkflowGoalV1({ conditions, expected, evidence }: Workflo
         selections.get(key) ?? [], allEvidence.get(key) ?? [], expected, target) };
     });
   });
-  const byCondition = new Map<WorkflowGoalConditionV1, typeof scopes>();
+  const byCondition = new Map<WorkflowGoalCriterionV1, typeof scopes>();
   for (const scope of scopes) {
     const group = byCondition.get(scope.condition);
     if (group) group.push(scope);

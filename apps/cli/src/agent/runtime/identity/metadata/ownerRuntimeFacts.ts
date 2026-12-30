@@ -100,8 +100,8 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
     }),
     z.strictObject({ conditionAnswer: asHostProtocolZod(SessionGoalAdmittedPersonAnswerV1Schema) }),
     z.strictObject({
-      conditions: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditions),
-      conditionChangeReason: asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditionChangeReason),
+      conditions: z.optional(asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditions)),
+      conditionChangeReason: z.optional(asHostProtocolZod(SessionGoalConditionMutationV1Schema.shape.conditionChangeReason)),
       expectedRevision: z.optional(asHostProtocolZod(SessionGoalExpectedRevisionV1Schema)),
     }),
   ])),

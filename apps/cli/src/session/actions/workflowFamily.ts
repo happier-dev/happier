@@ -188,7 +188,7 @@ type ApprovalRunCredentials = ReturnType<NonNullable<CliActionDepsParams['readWo
 type WorkflowActionArgs = Parameters<NonNullable<ActionExecutorDeps['workflowAction']>>[0] & Readonly<{
   pluginOrigin?: Readonly<{
     conversation: NonNullable<Awaited<ReturnType<typeof resolveWorkflowSessionConversation>>>;
-    authorized: import('@/daemon/workflows/invocationRecoveryObserver').WorkflowAuthorizedSession;
+    authorized: import('@/daemon/workflows/authorizedSession').WorkflowAuthorizedSession;
   }>;
 }>;
 

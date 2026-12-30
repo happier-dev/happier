@@ -1644,7 +1644,7 @@ export class RpcHandlerManager {
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_START
                     || targetMethod === SESSION_RPC_METHODS.EXECUTION_RUN_SEND)
                 && request.authorization?.kind === 'session.write' && request.authorization.sessionId === this.scopePrefix;
-            const admitsMachineGoalActor = this.scopeKind === 'machine'
+            const admitsMachineGoalActor = this.scopeKind !== 'session'
                 && request.method === `${this.scopePrefix}:${RPC_METHODS.DAEMON_SESSION_GOAL_SET_CONDITIONS}`
                 && (!machineAdmission?.success || machineAdmission.data.actorAccountId === request.actingAccountId);
             const actingAccountId = source === 'authenticated_home_socket' && (admitsSessionActor || admitsMachineGoalActor)

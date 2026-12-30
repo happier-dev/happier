@@ -1,3 +1,4 @@
+import type { WorkflowGoalCriterionV1 } from '../../../workflows/workflowGoalConditionsV1.js';
 import { pluginJsonValuesEqual } from '../../../plugins/contributions/jsonSchemaValues.js';
 import { areSessionGoalConditionsMetV1, matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, resolveSessionWorkStatePrimaryItemId, SESSION_GOAL_REVISION_CONFLICT } from './sessionWorkStatePrimary.js';
 import type { AdmittedSessionGoalEditV1, SessionGoalSetRequestV1 } from './sessionWorkStateRpc.js';
@@ -380,7 +381,7 @@ export function settleSessionGoalEditV1<TMetadata extends Record<string, unknown
   return { metadata: writeSessionWorkStateV1ToMetadata(metadata, merged), result: { ok: true, workState: merged } };
 }
 
-type CheckedCondition = NonNullable<SessionWorkStateItemV1['conditions']>[number];
+type CheckedCondition = WorkflowGoalCriterionV1;
 function snapshotGoalCondition(condition: CheckedCondition): SessionGoalConditionAnswerV1['condition'] {
   const { name } = condition;
   return condition.kind === 'qualitative'
