@@ -110,7 +110,9 @@ it('reads a Session that built only once somebody looks, then names it for each 
     expect(readSession).not.toHaveBeenCalled();
     const { id, at, look, designLook, also } = observation;
     expect((await source.controls()!.open(3, stop.signal)).observations).toMatchObject([{ id, at, look, designLook, also }]);
-    expect(source.controls()!.versions).toMatchObject([{ number: 3, added: true }, { number: 2, by: { name: 'Claude' } }]);
+    await vi.waitFor(() => expect(source.controls()!.versions).toMatchObject([
+        { number: 3, added: true }, { number: 2, by: { name: 'Claude' } },
+    ]));
 });
 
 it('says what is being repaired while its Session works on the newest build, and what went wrong after it', async () => {
@@ -131,9 +133,10 @@ it('says what is being repaired while its Session works on the newest build, and
         session: { read: async () => ({ agent: 'Claude', working }), watch: (_id, listener) => { changed = listener; }, open: vi.fn() },
     });
     await source.refresh();
+    await source.controls()!.open(3, stop.signal);
+    await vi.waitFor(() => expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] }));
     const newest = await source.controls()!.open(3, stop.signal);
     expect(newest.observations.map(({ id, state }) => [id, state])).toEqual([['one', 'repairing'], ['two', 'open']]);
-    expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] });
     expect(source.controls()!.missed).toBeUndefined();
 
     const older = await source.controls()!.open(2, stop.signal);
@@ -213,6 +216,54 @@ it('sends each answer to the Session that built it, and shows it at work at once
     expect(source.controls()!.designChanged).toBeUndefined();
 });
 
+
+it('routes repair and change-design to the requested Built even when the observation id recurs', async () => {
+    const old = { ...saved, author: { kind: 'agent', accountId: 'me', sessionId: 'old-author' } as const,
+        observations: [{ id: 'one', number: 1, viewId: 'b', text: 'What was in Built 2' }] };
+    const ask = vi.fn(async () => undefined), changeDesign = vi.fn(async () => {});
+    const signal = new AbortController().signal;
+    const source = createDesignBuiltSource({
+        actions: { list: async () => [3, 2].map((number) => ({ number, createdAt: number, bytes: 1 })),
+            read: async (number) => number === 2 ? old : saved, picture: async () => ({ data: 'AA==', mime: 'image/png' }), ask },
+        work: () => work, signal, changeDesign, onChange() {},
+    });
+    await source.refresh();
+    await source.controls()!.open(3, signal);
+    await source.controls()!.open(2, signal);
+    await source.controls()!.onRepair!(2, 'one');
+    await source.controls()!.onChangeDesign!(2, 'one');
+    expect.soft(ask).toHaveBeenCalledWith({ intent: 'repair', number: 2, viewId: 'b', feedback: { kind: 'observation', observationId: 'one' } });
+    expect(changeDesign).toHaveBeenCalledWith({ number: 2, observationId: 'one', frameId: 'gone', text: 'What was in Built 2', sessionId: 'old-author' });
+});
+
+it.each(['unrelated', 'author'])('opens the pair while the %s Session read is pending, then publishes repair and agent details', async (pending) => {
+    const author = { kind: 'agent', accountId: 'me', sessionId: 'author' } as const;
+    const other = { ...author, sessionId: 'unrelated' };
+    const details = Promise.withResolvers<{ agent: string; working: boolean }>();
+    const never = new Promise<null>(() => {});
+    const signal = new AbortController().signal;
+    const source = createDesignBuiltSource({
+        actions: { list: async () => [{ number: 3, createdAt: 3, bytes: 1, author }, { number: 2, createdAt: 2, bytes: 1, author: other }],
+            read: async () => ({ ...saved, author, repairs: [{ kind: 'repair', sessionId: 'author', at: 1, observationId: 'one' }] }),
+            picture: async () => ({ data: 'AA==', mime: 'image/png' }) },
+        work: () => work, signal, onChange() {},
+        session: { read: (id) => pending === 'unrelated'
+            ? id === 'unrelated' ? never : Promise.resolve({ agent: 'Claude', working: true })
+            : id === 'author' ? details.promise : Promise.resolve(null), watch() {} },
+    });
+    await source.refresh();
+    const opened = vi.fn();
+    void source.controls()!.open(3, signal).then(opened);
+    await vi.waitFor(() => expect(opened).toHaveBeenCalledWith(expect.objectContaining({ pairs: expect.arrayContaining([expect.objectContaining({ id: 'a' })]) })));
+    const before = source.controls()!.open;
+    if (pending === 'author') {
+        expect(opened.mock.calls[0]?.[0].observations[0].state).toBe('open');
+        details.resolve({ agent: 'Claude', working: true });
+    }
+    await vi.waitFor(() => expect(source.controls()).toMatchObject({ working: { agent: 'Claude' }, versions: [{ by: { name: 'Claude' } }, {}] }));
+    if (pending === 'author') expect(source.controls()!.open).not.toBe(before);
+    expect((await source.controls()!.open(3, signal)).observations[0]).toMatchObject({ id: 'one', state: 'repairing' });
+});
 
 it('projects frozen labels and screen geometry after the design changes a breakpoint with the same id', async () => {
     const currentWork = { ...work, viewports: work.viewports.map((viewport) => viewport.id === 'desktop'

@@ -2125,7 +2125,13 @@ describe('hosted Design editor mounted observation', () => {
         expect(layer()).toMatchObject({ styles: { color: '#8b0000' } });
     });
 
-    it.each([['its answer', true], ['another proposal on the same frame', false]] as const)('asks whoever built it to change the design and then accepts %s', async (_accepted, answers) => {
+    it.each([
+        ['its answer', 'direct'],
+        ['an unrelated newer proposal by that Session on the same frame first', 'unrelated'],
+        ['a reworded proposal in the same Discussion', 'reworded'],
+    ] as const)('asks whoever built it to change the design and then accepts %s', async (_accepted, variant) => {
+        const answers = variant !== 'unrelated';
+        const reworded = variant === 'reworded';
         vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
         const host = document.createElement('div');
         document.body.append(host);
@@ -2136,33 +2142,56 @@ describe('hosted Design editor mounted observation', () => {
         const revision = { headerVersion: 1, bodyVersion: 1 }, saved = { headerVersion: 1, bodyVersion: 2 };
         const ref = { serverId: 'home', artifactId: 'work' };
         const operations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#8b0000' } }]);
-        // The same Session proposed something else on this frame before it was asked.
-        const proposed = (discussionId: string, createdAt: number, sessionId = 'make') => ({ id: `${discussionId}-1`, seq: 1, discussionId, createdAt, localId: null, authorAccountId: 'me', accountActor: null,
-            producerV1: { v: 1, kind: 'agent', sessionId }, mentionedAccountIds: [],
+        const otherOperations = DesignLayerEditBatchV1Schema.parse([{ op: 'set_styles', nodeId, styles: { color: '#008b00' } }]);
+        // One Session makes several proposals on the same frame from different inputs.
+        const proposed = (discussionId: string, createdAt: number, sourceInputId: string,
+            baseRevision = revision, frameRevision = frame.frameRevision) => ({ id: `${discussionId}-1`, seq: 1, discussionId, createdAt, localId: null, authorAccountId: 'me', accountActor: null,
+            producerV1: { v: 1, kind: 'agent', sessionId: 'make', sourceSession: { sourceSessionId: 'make', sourceTurnId: 'turn-' + createdAt, sourceInputId, via: 'mcp' } }, mentionedAccountIds: [],
             messageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId }, messageId: `${discussionId}-1` }, docEditProposalDispositionV1: { state: 'open' },
-            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations, target: { v: 1, ref, baseRevision: revision,
-                frameId: frame.frameId, frameRevision: frame.frameRevision, nodeId } } } });
-        const earlier = proposed('earlier', 1), answer = proposed('answer', 2), other = proposed('other', 3, 'another');
+            content: { kind: 'canvas_edit_proposal', proposal: { v: 1, operations: discussionId === 'other' ? otherOperations : operations, target: { v: 1, ref, baseRevision,
+                frameId: frame.frameId, frameRevision, nodeId } } } });
+        const earlier = proposed('earlier', 1, 'earlier-input'), other = proposed('other', 2, 'other-input'), answer = proposed('answer', 3, 'sent');
         const decided = new Set<string>();
+        const openSideChat = vi.fn(async () => {});
         let listed = [earlier];
+        let reply: (typeof answer & { replyTarget: { kind: 'message'; messageId: string } }) | undefined;
         let changed = () => {};
         let persisted = { work, revision };
         const decisions: Record<string, unknown> = {};
         const executeAction = vi.fn(async (id: string, input: any): Promise<unknown> => {
-            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => ({
-                firstMessage: item, id: item.discussionId, ownerAccountId: 'me', encryptionMode: 'plain', title: 'Proposal',
-                anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
-                creationLocalId: null, messageSeq: 1, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
-                recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
-                    restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
-                latestMessage: { id: item.id, seq: 1, localId: null, authorAccountId: 'me', accountActor: null, producerV1: item.producerV1, createdAt: item.createdAt },
-            })) };
-            if (id === 'discussion.read') return { v: 1, serverId: 'home', discussionId: input.discussionId, messages: listed.filter(item => item.discussionId === input.discussionId), hasMoreOlder: false, messageSeq: 1, incomplete: false };
-            if (id === 'session.input.handoff') { listed = answers ? [answer, earlier] : [other, answer, earlier]; return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId: 'sent' } }; }
+            if (id === 'discussion.list') return { ...emptyDiscussions, discussions: listed.filter(item => !decided.has(item.discussionId)).map(item => {
+                const latest = reply?.discussionId === item.discussionId ? reply : item;
+                return {
+                    firstMessage: item, id: item.discussionId, ownerAccountId: 'me', encryptionMode: 'plain', title: 'Proposal',
+                    anchor: { kind: 'canvas', canvas: { ref, revision } }, access: 'owner', keyReadiness: true, dataEncryptionKey: null,
+                    creationLocalId: null, messageSeq: latest.seq, lastReadSeq: null, unreadCount: 0, unreadMentionCount: 0,
+                    recentAuthorAccountIds: [], archivedAt: null, capabilities: { postMessages: true, rename: true, archive: true,
+                        restore: true, askAgent: true, sendToSession: true, manageAccess: true, leave: false },
+                    latestMessage: { id: latest.id, seq: latest.seq, localId: null, authorAccountId: 'me', accountActor: null, producerV1: latest.producerV1, createdAt: latest.createdAt },
+                    newestOpenCanvasProposal: latest,
+                };
+            }) };
+            if (id === 'discussion.read') {
+                const rows = (reply ? [...listed, reply] : listed).filter(item => item.discussionId === input.discussionId);
+                const messages = rows.filter(item => item.seq > (input.afterSeq ?? 0) && item.seq <= (input.throughSeq ?? Infinity));
+                return { v: 1, serverId: 'home', discussionId: input.discussionId, messages, hasMoreOlder: false, messageSeq: rows.at(-1)?.seq ?? 0, incomplete: false };
+            }
+            if (id === 'session.input.handoff') {
+                const localId = input.input.text === 'Make the red darker.' ? 'reworded-input' : 'sent';
+                if (localId === 'sent') listed = answers ? [answer, earlier] : [other, earlier];
+                else {
+                    const proposedReply = proposed(answer.discussionId, 4, localId);
+                    reply = { ...proposedReply, id: 'answer-2', seq: 2, messageRef: { ...answer.messageRef, messageId: 'answer-2' },
+                        replyTarget: { kind: 'message', messageId: answer.id } };
+                }
+                return { kind: 'sendResult', session: { serverId: 'home', sessionId: 'make' }, result: { status: 'accepted', localId } };
+            }
             if (id === DESIGN_ACTION_IDS.proposalsDecide) {
-                persisted = { work: editDesignWorkLayers(work, frame.frameId, operations, 2).work, revision: saved };
-                decided.add(input.proposalRef.discussion.discussionId);
-                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision: saved } };
+                const decidedProposal = (reply ? [...listed, reply] : listed).find(item => item.id === input.proposalRef.messageId)!;
+                const acceptedRevision = { ...saved, bodyVersion: persisted.revision.bodyVersion + 1 };
+                persisted = { work: editDesignWorkLayers(persisted.work, frame.frameId, decidedProposal.content.proposal.operations, acceptedRevision.bodyVersion).work, revision: acceptedRevision };
+                decided.add(decidedProposal.discussionId);
+                return { proposalRef: input.proposalRef, docEditProposalDispositionV1: { state: 'accepted', decidedBy: { accountId: 'me', atMs: 1 }, acceptedRevision } };
             }
             if (id === DESIGN_ACTION_IDS.builtList) return { builds: [{ number: 1, createdAt: 1, bytes: 10 }] };
             if (id === DESIGN_ACTION_IDS.builtAccept) { decisions[input.observationId] = { state: 'accepted', fromBuild: 1 }; return {}; }
@@ -2177,7 +2206,8 @@ describe('hosted Design editor mounted observation', () => {
         onTestFinished(async () => { await act(async () => detach?.()); lifetime.abort(); host.remove(); vi.unstubAllGlobals(); });
         await act(async () => { detach = mountHostedDesignEditor({ element: host, executeAction: executeAction as never, signal: lifetime.signal,
             serverId: 'home', chrome: 'studio', selfAccountId: 'me', opened: { artifactId: 'work', revision, title: 'Pricing', work }, canEdit: true,
-            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {} } as never, onImplement: async () => {},
+            refinement: reworded,
+            hostApi: { readSession: async () => null, watchSession: async () => {}, publishCurrentUiContext() {}, openSideChat } as never, onImplement: async () => {},
             reopen: async () => ({ artifactId: 'work', title: 'Pricing', ...persisted }), onStatus() {},
             watchDiscussions: async (_artifactId, listener) => { changed = listener; return { dispose() {} }; },
         }); });
@@ -2195,16 +2225,44 @@ describe('hosted Design editor mounted observation', () => {
         await act(async () => changed());
         await settle();
         await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+        if (reworded) {
+            await press('Ask for another change');
+            const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Ask for another change"]')!;
+            await act(async () => {
+                Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Make the red darker.');
+                field.dispatchEvent(new Event('input', { bubbles: true }));
+            });
+            await press('Send');
+            expect(executeAction.mock.calls.filter(([id]) => id === 'session.input.handoff')).toHaveLength(2);
+            expect(openSideChat).toHaveBeenCalledOnce();
+            await act(async () => changed());
+            await settle();
+            const adjustment = [...host.querySelectorAll<HTMLButtonElement>('[aria-label="Proposal"] button')]
+                .find(item => item.textContent?.includes('proposed a change'));
+            expect(adjustment).toBeDefined();
+            await act(async () => adjustment!.click());
+        }
         await press('Accept');
+        if (reworded) expect(executeAction.mock.calls.find(([id]) => id === DESIGN_ACTION_IDS.proposalsDecide)?.[1]).toMatchObject({
+            proposalRef: { discussion: { discussionId: answer.discussionId }, messageId: 'answer-2' },
+        });
         expect(decided.has(answers ? 'answer' : 'other')).toBe(true);
         await press('Built 1');
-        const page = host.querySelector('section[aria-label="Built 1"]')!;
+        const openedBuilt = () => host.querySelector('section[aria-label="Built 1"]')!;
         if (!answers) {
             expect(decisions).toEqual({});
-            expect(page.textContent).not.toContain('As you wanted it');
+            expect(openedBuilt().textContent).not.toContain('As you wanted it');
             expect(button('Build again')).toBeDefined();
-            return;
+            await press('Design');
+            listed = [proposed('answer', 3, 'sent', persisted.revision, persisted.work.frames[frame.frameId]!.frameRevision), other, earlier];
+            await act(async () => changed());
+            await settle();
+            await act(async () => host.querySelector<HTMLButtonElement>('.dce-propchip')!.click());
+            await press('Accept');
+            expect(decided.has('answer')).toBe(true);
+            await press('Built 1');
         }
+        const page = openedBuilt();
         expect(page.querySelector('[role=heading]')?.textContent).toBe('As you wanted it');
         expect(page.textContent).toContain('You changed the design');
         expect(button('Build again')).toBeUndefined();

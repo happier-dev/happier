@@ -539,8 +539,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
   const observationSignal = AbortSignal.any([input.signal, observationLifetime.signal]);
   let builtSource: DesignBuiltSource | undefined;
   const { repoBuildHistory: builtHistory } = input;
-  /** The answer to a built version that the next accepted proposal on this frame settles. */
-  let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; askedAfter: number }> | undefined;
+  /** The Session input that starts the proposal discussion for this Built observation. */
+  let changing: Readonly<{ number: number; observationId: string; frameId: string; sessionId: string; inputId: string }> | undefined;
   function listenOnEditorWindow(event: 'online' | 'focus', callback: () => void) {
     const target = input.element.ownerDocument.defaultView;
     if (!target || observationSignal.aborted) return;
@@ -1813,14 +1813,6 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       idempotencyKey: `design-refinement:${globalThis.crypto.randomUUID()}`,
     }, { signal: observationSignal }));
 
-  /** The discussion of the first change the asked Session proposed since; a later wording of it stays in there. */
-  function changeDiscussion({ sessionId, askedAfter, frameId }: NonNullable<typeof changing>): string | undefined {
-    return [...discussions.values()].map(({ first }) => first).filter(({ createdAt, producerV1, content }) => createdAt > askedAfter
-      && producerV1?.kind === 'agent' && producerV1.sessionId === sessionId
-      && content && 'kind' in content && content.kind === 'canvas_edit_proposal' && content.proposal.target.frameId === frameId)
-      .sort((left, right) => left.createdAt - right.createdAt)[0]?.discussionId;
-  }
-
   /** Built → Change the design: whoever built it proposes the change. */
   async function changeDesignAsBuilt({ number, observationId, frameId, text, sessionId }: Parameters<NonNullable<Parameters<typeof createDesignBuiltSource>[0]['changeDesign']>>[0]) {
     const saved = await savedWork();
@@ -1828,15 +1820,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     if (!saved?.artifact || !nodeId) throw new Error(say('plugins.design.ui.thisDesignPartIsUnavailable', 'This part of the design is unavailable in the latest version.'));
     const target = nodeRef({ frameId, nodeId });
     const prompt = `Change the design so that it matches Built ${number}: ${text}`;
-    // A proposal that is already there belongs to another request. A draft has no Session yet to know its answer by.
-    const askedAfter = Math.max(0, ...Array.from(discussions.values(), ({ first }) => first.createdAt));
     changing = undefined;
     if (sessionId === undefined) await openRefinementDraft(prompt, target);
     else {
       const handoff = await presentDesignHandoff(input.hostApi, await requestProposal(saved.artifact.ref.serverId, sessionId, prompt, target), observationSignal);
       if (!handoff.delivered && !handoff.approvalPending) throw new Error(handoff.outcome);
       if (root && !input.signal.aborted) input.onStatus(handoff.outcome);
-      changing = { number, observationId, frameId, sessionId, askedAfter };
+      if (handoff.delivered && handoff.session && handoff.sendResult && 'localId' in handoff.sendResult) {
+        changing = { number, observationId, frameId, sessionId: handoff.session.sessionId, inputId: handoff.sendResult.localId };
+      }
     }
   }
 
@@ -1900,6 +1892,9 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       return docEditProposalDispositionV1;
     }
     if (decision === 'accept') enqueue(async (snapshot, refuse) => {
+      // A revision can answer a different Session input within the original proposal discussion.
+      const producer = discussions.get(proposalRef.discussion.discussionId)?.first.producerV1;
+      const cause = producer?.kind === 'agent' ? producer.sourceSession : undefined;
       const disposition = await applyDecision(refuse);
       if (disposition?.state !== 'accepted') return;
       continuation = undefined;
@@ -1909,7 +1904,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const { work: edited, inverse } = editLinkedDesignLayers(snapshot, repoTokenModes, frameId, operations, revision.bodyVersion);
         const frameRevision = edited.frames[frameId]!.frameRevision;
         await adoptMutation({ revision }, 'proposal', { frameId, frameRevision });
-        if (changing && changeDiscussion(changing) === proposal.ref.discussion.discussionId) {
+        if (changing && changing.frameId === frameId && cause?.sourceSessionId === changing.sessionId && cause.sourceInputId === changing.inputId) {
           builtSource?.takenOver(changing.number, changing.observationId, revision.bodyVersion);
           changing = undefined;
           input.onStatus(say('plugins.design.built.designIsChanged', 'The design is changed'));

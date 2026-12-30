@@ -37,8 +37,10 @@ type PageProps = Readonly<{
 }>;
 
 /** What stays as the person set it from one version to the next. */
-type Looking = Readonly<{ size?: string; view?: HappierPictureComparisonView }>;
-const sizeKey = ({ frameId, viewportId, modeId }: DesignBuiltPair) => [frameId, viewportId, modeId].join(' ');
+type LookedAt = Pick<DesignBuiltPair, 'id' | 'frameId' | 'viewportId' | 'modeId'> & Readonly<{ number: number; link?: string }>;
+type Looking = Readonly<{ pair?: LookedAt; view?: HappierPictureComparisonView }>;
+const sameSize = (left: DesignBuiltPair, right: LookedAt) =>
+    left.frameId === right.frameId && left.viewportId === right.viewportId && left.modeId === right.modeId;
 
 /** What was built of the design, beside the design it was made from. */
 export function DesignBuiltPage(props: PageProps) {
@@ -53,10 +55,10 @@ export function DesignBuiltPage(props: PageProps) {
     const seen = useRef(newest?.number ?? 0);
     useEffect(() => {
         if (drawing || !newest) return;
-        const came = newest.number > seen.current;
+        const previous = seen.current;
         seen.current = newest.number;
-        if (!came) return;
-        props.onNumber(newest.number);
+        if (newest.number <= previous) return;
+        if (number === previous) props.onNumber(newest.number);
         props.onNotice?.(newest.added && newest.by?.you ? say('plugins.design.built.yourPictureIs', 'Your picture is {built}', { built: designBuiltName(newest.number) })
             : say('plugins.design.built.isHere', '{built} is here', { built: designBuiltName(newest.number) }));
     }, [newest?.number, drawing]); // eslint-disable-line react-hooks/exhaustive-deps -- only a new number, or the end of a drawing, moves the page
@@ -142,26 +144,29 @@ function usePictures(controls: DesignBuiltControls, number: number, pair: Design
     const { picture } = controls;
     const load = useRef(picture);
     load.current = picture;
+    const id = pair?.id;
+    const hasDesign = pair?.design !== undefined;
+    const hasBuilt = pair?.built !== undefined;
     useEffect(() => {
-        if (!pair || read.current.get(pair.id)) return;
+        if (id === undefined || read.current.get(id)) return;
         const stop = new AbortController();
         const keep = (part: Pictures) => {
             if (stop.signal.aborted) return;
-            read.current.set(pair.id, { ...read.current.get(pair.id), ...part });
+            read.current.set(id, { ...read.current.get(id), ...part });
             show((count) => count + 1);
         };
         const fetch = async (side: DesignBuiltSide) => {
-            try { keep({ [side]: await load.current(number, pair.id, side, stop.signal) }); } catch { keep({ failed: true }); }
+            try { keep({ [side]: await load.current(number, id, side, stop.signal) }); } catch { keep({ failed: true }); }
         };
-        if (pair.design) void fetch('design');
-        if (pair.built) void fetch('built');
+        if (hasDesign) void fetch('design');
+        if (hasBuilt) void fetch('built');
         return () => {
             stop.abort();
-            const kept = read.current.get(pair.id);
-            if ((pair.design && !kept?.design) || (pair.built && !kept?.built)) read.current.delete(pair.id);
+            const kept = read.current.get(id);
+            if ((hasDesign && !kept?.design) || (hasBuilt && !kept?.built)) read.current.delete(id);
         };
-    }, [number, pair, attempt]);
-    return [pair ? read.current.get(pair.id) ?? {} : {}, () => { if (pair) read.current.delete(pair.id); setAttempt((count) => count + 1); }];
+    }, [number, id, hasDesign, hasBuilt, attempt]);
+    return [id === undefined ? {} : read.current.get(id) ?? {}, () => { if (id !== undefined) read.current.delete(id); setAttempt((count) => count + 1); }];
 }
 
 /** “Two things”, the way a person says a small number. */
@@ -196,10 +201,19 @@ function BuiltVersion(props: PageProps & Readonly<{
     }, [controls.open, number, attempt]); // eslint-disable-line react-hooks/exhaustive-deps -- `open` is the subscription's identity
     const observations = useMemo(() => opened?.observations.filter(({ state }) => state !== 'fine') ?? [], [opened]);
     const fine = opened?.observations.filter(({ state }) => state === 'fine') ?? [];
-    const pair = opened?.pairs.find((item) => sizeKey(item) === looking.size) ?? (looking.size === undefined ? opened?.pairs.find(({ id }) => id === props.viewId) : undefined) ?? opened?.pairs.find(({ id }) => id === observations[0]?.viewId) ?? opened?.pairs[0];
-    const { onLooking } = props;
-    // The size in view stays when its last difference is answered, and in the next version.
-    useEffect(() => { if (pair && looking.size === undefined) onLooking({ ...looking, size: sizeKey(pair) }); }, [pair, looking, onLooking]);
+    const { onLooking, viewId: link } = props;
+    const previous = looking.pair;
+    const picked = previous?.number === number && previous.link === link ? previous.id : link;
+    const pair = opened?.pairs.find(({ id }) => id === picked)
+        ?? (previous && opened?.pairs.find((item) => sameSize(item, previous)))
+        ?? opened?.pairs.find(({ id }) => id === observations[0]?.viewId)
+        ?? opened?.pairs[0];
+    const lookAt = ({ id, frameId, viewportId, modeId }: DesignBuiltPair) =>
+        onLooking({ ...looking, pair: { number, link, id, frameId, viewportId, modeId } });
+    // The exact picture stays in this Built. Another Built starts at a comparable size.
+    useEffect(() => {
+        if (pair && (previous?.id !== pair.id || previous.number !== number || previous.link !== link)) lookAt(pair);
+    }, [pair, previous, number, link]); // eslint-disable-line react-hooks/exhaustive-deps -- remember the selected picture
     // Small differences can't be seen in a whole page: a phone starts each size at its first one, and so does somebody's own picture.
     const startsAtFirst = phone || version.added === true;
     const [chosen, setChosen] = useState<string | null>();
@@ -230,11 +244,11 @@ function BuiltVersion(props: PageProps & Readonly<{
     const shown: HappierPictureComparisonView = missing && view === 'slider' ? phone ? 'after' : 'side' : view ?? (phone ? 'after' : 'side');
     const changed = version.designVersion !== undefined && version.designVersion !== props.designVersion;
     const stopDrawing = () => { setDrawing(false); setDrawn(null); drawButton.current?.focus({ preventScroll: true }); };
-    const pickSize = (next: DesignBuiltPair) => { props.onLooking({ ...looking, size: sizeKey(next) }); setChosen(phone ? undefined : null); setDrawn(null); };
+    const pickSize = (next: DesignBuiltPair) => { lookAt(next); setChosen(phone ? undefined : null); setDrawn(null); };
     const choose = (item: DesignBuiltObservation) => {
         setChosen(selected?.id === item.id ? null : item.id);
         const home = opened?.pairs.find(({ id }) => id === item.viewId);
-        if (home && !designBuiltSeen(item, pair?.id)) props.onLooking({ ...looking, size: sizeKey(home) });
+        if (home && !designBuiltSeen(item, pair?.id)) lookAt(home);
         setDrawing(false);
         setDrawn(null);
         if (phone && view === 'before') setView(undefined);

@@ -189,20 +189,27 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     /** The Sessions that built, read once somebody looks at what was built. */
     let builders: readonly string[] = [];
     /** The newest build's records, and the Sessions they name. */
-    let latest: Readonly<{ number: number; build: SavedDesignBuild; opened: DesignBuiltOpened }> | undefined;
+    let latest: Readonly<{ number: number; build: SavedDesignBuild }> | undefined;
     /** What this page just asked for, until that Session rests. */
     let asking: Readonly<{ sessionId: string; anew: boolean }> | undefined;
     let own: Readonly<{ version: number; at: number }> | undefined;
     const sessions = new Map<string, Awaited<ReturnType<NonNullable<SourceInput['session']>['read']>>>();
     const works = (id: string | undefined) => id !== undefined && sessions.get(id)?.working === true;
     const follow = async (id: string) => {
-        if (!input.session || sessions.has(id)) return;
+        const session = input.session;
+        if (!session || sessions.has(id)) return;
         const look = async () => {
-            sessions.set(id, await input.session!.read(id, signal).catch(() => null));
+            const next = await session.read(id, signal).catch(() => null);
+            if (signal.aborted) return;
+            const before = sessions.get(id);
+            const wasAsking = asking;
+            sessions.set(id, next);
             if (asking?.sessionId === id && !works(id)) asking = undefined;
+            if (Boolean(before?.working) !== Boolean(next?.working) || wasAsking !== asking) again();
+            else if (controls && before?.agent !== next?.agent) publish(controls.versions);
         };
         sessions.set(id, null);
-        input.session.watch(id, () => { void look().then(again); });
+        session.watch(id, () => { void look(); });
         await look();
     };
 
@@ -213,9 +220,8 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
     const read = async (number: number, stop: AbortSignal): Promise<DesignBuiltOpened> => {
         const build = await actions.read(number, stop);
         const { author, selection } = build;
-        await Promise.all([...new Set([...builders, author.sessionId, ...(build.repairs ?? []).map(({ sessionId }) => sessionId)])].flatMap((id) => id === undefined ? [] : [follow(id)]));
-        const project = () => projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), works);
-        if (number === controls?.versions[0]?.number) latest = { number, build, opened: project() };
+        for (const id of [...builders, ...repairSessions(build), author.sessionId]) if (id !== undefined) void follow(id);
+        if (number === controls?.versions[0]?.number) latest = { number, build };
         known.set(number, {
             ...known.get(number), author,
             ...(selection.kind === 'revision' ? { designVersion: selection.revision.bodyVersion } : {}),
@@ -223,7 +229,7 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
             ...(build.pictureBy || author.kind === 'person' && build.views.some(({ built }) => built && !built.capture) ? { added: true } : {}),
         });
         publish(controls?.versions ?? []);
-        return project();
+        return projectSavedDesignBuild(build, input.threads?.().filter((thread) => thread.number === number), works);
     };
     const picture = designBuiltPictures(actions);
     /** The page follows `open`: a new one makes it read the version in view again. */
@@ -245,9 +251,13 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         return sessionId;
     };
     const drawn = (drawing: DesignBuiltDrawing, text: string) => ({ kind: 'drawing' as const, side: 'built' as const, drawing: drawing.map((line) => line.map(([x, y]) => [x, y] as const)), text });
-    const observed = (id: string) => latest?.opened.observations.find((item) => item.id === id);
+    const observed = async (number: number, id: string) => {
+        const build = latest?.number === number ? latest.build : await actions.read(number, signal);
+        const item = projectSavedDesignBuild(build).observations.find((observation) => observation.id === id);
+        return { build, item };
+    };
     const onRepair = actions.ask && (async (number: number, observationId: string) => {
-        const item = observed(observationId);
+        const { item } = await observed(number, observationId);
         if (!item) return;
         const { viewId, drawing } = item;
         // What was drawn is already kept with this build; it is only sent again.
@@ -259,9 +269,10 @@ export function createDesignBuiltSource(input: SourceInput): DesignBuiltSource {
         await ask({ intent: 'try_again', number, viewId: (views.find(({ id }) => failedLook?.viewIds.includes(id)) ?? views[0]!).id });
     });
     const onChangeDesign = input.changeDesign && (async (number: number, observationId: string) => {
-        const item = observed(observationId), view = item && latest?.build.views.find(({ id }) => id === item.viewId);
+        const { build, item } = await observed(number, observationId);
+        const view = item && build.views.find(({ id }) => id === item.viewId);
         if (!item || !view) return;
-        const sessionId = latest?.build.author.sessionId;
+        const sessionId = build.author.sessionId;
         await input.changeDesign!({ number, observationId, frameId: view.frameId, text: [item.text, item.reason].filter(Boolean).join('. '), ...(sessionId === undefined ? {} : { sessionId }) });
     });
     const onSay: DesignBuiltControls['onSay'] = (actions.comment || actions.ask) && (async (number, { viewId, drawing, text, to }) => {

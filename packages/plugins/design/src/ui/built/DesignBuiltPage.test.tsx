@@ -20,7 +20,7 @@ const pairs = [pair('desk', 'desktop', 'Desktop', 1440, 900), pair('phone', 'mob
 const price: DesignBuiltObservation = { id: 'price', viewId: 'desk', text: 'The price is $20', place: { x: 0.6, y: 0.4, width: 0.1, height: 0.05 }, state: 'open' };
 const version = (number: number, designVersion = 5) => ({ number, designVersion, createdAt: Date.now(), by: { name: 'Claude' }, bytes: 1_840_000 });
 
-async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
+async function open(over: Partial<DesignBuiltControls>, options: { initialBuilt?: number; initialBuiltView?: string; chrome?: 'touch'; onDuplicate?: () => Promise<void>; share?: DesignCanvasEditorProps['share']; pageMachine?: DesignCanvasEditorProps['pageMachine']; onNotice?: DesignCanvasEditorProps['onNotice'] } = {}) {
     const picture = vi.fn(async (number: number, viewId: string, side: string) => `blob:${number}-${viewId}-${side}`);
     const controls: DesignBuiltControls = { versions: [version(3), version(2, 4)], lastNumber: 3, open: async () => ({ pairs, observations: [price] }), picture, ...over };
     const container = document.body.appendChild(document.createElement('div'));
@@ -44,6 +44,36 @@ it('opens the newest version from the bar and reads the two pictures of the show
     expect(page.picture).toHaveBeenCalledTimes(2);
     await page.press('Phone');
     expect(page.picture.mock.calls.slice(2).map((call) => call.slice(0, 3))).toEqual([[3, 'phone', 'design'], [3, 'phone', 'built']]);
+});
+
+it.each(['picker', 'link'])('shows and comments on the exact saved picture chosen by %s', async (entry) => {
+    const another = { ...pairs[0]!, id: 'alternate', label: 'Desktop alternate' };
+    const onSay = vi.fn(async () => {});
+    const page = await open({ open: async () => ({ pairs: [pairs[0]!, another], observations: [] }), onSay, audiences: ['design'] },
+        { initialBuilt: 3, initialBuiltView: entry === 'link' ? another.id : undefined });
+    if (entry === 'picker') await page.press(another.label);
+    await page.press('Draw on it');
+    await act(async () => page.container.querySelector('.dce-builtink.on')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    const field = page.container.querySelector('textarea')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Use this state'); field.dispatchEvent(new Event('input', { bubbles: true })); });
+    await page.press('Comment');
+    expect.soft([...page.container.querySelectorAll('img[src^="blob:"]')].map((image) => image.getAttribute('src')).sort()).toEqual(['blob:3-alternate-built', 'blob:3-alternate-design']);
+    expect(onSay).toHaveBeenCalledWith(3, expect.objectContaining({ viewId: 'alternate', text: 'Use this state', to: 'design' }));
+});
+
+it.each(['link', 'list', 'latest'])('announces a new Built and follows it only from the previous latest (%s)', async (entry) => {
+    const onNotice = vi.fn();
+    const page = await open({ open: async (number) => ({ pairs: number === 4 ? [pairs[0]!, { ...pairs[1]!, id: 'next-phone' }] : pairs, observations: [] }) },
+        { initialBuilt: entry === 'link' ? 2 : 3, onNotice });
+    if (entry === 'list') {
+        await page.press('Built 3');
+        await page.press('Built 2');
+    }
+    await page.press('Phone');
+    await page.render({ ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 });
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(entry === 'latest' ? 'Built 4' : 'Built 2');
+    if (entry === 'latest') expect(page.picture.mock.calls.slice(-2).map((call) => call.slice(0, 3))).toEqual([[4, 'next-phone', 'design'], [4, 'next-phone', 'built']]);
 });
 
 it('keeps the open Built, selected observation and slider when switching between desktop and phone', async () => {
@@ -250,9 +280,12 @@ it('shows the whole picture on a phone once what was drawn on an older version i
     expect(page.button('See all of it')).toBeUndefined();
 });
 
-it('names what was drawn on, says where the repair goes, and lets a new version wait until it is sent', async () => {
+it.each(['older link', 'latest from the bar'])('keeps a drawing on its Built until sent (%s)', async (entry) => {
     const onSay = vi.fn(async () => {});
-    const page = await open({ onSay, partAt: () => 'Basket' }, { initialBuilt: 2 });
+    const onNotice = vi.fn();
+    const older = entry === 'older link';
+    const page = await open({ onSay, partAt: () => 'Basket' }, { initialBuilt: older ? 2 : undefined, onNotice });
+    if (!older) await page.press('Built 3');
     await page.press('Draw on it');
     const ink = page.container.querySelector<SVGSVGElement>('.dce-builtink.on')!;
     vi.spyOn(ink, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1440, 900));
@@ -261,13 +294,16 @@ it('names what was drawn on, says where the repair goes, and lets a new version 
     await pointer('pointermove', 864, 180);
     await pointer('pointerup', 864, 180);
     expect(page.container.querySelector('[role=dialog]')?.getAttribute('aria-label')).toBe('Basket');
-    expect(page.text()).toContain('The repair goes into the newest, Built 3, and comes back as Built 4.');
+    if (older) expect(page.text()).toContain('The repair goes into the newest, Built 3, and comes back as Built 4.');
     const newer = { ...page.controls, versions: [version(4), ...page.controls.versions], lastNumber: 4 };
     await page.render(newer);
     expect(page.container.querySelector('[role=dialog]')).not.toBeNull();
+    expect(onNotice).not.toHaveBeenCalled();
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(older ? 'Built 2' : 'Built 3');
     const field = page.container.querySelector('textarea')!;
     await act(async () => { Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, ' Say how many\n'); field.dispatchEvent(new Event('input', { bubbles: true })); });
     await page.press('Repair');
-    expect(onSay).toHaveBeenCalledWith(2, expect.objectContaining({ viewId: 'desk', drawing: [[[0.5, 0.1], [0.6, 0.2]]], text: ' Say how many\n', to: 'agent' }));
-    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe('Built 4');
+    expect(onSay).toHaveBeenCalledWith(older ? 2 : 3, expect.objectContaining({ viewId: 'desk', drawing: [[[0.5, 0.1], [0.6, 0.2]]], text: ' Say how many\n', to: 'agent' }));
+    expect(page.container.querySelector('section')?.getAttribute('aria-label')).toBe(older ? 'Built 2' : 'Built 4');
+    expect(onNotice).toHaveBeenCalledWith('Built 4 is here');
 });

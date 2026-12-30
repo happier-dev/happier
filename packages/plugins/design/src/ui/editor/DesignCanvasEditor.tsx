@@ -674,6 +674,9 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
   const filling = fillable && surface === 'fill';
   const builtOpen = built !== undefined && surface === 'built';
   const openBuilt = builtNumber ?? built?.versions[0]?.number;
+  useLayoutEffect(() => {
+    if (builtOpen && builtNumber === undefined && openBuilt !== undefined) setBuiltNumber(openBuilt);
+  }, [builtOpen, builtNumber, openBuilt]);
   const [builtPictureTarget, setBuiltPictureTarget] = useState<Readonly<{ number: number; viewId: string }>>();
   const addsToOpenBuilt = builtOpen && openBuilt !== undefined;
   const canAddPictureFromList = addsToOpenBuilt ? builtPictureTarget?.number === openBuilt : built?.canAddCurrentPicture;
