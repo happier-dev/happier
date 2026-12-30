@@ -20,7 +20,7 @@ import { machineExternalSessionTranscriptPage } from '@/sync/ops/machineExternal
 import { isExplicitlyRetryableError, isServerFetchReadSupersededError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/external/normalizeExternalSessionTranscriptMessages';
 import { runWithServerRequestAuthorityForServerAccountScope, type ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
-import { readSessionSnapshotsForAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+import { readSessionSnapshotsForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
 
 /**
  * A "Direct" Session brought from 0.2: its conversation belongs to the Agent on a computer, and 0.2 stored
@@ -213,6 +213,17 @@ function holdsConversation(computer: readonly ComputerMessage[], home: HomeConve
     return holdsTexts && (!owesAnswer || computer.slice(message).some(({ role }) => role === 'agent'));
 }
 
+/** The Home couldn't answer just now, so the same question can succeed later. */
+function isTemporaryHomeFailure(error: unknown): boolean {
+    const status = error instanceof SessionSnapshotReadError ? error.httpStatus
+        : error instanceof SessionMessagePageResponseError && error.code === 'http_error' ? error.status : undefined;
+    if (status !== undefined) return status === 408 || status === 429 || (status >= 500 && status < 600);
+    // Reading the body can fail after Home has sent the headers.
+    const requestError = error instanceof SessionMessagePageResponseError && error.stage === 'response_json' ? error.cause : error;
+    return isAbortError(requestError) || isServerFetchReadSupersededError(requestError)
+        || Boolean(readHomeTransportFailure(requestError)) || isExplicitlyRetryableError(requestError);
+}
+
 /**
  * `found` only when everything the person wrote on the Home's side, and an answer wherever the Home has one, is in the
  * linked conversation. In 0.2, `/clear` and `/resume` pointed a Session at another conversation while the Home kept
@@ -223,15 +234,7 @@ async function readOriginal(account: ServerAccountScopeLifetime, authority: Serv
     const machine = resolveServerScopedMachine(storage.getState(), account.scope.serverId, link.machineId);
     if (machine && resolveMachineReachability(account.scope, machine) === 'unreachable') return 'unreachable';
     const home = await readHomeConversation(authority, session, () => !signal.aborted && account.isCurrent()).catch((error: unknown) => {
-        if (error instanceof SessionMessagePageResponseError && error.code === 'http_error') {
-            const { status } = error;
-            if (status === 408 || status === 429 || (status !== undefined && status >= 500 && status < 600)) throw error;
-            return null;
-        }
-        // Reading the body can fail after Home has sent the headers.
-        const requestError = error instanceof SessionMessagePageResponseError && error.stage === 'response_json' ? error.cause : error;
-        if (isAbortError(requestError) || isServerFetchReadSupersededError(requestError)
-            || readHomeTransportFailure(requestError) || isExplicitlyRetryableError(requestError)) throw error;
+        if (isTemporaryHomeFailure(error)) throw error;
         // An unopened copy (including one whose key no longer works) stays protected.
         return null;
     });
@@ -265,6 +268,7 @@ export async function findDirectOriginals(input: Readonly<{
         });
         for (const sessionId of input.sessionIds) {
             const result = snapshots.get(sessionId);
+            if (result && !result.ok && isTemporaryHomeFailure(result.error)) throw result.error;
             const session = result?.ok ? result.snapshot.session : null;
             const link = session ? readExternalSessionLink(readSessionOwnerMetadataView(session)) : null;
             if (!session || !link) onResult(sessionId, 'missing');

@@ -69,6 +69,7 @@ let onComputer: (page: Page) => unknown;
 /** What the person wrote in the Session, as the Home holds it; the shapes on both sides are what released 0.2 and Claude Code wrote. */
 let onHome: Record<string, readonly unknown[]>;
 let onHomeAgentPage: (beforeSeq: number) => Response | undefined;
+let busyCopies: ReadonlySet<string>;
 const ASKED = ['Please answer ONE', 'And again TWO'];
 type HomeRow = Readonly<{ messageRole: string | null; content: unknown }>;
 const asked = (text: unknown) => ({ messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text }, meta: { sentFrom: 'cli', source: 'ui' } } } });
@@ -97,6 +98,7 @@ beforeEach(async () => {
     archived = [direct02('archived', { archivedAt: 2 })];
     onHome = {};
     onHomeAgentPage = () => undefined;
+    busyCopies = new Set();
     onComputer = ({ remoteSessionId }) => remoteSessionId === 'remote-gone'
         ? { ok: false, errorCode: 'invalid_request', error: 'candidate_not_found' } : page(ASKED.flatMap(text => [item(text), item('Done.', 'agent')]));
     installDisconnectedServerSocketBoundary(socket => {
@@ -111,6 +113,17 @@ beforeEach(async () => {
     restoreActionLoader = await installRealActionExecutorModuleLoader();
     await connectHome();
 });
+
+/** The Home answers for each copy by itself; it can be too busy for one of them. */
+function withBusyCopies(serve: ReturnType<typeof createCompactSessionListFetchBoundary>): typeof serve {
+    return async (input, init) => {
+        const response = await serve(input, init);
+        if (!response || new URL(String(input), 'https://copies.example.test').pathname !== '/v2/sessions/read-batch') return response;
+        const { results } = await response.json() as { results: { sessionId: string }[] };
+        return Response.json({ results: results.map(row => busyCopies.has(row.sessionId)
+            ? { sessionId: row.sessionId, detail: { status: 503, body: { error: 'session_read_unavailable' } } } : row) });
+    };
+}
 
 async function connectHome(secret?: Uint8Array) {
     const now = Date.now();
@@ -128,7 +141,7 @@ async function connectHome(secret?: Uint8Array) {
         serverUrl, accountId: 'account-a',
         ...(secret ? { credentials: { token: createAccountTokenForTests('account-a', { currentAccount: true }),
             secret: encodeBase64(secret, 'base64url') } } : {}),
-        request: createCompactSessionListFetchBoundary(async (input, init) => {
+        request: withBusyCopies(createCompactSessionListFetchBoundary(async (input, init) => {
             const url = new URL(String(input), 'https://copies.example.test');
             const path = url.pathname;
             if (path === '/v1/account/encryption/currentness') return Response.json(currentness);
@@ -162,7 +175,7 @@ async function connectHome(secret?: Uint8Array) {
             }
             const held = [...listed, ...archived].find(record => path === `/v2/sessions/${record.id}`);
             return held ? Response.json({ session: held }) : null;
-        }),
+        })),
     });
     storage.setState({ machineListByServerId: { [getActiveServerSnapshot().serverId]: [machine] } });
 }
@@ -300,6 +313,30 @@ it('keeps the only copy reviewable when a Home read fails, including just before
         expect(screen.findByTestId('home-copies-row-there')).not.toBeNull();
         expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull();
         expect(screen.findByTestId('home-copies-done')).toBeNull();
+    });
+    expect(deleted).toEqual([]);
+});
+
+it('offers Retry when the Home cannot open one of the copies just now', async () => {
+    listed = [direct02('there'), direct02('busy')];
+    archived = [];
+    const screen = await renderFoot();
+    const retry = () => screen.findAll(node => typeof node.type === 'string'
+        && node.props.accessibilityLabel === t('common.retry')
+        && typeof (node.props.onPress ?? node.props.onClick) === 'function').at(-1);
+
+    await vi.waitFor(() => expect(screen.findByTestId('home-copies-foot-review')).not.toBeNull());
+    busyCopies = new Set(['busy']);
+    await screen.pressByTestIdAsync('home-copies-foot-review');
+    await vi.waitFor(() => expect(retry()).toBeDefined());
+    expect(screen.findByTestId('home-copies-done')).toBeNull();
+
+    busyCopies = new Set();
+    const retryButton = retry()!;
+    await act(async () => { await (retryButton.props.onPress ?? retryButton.props.onClick)(); });
+    await vi.waitFor(() => {
+        expect(screen.findByTestId('home-copies-delete-there')).not.toBeNull();
+        expect(screen.findByTestId('home-copies-delete-busy')).not.toBeNull();
     });
     expect(deleted).toEqual([]);
 });
