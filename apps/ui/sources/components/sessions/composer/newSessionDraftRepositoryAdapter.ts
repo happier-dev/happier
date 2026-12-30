@@ -1,4 +1,4 @@
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { sameStrictJsonValue, withStrictJsonInput } from '@happier-dev/protocol/json/strictJsonValue';
 import { ComposerAttachmentDraftV1Schema } from '@happier-dev/protocol/runtime/input/composerAttachmentV1';
 import { BrowserBridgeTabReferenceV1Schema } from '@happier-dev/protocol/actions/browserBridgeActions';
 import { SessionSpaceMembershipTargetV1Schema } from '@happier-dev/protocol/actions';
@@ -58,6 +58,7 @@ const storedPostCreateActionSchema = union([
         authoringScope: storedAuthoringScope,
     }),
 ]);
+const postCreateActionWriteSchema = withStrictJsonInput(storedPostCreateActionSchema);
 
 function strictJson(value: unknown): StrictJsonValue {
     return StrictJsonValueSchema.parse(value);
@@ -278,7 +279,7 @@ export function replaceNewSessionDraftPostCreateAction(input: Readonly<{
     const localState = getSessionDraftSnapshot(input.scope, address)?.localSupplement.newSessionLocalState;
     if (localState && sameStrictJsonValue(localState.postCreateAction, input.previous)) {
         writeSessionDraftLocalSupplement({ scope: input.scope, address, patch: {
-            newSessionLocalState: { ...localState, postCreateAction: strictJson(input.next) },
+            newSessionLocalState: { ...localState, postCreateAction: postCreateActionWriteSchema.parse(input.next) },
         } });
     }
 }

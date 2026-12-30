@@ -79,7 +79,7 @@ import { readFirstMessageTitle } from '@happier-dev/protocol/sessions/metadata/s
 import { deriveSessionCreationTagV1, PRESENT_USER_SESSION_CREATION_NAMESPACE } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/spawnedFirstTurn';
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
-import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
+import { RawIngressStructuredInputV1Schema, type RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -1130,7 +1130,10 @@ export function useCreateNewSession(params: Readonly<{
                         })),
                         surface: 'ui', serverId: input.scope.serverId, expectedAccountId: input.scope.accountId,
                         defaultSessionId: input.sessionId, actionRequestId: requestId, signal: input.signal },
-                    ).catch(normalizeActionExecutorThrownError);
+                    ).catch((error: unknown): ActionExecuteFailure => ({
+                        ...normalizeActionExecutorThrownError(error),
+                        ok: false,
+                    }));
                 const result = await invoke(bindPluginUiNewSessionPostCreateActionV1(seededAction.intent, input.sessionId, submittedPrompt),
                     actionRequestId);
                 if (beforeFirstMessage && result.ok && !isDeferredApprovalResult(result)) {
@@ -1150,7 +1153,7 @@ export function useCreateNewSession(params: Readonly<{
                     ? beforeFirstMessage && isDeferredApprovalResult(result) ? 'approval_required' : null
                     : result.failureCause?.errorCode ?? result.errorCode;
                 if (!result.ok) {
-                    actionFailure = { ...result, ok: false };
+                    actionFailure = result;
                     actionRequestId = result.requestId ?? actionRequestId;
                 }
             }
@@ -2289,9 +2292,10 @@ export function useCreateNewSession(params: Readonly<{
                             expectedHomePictureUploadIds: expectedPictureIds,
                         }, result.result.initialInput);
                     }
-                    const admittedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted';
+                    const acceptedFirstTurn = initialInput.status === 'accepted' || initialInput.status === 'alreadyAccepted'
+                        ? initialInput : null;
                     const deferredTaskInput = beforeFirstMessage && initialInput.status === 'notRequested';
-                    if (!deferredTaskInput && startTask.took && initialMessage !== null && !admittedFirstTurn) {
+                    if (!deferredTaskInput && startTask.took && initialMessage !== null && !acceptedFirstTurn) {
                         const message = t(getFirstTurnRefusalLabelKey(initialInput) ?? 'newSession.initialInputNotConfirmed');
                         submittedLaunch.attempt(markNewSessionLaunchAttemptFailed(attempt, { phase: 'spawning', error: message, retryable: true }));
                         launchDialogs.alert(t('newSession.initialInputNotConfirmedTitle'),
@@ -2299,14 +2303,14 @@ export function useCreateNewSession(params: Readonly<{
                                 ? resolveSessionSpawnNewInitialInputFailureMessage(initialInput, message) : message);
                         return;
                     }
-                    const firstTurnLocalId = admittedFirstTurn && startTask.took ? initialInput.localId : buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
+                    const firstTurnLocalId = acceptedFirstTurn && startTask.took ? acceptedFirstTurn.localId : buildSessionSpawnInitialInputLocalIdV1({ sessionCreationTag: deriveSessionCreationTagV1({
                         callerCreationNamespace: PRESENT_USER_SESSION_CREATION_NAMESPACE, creationKey,
                     }) });
                     const createdAttempt = markNewSessionLaunchAttemptCreated(attempt, { createdSessionId: sessionId });
                     submittedLaunch.attempt(createdAttempt);
                     let transferredPictureDrafts = false;
                     let deferredPicturesAccepted = false;
-                    if (!deferredTaskInput && initialMessage !== null && !admittedFirstTurn) {
+                    if (!deferredTaskInput && initialMessage !== null && !acceptedFirstTurn) {
                         preserveCreatedSessionDraftAfterUnacceptedFirstTurn({
                             sessionId, draftText: initialMessage, scope: executionAccountScope,
                         });
@@ -2366,7 +2370,8 @@ export function useCreateNewSession(params: Readonly<{
                                     fallbackModelMode: current.modelMode,
                                 }, null, {
                                     text: caption,
-                                    structuredInput: opts?.initialInputStructuredInput,
+                                    structuredInput: opts?.initialInputStructuredInput === undefined ? undefined
+                                        : RawIngressStructuredInputV1Schema.parse(opts.initialInputStructuredInput),
                                     reviewComments: opts?.initialInputReviewComments,
                                 });
                                 deferredPicturesAccepted = await resendNewSessionFirstTurn({
@@ -2394,7 +2399,7 @@ export function useCreateNewSession(params: Readonly<{
                             } : undefined,
                         }),
                         clearCapturedDraft: async () => {
-                            if (!admittedFirstTurn && hasInitialPictures && !transferredPictureDrafts) return;
+                            if (!acceptedFirstTurn && hasInitialPictures && !transferredPictureDrafts) return;
                             if (!opts?.deferAcceptedDraftClearToDocument) current.disableDraftPersistence?.();
                             await clearCompletedDraft(attempt.attemptId);
                         },
@@ -2409,10 +2414,10 @@ export function useCreateNewSession(params: Readonly<{
                     }
                     submittedLaunch.attempt(null);
                     const replaySettlement = retainedPictures ? {
-                        settledReplayPictureDraftIds: admittedFirstTurn || transferredPictureDrafts ? retainedPictures.sourceIds : [],
+                        settledReplayPictureDraftIds: acceptedFirstTurn || transferredPictureDrafts ? retainedPictures.sourceIds : [],
                     } : {};
                     const firstTurnRejected = deferredTaskInput ? hasInitialPictures && !deferredPicturesAccepted
-                        : initialMessage !== null && !admittedFirstTurn;
+                        : initialMessage !== null && !acceptedFirstTurn;
                     reportAfterCreatedSettlement(firstTurnRejected
                         ? { ...replaySettlement, status: 'rejected', ...(transferredPictureDrafts ? { transferredPictureDrafts: true } : {}) }
                         : { ...replaySettlement, status: 'accepted', sessionId });
