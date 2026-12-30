@@ -14875,6 +14875,12 @@ Those owners preserve report-aware settlement and offline priority; a plugin
 does not classify host Session facts independently. Existing watches digest the
 complete snapshot, so reports-only Work changes invalidate the same subscription.
 
+The snapshot carries `settled: true` when the Session's latest turn completed and
+none of the Sessions it manages still works, from the same Work status facts the
+App reads. Whether the viewer has read the answer doesn't change it. The field is
+absent while work goes on and when no turn is known, so a consumer never reads a
+missing answer as a result.
+
 In unreleased 0.3, the mounted Session snapshot includes
 `hasExplicitStopHold: true` when the Session owner metadata contains the explicit
 Stop hold used by Send admission. Ordinary process exit leaves the field absent.

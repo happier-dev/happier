@@ -1123,6 +1123,8 @@
   "plugins.triage.tasks.job.countFailed.one": "{count} 项失败",
   "plugins.triage.tasks.job.countFailed.other": "{count} 项失败",
   "plugins.triage.tasks.job.countWorking.one": "{count} 项进行中",
+  "plugins.triage.tasks.job.countWaiting.one": "{count} 项等待中",
+  "plugins.triage.tasks.job.countWaiting.other": "{count} 项等待中",
   "plugins.triage.tasks.job.countWorking.other": "{count} 项进行中",
   "plugins.triage.tasks.job.doneSeen.one": "{count} 项完成",
   "plugins.triage.tasks.job.doneSeen.other": "{count} 项完成",

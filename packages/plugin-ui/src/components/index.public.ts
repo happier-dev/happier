@@ -2021,7 +2021,9 @@ export {
 export { type PiecePictureMark } from '../presentation/work/pieces/piecePictureLayout.js';
 export {
   PIECE_GROUP_ORDER,
+  readPieceAgentFacts,
   resolvePieceGroup,
+  type PieceAgentFacts,
   type PieceGroup,
   type PieceGroupInput,
 } from '../presentation/work/pieces/pieceGroup.js';

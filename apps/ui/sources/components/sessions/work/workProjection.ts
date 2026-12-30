@@ -181,6 +181,8 @@ export type WorkItem = Readonly<{
     /** Visible report depth: 0 under the lead, 1 under another visible report, … */
     level: number;
     status: WorkStatus;
+    /** Its latest turn completed and none of its own reports still works; read or unread. */
+    settled?: true;
     /** Workflow progress, when a source reported one. */
     progress: Readonly<{ completed: number; total: number }> | null;
     steps?: Readonly<{ done: number; total: number; now: string }>;
@@ -442,10 +444,8 @@ function projectReportSessions(
             const slot = items.length;
             const changeAddress = createWorkChangeAddress(input, source.sessionId);
             const subtree = walk(source.sessionId, key, level + 1);
-            const reportedStatus = resolveWorkStatusTone({
-                kind: 'session',
-                facts: withOutstandingReports(source.statusFacts, subtree.outstanding),
-            });
+            const statusFacts = withOutstandingReports(source.statusFacts, subtree.outstanding);
+            const reportedStatus = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
             if (reportedStatus.state === 'thinking' || reportedStatus.state === 'background_active') {
                 recordWorking(source.workflowRunId ?? null);
             }
@@ -474,6 +474,7 @@ function projectReportSessions(
                 parentKey,
                 level,
                 status,
+                ...(statusFacts.settled ? { settled: true } : {}),
                 progress: null,
                 open: { kind: 'session', sessionId: source.sessionId },
                 ...(changeAddress ? { changeAddress } : {}),
@@ -767,7 +768,7 @@ function retainWorkItems(next: readonly WorkItem[], previous: readonly WorkItem[
             && item.timelineStarterKey === old.timelineStarterKey
             && item.timelineStartedAtMs === old.timelineStartedAtMs && item.timelineEndedAtMs === old.timelineEndedAtMs
             && (item.atMs ?? null) === (old.atMs ?? null)
-            && item.outcomeAtMs === old.outcomeAtMs
+            && item.outcomeAtMs === old.outcomeAtMs && item.settled === old.settled
             && shallow(item.usageLimit, old.usageLimit)
             && shallow(item.facts, old.facts) && shallow(item.status, old.status) && shallow(item.progress, old.progress)
             && shallow(item.steps, old.steps) && item.takesMessages === old.takesMessages

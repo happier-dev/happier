@@ -532,6 +532,8 @@ export function projectInternalTaskSessionLinks(input: { localRef?: TriageSource
 
 export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): Readonly<{
   links: ReadonlyMap<string, number>;
+  /** The Session that took it. */
+  takenBySessionId?: string;
   /** Given to this Session, which has not taken it. It names the Session and says nothing about the Task's progress. */
   assignedSessionId?: string;
 }> {
@@ -544,9 +546,8 @@ export function internalTaskSessionLinks(task: Task, scope: TaskList['scope']): 
     if (!links.has(id)) links.set(id, link.linkedAt);
   }
   // Take also binds a Session. An earlier Run by itself is history.
-  if (task.attemptBinding !== undefined && task.claimedAt !== undefined && !links.has(task.attemptBinding.sessionId)) {
-    links.set(task.attemptBinding.sessionId, task.claimedAt);
-  }
-  return task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId)
-    ? { links, assignedSessionId: task.assignee.sessionId } : { links };
+  const takenBySessionId = task.claimedAt === undefined ? undefined : task.attemptBinding?.sessionId;
+  if (takenBySessionId !== undefined && !links.has(takenBySessionId)) links.set(takenBySessionId, task.claimedAt!);
+  return { links, ...(takenBySessionId === undefined ? {} : { takenBySessionId }),
+    ...(task.assignee?.kind === 'session' && !links.has(task.assignee.sessionId) ? { assignedSessionId: task.assignee.sessionId } : {}) };
 }

@@ -1544,7 +1544,9 @@ export {
 } from './work/workStatus.js';
 export {
   PIECE_GROUP_ORDER,
+  readPieceAgentFacts,
   resolvePieceGroup,
+  type PieceAgentFacts,
   type PieceGroup,
   type PieceGroupInput,
 } from './work/pieces/pieceGroup.js';

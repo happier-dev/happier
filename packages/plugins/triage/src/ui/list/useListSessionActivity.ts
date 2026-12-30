@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { readPieceAgentFacts, type PieceAgentFacts } from '@happier-dev/plugin-ui/components';
 import { usePluginHostApi, useSessionStates, usePluginUiEphemeralSharedScope, type PluginUiEphemeralSharedScope, type SessionStateReadV1 } from '@happier-dev/plugin-ui';
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import type { SessionStateV1 } from '@happier-dev/plugin-sdk/ui';
@@ -88,7 +89,8 @@ function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: Li
     ? previous : { owner, links: value, status, linkedReadFailed };
 }
 
-type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'taskClaimFacts' | 'hasExplicitStopHold'>;
+type AgentStateWithTaskFacts = TriageAgentStateV1 & Pick<SessionStateV1, 'taskClaimFacts' | 'hasExplicitStopHold'>
+  & Readonly<{ pieceFacts: PieceAgentFacts }>;
 export type TriageListSessionReads = ReadonlyMap<string, SessionStateReadV1<AgentStateWithTaskFacts>>;
 
 export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts {
@@ -96,6 +98,7 @@ export function selectAgentState(state: SessionStateV1): AgentStateWithTaskFacts
     lifecycle: state.lifecycle,
     operational: state.operational,
     workStatus: { bucket: state.workStatus.bucket, tone: state.workStatus.tone },
+    pieceFacts: readPieceAgentFacts({ ...state.workStatus, settled: state.settled }),
     ...(state.agent === undefined ? {} : { agent: state.agent }),
     ...(state.taskClaimFacts === undefined ? {} : { taskClaimFacts: state.taskClaimFacts }),
     ...(state.hasExplicitStopHold === undefined ? {} : { hasExplicitStopHold: state.hasExplicitStopHold }),

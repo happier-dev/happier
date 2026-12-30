@@ -1144,6 +1144,11 @@ the Session has a recorded explicit Stop hold. Use it to show the held state
 before confirming a Send. With an ordinary process exit or an unavailable hold
 record, the field is absent.
 
+In 0.3 development source, `SessionStateV1.settled` is `true` when the Session's
+latest turn completed and none of the Sessions it manages still works, whether or
+not the viewer has read the answer. The field is absent in every other case,
+also when that isn't known.
+
 In 0.3 development source, title-only readers can skip transcript activity and
 select just the title. Keep the selector stable across renders:
 

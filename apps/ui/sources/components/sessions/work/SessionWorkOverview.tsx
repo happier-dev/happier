@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { PiecePicture, type PiecePictureGroup } from '@happier-dev/plugin-ui/presentation';
+import { joinHappierFacts, PIECE_GROUP_ORDER, PiecePicture, type PiecePictureGroup } from '@happier-dev/plugin-ui/presentation';
 
 import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
@@ -48,6 +48,9 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     const done = String(marks.filter(({ group }) => group === 'done').length);
     const working = agents.filter(({ group }) => group === 'working').length;
     const total = String(marks.length);
+    // Beside the done ones, every piece is named by where it stands.
+    const standing = PIECE_GROUP_ORDER.filter(group => group !== 'done' && pieces.some(piece => piece.group === group))
+        .map(group => `${describePieceGroup(group)} ${projection.pieceCounts[group] ?? 0}`);
     const sentence = pieces.length === 0 ? t('sessionWork.overview.ofAgents', { total })
         : t(OF_PIECES[readWorkPieceNoun(pieces)], { total });
     return (
@@ -57,6 +60,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
                     <Text variant={props.size === 'page' ? 'display' : 'title'} emphasis="semiBold" style={styles.figure}>{done}</Text>
                     <Text variant="body" style={styles.sentence}>{sentence}</Text>
                 </View>
+                {standing.length === 0 ? null : <Text variant="meta" style={styles.quiet}>{joinHappierFacts(...standing)}</Text>}
                 {working === 0 ? null : <Text variant="meta" style={styles.quiet}>{pieces.length > 0 ? t('sessionWork.overview.agentsWorking', { count: working }) : t('sessionWork.overview.working', { count: String(working) })}</Text>}
             </View>
             <View style={props.size === 'page' ? styles.pagePicture : null}>

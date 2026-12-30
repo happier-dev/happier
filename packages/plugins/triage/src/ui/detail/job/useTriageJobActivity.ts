@@ -38,13 +38,17 @@ export function useTriageJobActivity(model: TriageJobModel | null, listReads?: T
         return state == null ? [] : [{ ...state, sessionId }];
       });
       const state = readTriageEntryAgentStateV1(states) ?? states[0];
+      // Whether the work came back or waits is said by the Session that took the Task, not by another linked one.
+      const taken = states.find(({ sessionId }) => sessionId === piece.takenBySessionId)?.pieceFacts;
       const failed = state?.lifecycle === 'failed' || state?.operational === 'failed';
       const stopped = state?.hasExplicitStopHold === true || state?.lifecycle === 'cancelled';
       activity.set(piece.key, {
         sessionId: state?.sessionId ?? firstLink,
         agentId: state?.agent?.agentId,
         brandPluginId: state?.agent?.brand?.pluginId,
-        running: state?.workStatus.bucket === 'working',
+        running: states.some(({ pieceFacts }) => pieceFacts.running === true),
+        resting: taken?.resting,
+        held: taken?.held,
         questionWaiting: state?.taskClaimFacts?.questionPending === true || state?.operational === 'pending_input'
           || state?.operational === 'permission_required' || state?.operational === 'action_required',
         lastAttempt: piece.state === 'completed' ? undefined : failed ? 'failed' : stopped ? 'stopped' : undefined,

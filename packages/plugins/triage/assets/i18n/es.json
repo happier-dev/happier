@@ -1123,6 +1123,8 @@
   "plugins.triage.tasks.job.countFailed.one": "{count} fallida",
   "plugins.triage.tasks.job.countFailed.other": "{count} fallidas",
   "plugins.triage.tasks.job.countWorking.one": "{count} en marcha",
+  "plugins.triage.tasks.job.countWaiting.one": "{count} en espera",
+  "plugins.triage.tasks.job.countWaiting.other": "{count} en espera",
   "plugins.triage.tasks.job.countWorking.other": "{count} en marcha",
   "plugins.triage.tasks.job.doneSeen.one": "{count} hecha",
   "plugins.triage.tasks.job.doneSeen.other": "{count} hechas",

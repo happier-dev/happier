@@ -1125,6 +1125,8 @@
   "plugins.triage.tasks.job.countFailed.one": "nieudane: {count}",
   "plugins.triage.tasks.job.countFailed.other": "nieudane: {count}",
   "plugins.triage.tasks.job.countWorking.one": "{count} w toku",
+  "plugins.triage.tasks.job.countWaiting.one": "{count} oczekujących",
+  "plugins.triage.tasks.job.countWaiting.other": "{count} oczekujących",
   "plugins.triage.tasks.job.countWorking.other": "{count} w toku",
   "plugins.triage.tasks.job.doneSeen.one": "gotowe: {count}",
   "plugins.triage.tasks.job.doneSeen.other": "gotowe: {count}",

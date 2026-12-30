@@ -131,10 +131,8 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
     const identity = catalog?.identity ?? (catalog?.isBuiltIn && isBundledAgentId(catalog.agentId)
         ? BUNDLED_AGENT_CONTRIBUTION_IDENTITIES[catalog.agentId] : null);
     // The App's own status also says how its rows draw the word; a plugin gets the published fields only.
-    const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({
-        kind: 'session',
-        facts: sessionWorkStatusFactsFromStatus(session, status),
-    });
+    const statusFacts = sessionWorkStatusFactsFromStatus(session, status);
+    const { state: workState, bucket, tone, attentionType, word, glyph } = resolveWorkStatusTone({ kind: 'session', facts: statusFacts });
     const workStatus: PluginUiSessionStateV1['workStatus'] = { state: workState, bucket, tone, attentionType, word, ...(glyph ? { glyph } : {}) };
     const hostLostAt = session.lastRuntimeIssue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? session.lastRuntimeIssue.occurredAt : undefined;
     const questionPending = derivePendingRequestFlagsFromSession(session).hasPendingUserActionRequests;
@@ -198,6 +196,7 @@ function projectSession(session: Session, accountScope: ServerAccountScope | nul
             ...(terminalRunIds?.size ? { terminalRunIds: [...terminalRunIds] } : {}),
         } }),
         ...(explicitStop && !('status' in explicitStop) ? { hasExplicitStopHold: true } : {}),
+        ...(statusFacts.settled ? { settled: true } : {}),
         operational: awareness.operational.primary,
         workStatus,
         ...(awareness.workspace ? { workspace: awareness.workspace } : {}),

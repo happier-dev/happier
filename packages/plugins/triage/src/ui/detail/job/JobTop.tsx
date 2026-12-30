@@ -62,7 +62,7 @@ export function TriageJobTop(props: TriageJobTopProps): React.ReactElement {
     ? text('plugins.triage.tasks.job.doneOf', '{done} of {total} done', { done, total })
     // Somebody who sees only part of the job never reads a total that would tell how much is hidden.
     : count('tasks.job.doneSeen', done, { one: '{count} done', other: '{count} done' });
-  const now = words.phaseNow({ key: model.root.key, task: null, pieces: model.pieces, after: [], before: [], waitsFor: [] });
+  const now = words.jobNow(model.pieces);
   const byHeld = (group: TriageJobPiece['group']) => model.pieces.filter(piece => piece.group === group)
     .sort((left, right) => right.heldCount - left.heldCount);
   const asks = byHeld('needs_you');

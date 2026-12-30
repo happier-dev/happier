@@ -1125,6 +1125,8 @@
   "plugins.triage.tasks.job.countFailed.one": "с ошибкой: {count}",
   "plugins.triage.tasks.job.countFailed.other": "с ошибкой: {count}",
   "plugins.triage.tasks.job.countWorking.one": "в работе: {count}",
+  "plugins.triage.tasks.job.countWaiting.one": "ожидает: {count}",
+  "plugins.triage.tasks.job.countWaiting.other": "ожидает: {count}",
   "plugins.triage.tasks.job.countWorking.other": "в работе: {count}",
   "plugins.triage.tasks.job.doneSeen.one": "готово: {count}",
   "plugins.triage.tasks.job.doneSeen.other": "готово: {count}",

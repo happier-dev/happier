@@ -52,6 +52,47 @@ it('takes the state of a piece from a Session only once it has taken the Task', 
   } finally { await act(async () => { await fixture.dispose(); }); }
 });
 
+it('says a started piece came back only when that is known of the Session that took it', async () => {
+  const scope = { serverId: 'home', accountId: 'owner' };
+  const root = { id: 'job', title: 'Job', state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, readiness: { ready: true } } as const;
+  const taken = (id: string, sessionId: string) => ({ ...root, id, parentId: 'job', state: 'started' as const,
+    attemptBinding: { sessionId }, claimedAt: 2, linkedSessions: { rested: { title: 'Linked', linkedAt: 1 } } });
+  const list: TaskList = { status: 'ok', scope, undoneOrder: [], completedOrder: [], todos: [
+    { ...root, group: true }, taken('back', 'rested'), taken('leads', 'leading'), taken('away', 'asleep'), taken('held', 'limited'),
+  ] };
+  // An unread answer whose turn completed; the same while its own helpers still work; a computer that sleeps; a usage limit.
+  const status = { rested: ['finished_unseen', 'finished', true], leading: ['finished_unseen', 'finished', false],
+    asleep: ['disconnected', 'offline', false], limited: ['usage_limited', 'idle', false] } as const;
+  let current: ReturnType<typeof useTriageJob>;
+  function Probe() {
+    current = useTriageJob({ entryRef: { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('job') }, hasChildren: true, presented: true });
+    return null;
+  }
+  const dataClient = { async watchAccountData() { return { dispose() {} }; } } satisfies Pick<PluginUiDataClient, 'watchAccountData'>;
+  const surface = defineUiSurface(() => <Probe />);
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'job', mountNonce: 'job-came-back' },
+    authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+    surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
+      { dataClient: dataClient as PluginUiDataClient }),
+    surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+    handlers: {
+      readSession: ({ sessionId }) => {
+        const [state, bucket, settled] = status[sessionId as keyof typeof status];
+        return { sessionId, agent: { agentId: 'codex', displayName: 'Codex' }, lifecycle: 'active', runtime: 'idle', operational: 'ready',
+          workStatus: { state, bucket, tone: 'neutral', attentionType: null, word: '' }, ...(settled ? { settled: true } : {}), pendingPermissions: [] };
+      },
+      executeAction: async () => list,
+    },
+  }); });
+  try {
+    expect(current!.model!.pieces.map(piece => [piece.ref.entryId, piece.group]))
+      .toEqual([['back', 'ready_for_review'], ['leads', 'working'], ['away', 'working'], ['held', 'waiting']]);
+  } finally { await act(async () => { await fixture.dispose(); }); }
+});
+
 it('uses the real source child evidence, reads once on presentation, and retains the graph until a pushed refresh settles', async () => {
   const scope = { serverId: 'home', accountId: 'owner' };
   const entryRef = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1('phase') };

@@ -1,4 +1,4 @@
-import { resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/presentation';
+import { readPieceAgentFacts, resolvePieceGroup, type PieceGroup, type PieceGroupInput } from '@happier-dev/plugin-ui/presentation';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { buildTaskAddressKeyV1, type TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 import type { WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowInvocationPathV1';
@@ -91,6 +91,20 @@ function retainIndex<T>(previous: ReadonlyMap<string, T> | undefined, next: Read
     return previous;
 }
 
+/** What everybody on a piece says about it together: a question first, then work, then what came back or waits. */
+function readWorkersFacts(workers: readonly WorkItem[]): Pick<PieceGroupInput, 'questionWaiting' | 'running' | 'resting' | 'held' | 'lastAttempt'> {
+    const inputs = workers.map(readWorkItemGroupInput);
+    if (inputs.some(({ questionWaiting }) => questionWaiting)) return { questionWaiting: true };
+    // Work words a usage limit that goes on by itself as a wait; for the piece it is the same limit.
+    const facts = workers.map(({ status, usageLimit, settled }) => readPieceAgentFacts({
+        state: usageLimit?.state === 'waiting' ? 'usage_limited' : status.state, bucket: status.bucket, settled }));
+    if (facts.some(({ running }) => running)) return { running: true };
+    const attempts = inputs.flatMap(({ lastAttempt }) => lastAttempt ?? []);
+    if (facts.some(({ resting }, index) => resting && inputs[index]!.lastAttempt === undefined)) return { resting: true };
+    if (facts.some(({ held }) => held)) return { held: true };
+    return attempts.length === 0 ? {} : { lastAttempt: attempts.includes('failed') ? 'failed' : 'stopped' };
+}
+
 /** Join only exact owner refs and admitted WorkItem keys. A saved Task inherits its explicit origin's assignments. */
 export function projectWorkPieces(
     sources: readonly WorkPieceSource[] | undefined,
@@ -98,8 +112,8 @@ export function projectWorkPieces(
     previous?: WorkPieceProjection | null,
 ): WorkPieceProjection {
     if (!sources?.length) return EMPTY_WORK_PIECE_PROJECTION;
-    const workerGroups = new Map<string, PieceGroup | null>();
-    for (const worker of workers ?? []) workerGroups.set(worker.key, resolvePieceGroup(readWorkItemGroupInput(worker)));
+    const workerByKey = new Map<string, WorkItem>();
+    for (const worker of workers ?? []) workerByKey.set(worker.key, worker);
 
     const piecesByKey = new Map<string, Readonly<{ source: WorkPieceSource; group: PieceGroup }>>();
     const keyByOrigin = new Map<string, string>();
@@ -117,19 +131,18 @@ export function projectWorkPieces(
         const assigned = new Set([...(source.workerKeys ?? []), ...(origin?.workerKeys ?? [])]);
         const active: string[] = [];
         const others: string[] = [];
-        let asks = false;
         for (const workerKey of assigned) {
-            if (!workerGroups.has(workerKey)) continue;
-            asks ||= workerGroups.get(workerKey) === 'needs_you';
-            (workerGroups.get(workerKey) === 'working' ? active : others).push(workerKey);
+            const worker = workerByKey.get(workerKey);
+            if (worker) (resolvePieceGroup(readWorkItemGroupInput(worker)) === 'working' ? active : others).push(workerKey);
         }
+        const workerKeys = [...active, ...others];
         rows.push({
             kind: 'piece', key, ref: source.ref, title: source.title,
-            // A started piece stands where whoever is on it stands: at work, or asking the person something.
-            group: group !== 'waiting' || (source.classification.state ?? 'started') !== 'started' ? group
-                : asks ? 'needs_you' : active.length > 0 ? 'working' : group,
-            workerKeys: [...active, ...others],
-            ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerGroups.has(source.assignedKey)
+            // A started piece stands where whoever took it stands; what its own source says of it counts first.
+            group: source.classification.state !== 'started' && (source.classification.state !== undefined || group !== 'waiting') ? group
+                : resolvePieceGroup({ ...readWorkersFacts(workerKeys.map(key => workerByKey.get(key)!)), ...source.classification }) ?? group,
+            workerKeys,
+            ...(source.assignedKey !== undefined && !assigned.has(source.assignedKey) && workerByKey.has(source.assignedKey)
                 ? { assignedKey: source.assignedKey } : {}),
             ...(source.href === undefined ? {} : { href: source.href }),
             phaseKey: source.phaseKey ?? origin?.phaseKey ?? null, picture: source.picture ?? origin?.picture ?? null,

@@ -6,7 +6,7 @@ import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/a
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
 
 import { readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
-import { createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionWorkSources } from './sessionWorkSources';
 import type { WorkPieceSource } from './workPieces';
 
@@ -121,7 +121,7 @@ describe('pieces and agents in the views of a Session’s work', () => {
             describeAgentStatus: entry => entry.status, describeProgress: () => '',
         });
         expect(projection.pieces.map(({ title, group }) => [title, group])).toEqual([
-            ['Taken', 'working'], ['Given', 'can_start'], ['Given while started', 'waiting'],
+            ['Taken', 'working'], ['Given', 'can_start'], ['Given while started', 'working'],
         ]);
         const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
         const board = (value: typeof projection) => <SessionWorkSourcesProvider value={sources}>
@@ -140,6 +140,33 @@ describe('pieces and agents in the views of a Session’s work', () => {
         })));
         expect(screen.findByTestId('session-work-board-card:session:busy')).not.toBeNull();
         await screen.unmount();
+    }, 180_000);
+
+    it('says a started Task came back only when that is known of whoever took it', async () => {
+        const { projectWork } = await import('./workProjection');
+        const now = 100;
+        const report = (id: string, facts: Parameters<typeof createSessionListRenderableSessionFixture>[0]) => ({
+            sessionId: id, managerSessionId: 'lead', title: id, agentId: null, facts: [], stalled: false, archived: false,
+            statusFacts: readSessionWorkStatusFacts(createSessionListRenderableSessionFixture(facts), now),
+        });
+        const read = { active: true, activeAt: now, latestTurnStatus: 'completed', latestTurnStatusObservedAt: now } as const;
+        const rested = { ...read, viewer: createSessionViewerFixture({
+            attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' },
+        }) } as const;
+        const taken = (title: string): WorkPieceSource => ({ ...task(title, 'started'), workerKeys: [`session:${title}`] });
+        const projection = projectWork({
+            sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],
+            reportSessions: [
+                report('back', rested), report('read', read), report('leads', rested), { ...report('below', { active: true, activeAt: now, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now }), managerSessionId: 'leads' },
+                report('asleep', { active: false, activeAt: 0, latestTurnStatus: 'in_progress', latestTurnStatusObservedAt: now }),
+            ],
+            pieceSources: [taken('back'), taken('read'), taken('leads'), taken('asleep'), taken('nobody')],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        expect(projection.pieces.map(({ title, group }) => [title, group])).toEqual([
+            ['back', 'ready_for_review'], ['read', 'ready_for_review'], ['leads', 'working'], ['asleep', 'working'], ['nobody', 'working'],
+        ]);
+        expect(projection.sessions.find(({ key }) => key === 'session:back')?.status.state).toBe('unread');
     }, 180_000);
 
     it('leaves on the Map only whoever is on a piece, and who leads them', async () => {
