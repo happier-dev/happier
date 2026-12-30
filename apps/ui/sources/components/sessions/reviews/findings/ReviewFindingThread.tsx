@@ -142,6 +142,8 @@ export function ReviewFindingThreadEntries(props: Readonly<{
     askContext: ReviewFindingAskContext;
     onAsk: (messageMarkdown: string) => Promise<boolean>;
     findBlockPrefix?: string;
+    /** The page has the field elsewhere (`ReviewFindingAskField`), so only what was said stands here. */
+    fieldElsewhere?: boolean;
 }>) {
     const { theme } = useUnistyles();
     const find = useStructuredFindState();
@@ -180,19 +182,30 @@ export function ReviewFindingThreadEntries(props: Readonly<{
                         : <Text style={styles.waiting}>{props.askContext.waitingLabel}</Text>}
                 </View>
             ) : null}
-            <React.Suspense fallback={null}>
-                <LazyReviewFollowUpComposer
-                    testID={`review-finding-ask-field:${props.rowId}`}
-                    sessionId={props.askContext.sessionId}
-                    serverId={props.askContext.serverId}
-                    accountLifetime={props.askContext.accountLifetime}
-                    draftRunId={props.askContext.draftRunId}
-                    placeholder={t('runPage.review.askPlaceholder')}
-                    recipient={props.askContext.recipient}
-                    onSend={props.onAsk}
-                />
-            </React.Suspense>
+            {props.fieldElsewhere ? null : <ReviewFindingAskField rowId={props.rowId} askContext={props.askContext} onAsk={props.onAsk} />}
         </>
+    );
+}
+
+/** The one field for the next question about a finding. */
+export function ReviewFindingAskField(props: Readonly<{ rowId: string; askContext: ReviewFindingAskContext; onAsk: (messageMarkdown: string) => Promise<boolean>;
+    /** It stands inside a card of its host. */
+    onCard?: boolean }>) {
+    const { recipient } = props.askContext;
+    return (
+        <React.Suspense fallback={null}>
+            <LazyReviewFollowUpComposer
+                testID={`review-finding-ask-field:${props.rowId}`}
+                sessionId={props.askContext.sessionId}
+                serverId={props.askContext.serverId}
+                accountLifetime={props.askContext.accountLifetime}
+                draftRunId={props.askContext.draftRunId}
+                placeholder={props.onCard && recipient.backendIds.length < 2 ? t('reviewOneByOne.askAbout', { reviewer: recipient.label }) : t('runPage.review.askPlaceholder')}
+                recipient={recipient}
+                embedded={props.onCard}
+                onSend={props.onAsk}
+            />
+        </React.Suspense>
     );
 }
 

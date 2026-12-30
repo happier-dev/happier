@@ -164,6 +164,22 @@ describe('StoryDeckKeyboardShortcuts (web)', () => {
         act(() => { tree?.unmount(); });
     });
 
+    it('answers with the arrows where the host gives them an answer', async () => {
+        const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
+        const onAdvance = vi.fn();
+        const fix = vi.fn();
+        const fakeWindow = installFakeWindow();
+        let tree: renderer.ReactTestRenderer | null = null;
+        act(() => { tree = renderer.create(<StoryDeckKeyboardShortcuts onAdvance={onAdvance} keys={{ ArrowRight: fix }} />); });
+
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight' }));
+        fakeWindow.dispatch(createFakeKeyboardEvent({ key: 'ArrowRight', repeat: true }));
+        expect(fix).toHaveBeenCalledTimes(1);
+        expect(onAdvance).not.toHaveBeenCalled();
+
+        act(() => { tree?.unmount(); });
+    });
+
     it('does not advance while text composition owns the key event', async () => {
         const { StoryDeckKeyboardShortcuts } = await import('./StoryDeckKeyboardShortcuts.web');
         const onAdvance = vi.fn();

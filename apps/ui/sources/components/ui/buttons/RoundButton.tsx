@@ -40,8 +40,10 @@ import { useDeclareItemCompactAccessory } from '@/components/ui/lists/itemCompac
  * the content: a row, a card, a section, a rail. `large` is a hero call to action. `mini` is the inline action inside a
  * compact capsule (a live call's Retry), not a call to action. `sheet` is a phone flow sheet's footer action: the
  * `normal` words at the 44 px touch height, full width (deploy-flow-final f-*-390); only that footer scopes it.
+ * `answer` and `answerTouch` are the answers under a card a person goes through one by one: blocks as tall as a finger
+ * needs, rounder than a control because they belong to the card above them; only that row scopes them.
  */
-export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet';
+export type RoundButtonSize = 'large' | 'normal' | 'small' | 'mini' | 'sheet' | 'answer' | 'answerTouch';
 const RoundButtonDefaultSizeContext = React.createContext<Readonly<{
     size: RoundButtonSize;
     presentation: 'contextual' | 'uniform' | 'inline';
@@ -88,6 +90,8 @@ const sizes: { [key in RoundButtonSize]: { role: HappierTypeRole, pad: number } 
     large: { role: 'heading', pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
     normal: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
     sheet: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
+    answer: { role: 'label', pad: Platform.select({ ios: 1, android: -2, default: 0 }) },
+    answerTouch: { role: 'heading', pad: Platform.select({ ios: 0, android: -1, default: 0 }) },
     small: { role: 'body', pad: Platform.select({ ios: -1, android: -1, default: 0 }) },
     mini: { role: 'meta', pad: 0 },
 }
@@ -100,6 +104,8 @@ const DRAWN_HEIGHT_PX: { [key in RoundButtonSize]?: number } = {
     normal: HAPPIER_PAGE_METRICS.controlHeightPx,
     small: HAPPIER_PAGE_METRICS.smallControlHeightPx,
     sheet: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
+    answer: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
+    answerTouch: 52,
 };
 /** A contextual inline action (bordered, beside a label) never reads larger than `body`. */
 function resolveRoundButtonTextRole(role: HappierTypeRole, compactInline: boolean): HappierTypeRole {
@@ -375,6 +381,8 @@ export const RoundButton = React.memo((props: {
     const callerBackgroundColor = readSurfaceStyleProperty(props.style, 'backgroundColor');
     const resolvedSize = scopedSizing.size === 'sheet' || scopedSizing.fixed === true ? scopedSizing.size : props.size ?? scopedSizing.size;
     const size = sizes[resolvedSize];
+    const pillRadius = resolvedSize === 'answer' ? theme.borderRadius.lg + theme.space.s2
+        : resolvedSize === 'answerTouch' ? theme.borderRadius.xl + theme.space.s2 : theme.borderRadius.md;
     // Contextual inline actions keep their compact presentation. A uniform action group owns one
     // geometry regardless of fill. Phone sheet footers own their touch height; elsewhere an explicit
     // size still overrides the group's default size.
@@ -507,7 +515,7 @@ export const RoundButton = React.memo((props: {
                         },
                         props.capsuleHeight !== undefined
                             ? { height: props.capsuleHeight, borderRadius: props.capsuleHeight / 2 }
-                            : { minHeight: DRAWN_HEIGHT_PX[resolvedSize] },
+                            : { minHeight: DRAWN_HEIGHT_PX[resolvedSize], borderRadius: pillRadius },
                         props.joinedEdge === 'end' ? styles.joinedEnd : props.joinedEdge === 'start' ? styles.joinedStart : null,
                         focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
                         happierRaisedEdgeStyle(resolveRoundButtonEdge(theme, props.display ?? 'default', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })),
@@ -535,11 +543,11 @@ export const RoundButton = React.memo((props: {
                             gradient={happierMaterialGradient(pillGradient, color => paintColor(color, undefined, 'solidControl'))}
                             overlay={resolveThemeSurfaceFinish(theme, 'primaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled })}
                             clipToPaddingBox={clipToPaddingBox}
-                            borderRadius={theme.borderRadius.md}
+                            borderRadius={pillRadius}
                             style={StyleSheet.absoluteFill}
                         />
                     ) : null}
-                    {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : theme.borderRadius.md} /> : null}
+                    {!pillGradient ? <HappierSurfaceGradientLayer overrideBackgroundColor={readSurfaceStyleProperty(rootSurfaceStyle, 'backgroundColor')} gradient={resolveThemeSurfaceFinish(theme, (props.display ?? 'default') === 'default' ? 'primaryButton' : 'secondaryButton', { pressed: state.pressed, focused: state.focused, disabled: state.disabled || props.display === 'inverted' || props.display === 'quietDestructive' || props.display === 'ghost' })} borderRadius={props.capsuleHeight !== undefined ? props.capsuleHeight / 2 : pillRadius} /> : null}
                     {/* A translucent ink over the fill, mounted so it can fade out: a material plane replaces an opaque inner fill with its own, so a
                         hover painted by swapping that fill would not show on glass, while an authored ink passes through. */}
                     {paint.hoverWash ? <View pointerEvents="none" style={[StyleSheet.absoluteFill, { backgroundColor: pointerOver ? paintColor(paint.hoverWash.color) : 'transparent' }, hoverTransition]} /> : null}
@@ -550,7 +558,7 @@ export const RoundButton = React.memo((props: {
                             resolvedSize === 'large' ? styles.contentContainerLarge : null,
                             resolvedSize === 'normal' || resolvedSize === 'sheet' ? styles.contentContainerNormal : null,
                             compactInlineDisplay ? styles.contentContainerSecondary : null,
-                            resolvedSize === 'small' ? styles.contentContainerSmall : null,
+                            resolvedSize === 'small' || resolvedSize === 'answer' || resolvedSize === 'answerTouch' ? styles.contentContainerSmall : null,
                             props.size === 'mini' ? styles.contentContainerMini : null,
                             props.capsuleHeight !== undefined ? styles.contentContainerInCapsule : null,
                             props.display === 'quietDestructive' || props.display === 'inverted' ? styles.contentContainerQuietText : null,

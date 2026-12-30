@@ -24,6 +24,7 @@ import { normalizePlainArtifactRow } from '@/sync/domains/artifacts/normalizePla
 import { storage } from '@/sync/domains/state/storage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 
 import { artifactViewRoute, reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { t } from '@/text';
@@ -556,7 +557,12 @@ it.each([
     { kind: 'newHere', closes: true },
     { kind: 'newElsewhere', closes: true },
     { kind: 'existing', closes: false },
-] as const)('sends or refuses the whole edited selection in the mounted Review ($kind, closes: $closes)', async ({ kind, closes }) => {
+    { kind: 'existing', closes: true, reopen: true },
+    { kind: 'existing', closes: false, loseReply: true },
+] as const)('sends or refuses the whole edited selection ($kind, closes: $closes, reopen: $reopen, lost reply: $loseReply)', async (scenario) => {
+    const { kind, closes } = scenario;
+    const reopen = 'reopen' in scenario;
+    const loseReply = 'loseReply' in scenario;
     const id = 'atomic-fix-review';
     const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve());
     homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
@@ -599,19 +605,38 @@ it.each([
         } });
         const pendingPath = `/v2/sessions/${target.id}/pending`;
         homes.answer(home.serverId, `GET ${pendingPath}`, { body: { pending: [] } });
+        const pending = new Set<unknown>();
         homes.answer(home.serverId, `POST ${pendingPath}`, { select: input => {
             if (!input || typeof input !== 'object') throw new Error('Expected the Pending enqueue body');
-            return { body: { pending: { localId: Reflect.get(input, 'localId') }, didWrite: true,
-                requestedAction: Reflect.get(input, 'requestedAction') } };
+            const localId = Reflect.get(input, 'localId');
+            const didWrite = !pending.has(localId);
+            pending.add(localId);
+            if (loseReply && didWrite) return { body: {} };
+            return { body: { pending: { localId }, didWrite, requestedAction: Reflect.get(input, 'requestedAction') } };
         } });
         navigator.params = { id, serverId: home.serverId, oneByOne: '1' };
-        const screen = await renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        const openWalk = () => renderScreenWithHappierUi(<ModalProvider><ReviewDetailRoute /></ModalProvider>);
+        let screen = await openWalk();
         try {
             const editedText = 'Check both selected readers and add the regression test.';
             const destination = kind === 'existing'
                 ? `transcript-send-to-session-option-${target.id}` : 'transcript-send-to-session-option-new-session';
-            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:message')).not.toBeNull());
-            await act(async () => screen.changeTextByTestId('review-one:message', editedText));
+            await waitForHomeGovernance(() => {
+                const send = screen.findHostByTestId('review-one:send');
+                expect(send).not.toBeNull();
+                expect(send?.props.accessibilityState?.disabled).not.toBe(true);
+            });
+            await act(async () => screen.changeTextByTestId('review-one:add', editedText));
+            if (reopen) {
+                await screen.unmount();
+                confirming = true;
+                screen = await openWalk();
+                await waitForHomeGovernance(() => {
+                    expect(screen.findHostByTestId('review-one:add')?.props.value).toBe(editedText);
+                    expect(screen.findHostByTestId('review-one:chosen:first-finding')).not.toBeNull();
+                    expect(screen.findHostByTestId('review-one:chosen:second-finding')).not.toBeNull();
+                });
+            }
             if (kind === 'newHere') {
                 confirming = true;
                 await screen.pressByTestIdAsync('review-one:send');
@@ -623,11 +648,34 @@ it.each([
                 await screen.pressByTestIdAsync(destination);
             }
             if (!closes) {
+                const posts = () => homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
                 await waitForHomeGovernance(() => {
-                    const posts = homes.requestsFor(pendingPath).filter(request => request.method === 'POST');
-                    expect(posts).toHaveLength(1);
-                    expect(JSON.stringify(posts[0]?.input)).toContain(editedText);
+                    expect(posts()).toHaveLength(1);
+                    expect(JSON.stringify(posts()[0]?.input)).toContain(editedText);
                 });
+                if (loseReply) {
+                    await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:implement-retry')).not.toBeNull());
+                    await screen.unmount();
+                    screen = await openWalk();
+                    await waitForHomeGovernance(() => {
+                        expect(screen.findHostByTestId('review-one:add')?.props.value).toBe(editedText);
+                        expect(screen.findHostByTestId('review-one:elsewhere')).not.toBeNull();
+                    });
+                    await screen.pressByTestIdAsync('review-one:elsewhere');
+                    await waitForHomeGovernance(() => expect(screen.findHostByTestId(destination)).not.toBeNull());
+                    await screen.pressByTestIdAsync(destination);
+                    await waitForHomeGovernance(() => expect(posts()).toHaveLength(2));
+                    expect(posts()[1]?.input).toEqual(posts()[0]?.input);
+                    expect(pending.size).toBe(1);
+                    await waitForHomeGovernance(() => {
+                        const send = screen.findHostByTestId('review-one:send');
+                        expect(send?.props.accessibilityState?.disabled).toBe(true);
+                        expect(send?.props.accessibilityState?.busy).not.toBe(true);
+                    });
+                    await screen.unmount();
+                    screen = await openWalk();
+                    await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:add')?.props.value).toBe(''));
+                }
                 return;
             }
             await waitForHomeGovernance(() => {
@@ -638,6 +686,37 @@ it.each([
                 expect(refusal?.props.reason).not.toContain(stillOpen.finding?.title);
             });
             expect(homes.requestsFor(pendingPath).filter(request => request.method === 'POST')).toEqual([]);
+        } finally {
+            await screen.unmount();
+        }
+    } finally {
+        await connection.dispose();
+    }
+});
+
+it('replaces an open findings walk with the missing Review state after deletion', async () => {
+    const id = 'deleted-walk-review';
+    const home = await addReviewHome(id, 'alice', 'Review the work', true, Promise.resolve());
+    homes.artifacts(home.serverId).replaceStoredRow(home.artifact);
+    homes.answer(home.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+    const finding = buildReviewCommentFixture({
+        id: 'walk-finding', reviewId: id, accountId: home.accountId, roundOrdinal: 1, findingIdentity: 'a'.repeat(64),
+        finding: { id: 'walk-finding', title: 'Validate the input', summary: 'The caller accepts invalid text', severity: 'high', category: 'correctness' },
+    });
+    homes.answer(home.serverId, 'GET /v1/reviews/comments', { body: { items: [storePlainReviewCommentFixture(finding)], cursor: null } });
+    const connection = await restoreServerAccountForTest({
+        serverUrl: home.serverUrl, accountId: home.accountId, credentials: { token: home.token },
+        request: createSessionReadBatchFetchBoundary(homes.request),
+    });
+    try {
+        navigator.params = { id, serverId: home.serverId, oneByOne: '1' };
+        const screen = await renderScreenWithHappierUi(<ReviewDetailRoute />);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-one:card:walk-finding')).not.toBeNull());
+            homes.answer(home.serverId, `POST ${detailPath}`, { status: 404, body: { error: 'review_not_found' } });
+            await act(async () => publishHomeAccountChange(home.serverId, [id], { changeKinds: ['artifact'], artifactKinds: ['review.v1'] }));
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('review-detail:missing')).not.toBeNull());
+            expect(screen.findHostByTestId('review-one:card:walk-finding')).toBeNull();
         } finally {
             await screen.unmount();
         }

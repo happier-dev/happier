@@ -354,7 +354,7 @@ function ReviewFindingPageRow(props: Readonly<React.ComponentProps<typeof Review
  * The opened finding's body (why, where, verification, history, conversation) for a page whose header already
  * names the finding: the opened page row, and a phone's pushed finding page (lab `detail-finding-390`).
  */
-export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & {
+export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeof ReviewFindingRow> & Pick<React.ComponentProps<typeof ReviewFindingBody>, 'excerptOf' | 'arrange'> & {
     ask: (messageMarkdown: string) => Promise<boolean>;
 }>) {
     const { finding, rowId } = props;
@@ -366,6 +366,7 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             pendingQuestion={props.pendingQuestion}
             askContext={props.askContext}
             onAsk={props.ask}
+            fieldElsewhere={props.arrange !== undefined}
         />
     ) : props.threadEntries.length > 0 || (followUp !== null && !followUp.available) ? (
         <>
@@ -389,7 +390,9 @@ export function ReviewFindingPageBody(props: Readonly<React.ComponentProps<typeo
             reviewContext={props.reviewContext}
             seenBefore={props.seenBefore}
             reviewers={props.reviewers}
-            notice={(
+            excerptOf={props.excerptOf}
+            arrange={props.arrange}
+            notice={props.original === null && !props.decisionHistory && !(props.decision !== null && props.decisionNote) ? null : (
                 <>
                     <ReviewFindingUpdatedNotice rowId={rowId} finding={finding} original={props.original} />
                     {props.decisionHistory ?? (props.decision !== null && props.decisionNote

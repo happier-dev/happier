@@ -19,6 +19,13 @@ import {
 import { buildReviewCommentFixture, storePlainReviewCommentFixture } from '@/dev/testkit/fixtures/reviewComments';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 
+// The connection itself is the boundary: this fixture's Home counts as connected, and a test says when it stops answering.
+vi.mock('@/sync/runtime/orchestration/connectionManager', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/sync/runtime/orchestration/connectionManager')>();
+  const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
+  return { ...actual, getAppliedActiveServerSnapshot: () => getActiveServerSnapshot(),
+    getAppliedActiveServerId: () => getActiveServerSnapshot().serverId, isAppliedActiveServerRuntimeAvailable: () => true };
+});
 installSessionFilesViewBoundaries({
   platformOS: 'web',
   reactNativeOverrides: { useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }) },
@@ -39,13 +46,19 @@ const FINDINGS = [
   ['should-one', 'high', 'The message stays English'],
   ['small-one', 'nit', 'Two words for one thing'],
   ['small-two', 'nit', 'A name is too long'],
+  ['small-three', 'nit', 'One comment is out of date'],
 ] as const;
 
 /** The Home's side of a Review: it keeps the decisions it was sent, so a reopened Review reads them back. */
-async function openReview(reviewId: string, withSecondRound = false) {
-  const findings = FINDINGS.map(([id, severity, title], index) =>
-    buildReviewCommentFixture({ id, threadId: id, reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: String(index + 1).repeat(64),
+async function openReview(reviewId: string, withSecondRound = false,
+    input: readonly (readonly [string, (typeof FINDINGS)[number][1], string])[] = FINDINGS) {
+  const findings = input.map(([id, severity, title], index) =>
+    buildReviewCommentFixture({ id, threadId: id, reviewId, accountId: 'alice', state: 'open', roundOrdinal: 1, findingIdentity: (index + 1).toString(16).padStart(64, '0'),
       workspace: { machineId: 'm1', path: '/repo/current' },
+      anchor: { kind: 'line', filePath: 'src/shop.ts', line: 9 },
+      snapshot: { kind: 'text', beforeContext: ['const code = order.postcode'], selectedLines: [`const ${id.replace('-', '_')} = Number(code)`], afterContext: [],
+        selectedLinesHash: 'a'.repeat(64), contextWindowHash: 'b'.repeat(64), capturedAt: 1, fileLength: 9, source: 'workingTree', isUncommitted: true,
+        isUntracked: false, truncated: false, hasBidiControls: false, likelyMinified: false },
       finding: { id: `finding-${id}`, title, summary: `Why ${title}`, severity, category: 'correctness', filePath: 'src/shop.ts', startLine: 9 } }));
   const stored = new Map<string, StoredReviewCommentV1>(findings.map(comment => [comment.id, storePlainReviewCommentFixture(comment)]));
   if (withSecondRound) {
@@ -60,9 +73,15 @@ async function openReview(reviewId: string, withSecondRound = false) {
   let saves = 0;
   let made = 0;
   let bulk: { bulkActionId?: string } = {};
+  let answers = true;
+  let losesReply = false;
+  let refuses = false;
   fixture = await createSessionFilesViewFixture({ serverUrl: `https://${reviewId}.test`, request: async (url, init) => {
+    if (!answers) throw new TypeError('Failed to fetch');
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
+    if (path === '/v1/reviews/history/list') return Response.json({ matches: [] });
+    if (refuses && path.startsWith('/v1/reviews')) return Response.json({ error: 'forbidden' }, { status: 403 });
     if (path === '/v1/reviews/comments') {
       const selected = requestUrl.searchParams.get('commentIds');
       const ids: string[] | null = selected ? JSON.parse(selected) : null;
@@ -94,17 +113,19 @@ async function openReview(reviewId: string, withSecondRound = false) {
       const comments = records.map(record => ({ v: 1 as const, sensitiveEnvelope: record.sensitiveEnvelope,
         structural: prepared.find(item => item.structural.id === record.commentId)!.structural }));
       for (const comment of comments) stored.set(comment.structural.id, comment);
+      if (losesReply) { losesReply = false; answers = false; throw new TypeError('Failed to fetch'); }
       return Response.json({ v: 1, comments, replayed: false, failed: [], ...bulk });
     }
     return Response.json({}, { status: 404 });
   } });
-  const artifact: DecryptedArtifact = { id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
+  const artifactOf = (reviewId: string): DecryptedArtifact => ({ id: reviewId, sourceServerId: fixture.scope.serverId, title: 'Checkout for Norway', isDecrypted: true,
     header: { kind: 'review.v1', v: 1, reviewId, title: 'Checkout for Norway' },
     body: JSON.stringify({ v: 1, rounds: [
       { ordinal: 1, state: 'completed', startedAt: 1, finishedAt: 2, reviewerIds: [], runs: [] },
       ...(withSecondRound ? [{ ordinal: 2, state: 'completed', startedAt: 3, finishedAt: 4, reviewerIds: [], runs: [] }] : []),
     ] }),
-    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    ownerAccountId: 'alice', access: 'owner', storageMode: 'plain', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+  const artifact = artifactOf(reviewId);
   fixture.artifacts.replaceStoredRow(createPlainArtifactHttpFixture(artifact, 'alice'));
   const open = fixture;
   const decision = (id: string) => stored.get(id)!.structural.reviewTriageStatus;
@@ -129,7 +150,28 @@ async function openReview(reviewId: string, withSecondRound = false) {
       })),
     }));
   };
-  return { decision, pushChangesFromAnotherPerson, render: (oneByOne: boolean) => open.render(<ReviewDetailHost artifact={artifact} bodyState="ready" onRetry={() => {}} roundOrdinal={1} oneByOne={oneByOne} />) };
+  const setHomeAnswers = async (next: boolean) => {
+    answers = next;
+    await act(async () => {
+      open.storage.getState().setEndpointConnectivity({ status: next ? 'online' : 'offline', reason: null, attempt: 0, nextRetryAt: null,
+        lastConnectedAt: null, lastDisconnectedAt: null, lastErrorMessage: null });
+      publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] });
+    });
+  };
+  /** The Home stops answering before its connection notices. */
+  const dropHome = () => { answers = false; };
+  const reread = async () => act(async () => publishHomeAccountChange(open.scope.serverId, undefined, { changeKinds: ['artifact'], artifactKinds: ['review.v1'] }));
+  let show: (id: string) => void = () => {};
+  function Page(props: { oneByOne: boolean }) {
+    const [id, setId] = React.useState(reviewId);
+    show = setId;
+    const shown = React.useMemo(() => id === reviewId ? artifact : artifactOf(id), [id]);
+    return <ReviewDetailHost artifact={shown} bodyState="ready" onRetry={() => {}} roundOrdinal={1} oneByOne={props.oneByOne} />;
+  }
+  /** The Home stores the next answer, and the connection breaks before its reply is back. */
+  const loseNextReply = () => { losesReply = true; };
+  const refuse = async () => { refuses = true; await reread(); };
+  return { mutations: () => saves, showOther: async (id: string) => act(async () => show(id)), reread, loseNextReply, refuse, decision, pushChangesFromAnotherPerson, setHomeAnswers, dropHome, render: (oneByOne: boolean) => open.render(<Page oneByOne={oneByOne} />) };
 }
 
 it('walks the undecided findings, stops after the blockers and goes on there when it is opened again', async () => {
@@ -197,11 +239,19 @@ it('previews the chosen findings in their folder when another round has accepted
   await screen.pressByTestIdAsync('review-one:reject');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-one:stop')).not.toBeNull());
   await screen.pressByTestIdAsync('review-one:later');
-  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:message')).not.toBeNull());
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('reviewOneByOne.fixesIn', { folder: 'current' })));
   expect(screen.findHostByTestId('review-one:chosen:blocker-one')).not.toBeNull();
   expect(screen.findHostByTestId('review-one:chosen:other-round')).toBeNull();
-  expect(screen.getTextContent()).toContain(t('reviewOneByOne.fixesIn', { folder: 'current' }));
-  expect(screen.getTextContent()).toContain('/repo/current');
+  // What the person adds stays with the message while they choose more for it.
+  act(() => screen.changeTextByTestId('review-one:add', 'Keep the old address format.'));
+  await screen.pressByTestIdAsync('review-one:go-through');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:should-one')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:small')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:chosen:should-one')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:add')?.props.value).toBe('Keep the old address format.');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:send')?.props.accessibilityState?.disabled).not.toBe(true));
   await screen.unmount();
 });
 
@@ -222,5 +272,165 @@ it('can keep walking when the current finding is fixed elsewhere, and only adds 
   await screen.pressByTestIdAsync('review-one:later');
   await vi.waitFor(() => expect(screen.findHostByTestId('review-one:done')).not.toBeNull());
   expect(screen.findHostByTestId('review-one:send')).toBeNull();
+  await screen.unmount();
+});
+
+it('keeps the open card when its Home stops answering, and goes on there once it answers again', async () => {
+  const review = await openReview('walk-offline');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  const disabled = (id: string) => screen.findHostByTestId(`review-one:${id}`)?.props.accessibilityState?.disabled === true;
+  // The first answer still goes out; the Home is already gone.
+  review.dropHome();
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await review.setHomeAnswers(false);
+  await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull();
+  expect(screen.findHostByTestId('review-detail:comments-retry')).toBeNull();
+  // The line above says it once: neither the lost answer nor the finding's history repeats it.
+  const expectSaidOnce = () => {
+    for (const again of ['errors.networkError', 'settingsPlugins.targetSelection.unreachableThisHome'] as const) expect(screen.getTextContent()).not.toContain(t(again));
+    expect(screen.findHostByTestId('review-finding-seen-retry:blocker-two')).toBeNull();
+  };
+  expectSaidOnce();
+  for (const answer of ['accept', 'reject', 'defer', 'ask']) expect(disabled(answer)).toBe(true);
+
+  await review.setHomeAnswers(true);
+  await vi.waitFor(() => expect(disabled('accept')).toBe(false));
+  expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull();
+  expect(screen.findHostByTestId('home-unreachable')).toBeNull();
+  await vi.waitFor(expectSaidOnce);
+  // The answer that didn't get through is still open, and the next one is kept.
+  expect(review.decision('blocker-one')).not.toBe('accept');
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(review.decision('blocker-two')).toBe('reject'));
+  await screen.unmount();
+});
+
+it('counts the findings the same way in words and in bars, and shows the lines each one is about', async () => {
+  const review = await openReview('walk-position');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  const bars = () => ['decided', 'aside', 'current', 'open'].flatMap(state => screen.findAllHostsByTestId(`review-one:bar:${state}`).map(() => state));
+  const at = (current: number) => {
+    expect(screen.getTextContent()).toContain(t('reviewOneByOne.position', { current, total: FINDINGS.length }));
+    expect(bars()).toHaveLength(FINDINGS.length);
+  };
+  at(1);
+  expect(bars()).toEqual(['current', 'open', 'open', 'open', 'open', 'open']);
+  await vi.waitFor(() => expect(screen.getTextContent()).toContain('const blocker_one = Number(code)'));
+  await screen.pressByTestIdAsync('review-one:accept');
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:stop')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:go-on');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:should-one')).not.toBeNull());
+  at(3);
+  expect(bars()).toEqual(['decided', 'aside', 'current', 'open', 'open', 'open']);
+  // A decided finding's bar leads back to it; one that is still to come has nothing to press.
+  expect(screen.findHostByTestId('review-one:bar-press:small-one')).toBeNull();
+  await screen.pressByTestIdAsync('review-one:bar-press:blocker-two');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:reject')?.props['aria-pressed']).toBe(true);
+  await screen.unmount();
+});
+
+it('does not count an answer as saved while its reply is missing', async () => {
+  const review = await openReview('walk-lost-reply');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  review.loseNextReply();
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(review.decision('blocker-one')).toBe('accept'));
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId('review-one:bar:decided')).toHaveLength(0));
+  // The Home had stored it after all: what it says on the next read counts.
+  await review.setHomeAnswers(true);
+  await vi.waitFor(() => expect(screen.findAllHostsByTestId('review-one:bar:decided')).toHaveLength(1));
+  await screen.unmount();
+});
+
+it('says that the Review can no longer be read instead of leaving the old card alone', async () => {
+  const review = await openReview('walk-refused');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  await review.refuse();
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:comments-retry')).not.toBeNull());
+  await screen.unmount();
+});
+
+it('never shows the card of one Review on another while the Home is away', async () => {
+  const review = await openReview('walk-first');
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  await review.setHomeAnswers(false);
+  await vi.waitFor(() => expect(screen.findHostByTestId('home-unreachable')).not.toBeNull());
+  await review.showOther('walk-second');
+  expect(screen.findHostByTestId('review-one:card:blocker-one')).toBeNull();
+  await screen.unmount();
+});
+
+it('reopens the message with the text and findings that were being edited', async () => {
+  const review = await openReview('walk-resume-message');
+  let screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:reject');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:stop')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-one:later');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:send')?.props.accessibilityState?.disabled).toBe(false));
+  act(() => screen.changeTextByTestId('review-one:add', 'Keep the old address format.'));
+  await review.pushChangesFromAnotherPerson();
+  await vi.waitFor(() => expect(screen.findHostByTestId('one-by-one.add-arrived')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:chosen:blocker-one')).not.toBeNull();
+  expect(screen.findHostByTestId('review-one:add')?.props.value).toBe('Keep the old address format.');
+  await screen.unmount();
+
+  screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:add')?.props.value).toBe('Keep the old address format.'));
+  expect(screen.findHostByTestId('review-one:chosen:blocker-one')).not.toBeNull();
+  expect(screen.findHostByTestId('review-one:chosen:blocker-two')).toBeNull();
+  expect(screen.findHostByTestId('review-one:chosen:arrival')).toBeNull();
+  await screen.unmount();
+});
+
+it('saves one decision for two quick presses on the last finding and can undo it', async () => {
+  const review = await openReview('walk-last-quick-answer', false, [FINDINGS[0]]);
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  await act(async () => {
+    screen.pressByTestId('review-one:accept');
+    screen.pressByTestId('review-one:accept');
+  });
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:chosen:blocker-one')).not.toBeNull());
+  expect(review.decision('blocker-one')).toBe('accept');
+  expect(review.mutations()).toBe(1);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:undo')?.props.accessibilityState?.disabled).toBe(false));
+  await screen.pressByTestIdAsync('review-one:undo');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  expect(review.decision('blocker-one')).not.toBe('accept');
+  await screen.unmount();
+});
+
+it('keeps a single current card and an aggregate progress indicator for 200 findings', async () => {
+  const extra = Array.from({ length: 198 }, (_, i) => [`more-${i}`, 'high', `Finding ${i}`] as const);
+  const review = await openReview('walk-200', false, [FINDINGS[0], FINDINGS[1], ...extra]);
+  const screen = await review.render(true);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-one')).not.toBeNull());
+  const progress = (current: number) => {
+    expect(screen.findHostByTestId('review-one:bars')?.props.accessibilityRole).toBe('progressbar');
+    expect(screen.findHostByTestId('review-one:bars')?.props.accessibilityLabel).toBe(t('welcome.stepProgressAccessibilityLabel', { current, total: 200 }));
+    expect(screen.findHostByTestId('review-one:card:more-197')).toBeNull();
+  };
+  progress(1);
+  await screen.pressByTestIdAsync('review-one:accept');
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull());
+  await vi.waitFor(() => progress(2));
+  await review.pushChangesFromAnotherPerson();
+  await vi.waitFor(() => expect(screen.findHostByTestId('one-by-one.add-arrived')).not.toBeNull());
+  expect(screen.findHostByTestId('review-one:card:blocker-two')).not.toBeNull();
+  expect(screen.findHostByTestId('review-one:card:arrival')).toBeNull();
+  progress(2);
   await screen.unmount();
 });

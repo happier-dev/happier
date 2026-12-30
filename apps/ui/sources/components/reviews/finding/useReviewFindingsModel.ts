@@ -45,7 +45,8 @@ import { describeReviewFollowUpFailure, type ReviewFollowUpAvailability } from '
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { isFetchTransportFailure } from '@/sync/runtime/connectivity/transientConnectivityErrors';
+import { isHomeUnreachableFailureCode, resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { buildProjectNewSessionSeed } from '@/components/projects/detail/projectRouteState';
 import { readPluginNewSessionSeedV1 } from '@/components/sessions/new/newSessionSeedComposer';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -126,7 +127,14 @@ function isPersonsReply(entry: ReviewFindingThreadEntryView): boolean {
 }
 
 type ReviewApplyDestination = { kind: 'session'; sessionId: string } | { kind: 'newSession' };
-type SendReviewApply = Readonly<{ text: string; rowIds: readonly string[]; destination: ReviewApplyDestination }>;
+export type ReviewApplyPreview = Readonly<{
+    commentIds: readonly string[];
+    titlesByCommentId: ReadonlyMap<string, string>;
+    placement: PluginUiNewSessionSeedV1['placement'];
+}>;
+type SendReviewApply = Readonly<{
+    text: string; rowIds: readonly string[]; destination: ReviewApplyDestination; preview?: ReviewApplyPreview;
+}>;
 
 type PreparedReviewApply = Extract<ReturnType<typeof ReviewFindingsApplyResultV1Schema.parse>, { status: 'prepared' }>;
 
@@ -170,6 +178,12 @@ function waitingLabelOf(members: readonly ReviewFindingsMember[]): string {
     return members.length === 1
         ? t('runPage.review.waitingForAnswer', { reviewer: members[0]!.reviewerLabel })
         : t('runPage.review.waitingForAnswers');
+}
+
+/** The Home never got the action: its connection said so, or the request itself was turned away before one was open. */
+function missedHome(failure: ActionExecuteFailure | null): boolean {
+    return failure !== null && (isHomeUnreachableFailureCode(failure.errorCode)
+        || isFetchTransportFailure(failure.error, failure.failureCause?.errorClass === 'TypeError'));
 }
 
 /** One decision, reviewer conversation, and verify-and-fix model for the Run and Review surfaces. */
@@ -288,10 +302,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     const [replyToQuestion, setReplyToQuestion] = React.useState<Readonly<{ member: Member; question: ReviewQuestion }> | null>(null);
     const preparedDraft = React.useRef<Readonly<{
         accountLifetime: ServerAccountScopeLifetime; reviewId: string; selection: string;
-        commentIds: readonly string[];
-        titlesByCommentId: ReadonlyMap<string, string>;
-        placement: PluginUiNewSessionSeedV1['placement'];
-    }> | null>(null);
+    }> & ReviewApplyPreview | null>(null);
     const [errorState, setError] = React.useState<string | ActionExecuteFailure | null>(null);
     const failure = typeof errorState === 'object' ? errorState : null;
     const changed = failure?.errorCode === REVIEW_APPLY_FINDINGS_CHANGED_V1
@@ -307,6 +318,9 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setError(failure ?? fallback);
         return failure;
     }, []);
+    /** Once the Home answers again, "can't reach this Home" is no longer true; what it didn't keep is still undecided. */
+    const dismissHomeUnreachable = React.useCallback(() => setError(current =>
+        typeof current === 'object' && missedHome(current) ? null : current), []);
     const [isApplying, setIsApplying] = React.useState(false);
     const sendingReview = React.useRef(false);
     const [pendingApply, setPendingApply] = React.useState<(Readonly<{
@@ -622,13 +636,12 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 .find((message): message is RetryableNewSessionFirstTurn =>
                     message.localId === localId && isRetryableNewSessionFirstTurn(message)
                     && !isAnotherAccountsUnsentMessage(message, accountLifetime.scope));
-            const message = readFirstTurn();
-            if (message) {
-                await resendNewSessionFirstTurn({ sessionId, scope: accountLifetime.scope, localId,
+            if (readFirstTurn()) {
+                const settled = await resendNewSessionFirstTurn({ sessionId, scope: accountLifetime.scope, localId,
                     executor: { execute: (actionId, input, caller = { surface: 'ui' }) =>
                         followUpExecution.executeForCaller(actionId, input, caller) } });
                 if (!accountLifetime.isCurrent()) return null;
-                if (readFirstTurn()) {
+                if (!settled && readFirstTurn()) {
                     setPendingApply({ kind: 'firstTurn', accountLifetime, sessionId, localId });
                     return null;
                 }
@@ -743,12 +756,11 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
                 const title = rootById.get(rowId)?.finding?.title ?? rowById.get(rowId)?.finding.title;
                 if (title) for (const commentId of commentIdsForRows([rowId]) ?? []) titlesByCommentId.set(commentId, title);
             }
-            preparedDraft.current = {
-                accountLifetime: lifetime, reviewId, selection: implementationSelection(requestedRows),
-                commentIds: requestedCommentIds(requestedRows), titlesByCommentId, placement: draft.seed.placement,
-            };
+            const preview = { commentIds: requestedCommentIds(requestedRows), titlesByCommentId, placement: draft.seed.placement };
+            preparedDraft.current = { ...preview, accountLifetime: lifetime, reviewId, selection: implementationSelection(requestedRows) };
+            return { ...draft, preview };
         }
-        return draft;
+        return { ...draft, preview: undefined };
     }), [commentIdsForRows, eligibleForImplementation, implementationSelection, requestedCommentIds, reviewId, rootById, roundCapture, rowById, withPreparedApply]);
 
     const openStartedSession = React.useCallback((sessionId: string) => {
@@ -757,7 +769,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     }, [followUpExecution.execute]);
 
     const sendInNewSession = React.useCallback(async (text: string, rowIds: readonly string[], commentIds: readonly string[],
-        previewed?: Pick<NonNullable<typeof preparedDraft.current>, 'placement'>): Promise<boolean> => {
+        previewed?: Pick<ReviewApplyPreview, 'placement'>): Promise<boolean> => {
         const lifetime = accountLifetime;
         if (!canActRef.current || !reviewId || !lifetime?.isCurrent() || hasPendingDecisions) return false;
         const seedPlacement = previewed ? previewed.placement : (await prepareDraft(rowIds))?.seed.placement;
@@ -822,14 +834,17 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
     }, [accountLifetime, followUpExecution.executeForCaller, followUpExecution.executeValue, followUpExecution.getSignal,
         followUpExecution.isCurrent, hasPendingDecisions, implementationSelection, openStartedSession, prepareDraft, recordFailure, retryFirstTurn, reviewId]);
 
-    const send = React.useCallback(async ({ text, rowIds, destination }: SendReviewApply): Promise<boolean> => {
+    const send = React.useCallback(async ({ text, rowIds, destination, preview }: SendReviewApply): Promise<boolean> => {
         if (isApplying || sendingReview.current) return false;
         sendingReview.current = true;
         try {
             const selection = implementationSelection(rowIds);
             const draft = preparedDraft.current;
-            const previewed = draft && draft.accountLifetime === accountLifetime && draft.reviewId === reviewId && draft.selection === selection
-                ? draft : undefined;
+            if (preview && accountLifetime && reviewId) {
+                preparedDraft.current = { ...preview, accountLifetime, reviewId, selection };
+            }
+            const previewed = preview ?? (draft && draft.accountLifetime === accountLifetime && draft.reviewId === reviewId && draft.selection === selection
+                ? draft : undefined);
             // Keep the entire original draft selection. An unavailable row still reaches the Review as an explicit refusal.
             const commentIds = previewed?.commentIds ?? requestedCommentIds(rowIds);
             if (destination.kind === 'session') return await implementFixes(destination.sessionId, rowIds, { text, commentIds });
@@ -1045,5 +1060,8 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         approval: followUpExecution.approval,
         error,
         failure,
+        /** The last action found no Home to answer it. */
+        failedToReachHome: missedHome(failure),
+        dismissHomeUnreachable,
     };
 }

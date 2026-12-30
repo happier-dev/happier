@@ -29,17 +29,19 @@ export const PagePinnedBarGutterContext = React.createContext(0);
  */
 type PagePinnedBarProps = Readonly<Pick<ViewProps, 'testID' | 'children'> & {
     style?: StyleProp<ViewStyle>;
+    /** `none`: what stands on the page above the bar already ends itself (a card), so the bar draws no hairline and no ground of its own. */
+    edge?: 'hairline' | 'none';
     /** A pane's bar keeps its own appearance and lives alongside the shell's navigation. */
     appearance?: 'page' | 'embedded';
 }>;
 
-export function PagePinnedBar({ appearance, ...props }: PagePinnedBarProps) {
+export function PagePinnedBar({ appearance, edge, ...props }: PagePinnedBarProps) {
     if (appearance === 'embedded') {
         return <FloatingChromeClearedFrame>
             <View {...props} />
         </FloatingChromeClearedFrame>;
     }
-    return <PageNavigationPinnedBar {...props} />;
+    return <PageNavigationPinnedBar {...props} edge={edge} />;
 }
 
 function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) {
@@ -57,8 +59,8 @@ function PageNavigationPinnedBar(props: Omit<PagePinnedBarProps, 'appearance'>) 
         ? theme.space.s12 + clearance
         : Math.max(theme.space.s12, insets.bottom);
     return (
-        <View testID={props.testID} style={[styles.bar, { paddingBottom, backgroundColor: materialColor(theme.colors.surface.base, 'transparent') },
-            gutter === 0 ? null : { marginHorizontal: -gutter }]}>
+        <View testID={props.testID} style={[styles.bar, { paddingBottom, backgroundColor: props.edge === 'none' ? 'transparent' : materialColor(theme.colors.surface.base, 'transparent') },
+            props.edge === 'none' ? styles.noEdge : null, gutter === 0 ? null : { marginHorizontal: -gutter }]}>
             <View style={styles.row}>
                 {claimsBottom ? <PageBarFoldedChrome style={[styles.folded, { paddingLeft: theme.space.s16 - foldedTabPadding }]} /> : null}
                 <View style={[styles.content, props.style]}>
@@ -76,6 +78,7 @@ const styles = StyleSheet.create((theme) => ({
         borderTopWidth: StyleSheet.hairlineWidth,
         borderTopColor: theme.colors.border.subtle,
     },
+    noEdge: { borderTopWidth: 0 },
     row: {
         flexDirection: 'row',
         alignItems: 'center',

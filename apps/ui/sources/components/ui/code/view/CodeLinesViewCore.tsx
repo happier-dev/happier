@@ -127,6 +127,8 @@ export type CodeLinesViewProps = {
     virtualized?: boolean;
     showLineNumbers?: boolean;
     lineNumberDigits?: number;
+    /** One number column for a short stretch of a diff; a removed line shows its old number. */
+    singleLineNumber?: boolean;
     reviewLaneWidth?: number;
     showPrefix?: boolean;
     syntaxHighlighting?: CodeLinesSyntaxHighlightingConfig;
@@ -580,6 +582,7 @@ export function CodeLinesViewCore(
                 showInactiveCommentAffordance={props.showInactiveCommentAffordance}
                 wrapLines={wrapLines}
                 showLineNumbers={showLineNumbers}
+                singleLineNumber={props.singleLineNumber}
                 showPrefix={showPrefix}
                 syntaxHighlighting={effectiveSyntaxHighlighting}
                 advancedTokens={effectiveSyntaxHighlighting.mode === 'advanced' ? (props.getAdvancedTokens?.(index) ?? undefined) : undefined}
@@ -620,6 +623,7 @@ export function CodeLinesViewCore(
         rangeGesturesEnabled,
         selected,
         showLineNumbers,
+        props.singleLineNumber,
         showPrefix,
         wrapLines,
     ]);
@@ -832,6 +836,7 @@ export function CodeLinesViewCore(
         showInactiveCommentAffordance: props.showInactiveCommentAffordance,
         wrapLines,
         showLineNumbers,
+        singleLineNumber: props.singleLineNumber,
         showPrefix,
         syntaxHighlighting: effectiveSyntaxHighlighting,
         highlightLineId: props.highlightLineId,
@@ -874,6 +879,7 @@ export function CodeLinesViewCore(
         props.selectedLineIds,
         props.scrollToLineId,
         showLineNumbers,
+        props.singleLineNumber,
         showPrefix,
         wrapLines,
     ]);

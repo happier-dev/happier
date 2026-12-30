@@ -4,6 +4,8 @@ type Count = (params: { count: number }) => string;
 export type ReviewOneByOneCopy = Readonly<{
     open: string;
     position: (params: { current: number; total: number }) => string;
+    /** Who reported the finding, first reporter first. */
+    foundBy: (params: { reviewers: string }) => string;
     blockersDone: string;
     allDecided: string;
     stillOpen: Count;
@@ -22,7 +24,11 @@ export type ReviewOneByOneCopy = Readonly<{
     addArrived: string;
     sendTitle: Count;
     send: Count;
-    message: string;
+    /** Who the chosen findings go to. */
+    oneMessage: string;
+    /** After the first findings of the message. */
+    andMore: Count;
+    addSomething: string;
     messageFailed: string;
     fixesIn: (params: { folder: string }) => string;
     fixesAnywhere: string;
@@ -30,6 +36,10 @@ export type ReviewOneByOneCopy = Readonly<{
     nothing: string;
     stays: Count;
     later: Count;
+    staysNamed: (params: { titles: readonly string[] }) => string;
+    laterNamed: (params: { titles: readonly string[] }) => string;
+    askAbout: (params: { reviewer: string }) => string;
+    wholeFile: string;
     goThrough: string;
 }>;
 

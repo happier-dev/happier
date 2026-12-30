@@ -80,6 +80,8 @@ export function ReviewFollowUpComposer(props: Readonly<{
     draftRunId: string | null;
     placeholder: string;
     recipient: ReviewFollowUpRecipient;
+    /** Its host draws the card around it and names the one who answers in the placeholder. */
+    embedded?: boolean;
     onSend: (messageMarkdown: string) => Promise<boolean>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -140,8 +142,8 @@ export function ReviewFollowUpComposer(props: Readonly<{
         hasAgentIconMark(backendId, theme) ? <AgentIcon agentId={backendId} size={AGENT_INPUT_CHIP_ICON_SIZE_PX} /> : null
     ), [theme]);
     const recipientChips = React.useMemo(
-        () => [createRecipientChip(props.recipient, `${props.testID}:recipient`, renderMark)],
-        [props.recipient, props.testID, renderMark],
+        () => props.embedded && props.recipient.backendIds.length < 2 ? [] : [createRecipientChip(props.recipient, `${props.testID}:recipient`, renderMark)],
+        [props.embedded, props.recipient, props.testID, renderMark],
     );
 
     return (
@@ -161,6 +163,7 @@ export function ReviewFollowUpComposer(props: Readonly<{
                 extraActionChips={recipientChips}
                 engineControls="none"
                 messageHistory="none"
+                {...(props.embedded ? { panelPresentation: 'embedded', controlPreset: 'compact' } : {})}
             />
         </View>
     );

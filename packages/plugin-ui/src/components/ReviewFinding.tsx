@@ -163,11 +163,20 @@ export type HappierReviewFindingBodyProps = Readonly<{
   /** `emphasis` is the line's weight in the why stack (impact leads, its cause is secondary); the host draws it. */
   renderMarkdown?: (markdown: string, role: 'impact' | 'cause' | 'verification' | 'suggestion',
     emphasis?: HappierMarkdownRenderInput['emphasis']) => ReactNode;
-  /** Native hosts preserve their incumbent code frame, copy control and diff renderer. */
+  /** Native hosts preserve their incumbent code frame, copy control and diff renderer, and draw nothing when they have none. */
   renderWhere?: (finding: ReviewFinding) => ReactNode;
+  /** A host that places the parts itself (a card with the code beside the evidence); absent, they stand in one column. */
+  arrange?: (parts: HappierReviewFindingParts) => ReactNode;
   theme?: HappierWorkTheme;
   host?: HappierWorkHost;
 }>;
+
+/** What the body says, part by part and without its headings; `null` where the finding has nothing for a part. */
+export type HappierReviewFindingParts = Readonly<{ why: ReactNode; verified: ReactNode; more: ReactNode }>;
+
+function withoutFinalFullStop(text: string): string {
+  return text.trim().replace(/[.。]$/u, '').trimEnd();
+}
 
 /** One opened finding: why, code, verification, contributed evidence, history, then conversation. */
 export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
@@ -186,32 +195,41 @@ export function HappierReviewFindingBody(props: HappierReviewFindingBodyProps) {
   const heading = (label: string) => <Text role="pageRowTitle" strong accessibilityRole="header" style={{ color: theme.colors.text }}>{label}</Text>;
   // The place itself is on the finding's facts line; the suggested fix names it again only as the patched code's file.
   const where = finding.patch || finding.suggestion;
+  // Some reviewers fill the body with their title again; the title is already above it.
+  const cause = props.currentBodyMarkdown ?? finding.summary;
+  const causeRepeatsTitle = withoutFinalFullStop(cause) === withoutFinalFullStop(finding.title);
+  const saysWhy = !causeRepeatsTitle || Boolean(finding.whyItMatters);
+  const why = saysWhy ? <>
+    {finding.whyItMatters ? markdown(finding.whyItMatters, 'impact') : null}
+    {causeRepeatsTitle ? null : markdown(cause, 'cause')}
+  </> : null;
+  const verified = finding.evidence ? markdown(finding.evidence, 'verification') : null;
+  // A finding nobody can talk about yet (no reviewers named, no thread, nowhere to ask) draws no empty heading.
+  const conversation = props.reviewers || props.conversation ? <View testID={`review-finding-conversation:${rowId}`} style={styles.section}>
+    {props.arrange ? null : heading(props.labels.conversation)}
+    {props.reviewers}
+    {props.conversation}
+  </View> : null;
+  if (props.arrange) return props.arrange({ why, verified,
+    more: props.extensions || props.seenBefore || conversation ? <>{props.extensions}{props.seenBefore}{conversation}</> : null });
   return (
     <View testID={`review-finding-body:${rowId}`} style={styles.body}>
-      <View style={styles.why}>
-        {finding.whyItMatters ? markdown(finding.whyItMatters, 'impact') : null}
-        {markdown(props.currentBodyMarkdown ?? finding.summary, 'cause')}
-        {props.notice}
-      </View>
-      {where ? props.renderWhere ? props.renderWhere(finding) : (
+      {/* With nothing said above it, a notice stands on its own, so an absent one leaves no empty gap. */}
+      {why ? <View style={styles.why}>{why}{props.notice}</View> : props.notice}
+      {props.renderWhere ? props.renderWhere(finding) : where ? (
         <View testID={`review-finding-where:${rowId}`} style={styles.section}>
           {heading(props.labels.suggestedFix ?? props.labels.where)}
           {finding.patch ? <DiffViewer unifiedDiff={finding.patch} filePath={finding.filePath} label={location ?? props.labels.where} /> : null}
           {finding.suggestion && !finding.patch ? markdown(finding.suggestion, 'suggestion') : null}
         </View>
       ) : null}
-      {finding.evidence ? <View testID={`review-finding-verified:${rowId}`} style={styles.section}>
+      {verified ? <View testID={`review-finding-verified:${rowId}`} style={styles.section}>
         {heading(props.labels.verification)}
-        {markdown(finding.evidence, 'verification')}
+        {verified}
       </View> : null}
       {props.extensions}
       {props.seenBefore}
-      {/* A finding nobody can talk about yet (no reviewers named, no thread, nowhere to ask) draws no empty heading. */}
-      {props.reviewers || props.conversation ? <View testID={`review-finding-conversation:${rowId}`} style={styles.section}>
-        {heading(props.labels.conversation)}
-        {props.reviewers}
-        {props.conversation}
-      </View> : null}
+      {conversation}
     </View>
   );
 }

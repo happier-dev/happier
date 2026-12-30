@@ -5,6 +5,7 @@ import { useListMultiSelectionController } from '@happier-dev/plugin-ui/componen
 
 import type { ReviewFinding } from '@happier-dev/protocol/reviews/ReviewFinding';
 import type { ReviewArtifactV1, ReviewRoundQualityV1 } from '@happier-dev/protocol/reviews/reviewArtifactV1';
+import { Stack } from '@/components/appShell/workspace/destinationRoute';
 import { ReviewRoundRuns } from '@/components/reviews/detail/ReviewDetailHost';
 import { reviewerProgressFacts, reviewRoundReviewerRowCount } from '@/components/reviews/reviewRoundReviewers';
 import { ReviewChangesUnavailable } from '@/components/reviews/ReviewChangesHost';
@@ -31,11 +32,15 @@ import {
   ReviewFindingRow,
   type ReviewFindingDecision,
 } from '@/components/sessions/reviews/findings/ReviewFindingRow';
-import type { ReviewFindingAskContext } from '@/components/sessions/reviews/findings/ReviewFindingThread';
+import { ReviewFindingAskField, type ReviewFindingAskContext } from '@/components/sessions/reviews/findings/ReviewFindingThread';
 import { Avatar } from '@/components/ui/avatar/Avatar';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ReviewWalkCardLink } from '@/components/reviews/oneByOne/ReviewWalkCardLink';
+import { NavigationTitleChromeProvider } from '@/components/ui/layout/navigationTitleChrome';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { ReviewFindingCodeCorner } from '@/components/reviews/finding/ReviewFindingBody';
 import { ReviewOneByOne } from '@/components/reviews/oneByOne/ReviewOneByOne';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { ReviewFindingPageBody } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { t } from '@/text';
 
@@ -700,31 +705,41 @@ function ReviewSummaryScene({ state }: Readonly<{ state: 'summary' | 'summary-cl
   );
 }
 
-const WALK_MESSAGE = 'Fix the 3 review findings attached here. Check first that each one is still there, and leave everything else as it is.';
-/** `one`: the walk from its first card. `one-send`: everything decided. `one-arrived`: a finding came while it was open. */
+const walkMessage = (count: number) => `Fix the ${count} review findings attached here. Check first that each one is still there, and leave everything else as it is.`;
+/** `one`: the walk from its first card. `one-send`: everything decided. `one-arrived`: a finding came while it was open.
+ * `one-offline`: its Home stopped answering on a finding whose body only repeats its title. */
 function ReviewWalkScene({ scene }: Readonly<{ scene: string }>) {
   const [decisions, setDecisions] = React.useState<Readonly<Record<string, ReviewFindingDecision | 'undecided'>>>(() => Object.fromEntries(
-    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' ? decision === 'undecided' ? finding.id === 'f4' ? 'defer' : 'accept' : decision
+    FIXTURES.map(({ finding, decision }) => [finding.id, scene === 'one-send' ? decision === 'undecided' ? finding.id === 'f4' ? 'reject' : 'accept' : decision
       : 'undecided'])));
   const [arrived, setArrived] = React.useState(false);
   React.useEffect(() => { if (scene === 'one-arrived') setArrived(true); }, [scene]);
-  const fixtures = scene === 'one-arrived' && !arrived ? FIXTURES.filter(({ finding }) => finding.id !== 'f2') : FIXTURES;
+  const offline = scene === 'one-offline';
+  const fixtures = scene === 'one-arrived' && !arrived ? FIXTURES.filter(({ finding }) => finding.id !== 'f2')
+    : offline ? FIXTURES.slice(1).map(fixture => ({ ...fixture, finding: { ...fixture.finding, summary: `${fixture.finding.title}.` } })) : FIXTURES;
   const rows = fixtures.map(({ finding, reviewers }) => ({ rowId: finding.id, finding, reviewers, decision: decisions[finding.id] ?? 'undecided' as const,
     decisionEditable: true, decidable: true, fixed: false, undoDecisionRevision: 1 }));
   const decide = (ids: readonly string[], decision: ReviewFindingDecision | 'undecided') =>
     setDecisions(current => ({ ...current, ...Object.fromEntries(ids.map(id => [id, decision])) }));
   const folder = scene === 'one-nofolder' ? null : '/Users/nora/code/shop';
-  return <ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
+  // The dev route's own bar names nothing, so the walk draws its head itself, as it does on a computer.
+  return <NavigationTitleChromeProvider showsTitle={false}><Stack.Screen options={{ headerShown: false }} /><ReviewOneByOne title="Fix settings modal remount" rows={rows} onShow={() => undefined} askable={() => true} talking={() => false}
+    offline={offline} notice={offline ? <SurfaceFreshnessLine glyph="cloud-slash" presentation="inline" reason={t('sidebarFooter.homeUnreachableLine', { home: 'Studio' })}
+      action={{ label: t('common.retry'), onPress: () => undefined }} /> : null}
     findingFacts={id => id === 'f3' ? [t('reviewWalkthrough.detail.preExisting')] : []}
-    renderFinding={(rowId, asking) => {
-      const fixture = FIXTURES.find(({ finding }) => finding.id === rowId)!;
-      return <ReviewFindingPageBody rowId={rowId} finding={fixture.finding} attribution={null} reviewers={asking ? fixture.reviewers : []} original={null}
+    renderFinding={(rowId, asking, arrange) => {
+      const fixture = fixtures.find(({ finding }) => finding.id === rowId)!;
+      return <ReviewFindingPageBody arrange={arrange} excerptOf={NO_MACHINE_COMMENTS.find(({ id }) => id === rowId)} rowId={rowId}
+        finding={rowId === 'f2' ? { ...fixture.finding, evidence: 'Read the code, didn’t run it. The save has no way to know that the modal closed.' } : fixture.finding} attribution={null} reviewers={[]} original={null}
+        decisionHistory={fixture.finding.filePath ? <ReviewWalkCardLink testID="review-one:whole-file" icon="file-text" label={t('reviewOneByOne.wholeFile')} onPress={() => undefined} /> : null}
         density="page" divided={false} decision={decisions[rowId] ?? 'undecided'} decisionDisabled={false} decisionNote={null} onDecide={() => undefined}
         followUp={asking ? FOLLOW_UP : null} threadEntries={[]} pendingQuestion={null} expanded onToggleExpanded={() => undefined}
         askContext={ASK_CONTEXT} onAsk={ask} ask={ask} />;
     }}
+    renderAsk={rowId => <ReviewFindingAskField onCard rowId={rowId} askContext={rowId === 'f1' ? ASK_CONTEXT : { ...ASK_CONTEXT, recipient: { label: 'Claude', accessibilityLabel: 'Claude', backendIds: ['claude'] } }} onAsk={ask} />}
+    renderSmall={rowId => <ReviewFindingCodeCorner finding={fixtures.find(({ finding }) => finding.id === rowId)!.finding} excerptOf={NO_MACHINE_COMMENTS.find(({ id }) => id === rowId)} />}
     onDecide={(id, decision) => decide([id], decision)} onDecideMany={async (ids, decision) => { decide(ids, decision); return { failed: [] }; }}
     onUndo={async id => { decide([id], 'undecided'); return true; }} onOpenFinding={() => undefined} onDone={() => undefined}
     acceptedRowIds={rows.filter(row => row.decision === 'accept').map(row => row.rowId)} sendBlocked={false} sending={false}
-    prepare={async () => ({ text: WALK_MESSAGE, folder, start: async () => undefined, elsewhere: async () => undefined })} />;
+    prepare={async ids => ({ text: walkMessage(ids.length), folder })} send={async () => false} /></NavigationTitleChromeProvider>;
 }

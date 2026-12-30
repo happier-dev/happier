@@ -35,7 +35,7 @@ import type { ScmDiffSummaryHost } from '@/sync/ops/scmDiffSummary/results';
 import { t } from '@/text';
 
 import { reviewSeverityLabel } from '@/components/sessions/reviews/findings/reviewFindingPresentation';
-import { ReviewFindingCode } from './finding/ReviewFindingBody';
+import { ReviewFindingExcerpt } from './finding/ReviewFindingBody';
 import { useReviewCommentDraftWriter } from './useReviewCommentDraftWriter';
 
 import { ReviewCommentSnapshotView } from './ReviewCommentSnapshotView';
@@ -76,27 +76,16 @@ function reportCommentError(error: string) {
  */
 const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(props: Readonly<{
     comment: ReviewCommentV1;
-    snapshot: ReturnType<typeof resolveReviewCommentSnapshot>;
     labels: ReturnType<typeof buildReviewCommentLabels>;
     onOpenComment: (commentId: string) => void;
 }>) {
-    const { comment, snapshot, labels, onOpenComment } = props;
+    const { comment, labels, onOpenComment } = props;
     // A finding's own title names its excerpt; a plain comment falls back to its body's title line.
     const title = comment.finding?.title ?? splitReviewCommentBody(resolveReviewCommentBodyText(comment.body, labels)).title;
     const path = 'filePath' in comment.anchor ? comment.anchor.filePath : null;
-    const line = comment.anchor.kind === 'line' ? comment.anchor.line
-        : 'startLine' in comment.anchor ? comment.anchor.startLine : null;
     const handleOpen = React.useCallback(() => {
         onOpenComment(comment.id);
     }, [comment.id, onOpenComment]);
-    const excerptProps = React.useMemo(
-        () => (snapshot?.kind === 'text' ? capturedExcerpt(snapshot, path, line) : null),
-        [line, path, snapshot],
-    );
-    // The computer cuts a finding's excerpt from one side of the file, so its lines follow each other. Lines a person
-    // picked in the changes can mix added and deleted ones, and then no single numbering is right.
-    const excerptLocated = line !== null && ((snapshot?.kind === 'text' && snapshot.source === 'workingTree') || comment.finding !== undefined);
-    const singleCommentList = React.useMemo(() => [comment], [comment]);
     return <View style={excerptStyles.item}>
         <HappierPressable testID={`review-changes-excerpt:${comment.id}`} accessibilityRole="button"
             onPress={handleOpen} style={excerptStyles.head}>
@@ -108,52 +97,27 @@ const ReviewEvidenceExcerptRow = React.memo(function ReviewEvidenceExcerptRow(pr
         </HappierPressable>
         {comment.anchor.kind === 'file' && comment.finding
             ? <ReviewFindingAnchor comment={comment} onOpen={onOpenComment} /> : null}
-        {snapshot?.kind === 'text' && excerptProps ? <ReviewFindingCode
-            unifiedDiff={excerptProps.unifiedDiff}
-            highlightLineIds={excerptProps.highlightLineIds}
-            path={path}
-            located={excerptLocated}
-            reviewComments={singleCommentList}
-            reviewCommentSource={snapshot.source === 'workingTree' ? 'file' : 'diff'} /> : null}
+        <ReviewFindingExcerpt comment={comment} />
         <ReviewCommentSnapshotView comment={comment} labels={labels} />
     </View>;
 });
 
 const ReviewEvidenceExcerpts = React.memo(function ReviewEvidenceExcerpts(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment'>) {
     const labels = React.useMemo(() => buildReviewCommentLabels(), []);
-    const excerpts = React.useMemo(() => props.comments.flatMap(comment => {
-        const snapshot = resolveReviewCommentSnapshot(comment.snapshot);
-        return snapshot?.kind === 'none' ? [] : [{ comment, snapshot }];
-    }), [props.comments]);
+    const excerpts = React.useMemo(() => props.comments.filter(comment => resolveReviewCommentSnapshot(comment.snapshot)?.kind !== 'none'),
+        [props.comments]);
     if (excerpts.length === 0) return null;
     return <View testID="review-changes-sealed-excerpts" style={excerptStyles.list}>
-        {excerpts.map(({ comment, snapshot }) => (
+        {excerpts.map(comment => (
             <ReviewEvidenceExcerptRow
                 key={comment.id}
                 comment={comment}
-                snapshot={snapshot}
                 labels={labels}
                 onOpenComment={props.onOpenComment}
             />
         ))}
     </View>;
 });
-
-/**
- * A captured excerpt as the finding's Where draws code: its lines numbered from where they sit in the file (the
- * numbers are drawn only when the excerpt knows them), the lines the finding is about banded. The lines go in as one context hunk under the file's diff header; a row's id
- * is `c:<raw line index>`, so the excerpt's first line follows the two file lines and the hunk header.
- */
-function capturedExcerpt(snapshot: Readonly<{ beforeContext: readonly string[]; selectedLines: readonly string[]; afterContext: readonly string[] }>,
-    path: string | null, startLine: number | null) {
-    const lines = [...snapshot.beforeContext, ...snapshot.selectedLines, ...snapshot.afterContext];
-    const first = Math.max(1, (startLine ?? 1) - snapshot.beforeContext.length);
-    const file = path ?? 'excerpt';
-    const header = [`--- a/${file}`, `+++ b/${file}`, `@@ -${first},${lines.length} +${first},${lines.length} @@`];
-    const unifiedDiff = [...header, ...lines.map(text => ` ${text}`)].join('\n');
-    const highlightLineIds = new Set(snapshot.selectedLines.map((_, index) => `c:${header.length + snapshot.beforeContext.length + index}`));
-    return { unifiedDiff, highlightLineIds };
-}
 
 /** Explain why the full changes cannot be shown, then show the retained excerpts. */
 export function ReviewChangesUnavailable(props: Pick<ReviewChangesHostProps, 'comments' | 'onOpenComment' | 'contained'> &
