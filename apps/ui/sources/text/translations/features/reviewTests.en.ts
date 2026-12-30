@@ -3,6 +3,9 @@ import { createReviewTestTranslations } from '../reviewTestTranslations.shared';
 export const reviewTests = createReviewTestTranslations({
     open: ({ count }) => count === 1 ? 'Save as test…' : 'Save as tests…',
     title: ({ count }) => count === 1 ? 'Save as test' : 'Save as tests',
+    keep: 'Keep for next time',
+    openAll: 'Save all as tests…',
+    openAllLine: 'Each expectation as a test that replays without AI, in QA and as a Workflow file',
     subtitle: ({ agents }) => agents === 0 ? 'These steps replay without AI' : agents === 1 ? 'An agent does one step; everything else replays without AI' : `An agent does ${agents} steps; everything else replays without AI`,
     tests: 'Tests',
     steps: 'Steps',

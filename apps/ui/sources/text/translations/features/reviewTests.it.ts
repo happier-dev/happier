@@ -3,6 +3,9 @@ import { createReviewTestTranslations } from '../reviewTestTranslations.shared';
 export const reviewTests = createReviewTestTranslations({
     open: () => 'Salva come test…',
     title: () => 'Salva come test',
+    keep: 'Conserva per la prossima volta',
+    openAll: 'Salva tutto come test…',
+    openAllLine: 'Ogni aspettativa come test che si ripete senza IA, in QA e come file di workflow',
     subtitle: ({ agents }) => agents === 0 ? 'Questi passaggi si ripetono senza IA' : agents === 1 ? 'Un agente esegue un passaggio; il resto si ripete senza IA' : `Un agente esegue ${agents} passaggi; il resto si ripete senza IA`,
     tests: 'Test',
     steps: 'Passaggi',

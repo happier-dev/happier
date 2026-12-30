@@ -351,6 +351,14 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
   const onTryAgain = useEventCallback(() => tryThem(pending));
   const change = (draft: TestDraft, next: Partial<TestDraft>) => { trials.forget(draft.id); update(draft.id, next); };
 
+  // Another computer or folder can answer the same address with another app.
+  const chooseTarget = (next: WorkflowAuthoringTarget) => {
+    if (locked) return;
+    const same = folder !== null && isWorkflowProjectTarget(next) && next.machineId === folder.machineId && next.directory === folder.directory;
+    if (!same) drafts?.forEach(draft => trials.forget(draft.id));
+    setTarget(next);
+  };
+
   const goTo = (route: unknown) => { onClose(); router.push(route as never); };
   const openTest = (saved: SavedTest) => {
     if (!lifetime.isCurrent()) return;
@@ -471,7 +479,7 @@ export function ReviewTestSheetView(props: SheetProps & Readonly<{
         <Text variant="body" style={[styles.words, styles.primary]}>{joinHappierFacts(leafFolderName(project.directory) ?? project.directory, machineNames[project.machineId])}</Text>
         <View><TextLinkButton testID="review-test:change-checkout" size="row" label={t('reviewTests.changeDecision')} disabled={locked}
           accessibilityLabel={`${t('reviewTests.changeDecision')}: ${t('workflows.destination.repository.checkout')}`} onPress={() => setChoosingCheckout(true)} /></View>
-      </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={next => { if (!locked) setTarget(next); }} />}
+      </View> : <WorkflowRepositoryTarget testID="review-test:project" target={target} lifetime={lifetime} onLeave={onClose} onChange={chooseTarget} />}
       {needsProject ? <SurfaceStateCard testID="review-test:needs-project" size="line" kind="empty" title={t('projects.scripts.editor.target.personalUnavailable')}
         action={{ label: t('projects.actions.addProject'), onPress: addProject }} /> : null}
       {single && selected[0] ? fileField(selected[0]) : null}

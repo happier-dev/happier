@@ -3,6 +3,9 @@ import { createReviewTestTranslations } from '../reviewTestTranslations.shared';
 export const reviewTests = createReviewTestTranslations({
     open: () => '保存为测试…',
     title: () => '保存为测试',
+    keep: '留待下次使用',
+    openAll: '全部保存为测试…',
+    openAllLine: '每项预期都保存为无需 AI 即可重放的测试，存放在 QA 中并作为工作流文件',
     subtitle: ({ agents }) => agents === 0 ? '这些步骤无需 AI 即可重放' : agents === 1 ? '1 个步骤由智能体完成，其余部分无需 AI 即可重放' : `${agents} 个步骤由智能体完成，其余部分无需 AI 即可重放`,
     tests: '测试',
     steps: '步骤',

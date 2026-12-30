@@ -3,6 +3,9 @@ import { createReviewTestTranslations } from '../reviewTestTranslations.shared';
 export const reviewTests = createReviewTestTranslations({
     open: ({ count }) => count === 1 ? 'Desa com a prova…' : 'Desa com a proves…',
     title: ({ count }) => count === 1 ? 'Desa com a prova' : 'Desa com a proves',
+    keep: 'Conserva per a la propera vegada',
+    openAll: 'Desa-ho tot com a proves…',
+    openAllLine: 'Cada expectativa com una prova que es repeteix sense IA, a QA i com a fitxer de flux de treball',
     subtitle: ({ agents }) => agents === 0 ? 'Aquests passos es repeteixen sense IA' : agents === 1 ? 'Un agent fa un pas; la resta es repeteix sense IA' : `Un agent fa ${agents} passos; la resta es repeteix sense IA`,
     tests: 'Proves',
     steps: 'Passos',

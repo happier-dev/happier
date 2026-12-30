@@ -38,7 +38,7 @@ export function ReviewTryItSpecimen(props: Readonly<{ scene: string }>) {
     tabs={[{ id: 'findings' }, { id: 'qa', count: counts.failed + counts.could_not_do || null }, { id: 'changes' }, { id: 'runs', count: 3 }, { id: 'activity' }]}
     activeTab={tab} onSelectTab={setTab}>
     {tab === 'qa' ? <ReviewTryItReport testers={testers} findings={findings} focus={null} isActive lifetime={LIFETIME}
-      code={CODE} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} /> : null}
+      code={CODE} onDecide={(_id, next) => setDecision(next)} onOpenFinding={() => setTab('findings')} onClose={() => setTab('findings')} onKeepTest={noop} onKeepAll={noop} /> : null}
   </ReviewDetailView>;
 }
 

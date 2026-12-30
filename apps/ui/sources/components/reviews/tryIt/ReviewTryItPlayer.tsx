@@ -74,11 +74,12 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
 }>) {
   const { media, playback, recording, target } = props;
   const [stageWidth, setStageWidth] = React.useState(0);
-  const [decodeFailed, setDecodeFailed] = React.useState(false);
-  const [mediaDurationMs, setMediaDurationMs] = React.useState<number | null>(null);
+  // What the player says holds for the clip it said it of, not for the next tester's.
+  const [undecodable, setUndecodable] = React.useState<string | null>(null);
+  const [measured, setMeasured] = React.useState<Readonly<{ uri: string; durationMs: number }> | null>(null);
   const measure = React.useCallback((event: LayoutChangeEvent) => setStageWidth(Math.round(event.nativeEvent.layout.width)), []);
   const lifecycle = useMediaPlaybackLifecycle({ isActive: props.isActive, isFullscreen: false, pause: playback.pause });
-  const failed = media.failed || decodeFailed;
+  const failed = media.failed || media.uri !== null && undecodable === media.uri;
   const viewport = target?.viewport ?? DEFAULT_VIEWPORT;
   const barHeight = target?.kind === 'simulator' ? 0 : FRAME_BAR_HEIGHT;
   const stageHeight = Math.round(stageWidth * (viewport.width < viewport.height ? PORTRAIT_STAGE_RATIO : STAGE_RATIO));
@@ -88,18 +89,18 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   const stage = useMediaStage();
   const openFullScreen = useEventCallback(() => {
     playback.pause();
-    stage.open([{ kind: 'video', title: props.title, source: media.source, startSeconds: playback.clock.read() / 1000 }]);
+    stage.open([{ kind: 'video', title: props.title, fileName: `${props.title}.${media.source.mimeType === 'video/webm' ? 'webm' : 'mp4'}`, source: media.source, startSeconds: playback.clock.read() / 1000 }]);
   });
-  const durationMs = recording.durationMs ?? mediaDurationMs ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
+  const durationMs = recording.durationMs ?? (measured?.uri === media.uri ? measured?.durationMs : undefined) ?? Math.max(0, ...recording.chapters.map(chapter => chapter.endOffsetMs));
   return <>
     <View style={[styles.stage, { height: stageHeight }]} onLayout={measure} testID="review-try-it:stage">
       {width > 0 ? <View style={[styles.frame, target?.kind === 'simulator' ? styles.phone : null, { width, height: height + barHeight }]}>
         {barHeight > 0 ? <FrameBar target={target} address={props.address} upright={viewport.width < viewport.height} showSize={width >= FRAME_SIZE_MIN_WIDTH} /> : null}
         <View style={styles.screen}>
           {failed ? <SurfaceStateCard kind="error" size="line" testID="review-try-it:recording-failed" title={t('reviewWalkthrough.detail.tryIt.recordingFailed')}
-            action={{ label: t('common.retry'), onPress: () => { setDecodeFailed(false); media.retry(); } }} />
+            action={{ label: t('common.retry'), onPress: () => { setUndecodable(null); media.retry(); } }} />
             : media.uri ? <TryItVideo key={media.uri} uri={media.uri} title={props.title} playback={playback} isActive={lifecycle.enabled}
-              onError={() => setDecodeFailed(true)} onDuration={setMediaDurationMs} />
+              onError={setUndecodable} onDuration={setMeasured} />
               : <SurfaceStateCard kind="loading" size="line" title={t('common.loading')} />}
         </View>
       </View> : null}
@@ -108,15 +109,13 @@ export const ReviewTryItPlayer = React.memo(function ReviewTryItPlayer(props: Re
   </>;
 });
 
-function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; onError: () => void; onDuration: (durationMs: number) => void }>) {
-  const { onDuration, onError, playback } = props;
+function TryItVideo(props: Readonly<{ uri: string; title: string; playback: TryItPlayback; isActive: boolean; onError: (uri: string) => void; onDuration: (measured: Readonly<{ uri: string; durationMs: number }>) => void }>) {
+  const { onDuration, onError, playback, uri } = props;
   // Where the person already stands when the recording arrives; the player opens there, not at its first frame.
   const [initialTimeSeconds] = React.useState(() => playback.clock.read() / 1000);
-  const fail = React.useRef(onError);
-  React.useLayoutEffect(() => { fail.current = onError; }, [onError]);
   return <HeldVideoPlayer uri={props.uri} title={props.title} chrome="none" isActive={props.isActive} initialTimeSeconds={initialTimeSeconds}
-    onVideoControls={playback.attach} onError={React.useCallback(() => fail.current(), [])}
-    onMediaInfo={React.useCallback((info: Readonly<{ durationSeconds: number }>) => onDuration(info.durationSeconds * 1000), [onDuration])} />;
+    onVideoControls={playback.attach} onError={React.useCallback(() => onError(uri), [onError, uri])}
+    onMediaInfo={React.useCallback((info: Readonly<{ durationSeconds: number }>) => onDuration({ uri, durationMs: info.durationSeconds * 1000 }), [onDuration, uri])} />;
 }
 
 /** The window the tester saw: a browser with the app's address, or a computer's window. */

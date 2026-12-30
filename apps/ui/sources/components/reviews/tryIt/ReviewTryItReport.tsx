@@ -1,16 +1,18 @@
 import * as React from 'react';
 import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ReviewTryItRecordingV1, ReviewTryItReportV1, ReviewTryItStepRefV1, ReviewTryItStepResultV1 } from '@happier-dev/protocol/reviews/reviewTryItV1';
 
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { ReviewFindingDecisionControl, type ReviewFindingDecision } from '@/components/sessions/reviews/findings/ReviewFindingRow';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { FactStrip, type FactStripFact } from '@/components/ui/lists/FactStrip';
+import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
@@ -59,6 +61,8 @@ export type ReviewTryItReportProps = Readonly<{
   onOpenFinding: (findingId: string) => void;
   onClose: () => void;
   onKeepTest?: KeepTest;
+  /** Keeps everything the round tried, once nothing of it needs a decision. */
+  onKeepAll?: () => void;
 }>;
 
 /**
@@ -230,7 +234,18 @@ function OpenedTryItReport(props: ReviewTryItReportProps & Readonly<{
     </SurfaceCard>
     <TryItFacts tester={tester} testers={testers} target={target} address={address} code={props.code} serverId={props.lifetime?.scope.serverId} narrow={stacked} />
     <TryItNotCovered testers={testers} />
+    {props.onKeepAll && expectations.length > 1 && expectations.every(item => item.verdict === 'passed') ? <TryItKeepAll onPress={props.onKeepAll} /> : null}
   </View>;
+}
+
+/** Lab `report/passed`: with nothing left to decide, the steps are worth keeping. */
+function TryItKeepAll(props: Readonly<{ onPress: () => void }>) {
+  const { theme } = useUnistyles();
+  return <ItemGroup title={t('reviewTests.keep')} testID="review-try-it:keep">
+    <Item mode="info" title={t('reviewTests.title', { count: 2 })} subtitle={t('reviewTests.openAllLine')} subtitleLines={0} showDivider={false}
+      icon={<Icon name="file-code" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />}
+      rightElement={<RoundButton size="small" display="secondary" testID="review-try-it:keep-all" title={t('reviewTests.openAll')} onPress={props.onPress} />} />
+  </ItemGroup>;
 }
 
 /** What follows an expectation's last step still belongs to it, until the next one starts. */

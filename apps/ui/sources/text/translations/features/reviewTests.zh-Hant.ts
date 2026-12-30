@@ -3,6 +3,9 @@ import { createReviewTestTranslations } from '../reviewTestTranslations.shared';
 export const reviewTests = createReviewTestTranslations({
     open: () => '儲存為測試…',
     title: () => '儲存為測試',
+    keep: '留待下次使用',
+    openAll: '全部儲存為測試…',
+    openAllLine: '每項預期都儲存為無需 AI 即可重播的測試，存放在 QA 中並作為工作流程檔案',
     subtitle: ({ agents }) => agents === 0 ? '這些步驟無需 AI 即可重播' : agents === 1 ? '1 個步驟由代理程式完成，其餘部分無需 AI 即可重播' : `${agents} 個步驟由代理程式完成，其餘部分無需 AI 即可重播`,
     tests: '測試',
     steps: '步驟',

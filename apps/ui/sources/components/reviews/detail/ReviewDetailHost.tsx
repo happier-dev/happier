@@ -1113,12 +1113,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   }, [focusedStep, setTab]);
   const openTryItFinding = React.useCallback((commentId: string) => { (phone ? openDuplicateFinding : openComment)(commentId); }, [openComment, openDuplicateFinding, phone]);
   const closeTryIt = React.useCallback(() => setTab('findings'), [setTab]);
-  const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => {
+  const openKeepTests = React.useCallback((one?: Readonly<{ onlyKey: string; preferredReviewerId: string; attempt: number }>) => {
     if (!binding || !record || !round) return;
-    const request = { reviewId: record.reviewId, roundOrdinal: round.ordinal, testers: tryIt.testers, onlyKey, preferredReviewerId, attempt, lifetime: binding,
+    const request = { reviewId: record.reviewId, roundOrdinal: round.ordinal, testers: tryIt.testers, ...one, lifetime: binding,
       checkout: capture ? { machineId: capture.target.machineId, directory: capture.input.cwd } : null };
     fireAndForget(import('../keepTest/ReviewTestSheet').then(sheet => sheet.showReviewTestSheet(request)), { tag: 'reviews.keepTest.open' });
   }, [binding, capture, record, round, tryIt.testers]);
+  const keepTest = React.useCallback((onlyKey: string, preferredReviewerId: string, attempt: number) => openKeepTests({ onlyKey, preferredReviewerId, attempt }), [openKeepTests]);
+  const keepAllTests = React.useCallback(() => openKeepTests(), [openKeepTests]);
   const tryItCode = React.useMemo(() => review && round ? { label: reviewSubjectFact(review.subjectKind, capture?.input.source)?.text ?? (artifact?.title || t('detailsSurface.review.title')),
     commit: round.reviewedHead ? formatCodeCommitShortOid(round.reviewedHead) : null } : null, [artifact?.title, capture, review, round]);
   const submitVerdict = humanActions.submitVerdict;
@@ -1703,7 +1705,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
         <ReviewTryItReport key={round.ordinal} testers={tryIt.testers} findings={tryIt.findings}
           focus={focusedStep?.roundOrdinal === round.ordinal ? focusedStep : null} isActive={presented} lifetime={binding} code={tryItCode}
           onDecide={findings.onDecide} onOpenFinding={openTryItFinding} onClose={closeTryIt}
-          onKeepTest={binding ? keepTest : undefined} />
+          onKeepTest={binding ? keepTest : undefined} onKeepAll={binding ? keepAllTests : undefined} />
       </React.Suspense> : null}
       {activeTab === 'runs' && round ? <ReviewRoundRuns round={round} scope={scope} reads={questionRuns.runs} roster={roster}
         reviewers={selectedRoundProjection?.reviewers} unfinishedReviewers={selectedRoundProjection?.unfinished}

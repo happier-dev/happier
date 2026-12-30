@@ -13,7 +13,9 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { storage } from '@/sync/domains/state/storage';
 import { t } from '@/text';
 
-const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], files: [] as string[], mounts: 0 }));
+const video = vi.hoisted(() => ({ time: 0, playing: false, uris: [] as string[], files: [] as string[], mounts: 0,
+  /** Addresses this device can't decode. */
+  undecodable: new Set<string>() }));
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // The decoder is the platform's.
@@ -25,7 +27,7 @@ vi.mock('expo-video', async () => {
       video.uris.push(uri);
       video.mounts += 1;
       return {
-        status: 'readyToPlay', duration: 192,
+        status: video.undecodable.has(uri) ? 'error' : 'readyToPlay', duration: 192,
         get currentTime() { return video.time; }, set currentTime(value: number) { video.time = value; },
         play: () => { video.playing = true; }, pause: () => { video.playing = false; },
         addListener: () => ({ remove: () => {} }),
@@ -84,7 +86,7 @@ const isSelected = (screen: Awaited<ReturnType<typeof renderScreen>>, step: stri
 };
 
 beforeEach(() => {
-  video.time = 0; video.playing = false; video.uris = []; video.files = []; video.mounts = 0;
+  video.time = 0; video.playing = false; video.uris = []; video.files = []; video.mounts = 0; video.undecodable.clear();
   let nextUrl = 0;
   vi.stubGlobal('URL', class extends URL {
     static createObjectURL() { return `blob:test-${++nextUrl}`; }
@@ -145,6 +147,22 @@ it('keeps two testers’ results and recordings apart, and says that they disagr
   expect(screen.findHostByTestId('review-try-it:step-panel')).not.toBeNull();
 });
 
+it('says that one tester’s clip can’t be played, and still plays the other’s', async () => {
+  video.undecodable.add('blob:test-1');
+  const screen = await renderScreen(<ReviewTryItReport {...props([
+    tester('qa', 'QA', buildReviewTryItReportFixture({ recordingId: 'first' })),
+    tester('codex', 'Codex', buildReviewTryItReportFixture({ story: 'passed', recordingId: 'second' })),
+  ])} />);
+  await layout(screen);
+  await vi.waitFor(() => expect(screen.findHostByTestId('review-try-it:recording-failed')).not.toBeNull());
+  await screen.pressByTestIdAsync('review-try-it:tester:codex');
+  await vi.waitFor(() => expect(video.uris).toContain('blob:test-2'));
+  expect(screen.findHostByTestId('review-try-it:recording-failed')).toBeNull();
+  await screen.pressByTestIdAsync('review-try-it:play');
+  expect(video.playing).toBe(true);
+  await screen.unmount();
+});
+
 it('shows every result without a recording, and never a player', async () => {
   const screen = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ recording: 'unavailable' }))])} />);
   expect(screen.findHostByTestId('review-try-it:no-recording')).not.toBeNull();
@@ -177,7 +195,7 @@ it('opens the recording full screen at the moment on screen', async () => {
     await screen.pressByTestIdAsync('review-try-it:full-screen');
     expect(video.playing).toBe(false);
     expect(show.mock.calls[0]?.[0]).toMatchObject({ props: { items: [{ kind: 'video', startSeconds: 124,
-      source: { source: { kind: 'resource' }, cacheKey: 'recording-1:desktop' } }] } });
+      fileName: expect.stringMatching(/\.mp4$/), source: { source: { kind: 'resource' }, cacheKey: 'recording-1:desktop' } }] } });
   } finally { show.mockRestore(); }
 });
 
@@ -278,4 +296,15 @@ it('hands over the expectation, tester and attempt on screen to be kept as a tes
   await screen.pressByTestIdAsync('review-try-it:keep-test');
   expect(onKeepTest).toHaveBeenCalledWith(projectTryItExpectations(testers).find(item => item.scenarioId === 'save')!.key, 'qa', 1);
   await screen.unmount();
+});
+
+it('offers to keep everything once nothing is left to decide, and not before', async () => {
+  const onKeepAll = vi.fn();
+  const worked = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture({ story: 'passed' }))], { onKeepAll })} />);
+  await worked.pressByTestIdAsync('review-try-it:keep-all');
+  expect(onKeepAll).toHaveBeenCalledOnce();
+  await worked.unmount();
+  const broke = await renderScreen(<ReviewTryItReport {...props([tester('qa', 'QA', buildReviewTryItReportFixture())], { onKeepAll })} />);
+  expect(broke.findHostByTestId('review-try-it:keep-all')).toBeNull();
+  await broke.unmount();
 });

@@ -6,6 +6,9 @@ const slavic = (count: number, one: string, few: string, many: string) => count 
 export const reviewTests = createReviewTestTranslations({
     open: ({ count }) => count === 1 ? 'Сохранить как тест…' : 'Сохранить как тесты…',
     title: ({ count }) => count === 1 ? 'Сохранить как тест' : 'Сохранить как тесты',
+    keep: 'Сохранить на будущее',
+    openAll: 'Сохранить всё как тесты…',
+    openAllLine: 'Каждое ожидание как тест, который повторяется без ИИ, в QA и в виде файла рабочего процесса',
     subtitle: ({ agents }) => agents === 0 ? 'Эти шаги повторяются без ИИ' : agents === 1 ? 'Один шаг выполняет агент, остальное повторяется без ИИ' : `Шагов выполняет агент: ${agents}, остальное повторяется без ИИ`,
     tests: 'Тесты',
     steps: 'Шаги',

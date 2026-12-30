@@ -48,6 +48,7 @@ vi.mock('@/components/appShell/workspace/destinationRoute', async importOriginal
 }));
 
 const { ReviewTestSheet } = await import('./ReviewTestSheet');
+const { WorkflowProjectTargetControl } = await import('@/components/workflows/editor/WorkflowProjectTargetControl');
 const { buildReviewTest, readReviewTestSteps } = await import('./reviewTestDraft');
 const { readRepositoryWorkflowEditorSeed } = await import('@/sync/domains/workflows/workflowRepositoryEditorSeed');
 const { publishAppliedActiveServerSnapshot } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
@@ -589,6 +590,19 @@ it('takes “Save anyway” away when a test that was tried is changed, until it
   expect(screen.findHostByTestId('review-test:save-anyway')).toBeNull();
   await tryThem(screen);
   expect(screen.findHostByTestId('review-test:save-anyway')).not.toBeNull();
+  await screen.unmount();
+});
+
+it('asks for a new try when another computer or folder is chosen, not when the same one is', async () => {
+  const { screen } = await open([TESTER], CHECKOUT, 'save');
+  await tryThem(screen);
+  await screen.pressByTestIdAsync('review-test:change-checkout');
+  const choose = (target: typeof CHECKOUT) => act(async () => { screen.findByType(WorkflowProjectTargetControl).props.onChange(target); });
+  await choose({ ...CHECKOUT });
+  expect(screen.findHostByTestId('review-test:save')).not.toBeNull();
+  await choose({ machineId: 'desktop', directory: '/work/ledger' });
+  expect(screen.findHostByTestId('review-test:save')).toBeNull();
+  expect(screen.findHostByTestId('review-test:try')).not.toBeNull();
   await screen.unmount();
 });
 

@@ -4,6 +4,10 @@ type Count = Readonly<{ count: number }>;
 export type ReviewTestCopy = Readonly<{
     open: (params: Count) => string;
     title: (params: Count) => string;
+    /** The report's offer to keep everything that worked. */
+    keep: string;
+    openAll: string;
+    openAllLine: string;
     /** True of every step that no agent does; `agents` counts those it does. */
     subtitle: (params: Readonly<{ agents: number }>) => string;
     tests: string;

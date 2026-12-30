@@ -6,6 +6,9 @@ const plural = (count: number, one: string, few: string, many: string) => count 
 export const reviewTests = createReviewTestTranslations({
     open: ({ count }) => count === 1 ? 'Zapisz jako test…' : 'Zapisz jako testy…',
     title: ({ count }) => count === 1 ? 'Zapisz jako test' : 'Zapisz jako testy',
+    keep: 'Zachowaj na następny raz',
+    openAll: 'Zapisz wszystko jako testy…',
+    openAllLine: 'Każde oczekiwanie jako test, który powtarza się bez AI, w QA i jako plik przepływu pracy',
     subtitle: ({ agents }) => agents === 0 ? 'Te kroki powtarzają się bez AI' : agents === 1 ? 'Jeden krok wykonuje agent, reszta powtarza się bez AI' : `Kroki wykonywane przez agenta: ${agents}; reszta powtarza się bez AI`,
     tests: 'Testy',
     steps: 'Kroki',
