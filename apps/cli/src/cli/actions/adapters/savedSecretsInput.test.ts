@@ -3,7 +3,7 @@ import { generateKeyPairSync } from 'node:crypto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 import { handleActionsCommand } from '@/cli/commands/actions';
-import { listCompiledActionCliCommands, findCompiledActionCliCommand } from '../compiledCommands';
+import { findCompiledActionCliCommandAsync } from '../compiledCommands';
 import { runCompiledActionCliCommand } from '../executeCommand';
 import { createSavedSecretsCliHttpFixture } from './savedSecretsCliHttpFixture';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
@@ -21,10 +21,21 @@ vi.mock('@/terminal/prompts/promptInput', () => terminal);
 beforeAll(async () => {
   await import('../executeCommandRuntime');
   await import('@/session/actions/createCliActionExecutorFromCredentials');
+  // Use the same single-command compiler as CLI dispatch. Warm the first command's family outside the rejection case.
+  await findCompiledActionCliCommandAsync(['secrets', 'create']);
 });
 
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => { for (const close of cleanups.splice(0)) await close(); vi.restoreAllMocks(); terminal.promptInput.mockReset().mockResolvedValue('hidden-value'); process.exitCode = 0; });
+afterEach(async () => {
+  try {
+    for (const close of cleanups.splice(0)) await close();
+  } finally {
+    vi.restoreAllMocks();
+    terminal.promptInput.mockReset().mockResolvedValue('hidden-value');
+    socketIo.io.mockReset();
+    process.exitCode = 0;
+  }
+});
 
 async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixture>[0]) {
   const fixture = await createSavedSecretsCliHttpFixture(options);
@@ -35,7 +46,7 @@ async function harness(options?: Parameters<typeof createSavedSecretsCliHttpFixt
     Object.defineProperty(stdin, 'isTTY', { value: tty });
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
     const path = ['secrets', ...(typeof leaf === 'string' ? [leaf] : leaf)];
-    const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
+    const command = await findCompiledActionCliCommandAsync(path);
     if (!command) throw new Error('Secret command is unavailable');
     const output = captureConsoleJsonOutput();
     try {
@@ -57,7 +68,8 @@ describe('compiled secret input custody', () => {
       rpId: 'login.example', privateKey, userHandle: 'dQ==', signCount: 0,
       backupEligibility: false, backupState: false }))]);
     vi.spyOn(process, 'stdin', 'get').mockReturnValue(stdin as typeof process.stdin);
-    const command = findCompiledActionCliCommand(['secrets', 'create'], listCompiledActionCliCommands())!;
+    const command = await findCompiledActionCliCommandAsync(['secrets', 'create']);
+    if (!command) throw new Error('Secret create command is unavailable');
     let request: ApprovalRequest | null = null;
     const approvalSettings = accountSettingsParse({ actionsSettingsV1: { v: 1, actions: { 'secrets.create': { approvalRequiredSurfaces: ['cli'] } } } });
     // The Home relay is the boundary; registration and approval coordination stay real.
@@ -69,8 +81,9 @@ describe('compiled secret input custody', () => {
     terminal.promptInput.mockResolvedValueOnce('no');
     const notice = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const output = captureConsoleJsonOutput();
+    const lifetime = new AbortController();
     try {
-      await fixture.inHome(() => runCompiledActionCliCommand({ command,
+      const invocation = fixture.inHome(() => runCompiledActionCliCommand({ command, signal: lifetime.signal,
         argv: ['secrets', 'create', 'Disposable', '--passkey-format', 'chromium-cdp', '--server-id', fixture.home.serverId, '--json'],
         deps: { ...fixture.deps, createExecutorFn: params => {
           const { executor } = createCliActionExecutorHarness({ token: params.credentials.token, credentials: params.credentials,
@@ -90,6 +103,12 @@ describe('compiled secret input custody', () => {
             resolveSessionTarget: async () => { throw new Error('Unexpected Session lookup'); },
           };
         } } }));
+      // A test timeout does not cancel its Promise. Drain this command before releasing its fixture and spies.
+      cleanups.unshift(async () => {
+        lifetime.abort();
+        await invocation.catch(() => undefined);
+      });
+      await invocation;
       const result = output.json();
       expect(result, `approval written=${request !== null}, prompt count=${terminal.promptInput.mock.calls.length}`).toMatchObject({
         ok: false, error: { code: 'approval_rejected' },
