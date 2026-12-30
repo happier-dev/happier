@@ -254,7 +254,7 @@ Only explicit built mode is native-target-specific: its manifest must match the 
 
 ### Browser on the fixed QA host
 
-Dedicated QA browsers launch with `--no-sandbox` at the canonical `qa_browser.mjs` owner, per the approved QA-host policy. Use them only for Happier's own QA app; Playwright attaches to that existing browser rather than launching another one.
+QA browsers keep Chromium's sandbox; never pass `--no-sandbox`. On a host without a usable sandbox the start fails: choose another host. Use them only for Happier's own QA app; Playwright attaches to that existing browser rather than launching another one.
 
 Provision the selected host with `dev-targets qa setup <target> --stack=<qa-stack>`. This uses managed JS/Agent installers and the existing browser, power and disk-retention owners. Do not copy user Agent credentials; the daemon materializes the Account's connected services.
 

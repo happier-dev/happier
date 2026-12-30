@@ -2725,7 +2725,7 @@ admission reserves only the unused portion of admitted command envelopes.
 Controlled artifact imports stage their closure on the destination Stack filesystem and remove that
 owned staging directory on success or failure; system temp may be quota-limited tmpfs even when the
 Stack store has space. Artifact admission and retained data are unchanged.
-Dedicated QA-host browsers use `--no-sandbox` under the approved policy for Happier's own QA app.
+QA-host browsers keep Chromium's sandbox; a host without a usable one can't start them.
 The worker remains alive until its custody owner signals shutdown, including when payload stdin is closed.
 Normal SIGINT/SIGTERM/SIGHUP shutdown requests `close` through custody's existing stdin control
 channel and keeps the transport alive until `agent-browser close` and profile removal finish;

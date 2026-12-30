@@ -190,7 +190,8 @@ async function runOwnedQaBrowser({ sessionName, proxy, trustSpki, fakeAudio, gpu
     // proxy loopback addresses; its default bypass would reach the worker instead.
     // A colocated daemon's explicitly observed peer listener is worker-local.
     // Bypass only that exact origin, retaining controller custody for Home/Expo.
-    const launchArgs = ['--remote-debugging-port=0', '--no-sandbox',
+    // The sandbox stays on. On a computer that has none for it, Chromium refuses to start and says so.
+    const launchArgs = ['--remote-debugging-port=0',
       ...(gpu ? ['--disable-software-rasterizer'] : []),
       ...(trustSpki ? [`--ignore-certificate-errors-spki-list=${trustSpki}`] : []), ...(proxy ? [
       `--proxy-server=socks5://127.0.0.1:${proxyPort}`, `--proxy-bypass-list=<-loopback>${localOrigin ? `;${localOrigin}` : ''}`,

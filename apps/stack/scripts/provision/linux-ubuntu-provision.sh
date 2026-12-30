@@ -439,7 +439,7 @@ case "$(uname -m)" in
     mkdir -p "${HOME}/.agent-browser"
     AGENT_BROWSER_CONFIG_TMP="$(mktemp)"
     jq -n --arg executablePath "${AGENT_BROWSER_EXECUTABLE}" \
-      '{ executablePath: $executablePath, args: "--no-sandbox" }' > "${AGENT_BROWSER_CONFIG_TMP}"
+      '{ executablePath: $executablePath }' > "${AGENT_BROWSER_CONFIG_TMP}"
     install -m 0644 "${AGENT_BROWSER_CONFIG_TMP}" "${HOME}/.agent-browser/config.json"
     rm -f -- "${AGENT_BROWSER_CONFIG_TMP}"
     ;;

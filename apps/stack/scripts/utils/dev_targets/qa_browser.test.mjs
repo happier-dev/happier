@@ -1247,8 +1247,7 @@ test('each QA browser lifetime preserves canonical Home origins through its own 
       if (retiringSessions.has(session)) return { ok: false, exitCode: 1, out: '',
         err: 'Could not configure browser: session daemon is still shutting down after acknowledged close' };
       const launchArgs = args[args.indexOf('--args') + 1].split(',');
-      assert.ok(launchArgs.includes('--no-sandbox'),
-        'the dedicated QA browser must launch without the Chromium sandbox');
+      assert.ok(!launchArgs.includes('--no-sandbox'), 'the QA browser keeps the Chromium sandbox');
       assert.ok(!launchArgs.some(arg => arg.startsWith('--ignore-certificate-errors')),
         'browser trust must remain unchanged without an explicit certificate');
       const proxy = launchArgs.find(arg => arg.startsWith('--proxy-server=socks5://127.0.0.1:'));

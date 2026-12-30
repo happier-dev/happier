@@ -487,7 +487,6 @@ test('linux provision consumes its companion Bun pin and installs browser tools 
         'chrome-linux',
         'headless_shell',
       ),
-      args: '--no-sandbox',
     },
   );
 
