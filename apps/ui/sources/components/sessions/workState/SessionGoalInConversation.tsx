@@ -20,8 +20,9 @@ import { useActiveServerAccountScopeLifetime, useSessionSelector } from '@/sync/
 
 import { GoalReadingDots } from './GoalReadingDots';
 import { useSessionGoalControlEntry } from './openSessionGoalControl';
-import { SessionGoalConditions } from './SessionGoalConditions';
+import { SessionGoalConditions, SessionGoalConditionsEditor, type SessionGoalConditionDraft } from './SessionGoalConditions';
 import type { SessionWorkStateGoalSetRequest } from './sessionGoalMutationModel';
+import { goalConditionDrafts, projectSessionGoalHeadline, readGoalConditionEdit } from './sessionGoalConditionViews';
 import { resolveEditableGoalItem } from './sessionGoalSelectors';
 import { useSessionGoalConditionLines, useSessionGoalLineChanges } from './useSessionGoalConditionLines';
 
@@ -60,13 +61,13 @@ export const SessionGoalCard = React.memo(function SessionGoalCard(props: Addres
     return goal?.conditions?.length ? <SessionGoalCardContent {...props} goal={goal} /> : null;
 });
 
-const SessionGoalCardContent = React.memo(function SessionGoalCardContent({ goal, serverId, sessionId }: Address & Readonly<{ goal: SessionWorkStateItem }>) {
+/** The Goal's lines and what the person may do with them, wherever a conversation shows them. */
+function useSessionGoalLines({ goal, serverId, sessionId }: Address & Readonly<{ goal: SessionWorkStateItem | null }>) {
     const lifetime = useActiveServerAccountScopeLifetime(true);
     const scope = serverId ? selectActiveServerAccountScopeForServer(lifetime?.scope ?? null, serverId) : lifetime?.scope ?? null;
     const accountId = scope?.accountId;
-    const running = useSessionSelector(sessionId, serverId, session => hasProjectedActiveTurnV1(session?.latestTurnStatus));
     // Whoever may change this Goal in the control at the message field may do it here.
-    const canChange = useSessionGoalControlEntry({ sessionId, serverId }).available;
+    const entry = useSessionGoalControlEntry({ sessionId, serverId });
     const setGoal = React.useCallback(async (request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => {
         const result = await execute(SESSION_GOAL_ACTION_IDS_V1.set, { sessionId, ...request }, {
             surface: 'ui', defaultSessionId: sessionId, ...(serverId ? { serverId } : {}),
@@ -76,7 +77,13 @@ const SessionGoalCardContent = React.memo(function SessionGoalCardContent({ goal
     }, [accountId, serverId, sessionId]);
     const lines = useSessionGoalConditionLines({ goal, serverId, viewerAccountId: accountId });
     const changes = useSessionGoalLineChanges({ goal, active: true, onSetGoal: setGoal });
-    const open = canChange && goal.status !== 'complete';
+    return { entry, lines, changes, open: entry.available && goal !== null && goal.status !== 'complete' };
+}
+
+const SessionGoalCardContent = React.memo(function SessionGoalCardContent(props: Address & Readonly<{ goal: SessionWorkStateItem }>) {
+    const { goal, serverId, sessionId } = props;
+    const running = useSessionSelector(sessionId, serverId, session => hasProjectedActiveTurnV1(session?.latestTurnStatus));
+    const { lines, changes, open } = useSessionGoalLines(props);
     return (
         <SessionGoalCardView
             goal={goal}
@@ -89,6 +96,56 @@ const SessionGoalCardContent = React.memo(function SessionGoalCardContent({ goal
     );
 });
 
+export type SessionGoalPlanSection = Readonly<{
+    /** The Goal's lines. A press on one changes it in the card where the card is being decided, else in the Goal control. */
+    renderLines: (onEdit: ((conditionId: string) => void) | null) => React.ReactNode;
+    /** The same lines as fields, while the plan is edited; null for somebody who can only read the Goal. */
+    editor: React.ReactNode;
+    ready: boolean;
+    /** Puts the fields back to the Goal as it is now. */
+    reset: (focusId?: string) => void;
+    /** Whether the plan's edit can close: nothing changed, or the Goal's owner saved it. */
+    save: () => Promise<boolean>;
+}>;
+
+/** "How we'll know it worked" of a plan whose Session has a Goal with conditions: they are the Goal's, and saved there. */
+export function useSessionGoalPlanSection(session: Address): SessionGoalPlanSection | null {
+    const current = useSessionGoal(session);
+    const goal = current?.conditions?.length ? current : null;
+    const { entry, lines, changes, open } = useSessionGoalLines({ ...session, goal });
+    const [edit, setEdit] = React.useState<Readonly<{ goal: SessionWorkStateItem; drafts?: readonly SessionGoalConditionDraft[]; reason?: string; focusId?: string }> | null>(null);
+    if (!goal) return null;
+    const words = readGoalConditionEdit(edit?.goal ?? null, edit?.drafts, edit?.reason);
+    const write = (patch: Readonly<{ drafts: readonly SessionGoalConditionDraft[] } | { reason: string }>) =>
+        setEdit(before => ({ ...(before ?? { goal }), ...patch }));
+    return {
+        renderLines: onEdit => (
+            <SessionGoalConditions
+                id="plan-goal"
+                conditions={lines.items}
+                past={lines.past}
+                onEdit={open ? onEdit ?? (() => entry.open()) : null}
+                onAnswer={open ? changes.answer : null}
+                onLeaveOut={open ? changes.leaveOut : null}
+                disabled={changes.busy}
+            />
+        ),
+        editor: open ? (
+            <SessionGoalConditionsEditor
+                plain
+                drafts={edit?.drafts ?? goalConditionDrafts(goal)}
+                onChange={drafts => write({ drafts })}
+                focusId={edit?.focusId}
+                disabled={changes.busy}
+                reason={words.takesOut.length > 0 ? { names: words.takesOut, value: edit?.reason ?? '', onChange: reason => write({ reason }) } : null}
+            />
+        ) : null,
+        ready: words.ready,
+        reset: focusId => setEdit(focusId === undefined ? null : { goal, focusId }),
+        save: async () => words.change === null || changes.save({ ...words.change, resumeInactiveWithInitialGoal: false }),
+    };
+}
+
 export function SessionGoalCardView(props: Readonly<{
     goal: SessionWorkStateItem;
     lines: ReturnType<typeof useSessionGoalConditionLines>;
@@ -100,7 +157,7 @@ export function SessionGoalCardView(props: Readonly<{
     const { goal } = props;
     // The transcript's own column, so the card stands on the message text's edge.
     const columnStyle = useLayoutMaxWidthStyle();
-    const coverage = goal.conditionAnswers?.find(answer => answer.revision === goal.revision && answer.coverage)?.coverage;
+    const { coverage } = projectSessionGoalHeadline(goal);
     return (
         <View style={styles.frame}>
             <View style={[styles.column, columnStyle]}>

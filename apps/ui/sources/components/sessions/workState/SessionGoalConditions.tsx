@@ -21,7 +21,9 @@ export type SessionGoalConditionView = Readonly<{
     name: string;
     target: string;
     state: GoalConditionLineState;
-    /** Opens the step of the run that gave this answer; absent where nothing has looked yet. */
+    /** It counts fixed cases: taking it out needs a reason, which stays in the history. */
+    needsReason?: true;
+    /** Opens the evidence that answered this condition. */
     onOpen?: () => void;
     /** Only for a condition a person answers: what they last said, null before the first answer. */
     personAnswer?: GoalPersonAnswer | null;
@@ -88,12 +90,13 @@ function isProof(id: string): id is SessionGoalConditionDraft['proof'] {
 
 /** A Goal's own "How we'll know it worked": one line per condition, and what earlier wording was told. */
 export function SessionGoalConditions(props: Readonly<{
+    id?: 'plan-goal';
     conditions: readonly SessionGoalConditionView[];
     past: readonly SessionGoalPastAnswerView[];
     /** Opens the editor at this line. Null for somebody who can only read this Goal, and for a Goal that is done. */
     onEdit?: ((conditionId: string) => void) | null;
     /** Takes one condition out of the Goal, once the person has read what that means. */
-    onLeaveOut?: ((conditionId: string) => void) | null;
+    onLeaveOut?: ((conditionId: string, reason?: string) => void) | null;
     onAnswer?: ((conditionId: string, answer: GoalPersonAnswer) => void) | null;
     disabled?: boolean;
     /** At the end of the conversation: marks first, the ways beside them, no heading and no history. */
@@ -101,9 +104,12 @@ export function SessionGoalConditions(props: Readonly<{
 }>) {
     const { card, onAnswer, onEdit, onLeaveOut } = props;
     // Both can be on screen at once.
-    const id = card ? 'transcript-goal' : 'session-goal';
+    const id = props.id ?? (card ? 'transcript-goal' : 'session-goal');
     const [pastOpen, setPastOpen] = React.useState(false);
     const [asked, setAsked] = React.useState<string | null>(null);
+    // Kept while the question is closed: a refused change doesn't cost the person their words.
+    const [reason, setReason] = React.useState({ conditionId: '', words: '' });
+    const reasonFor = (condition: SessionGoalConditionView) => reason.conditionId === condition.id ? reason.words : '';
     if (props.conditions.length === 0 && props.past.length === 0) return null;
     // What was taken out stays in sight, so the Goal never looks fuller than it is.
     const leftOut = props.past.filter(answer => answer.leftOut);
@@ -144,12 +150,17 @@ export function SessionGoalConditions(props: Readonly<{
                     ? t('goalControl.conditions.saysLessKeeps', { names: props.conditions.filter(item => item.id !== condition.id).map(item => item.name).join(', ') })
                     : t('goalControl.conditions.saysLessNothing')}</Text>
             </View>
+            {condition.needsReason ? (
+                <View style={styles.askReason}>
+                    <GoalReasonField testID={`${id}-condition-${condition.id}-leave-out-reason`} value={reasonFor(condition)} onChange={words => setReason({ conditionId: condition.id, words })} disabled={props.disabled} />
+                </View>
+            ) : null}
             <View style={styles.askWays}>
                 <RoundButton
                     testID={`${id}-condition-${condition.id}-leave-out-yes`}
-                    size="small" disabled={props.disabled}
+                    size="small" disabled={props.disabled || (condition.needsReason && !reasonFor(condition).trim())}
                     title={t('goalControl.conditions.leaveOut')}
-                    onPress={() => { setAsked(null); onLeaveOut?.(condition.id); }}
+                    onPress={() => { setAsked(null); onLeaveOut?.(condition.id, condition.needsReason ? reasonFor(condition).trim() : undefined); }}
                 />
                 <RoundButton
                     testID={`${id}-condition-${condition.id}-leave-out-no`}
@@ -198,7 +209,7 @@ export function SessionGoalConditions(props: Readonly<{
             {!card && past.length > 0 ? (
                 <View style={styles.link}>
                     <TextLinkButton
-                        testID="session-goal-conditions-past"
+                        testID={`${id}-conditions-past`}
                         size="meta"
                         label={pastOpen ? t('goalControl.conditions.hidePast') : t('goalControl.conditions.showPast', { count: past.length })}
                         onPress={() => setPastOpen(open => !open)}
@@ -222,6 +233,21 @@ export function SessionGoalConditions(props: Readonly<{
     );
 }
 
+/** Why something no longer counts. It stays beside what was taken out. */
+function GoalReasonField(props: Readonly<{ value: string; onChange: (value: string) => void; disabled?: boolean; testID: string }>) {
+    return (
+        <FieldTextInput
+            testID={props.testID}
+            multiline growWithText minLines={1}
+            editable={props.disabled !== true}
+            value={props.value}
+            onChangeText={props.onChange}
+            accessibilityLabel={t('goalControl.conditions.sayWhy')}
+            placeholder={t('goalControl.conditions.sayWhy')}
+        />
+    );
+}
+
 /** The same list while the goal is edited. Nothing is asked for until the person wants a first line. */
 export function SessionGoalConditionsEditor(props: Readonly<{
     drafts: readonly SessionGoalConditionDraft[];
@@ -229,6 +255,10 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     /** The line the person pressed to get here. */
     focusId?: string | null;
     disabled?: boolean;
+    /** What this edit takes out of the Goal's fixed cases, and why; null while it takes out none. */
+    reason?: Readonly<{ names: readonly string[]; value: string; onChange: (value: string) => void }> | null;
+    /** In the plan card: only what is looked at and what it should be. Who says so is chosen where the Goal is. */
+    plain?: boolean;
     /** Scripts of this Session's project that report a number. */
     scripts?: readonly SessionGoalScriptSource[];
     /** The script's last number and the way to read it; what it measures goes to the condition. */
@@ -261,6 +291,7 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                         draft={draft}
                         autoFocus={props.focusId === draft.id}
                         disabled={props.disabled === true}
+                        plain={props.plain === true}
                         scripts={props.scripts ?? []}
                         renderReading={props.renderReading}
                         onChange={patch => change(draft.id, patch)}
@@ -268,6 +299,12 @@ export function SessionGoalConditionsEditor(props: Readonly<{
                     />
                 ))}
             </View> : null}
+            {props.reason ? (
+                <View style={styles.reason}>
+                    <Text style={styles.quiet}>{t('goalControl.conditions.takesOut', { names: props.reason.names.join(', ') })}</Text>
+                    <GoalReasonField testID="session-goal-condition-reason" value={props.reason.value} onChange={props.reason.onChange} disabled={props.disabled} />
+                </View>
+            ) : null}
             <View style={styles.link}>
                 <TextLinkButton
                     testID="session-goal-condition-add"
@@ -282,10 +319,11 @@ export function SessionGoalConditionsEditor(props: Readonly<{
     );
 }
 
-function ConditionDraft({ draft, autoFocus, disabled, scripts, renderReading, onChange, onRemove }: Readonly<{
+function ConditionDraft({ draft, autoFocus, disabled, plain, scripts, renderReading, onChange, onRemove }: Readonly<{
     draft: SessionGoalConditionDraft;
     autoFocus: boolean;
     disabled: boolean;
+    plain: boolean;
     scripts: readonly SessionGoalScriptSource[];
     renderReading: React.ComponentProps<typeof SessionGoalConditionsEditor>['renderReading'];
     onChange: (patch: Partial<SessionGoalConditionDraft>) => void;
@@ -354,7 +392,7 @@ function ConditionDraft({ draft, autoFocus, disabled, scripts, renderReading, on
                     ) : <Text style={styles.quiet}>{source.unit}</Text>}
                 </View>
             ) : null}
-            <View style={styles.source}>
+            {plain ? null : <View style={styles.source}>
                 <SentenceChoice
                     testID={`${testID}-proof`}
                     title={t('goalControl.conditions.whoSays')}
@@ -364,8 +402,8 @@ function ConditionDraft({ draft, autoFocus, disabled, scripts, renderReading, on
                     disabled={disabled}
                     onSelect={choose}
                 />
-            </View>
-            {source?.from.kind === 'project_script'
+            </View>}
+            {!plain && source?.from.kind === 'project_script'
                 ? renderReading?.({ conditionId: draft.id, source: source.from, unit: source.unit.trim(), measures: source.measures, chosen: source.chosen === true, disabled,
                     onReading: ({ unit, ...measures }) => onChange({ source: { ...source, measures, unit: source.unit.trim() || unit }, ...(draft.name.trim() ? {} : { name: measures.measure }) }) }) : null}
             {source && (readGoalTargetNumber(draft.target) === null || !source.unit.trim())
@@ -393,6 +431,8 @@ const styles = StyleSheet.create((theme) => ({
     ask: { marginHorizontal: -theme.space.s8, marginBottom: theme.space.s8, paddingVertical: 12, paddingHorizontal: 14, borderRadius: 11, backgroundColor: theme.colors.surface.inset, gap: 2 },
     askTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary },
     askBody: { ...Typography.variant('body'), color: theme.colors.text.secondary },
+    askReason: { flexBasis: '100%', paddingTop: theme.space.s8 },
+    reason: { gap: theme.space.s4 },
     askWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8, paddingTop: theme.space.s8 },
     cardRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: 11, rowGap: 10, paddingVertical: 10 },
     cardWays: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },

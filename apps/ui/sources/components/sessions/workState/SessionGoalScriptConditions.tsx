@@ -28,7 +28,7 @@ import { describeGoalReadingProblem } from './sessionGoalConditionViews';
 export function SessionGoalScriptConditions({ sessionId, serverId, ...editor }: Readonly<{
     sessionId: string;
     serverId: string;
-}> & Pick<React.ComponentProps<typeof SessionGoalConditionsEditor>, 'drafts' | 'onChange' | 'focusId' | 'disabled'>) {
+}> & Pick<React.ComponentProps<typeof SessionGoalConditionsEditor>, 'drafts' | 'onChange' | 'focusId' | 'disabled' | 'reason'>) {
     const workspace = useSessionProjectCheckout(useSession(sessionId, serverId), serverId);
     const homes = React.useMemo(() => [serverId], [serverId]);
     const binding = useServerCredentialAccountScopeBindings(homes).get(serverId) ?? null;

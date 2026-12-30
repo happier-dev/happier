@@ -10470,7 +10470,6 @@ localTailscale: {
         statusBlocked: "ブロック中",
         setTitle: "目標を設定",
         setSubtitle: "セッションに焦点を定めて、エージェントが軌道を外れないようにします。",
-        setSubtitleStarts: '設定するとすぐにエージェントが取りかかります。',
         addBudget: "予算の上限を追加（任意）",
         removeBudget: "予算を削除",
         noUsageYet: "まだ使用なし",

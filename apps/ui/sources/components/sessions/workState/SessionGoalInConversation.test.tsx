@@ -22,6 +22,7 @@ const { AppSessionTranscriptSourceProvider } = await import('@/components/sessio
 const { registerSessionComposerPresentationTarget } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
 const { SESSION_GOAL_CHIP_KEY } = await import('./sessionGoalChipKey');
 const { SessionGoalCard } = await import('./SessionGoalInConversation');
+const { PlanCard } = await import('@/components/sessions/plans/PlanCard');
 
 const TESTS = { id: 'tests', name: 'All tests pass', kind: 'qualitative', words: 'All tests pass', mustStay: false, proof: 'self' } as const;
 const PHONE = { id: 'phone', name: 'It works on an old iPhone', kind: 'qualitative', words: 'It works on an old iPhone', mustStay: false, proof: 'person' } as const;
@@ -98,6 +99,48 @@ describe('a Goal in its conversation', () => {
                 sessionId: value.id, method: SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS,
                 payload: { conditionAnswer: { conditionId: 'phone', revision: 'r1', answer: 'yes' } },
             });
+        } finally { await act(async () => release()); }
+    });
+
+    it('changes the Goal inside the plan card, and keeps the fields when the save is refused', async () => {
+        const cases = { ...TESTS, id: 'cases', name: 'Every service answers', words: 'All of them', caseIds: ['pay', 'mail'] };
+        const value = session({ conditions: [TESTS, cases] });
+        apply(value);
+        const release = offerGoalControl(value);
+        const onEdit = vi.fn();
+        const screen = await renderScreen(<PlanCard
+            model={{ lead: null, primary: 'start', startSaves: false, content: { steps: [{ id: 's1', title: 'Look at the tests' }], groups: [], watchOut: [], checks: [{ id: 'own', name: 'The plan’s own check' }] },
+                options: [], state: { kind: 'waiting' }, onEdit }}
+            goalSession={{ sessionId: value.id, serverId: value.serverId! }}
+        />);
+        try {
+            expect(screen.getTextContent()).not.toContain('The plan’s own check');
+            // Its name and its words are the same: they are said once.
+            expect(screen.getTextContent().split(TESTS.name)).toHaveLength(2);
+            await screen.pressByTestIdAsync('plan-goal-condition-tests-edit');
+            const target = () => screen.findByTestId('session-goal-condition-edit-tests-target')!;
+            expect(target().props.autoFocus).toBe(true);
+            await act(async () => { target().props.onChangeText('On Safari too'); });
+            await screen.pressByTestIdAsync('session-goal-condition-edit-cases-remove');
+            expect(screen.findByTestId('plan-card-edit-done')!.props.disabled).toBe(true);
+            await act(async () => { screen.findByTestId('session-goal-condition-reason')!.props.onChangeText('Mail was retired.'); });
+
+            boundary.session.mockResolvedValueOnce({ ok: false, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' });
+            await screen.pressByTestIdAsync('plan-card-edit-done');
+            await vi.waitFor(() => expect(boundary.session).toHaveBeenCalledTimes(1));
+            expect(boundary.session.mock.calls[0]![0]).toMatchObject({
+                method: SESSION_RPC_METHODS.SESSION_GOAL_SET_CONDITIONS,
+                payload: { conditions: [{ ...TESTS, words: 'On Safari too' }], expectedRevision: 'r1', conditionChangeReason: 'Mail was retired.' },
+            });
+            // The refusal is said, the button is free again, and the words are still there.
+            await vi.waitFor(() => expect(screen.findByTestId('plan-card-edit-done')!.props.disabled).not.toBe(true));
+            expect(target().props.value).toBe('On Safari too');
+
+            boundary.session.mockResolvedValueOnce({ ok: true, workState: workState({ revision: 'r2', conditions: [{ ...TESTS, words: 'On Safari too' }] }) });
+            await screen.pressByTestIdAsync('plan-card-edit-done');
+            await vi.waitFor(() => expect(screen.findByTestId('plan-card-edit-done')).toBeNull());
+            // Only the Goal changed: the plan has no new version.
+            expect(onEdit).not.toHaveBeenCalled();
         } finally { await act(async () => release()); }
     });
 

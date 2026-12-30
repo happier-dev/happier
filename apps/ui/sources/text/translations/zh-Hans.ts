@@ -9850,7 +9850,6 @@ export const zhHans: TranslationStructure = {
         statusBlocked: "已阻塞",
         setTitle: "设定目标",
         setSubtitle: "为该会话设定一个重点，让智能体保持专注。",
-        setSubtitleStarts: '设置后智能体会立即开始。',
         addBudget: "添加预算上限（可选）",
         removeBudget: "移除预算",
         noUsageYet: "暂无使用",

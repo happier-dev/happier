@@ -2,6 +2,9 @@ import * as React from 'react';
 import { Platform, View, useWindowDimensions, type TextProps, type ViewStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useOptionalSessionTranscriptSource } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
+import { useSessionGoalPlanSection, type SessionGoalPlanSection } from '@/components/sessions/workState/SessionGoalInConversation';
+
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -45,6 +48,8 @@ type PlanFieldRenderer = (id: string, text: string, textProps: TextProps) => Rea
 
 export type PlanCardProps = Readonly<{
     model: PlanCardModel;
+    /** The owning Session when the plan is opened outside its transcript. */
+    goalSession?: Readonly<{ sessionId: string; serverId: string | null }>;
     /** The Tasks part (preview, terms, save states). Its owner supplies it whole. */
     tasks?: React.ReactNode;
     /** The Tasks are saved: while the plan waits, its last row says so beside Start. */
@@ -70,7 +75,21 @@ export type PlanCardProps = Readonly<{
 
 /** The one card for a plan, wherever the plan comes from. */
 export function PlanCard(props: PlanCardProps) {
-    const { model } = props;
+    const source = useOptionalSessionTranscriptSource();
+    if (source?.kind === 'readOnly') return <PlanCardBody {...props} />;
+    const session = source ?? props.goalSession;
+    return session ? <SessionPlanCard {...props} session={session} /> : <PlanCardBody {...props} />;
+}
+
+function SessionPlanCard({ session, ...props }: PlanCardProps & Readonly<{ session: NonNullable<PlanCardProps['goalSession']> }>) {
+    return <PlanCardBody {...props} goal={useSessionGoalPlanSection({ sessionId: session.sessionId, serverId: session.serverId })} />;
+}
+
+function PlanCardBody(props: PlanCardProps & Readonly<{
+    /** The Session's Goal says how we'll know it worked; the plan's own checks stand only where there is none. */
+    goal?: SessionGoalPlanSection | null;
+}>) {
+    const { model, goal } = props;
     const styles = stylesheet;
     const { theme } = useUnistyles();
     const phone = useWindowDimensions().width < PHONE_WIDTH_PX;
@@ -83,7 +102,10 @@ export function PlanCard(props: PlanCardProps) {
     const editing = open && draft !== null;
     const saved = model.state.kind === 'waiting' ? props.saved : undefined;
     // Another version of a saved plan comes from the Agent, so its Tasks are compared before they change.
-    const startEditing = open && !saved && model.onEdit ? () => setDraft(model.content) : undefined;
+    const startEditing = open && !saved && model.onEdit ? (conditionId?: string) => {
+        goal?.reset(conditionId);
+        setDraft(model.content);
+    } : undefined;
 
     const closable = settled || props.folded || props.answered !== undefined;
 
@@ -119,10 +141,12 @@ export function PlanCard(props: PlanCardProps) {
             testID={testID}
             saved={saved}
             primaryControlRef={props.primaryControlRef}
-            onEdit={startEditing}
+            onEdit={startEditing && (() => startEditing())}
             editing={editing && draft ? {
                 onCancel: () => setDraft(null),
-                onDone: () => {
+                ready: goal?.ready !== false,
+                onDone: async () => {
+                    if (goal && !await goal.save()) return;
                     const next = withoutEmptyRows(draft);
                     setDraft(null);
                     if (!samePlan(next, model.content)) return model.onEdit?.(next);
@@ -137,7 +161,7 @@ export function PlanCard(props: PlanCardProps) {
     // On a phone the row below belongs to the two answers and what stands beside them.
     const phoneHead = phone && !editing && (startEditing || declinable(model)) ? <>
         <DeclinePlan model={model} testID={testID} />
-        {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={startEditing} /> : null}
+        {startEditing ? <IconButton testID={`${testID}-edit`} iconName="pencil-simple" variant="plain" accessibilityLabel={t('common.edit')} onPress={() => startEditing()} /> : null}
     </> : null;
     const steps = content.steps.length > 0 ? <PlanSteps steps={content.steps} leadMark={model.lead?.mark} numbered renderField={props.renderField} /> : null;
     const contents = (
@@ -162,7 +186,7 @@ export function PlanCard(props: PlanCardProps) {
             </View>}
 
             {editing && draft ? (
-                <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} />
+                <PlanCardEditor draft={draft} onChange={update => setDraft(current => current && update(current))} testID={testID} goalEditor={goal ? goal.editor ?? goal.renderLines(null) : null} />
             ) : (
                 <>
                     {content.text ? text(content.text) : null}
@@ -179,7 +203,8 @@ export function PlanCard(props: PlanCardProps) {
                             {field(`risk:${index}`, line, { selectable: true, style: [styles.quiet, styles.grow] })}
                         </View>
                     ))}
-                    {content.checks.length > 0 ? <PlanChecks checks={content.checks} renderField={field} /> : null}
+                    {goal ? <PlanCardRule style={styles.section}>{goal.renderLines(startEditing ? id => startEditing(id) : null)}</PlanCardRule>
+                        : content.checks.length > 0 ? <PlanChecks checks={content.checks} renderField={field} /> : null}
                 </>
             )}
 
@@ -364,7 +389,7 @@ function PlanStepFields(props: Readonly<{
 }
 
 /** Everything the plan says can be changed here, so an edit never drops a line the person couldn't see. */
-function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (update: (current: PlanCardContent) => PlanCardContent) => void; testID: string }>) {
+function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; goalEditor: React.ReactNode; onChange: (update: (current: PlanCardContent) => PlanCardContent) => void; testID: string }>) {
     const { draft, onChange } = props;
     const styles = stylesheet;
     const { theme } = useUnistyles();
@@ -407,7 +432,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (upd
                         onPress={() => onChange(current => ({ ...current, watchOut: current.watchOut.filter((_, at) => at !== index) }))} />
                 </View>
             ))}
-            <PlanCardRule style={styles.section}>
+            {props.goalEditor ? <PlanCardRule style={styles.section}>{props.goalEditor}</PlanCardRule> : <PlanCardRule style={styles.section}>
                 <View style={styles.markRow}>
                     <View style={styles.mark}><Icon name="target" size={MARK_PX} color={theme.colors.text.secondary} /></View>
                     <Text style={styles.quiet}>{t('session.planOutput.howWeKnow')}</Text>
@@ -429,7 +454,7 @@ function PlanCardEditor(props: Readonly<{ draft: PlanCardContent; onChange: (upd
                             onChange(current => ({ ...current, checks: [...current.checks, check] }));
                         }} />
                 </View>
-            </PlanCardRule>
+            </PlanCardRule>}
         </>
     );
 }
@@ -454,7 +479,7 @@ function PlanFooter(props: Readonly<{
     testID: string;
     saved?: PlanCardProps['saved'];
     onEdit?: () => void;
-    editing: Readonly<{ onCancel: () => void; onDone: () => void | Promise<void> }> | null;
+    editing: Readonly<{ onCancel: () => void; onDone: () => void | Promise<void>; ready: boolean }> | null;
     onHide?: () => void;
     primaryControlRef?: React.ComponentProps<typeof RoundButton>['controlRef'];
 }>) {
@@ -465,7 +490,7 @@ function PlanFooter(props: Readonly<{
             <View style={styles.footer}>
                 <View style={styles.grow} />
                 <RoundButton testID={`${testID}-edit-cancel`} size="small" display="ghost" title={t('common.cancel')} onPress={props.editing.onCancel} />
-                <RoundButton testID={`${testID}-edit-done`} size="small" title={t('common.done')} action={async () => props.editing?.onDone()} />
+                <RoundButton testID={`${testID}-edit-done`} size="small" title={t('common.done')} disabled={!props.editing.ready} action={async () => props.editing?.onDone()} />
             </View>
         );
     }

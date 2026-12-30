@@ -226,6 +226,7 @@ function PlanOutputMessageCardBody(props: PlanOutputBodyProps) {
     return <PlanCard
         key={offerKey}
         model={model}
+        goalSession={{ sessionId: props.sessionId, serverId: props.serverId ?? null }}
         renderText={text => renderField('summary', text, { style: stylesheet.lead })}
         renderField={renderField}
         hideHeading={props.presentation === 'page'}

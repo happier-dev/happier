@@ -32,6 +32,35 @@ describe('the conditions of a Goal', () => {
         expect(open).toHaveBeenCalledWith(invocation);
     });
 
+    it('opens the exact saved Review round for each revision and says when the Goal asks for fewer cases', () => {
+        const earlierRound = { reviewId: 'payments-review', roundOrdinal: 1 };
+        const currentRound = { reviewId: 'payments-review', roundOrdinal: 2 };
+        const suite = { ...words, proof: 'independent' as const, caseIds: ['alpha'], mustStay: true };
+        const before = { ...suite, caseIds: ['alpha', 'beta'] };
+        const check = (revision: string, scope: typeof suite, round: typeof currentRound) => ({
+            conditionId: suite.id, invocation, revision, verdict: 'met' as const,
+            evidence: [{ kind: 'review' as const, round }], condition: scope,
+            coverage: { passed: scope.caseIds.length, checked: scope.caseIds.length, total: scope.caseIds.length },
+        });
+        const openRun = vi.fn();
+        const openReview = vi.fn();
+        const views = buildSessionGoalConditionViews({
+            ...goal, conditions: [suite, orders], conditionAnswers: [check('r2', suite, currentRound)],
+            conditionHistory: [{ changedAt: 1, reason: 'Beta was retired.', answer: check('r1', before, earlierRound) }],
+        }, openRun, undefined, openReview);
+        expect(views.items[0]).toMatchObject({
+            state: { kind: 'met', detail: t('goalControl.conditions.revisedScope', { covered: t('goalControl.conditions.covered', { passed: 1, total: 1 }) }) },
+        });
+        expect(views.items[1]?.state.kind).toBe('notKnown');
+        expect(views.past[0]).toMatchObject({
+            reason: 'Beta was retired.', state: { detail: t('goalControl.conditions.covered', { passed: 2, total: 2 }) },
+        });
+        views.items[0]?.onOpen?.();
+        views.past[0]?.onOpen?.();
+        expect(openReview.mock.calls).toEqual([[currentRound], [earlierRound]]);
+        expect(openRun).not.toHaveBeenCalled();
+    });
+
     it('says what is missing for an answer, and how much of a list holds, instead of the host\'s own reasons', () => {
         const alone: WorkflowGoalConditionV1 = { ...words, id: 'mine', proof: 'person' };
         const measured: WorkflowGoalConditionV1 = { ...orders, proof: 'self' };
@@ -113,6 +142,13 @@ describe('the conditions of a Goal', () => {
         }]);
     });
 
+    it('keeps the fixed case identities when editing the words of a condition', () => {
+        const suite = { ...words, caseIds: ['service-a', 'service-b'] };
+        const [draft] = goalConditionDrafts({ ...goal, conditions: [suite] });
+        expect(goalConditionsFromDrafts([suite], [{ ...draft!, target: 'Each service answers on time' }]))
+            .toEqual([{ ...suite, words: 'Each service answers on time' }]);
+    });
+
     it('saves a number a script reads once there is a number and its unit, read or not', () => {
         const from = { kind: 'project_script' as const, report: { kind: 'reading' as const }, input: {
             workspace: { serverId: 's', workspaceId: 'w', machineId: 'm', rootPath: '/repo' }, selection: { kind: 'named' as const, name: 'bench' } } };
@@ -149,6 +185,8 @@ describe('the conditions of a Goal', () => {
             condition: { kind: 'measure', name: orders.name, unit: 'orders', comparator: 'gte', target: '120' },
         }] }, open).items[0]!;
         expect(at('machine_offline', 'source_failed').state).toMatchObject({ kind: 'notKnown', detail: t('goalControl.conditions.readingFailed') });
+        expect(at('project_command_step_failed', 'source_failed').state.detail).toBe(t('goalControl.conditions.scriptFailed'));
+        expect(at('command_failed', 'source_failed').state.detail).toBe(t('goalControl.conditions.scriptFailed'));
         expect(at('approval_rejected', 'source_failed').state.detail).toBe(t('goalControl.conditions.notAllowed'));
         expect(at('x', 'missing_report').state.detail).toBe(t('goalControl.conditions.noReport'));
         at('x', 'source_failed').onOpen!();

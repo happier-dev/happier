@@ -9021,7 +9021,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               statusBlocked: '已阻塞',
               setTitle: '設定目標',
               setSubtitle: '為此工作階段設定重點，讓智能體保持專注。',
-              setSubtitleStarts: '設定後智能體會立即開始。',
               addBudget: '新增預算上限（選填）',
               removeBudget: '移除預算',
               noUsageYet: '尚無使用',

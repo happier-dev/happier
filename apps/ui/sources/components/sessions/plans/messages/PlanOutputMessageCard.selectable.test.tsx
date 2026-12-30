@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { collectHostText, createDeferred, createSessionFixture, findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createAccountKvHttpFixture } from '@/dev/testkit/fixtures/accountKvHttpFixture';
@@ -84,6 +85,69 @@ describe('PlanOutputMessageCard (selection)', () => {
     await act(() => store.clear());
     expect(screen.findAllHostsByTestId('find-match-current')).toHaveLength(0);
     expect(screen.getTextContent()).toContain('needle summary');
+  });
+
+  it('reopens the Session Goal and its previous assessment in the Plan card', async () => {
+    await loadSyncSingletonForTests();
+    const serverUrl = 'https://plan-goal.test';
+    const serverId = await homes.addHome({ name: 'Goal Home', serverUrl, accountId: 'owner', currentAccount: true });
+    const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+    const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+    const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl, { serverId });
+    if (!credentials) throw new Error('Home credentials unavailable');
+    await restoreConnectionToActiveServer(credentials);
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { mergeSessionWorkStateMetadataV1, withCheckedCondition, writeSessionGoalCheckAnswersV1,
+      writeSessionGoalConditionFieldsV1 } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateMerge');
+    const condition = { id: 'health', name: 'Current service suite', kind: 'qualitative', words: 'Every service responds',
+      caseIds: ['alpha', 'beta'], mustStay: false, proof: 'self' } as const;
+    const metadata = mergeSessionWorkStateMetadataV1({
+      metadata: createSessionFixture().metadata,
+      nextOwned: { v: 1, backendId: 'native', updatedAt: 1, items: [
+        { id: 'goal:health', kind: 'goal', origin: 'happier', title: 'Restore service', status: 'active', updatedAt: 1, conditions: [condition] },
+      ] },
+    });
+    const { readSessionWorkStateV1FromMetadata } = await import('@happier-dev/protocol/sessions/work/state/sessionWorkStateV1');
+    const revision = readSessionWorkStateV1FromMetadata(metadata)?.items[0]?.revision;
+    if (typeof revision !== 'string') throw new Error('Goal without a revision');
+    const checked = writeSessionGoalCheckAnswersV1(metadata, { goalId: 'goal:health', revision, answers: [withCheckedCondition({
+      conditionId: condition.id, revision, invocation: { runId: 'old-run', invocationRecordId: 'check', invocationAttempt: '1' },
+      verdict: 'not_known', coverage: { passed: 1, checked: 1, total: 2 },
+    }, condition)] }, 2);
+    if (!checked.ok) throw new Error(checked.errorCode);
+    const changed = writeSessionGoalConditionFieldsV1(checked.metadata, {
+      conditions: [{ ...condition, caseIds: ['alpha'] }], expectedRevision: revision, conditionChangeReason: 'Beta was retired.',
+    }, 3);
+    if (!changed.ok) throw new Error(changed.errorCode);
+    storage.getState().applySessions([createSessionFixture({
+      id: 'session-with-goal', serverId, metadata: { ...createSessionFixture().metadata!, ...changed.metadata },
+    })]);
+    const payload: PlanOutputV1 = {
+      runRef: { runId: 'plan-run', callId: 'plan-call', backendId: 'opencode' }, generatedAtMs: 4,
+      summary: 'Service plan', sections: [], checks: [{ name: 'Competing plan-only check' }],
+    };
+    const screen = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="session-with-goal" serverId={serverId} presentation="page" canSendMessages />);
+    expect(screen.getTextContent()).toContain('Current service suite');
+    expect(screen.getTextContent()).not.toContain('Competing plan-only check');
+    expect(screen.getTextContent()).not.toContain('Beta was retired.');
+    await pressTestInstanceAsync(screen.findByTestId('plan-goal-conditions-past')!);
+    expect(screen.getTextContent()).toContain('Beta was retired.');
+
+    // A Goal of only a sentence has nothing to check: the plan says how we'll know.
+    const sentence = mergeSessionWorkStateMetadataV1({ metadata: createSessionFixture().metadata, nextOwned: { v: 1, backendId: 'native', updatedAt: 1, items: [
+      { id: 'goal:only', kind: 'goal', origin: 'happier', title: 'Restore service', status: 'active', updatedAt: 1 },
+    ] } });
+    storage.getState().applySessions([createSessionFixture({ id: 'session-with-sentence', serverId, metadata: { ...createSessionFixture().metadata!, ...sentence } })]);
+    const plain = await renderScreen(<PlanOutputMessageCard payload={payload} sessionId="session-with-sentence" serverId={serverId} presentation="page" canSendMessages />);
+    expect(plain.getTextContent()).toContain('Competing plan-only check');
+
+    const shared = await renderWithSessionTranscriptSource(
+      <PlanOutputMessageCard payload={payload} sessionId="session-with-goal" serverId={serverId} canSendMessages={false} />,
+      createTestSessionTranscriptSource({ sessionId: 'session-with-goal', serverId }),
+    );
+    expect(shared.getTextContent()).toContain('Competing plan-only check');
+    expect(shared.getTextContent()).not.toContain('Current service suite');
+    expect(shared.getTextContent()).not.toContain('Beta was retired.');
   });
 
   it('reads the plan\'s sentences as Markdown', async () => {

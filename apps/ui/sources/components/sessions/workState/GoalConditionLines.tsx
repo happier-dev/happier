@@ -43,11 +43,13 @@ export function GoalConditionLine(props: Readonly<{
     testID?: string;
 }>) {
     const { state, leftOut } = props;
-    if (props.card) return <GoalConditionCardLine {...props} />;
+    // A condition written in one field says its words once.
+    const target = props.target === props.name ? undefined : props.target;
+    if (props.card) return <GoalConditionCardLine {...props} target={target} />;
     const named = (
         <>
             <Text style={[styles.name, leftOut ? styles.leftOut : null]}>{props.name}</Text>
-            {props.target ? <Text style={[styles.target, leftOut ? styles.leftOut : null]}>{props.target}</Text> : null}
+            {target ? <Text style={[styles.target, leftOut ? styles.leftOut : null]}>{target}</Text> : null}
         </>
     );
     const found = state ? (
@@ -66,7 +68,7 @@ export function GoalConditionLine(props: Readonly<{
                 <HappierPressable
                     testID={props.testID ? `${props.testID}-edit` : undefined}
                     accessibilityRole="button"
-                    accessibilityLabel={[t('common.edit'), props.name, props.target].filter(Boolean).join(', ')}
+                    accessibilityLabel={[t('common.edit'), props.name, target].filter(Boolean).join(', ')}
                     onPress={props.onEdit}
                     style={styles.words}
                 >
@@ -105,7 +107,7 @@ function GoalConditionCardLine(props: React.ComponentProps<typeof GoalConditionL
             <View style={styles.cardWords}>
                 <Text style={[styles.cardName, leftOut ? styles.leftOut : null]}>
                     {props.name}
-                    {props.target && props.target !== props.name ? <Text style={styles.cardTarget}>{`  ${props.target}`}</Text> : null}
+                    {props.target ? <Text style={styles.cardTarget}>{`  ${props.target}`}</Text> : null}
                 </Text>
                 {found === null || !props.onOpen ? found : (
                     <HappierPressable

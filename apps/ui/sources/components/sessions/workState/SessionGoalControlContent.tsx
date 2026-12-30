@@ -16,12 +16,12 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { GoalBudgetDisclosure } from './GoalBudgetDisclosure';
 import { SessionGoalContinuationSection } from './SessionGoalContinuationSection';
 import { SessionGoalConditions, SessionGoalConditionsEditor, type GoalPersonAnswer, type SessionGoalConditionDraft, type SessionGoalConditionView, type SessionGoalPastAnswerView } from './SessionGoalConditions';
-import { goalConditionDraftsReady } from './sessionGoalConditionViews';
 import { SessionGoalStandingSection } from './SessionGoalStandingSection';
 import type { SessionGoalStanding } from './useSessionGoalStanding';
 import type { SessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
 import { BUSY_DIM_OPACITY, SessionGoalActionsMenu, type SessionGoalMenuAction } from './SessionGoalActionsMenu';
 import { GoalUsageMetadata } from './GoalUsageMetadata';
+import { projectSessionGoalHeadline } from './sessionGoalConditionViews';
 import { resolveGoalActionCapabilities, resolveGoalPauseResumeAction, resolveGoalStatusLabelKey, type GoalActionCapabilities } from './goalActionVisibility';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import type { SessionGoalControlEntry } from './openSessionGoalControl';
@@ -84,10 +84,12 @@ export function SessionGoalControlContent(props: Readonly<{
         drafts: readonly SessionGoalConditionDraft[];
         onDraftsChange: (drafts: readonly SessionGoalConditionDraft[]) => void;
         onReset: () => void;
+        reason?: React.ComponentProps<typeof SessionGoalConditionsEditor>['reason'];
+        ready: boolean;
         /** The Session whose project can offer scripts; absent on surfaces that only show the goal. */
         session?: Readonly<{ sessionId: string; serverId: string }> | null;
         onAnswer?: (conditionId: string, answer: GoalPersonAnswer) => void;
-        onLeaveOut?: (conditionId: string) => void;
+        onLeaveOut?: (conditionId: string, reason?: string) => void;
     }> | null;
     /** The control that opened the card already names the goal's state ("Goal blocked"): the header says only "Goal". */
     statusShownByAnchor?: boolean;
@@ -132,10 +134,10 @@ export function SessionGoalControlContent(props: Readonly<{
             {t('goalControl.standing.othersHere')}
         </Text>
     ) : null;
-    const conditionsEditing = { drafts: props.conditions?.drafts ?? [], onChange: props.conditions?.onDraftsChange ?? (() => {}), focusId, disabled: props.busy === true };
+    const conditionsEditing = { drafts: props.conditions?.drafts ?? [], onChange: props.conditions?.onDraftsChange ?? (() => {}), focusId, disabled: props.busy === true, reason: props.conditions?.reason };
     const conditionsEditor = <SessionGoalConditionsEditor {...conditionsEditing} />;
     const canSave = props.draftObjective.trim().length > 0 && !props.busy
-        && (!props.conditions || goalConditionDraftsReady(props.conditions.drafts));
+        && (!props.conditions || props.conditions.ready);
     const { onDraftObjectiveChange, goal } = props;
     // U-13: narrow deps to the values actually read — this popover re-renders on every workflow
     // progress tick, so depending on the whole `props` object recreated the callback each render.
@@ -270,7 +272,7 @@ export function SessionGoalControlContent(props: Readonly<{
                             {t('session.workState.goal.setTitle')}
                         </Text>
                         <Text style={[styles.setSubtitle, { color: theme.colors.text.secondary }]}>
-                            {t(props.continuation?.nativeGoalOwner ? 'session.workState.goal.setSubtitleStarts' : 'session.workState.goal.setSubtitle')}
+                            {t('session.workState.goal.setSubtitle')}
                         </Text>
                     </View>
                 </View>
@@ -476,7 +478,7 @@ export function SessionGoalValueItem(props: Readonly<{
     testID?: string;
 }>) {
     const rowRef = React.useRef<View>(null);
-    const value = props.goal ? t(resolveGoalStatusLabelKey(props.goal)) : t('goalControl.row.notSet');
+    const value = props.goal ? projectSessionGoalHeadline(props.goal).text : t('goalControl.row.notSet');
     return (
         <Item
             testID={props.testID ?? 'session-goal.value'}

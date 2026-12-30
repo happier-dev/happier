@@ -1,5 +1,6 @@
 import * as React from 'react';
 
+import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useHomeAccountProfiles } from '@/components/account/useHomeAccountProfiles';
 import { useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { Modal } from '@/modal';
@@ -40,7 +41,12 @@ export function useSessionGoalConditionLines(params: Readonly<{
         if (accountId === viewerAccountId) return t('session.collaboration.pane.you');
         const profile = people.get(accountId)?.profile;
         return profile ? formatAccountDisplayName(profile) : null;
-    } });
+    } }, round => {
+        onOpening?.();
+        router.push(reviewViewRoute(round.reviewId, {
+            roundOrdinal: round.roundOrdinal, ...(serverId === null ? {} : { serverId }),
+        }) as Href);
+    });
 }
 
 /** A press on one line changes that line where it stands: the person's answer, or taking the condition out. */
@@ -51,7 +57,9 @@ export function useSessionGoalLineChanges(params: Readonly<{
     onSetGoal: ((request: SessionWorkStateGoalSetRequest, signal?: AbortSignal) => Promise<SessionWorkStateGoalOperationResult>) | undefined;
 }>): Readonly<{
     busy: boolean;
-    leaveOut: (conditionId: string) => void;
+    /** Whether it was saved; a refusal is said here, and the caller keeps the person's words. */
+    save: (request: SessionWorkStateGoalSetRequest) => Promise<boolean>;
+    leaveOut: (conditionId: string, reason?: string) => void;
     answer: (conditionId: string, answer: GoalPersonAnswer) => void;
 }> {
     const { active, goal, onSetGoal } = params;
@@ -67,21 +75,23 @@ export function useSessionGoalLineChanges(params: Readonly<{
             setBusy(false);
         };
     }, [active]);
-    const change = React.useCallback(async (request: SessionWorkStateGoalSetRequest, changedMeanwhile: string) => {
+    const change = React.useCallback(async (request: SessionWorkStateGoalSetRequest, changedMeanwhile = t('goalControl.conditions.changedMeanwhile')): Promise<boolean> => {
         const signal = cancellation.current?.signal;
-        if (!onSetGoal || !signal) return;
+        if (!onSetGoal || !signal) return false;
         setBusy(true);
         const result = await onSetGoal(request, signal)
             .catch((error: unknown) => ({ ok: false as const, error: getErrorMessage(error) || t('session.workState.goal.errorUnknown') }));
-        if (signal.aborted) return;
+        if (signal.aborted) return result.ok;
         setBusy(false);
-        if (result.ok) return;
+        if (result.ok) return true;
         const presentation = resolveSessionGoalFailurePresentation(result, { conditionEdit: true });
         Modal.alert(presentation.title, 'errorCode' in result && result.errorCode === 'goal_revision_conflict' ? changedMeanwhile : presentation.message);
+        return false;
     }, [onSetGoal]);
-    const leaveOut = React.useCallback((conditionId: string) => {
+    const leaveOut = React.useCallback((conditionId: string, reason?: string) => {
         void change({
             conditions: (goal?.conditions ?? []).filter(condition => condition.id !== conditionId),
+            ...(reason ? { conditionChangeReason: reason } : {}),
             expectedRevision: goal?.revision ?? null,
             resumeInactiveWithInitialGoal: false,
         }, t('goalControl.conditions.leaveOutNotSaved'));
@@ -89,5 +99,5 @@ export function useSessionGoalLineChanges(params: Readonly<{
     const answer = React.useCallback((conditionId: string, said: GoalPersonAnswer) => {
         if (goal?.revision) void change({ conditionAnswer: { conditionId, revision: goal.revision, answer: said } }, t('goalControl.conditions.answerNotSaved'));
     }, [change, goal?.revision]);
-    return { busy, leaveOut, answer };
+    return { busy, save: change, leaveOut, answer };
 }

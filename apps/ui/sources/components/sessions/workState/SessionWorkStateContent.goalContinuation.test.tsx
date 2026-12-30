@@ -599,6 +599,40 @@ describe('the Goal control: one continuation owner (FIN 04 §5.5, 07 S16c)', () 
         expect(findByTestId(tree, 'session-goal-condition-edit-phone-target', 'autoFocus').props.autoFocus).toBe(false);
     });
 
+    it('takes a condition with fixed cases out only with a reason, from its line and from the editor', async () => {
+        installTriggerHost([]);
+        const base = goalSnapshot();
+        const known = { id: 'offer', name: 'Offer', kind: 'qualitative' as const, words: 'The same everywhere', mustStay: false, proof: 'self' as const };
+        const suite = { ...known, id: 'suite', name: 'All services answer', caseIds: ['pay', 'mail'] };
+        const answer = { conditionId: 'suite', revision: 'r1', verdict: 'not_known' as const, invocation: { runId: 'run', invocationId: 'check' },
+            condition: { kind: 'qualitative' as const, name: suite.name, words: suite.words } } as never;
+        const snapshot: SessionWorkStateSnapshot = { ...base, items: [{ ...base.items[0]!, revision: 'r1', conditions: [known, suite], conditionAnswers: [answer] }] };
+        const onSetGoal = vi.fn(async () => ({ ok: false as const, error: 'goal_revision_conflict', errorCode: 'goal_revision_conflict' }));
+        const tree = await renderGoalControl({ nativeGoalOwner: false, snapshot, onSetGoal });
+        const press = (testID: string) => act(async () => { await findByTestId(tree, testID, 'onPress').props.onPress(); });
+        const say = (testID: string, words: string) => act(async () => { findByTestId(tree, testID, 'onChangeText').props.onChangeText(words); });
+        const saved = { conditions: [known], expectedRevision: 'r1', conditionChangeReason: 'Mail was retired.', resumeInactiveWithInitialGoal: false };
+
+        await press('session-goal-condition-suite-leave-out');
+        expect(findByTestId(tree, 'session-goal-condition-suite-leave-out-yes', 'onPress').props.disabled).toBe(true);
+        await say('session-goal-condition-suite-leave-out-reason', ' Mail was retired. ');
+        await press('session-goal-condition-suite-leave-out-yes');
+        expect(onSetGoal).toHaveBeenLastCalledWith(saved, expect.anything());
+        // It was refused: the words are still there for the next try.
+        await press('session-goal-condition-suite-leave-out');
+        expect(findByTestId(tree, 'session-goal-condition-suite-leave-out-reason', 'onChangeText').props.value).toBe(' Mail was retired. ');
+
+        onSetGoal.mockClear();
+        await press('session-goal-edit-button');
+        expect(hasTestId(tree, 'session-goal-condition-reason')).toBe(false);
+        await press('session-goal-condition-edit-suite-remove');
+        await press('session-goal-save-button');
+        expect(onSetGoal).not.toHaveBeenCalled();
+        await say('session-goal-condition-reason', 'Mail was retired.');
+        await press('session-goal-save-button');
+        expect(onSetGoal).toHaveBeenLastCalledWith(saved, expect.anything());
+    });
+
     it('gives a Goal the agent refused to it again, with the same sentence', async () => {
         installTriggerHost([]);
         const base = goalSnapshot();

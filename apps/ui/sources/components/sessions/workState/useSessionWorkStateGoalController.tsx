@@ -21,7 +21,7 @@ import { useSessionKeepGoingTrigger } from './useSessionKeepGoingTrigger';
 import { useSessionGoalStanding } from './useSessionGoalStanding';
 import { useSessionGoalStart } from './useSessionGoalStart';
 import type { SessionGoalConditionDraft } from './SessionGoalConditions';
-import { goalConditionDrafts, goalConditionDraftsReady, goalConditionsFromDrafts } from './sessionGoalConditionViews';
+import { goalConditionDrafts, goalConditionDraftsReady, readGoalConditionEdit } from './sessionGoalConditionViews';
 import { useSessionGoalConditionLines, useSessionGoalLineChanges } from './useSessionGoalConditionLines';
 import {
     GOAL_CONFIRMATION_TIMEOUT_MS,
@@ -127,9 +127,9 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     // What the person writes belongs to the Goal they were looking at. A change made elsewhere is refused
     // instead of lost, and never replaces their words.
     const [edit, setEdit] = React.useState<Readonly<{
-        goal: typeof goal; objective?: string; conditions?: readonly SessionGoalConditionDraft[];
+        goal: typeof goal; objective?: string; conditions?: readonly SessionGoalConditionDraft[]; reason?: string;
     }> | null>(null);
-    const write = (words: Readonly<{ objective: string } | { conditions: readonly SessionGoalConditionDraft[] }>) =>
+    const write = (words: Readonly<{ objective: string } | { conditions: readonly SessionGoalConditionDraft[] } | { reason: string }>) =>
         setEdit(current => ({ ...(current ?? { goal }), ...words }));
     const resetEdit = React.useCallback(() => setEdit(null), []);
     React.useEffect(() => {
@@ -146,8 +146,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     React.useEffect(() => {
         if (open) resetBudget();
     }, [open, resetBudget]);
-    const changedConditions = edit?.conditions
-        ? goalConditionsFromDrafts(edit.goal?.conditions ?? [], edit.conditions) : null;
+    const conditionEdit = readGoalConditionEdit(edit?.goal ?? null, edit?.conditions, edit?.reason);
     const [busy, setBusy] = React.useState(false);
     // After an acknowledged set, hold a "setting goal…" pending confirmation keyed by the goal
     // signature at request time, so we can detect when the work-state actually reflects the change.
@@ -218,7 +217,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
     // as unsaved work for the dirty-close guard.
     const trimmedBudget = draftBudget.trim();
     const budgetChanged = savedBudget !== (budgetEnabled && trimmedBudget ? Number(trimmedBudget) : null);
-    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || changedConditions !== null
+    const unsaved = draftObjective.trim() !== (goal?.title ?? '').trim() || budgetChanged || conditionEdit.change !== null
         || (edit?.conditions !== undefined && !goalConditionDraftsReady(edit.conditions));
     const dirty = open && !mutating && unsaved;
 
@@ -369,6 +368,8 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                         drafts: edit?.conditions ?? goalConditionDrafts(goal),
                         onDraftsChange: (conditions) => write({ conditions }),
                         onReset: resetEdit,
+                        reason: conditionEdit.takesOut.length > 0 ? { names: conditionEdit.takesOut, value: edit?.reason ?? '', onChange: (reason) => write({ reason }) } : null,
+                        ready: conditionEdit.ready,
                         session: continuation && continuationServerId ? { sessionId: continuation.sessionId, serverId: continuationServerId } : null,
                         onAnswer: lineChanges.answer,
                         onLeaveOut: lineChanges.leaveOut,
@@ -378,7 +379,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                         if (!objective) return;
                         // The Agent isn't told its Goal again when its sentence stays and only the conditions change.
                         const request: { -readonly [K in keyof SessionWorkStateGoalSetRequest]: SessionWorkStateGoalSetRequest[K] } = {
-                            ...(changedConditions !== null && goal?.title.trim() === objective ? {} : { objective }),
+                            ...(conditionEdit.change !== null && goal?.title.trim() === objective ? {} : { objective }),
                             resumeInactiveWithInitialGoal: false,
                         };
                         if (goal?.status === 'complete' || goal?.statusReason === 'budgetLimited') {
@@ -387,10 +388,7 @@ export function useSessionWorkStateGoalController(params: Readonly<{
                         if (budgetDraft.tokenBudgetChanged) {
                             request.tokenBudget = budgetDraft.tokenBudget;
                         }
-                        if (changedConditions !== null) {
-                            request.conditions = [...changedConditions];
-                            if (edit?.goal) request.expectedRevision = edit.goal.revision ?? null;
-                        }
+                        if (conditionEdit.change !== null) Object.assign(request, conditionEdit.change);
                         // With the revision, the owner refuses. A first Goal or a sentence alone carries none.
                         if (edit && request.expectedRevision === undefined
                             && (edit.goal?.id !== goal?.id || edit.goal?.title !== goal?.title)) {
