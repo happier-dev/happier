@@ -6199,6 +6199,55 @@ describe('Studio editing commands', () => {
         expect(layer().textContent).toBe('Newer text');
     });
 
+    it.each(['peer changed the heading', 'only our subtitle saved'] as const)(
+        'retries the saved subtitle before sending the queued heading when %s', async scenario => {
+        const firstSend = Promise.withResolvers<void>();
+        const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true, device: true,
+            beforeEdit: () => firstSend.promise });
+        const headline = layerIdByName(f.scene(), f.frameId, 'Headline');
+        const subhead = layerIdByName(f.scene(), f.frameId, 'Subhead');
+        const textNode = (id: string) => (f.nodes()[id] as { children: string[] }).children[0]!;
+        const headlineText = textNode(headline);
+        const subheadText = textNode(subhead);
+        await f.saveObservedText(subheadText, 'Other frame', undefined, 'checkout');
+        f.reopen.mockImplementationOnce(async () => {
+            if (scenario === 'peer changed the heading') await f.saveObservedText(headlineText, 'Peer heading');
+            throw new PluginError({ code: 'design_content_unavailable' });
+        });
+        const type = (id: string, value: string) => act(async () => {
+            const layer = [...f.host.querySelectorAll('[data-dce-placement]')]
+                .map(placement => placement.shadowRoot?.querySelector<HTMLElement>(`[data-sc-layer="${id}"]`)).find(Boolean)!;
+            layer.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, composed: true }));
+            expect(layer.getAttribute('contenteditable')).toBe('plaintext-only');
+            layer.textContent = value;
+            layer.dispatchEvent(new FocusEvent('blur'));
+        });
+        const retry = () => {
+            const action = f.status.mock.lastCall?.[1] as { label: string; run: () => Promise<void> } | undefined;
+            expect(action?.label).toBe('Retry');
+            return act(async () => action!.run());
+        };
+        await type(subhead, 'Local subtitle');
+        await type(headline, 'Local heading');
+        await act(async () => firstSend.resolve());
+        expect(f.nodes()[subheadText]).toMatchObject({ text: 'Local subtitle' });
+        expect(f.waitingEditCount()).toBe(1);
+
+        await retry();
+        if (scenario === 'peer changed the heading') {
+            expect(f.nodes()[headlineText]).toMatchObject({ text: 'Peer heading' });
+            expect(f.waitingEditCount()).toBe(1);
+            expect(f.persist).toHaveBeenCalledTimes(3);
+            expect(f.status.mock.lastCall?.[0]).toContain('Retry replaces the other version');
+            await retry();
+        }
+        expect(f.waitingEditCount()).toBe(0);
+        await f.reload();
+        expect(f.nodes()[headlineText]).toMatchObject({ text: 'Local heading' });
+        expect(f.nodes()[subheadText]).toMatchObject({ text: 'Local subtitle' });
+        expect(f.scene().frames.checkout!.layerTree.nodes[subheadText]).toMatchObject({ text: 'Other frame' });
+    });
+
     it('reopens a saved rebased Undo and offers its Redo after Retry', async () => {
         const f = await studio({ observeSaves: 'plain', sameLayersInCheckout: true });
         const textId = (f.nodes()[f.layerId] as { children: string[] }).children[0]!;

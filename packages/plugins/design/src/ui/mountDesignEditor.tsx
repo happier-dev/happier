@@ -4022,8 +4022,8 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     offlineRetry = undefined;
     pending = Promise.resolve(undefined);
     input.onStatus('');
-    const sends = jobs.map(job => enqueue(job.write, job.savesRestoredDraft, undefined,
-      { retrying: !retry.offline, retryMessage: retry.message }));
+    const sends = jobs.map((job, index) => enqueue(job.write, job.savesRestoredDraft, undefined,
+      index === 0 ? { retrying: !retry.offline && !job.write.reopenSaved, retryMessage: retry.message } : undefined));
     const replay = pending;
     await Promise.all(sends);
     if (!await replay && replay === pending && !stopped()) showUnplacedText();
