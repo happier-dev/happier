@@ -4,14 +4,18 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { Icon } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
+import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Typography } from '@/constants/Typography';
+import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import type { PageEditorEntry, PageEditorEventRule, PageEditorOperationResult, PageEditorPart, PageEditorPartReference, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { t } from '@/text';
 import { formatWithCachedNumberFormatter } from '@/utils/datetime/cachedIntlFormatters';
 
+import type { FoundPagePart } from './findPagePart';
 import { eventTries, partKindWords, partSelector, partWords, type PageEditorScreen } from './pageEditorScreen';
 import { PanelNote, PanelSection } from './PageEditorPanel';
 import { PageEditorVersions } from './PageEditorRow';
@@ -22,6 +26,7 @@ type Place = Readonly<{ part: PageEditorPartReference; version?: PageEditorSelec
 
 const CODE_ENDING = { press: 'pressed', submitConfirmed: 'sent', visible: 'seen', pageOpen: 'opened' } as const satisfies Record<What, string>;
 const LONGEST_CODE_WORDS = 40;
+const FOUND_NOTICE_KEY = 'page-event:found';
 
 /** The event as the page's code sends it: the part's own words and what happened to it. It never changes afterwards, whatever the person calls it. */
 export function eventCodeName(words: string, what: What): string {
@@ -31,7 +36,7 @@ export function eventCodeName(words: string, what: What): string {
 }
 
 /** Points at a part of the live page and says what visitors do there that counts. Nothing on the page changes. */
-export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, phone = false, counted, event, onCancel, onPublish }: Readonly<{
+export const PageEventPanel = React.memo(function PageEventPanel({ screen, path, phone = false, counted, event, onFind = null, onCancel, onPublish }: Readonly<{
     screen: PageEditorScreen;
     path: string;
     phone?: boolean;
@@ -39,6 +44,8 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     counted: (part: PageEditorPart) => Readonly<{ name: string; perWeek: number }> | null;
     /** An event that has a `key` is counted already and is only pointed at again. */
     event?: Readonly<{ name?: string; key?: string }>;
+    /** Finds what the new event's name describes; null while the page can't be read. */
+    onFind?: ((sentence: string, signal: AbortSignal) => Promise<FoundPagePart>) | null;
     onCancel: () => void;
     onPublish: (name: string) => Promise<PageEditorOperationResult>;
 }>) {
@@ -58,9 +65,38 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     const [refused, setRefused] = React.useState<string | null>(null);
     const seen = React.useRef<PageEditorPart | null>(null);
     const version = editor.activeVersionId;
+    const sentence = event?.key ? undefined : event?.name?.trim();
+    const [finding, setFinding] = React.useState<'looking' | 'notFound' | 'failed' | null>(null);
+    const search = React.useRef<{ abort?: AbortController; settled?: true; found?: Extract<FoundPagePart, { kind: 'part' }> }>({});
+    const find = useEventCallback(async (abort: AbortController) => {
+        const { signal } = abort;
+        const found = await (onFind && sentence ? onFind(sentence, signal) : null)?.catch(() => ({ kind: 'failed' as const }));
+        // Whoever presses a part meanwhile has chosen it.
+        if (!found || signal.aborted) return;
+        search.current = found.kind === 'part' ? { settled: true, found } : { settled: true };
+        if (found.kind === 'pageOpen') { setWhat('pageOpen'); return; }
+        const reached = found.kind === 'part' ? (await editor.pick({ listed: found.listed })).kind === 'picked' : false;
+        if (reached) return;
+        search.current = { settled: true };
+        setFinding(found.kind === 'failed' ? 'failed' : 'notFound');
+    });
+    const mayFind = Boolean(onFind && sentence);
+    React.useEffect(() => {
+        if (!mayFind || search.current.settled) return;
+        const abort = new AbortController();
+        search.current = { abort };
+        setFinding('looking');
+        void find(abort);
+        return () => abort.abort();
+    }, [find, mayFind]);
     React.useEffect(() => {
         if (!part || seen.current === part) return;
         seen.current = part;
+        const { abort, found } = search.current;
+        abort?.abort();
+        search.current = { settled: true };
+        if (found) publishPresentationNotice({ key: FOUND_NOTICE_KEY, severity: 'info', message: t('pageEditor.foundBy', { agent: found.agent }) });
+        else retirePresentationNotice(FOUND_NOTICE_KEY);
         if (pointing === 'confirmation') { setConfirmation(part); setPointing(null); return; }
         const place: Place = { part, version };
         // Pressed once more it is tried, not chosen anew.
@@ -69,8 +105,9 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
         if (pointing === 'place') { setPlaces([...places, place]); setPointing(null); return; }
         setPlaces([place]);
         setConfirmation(null);
-        setWhat(part.kind === 'form' ? 'submitConfirmed' : 'press');
+        setWhat(found?.seen ? 'visible' : part.kind === 'form' ? 'submitConfirmed' : 'press');
     }, [part, places, pointing, version]);
+    React.useEffect(() => () => retirePresentationNotice(FOUND_NOTICE_KEY), []);
     const main = places[0]?.part ?? null;
     /** The part as it was pressed; a saved place has only its reference. */
     const pressed = main && 'rect' in main ? main as PageEditorPart : null;
@@ -101,13 +138,16 @@ export const PageEventPanel = React.memo(function PageEventPanel({ screen, path,
     }, [ruleKey]);
 
     if (!what || already) {
-        const press = t('pageEditor.countTitle');
+        const press = t(finding === 'looking' ? 'pageEditor.lookingFor' : finding === 'notFound' ? 'pageEditor.noneFits' : finding === 'failed' ? 'pageEditor.notDone' : 'pageEditor.countTitle');
+        const looking = finding === 'looking' ? <ActivitySpinner size="small" color={theme.colors.text.secondary} /> : null;
         return (
             <ScrollView style={phone ? styles.fits : styles.fill}>
                 {already ? (
                     <View testID="page-event.counted"><PanelNote icon="check" title={t('pageEditor.countedAlready')} body={t('pageEditor.countedAs', { name: already.name, count: already.perWeek, times: formatWithCachedNumberFormatter(already.perWeek) })} /></View>
-                ) : phone ? <View style={styles.next}><Icon name="cursor" size={16} color={theme.colors.text.primary} /><Text variant="body" emphasis="medium" style={styles.title}>{press}</Text></View>
-                    : <PanelNote icon="cursor" title={press} body={t('pageEditor.countBody')} />}
+                ) : phone ? <View testID="page-event.point" accessibilityLiveRegion="polite" style={styles.next}>{looking ?? <Icon name="cursor" size={16} color={theme.colors.text.primary} />}<Text variant="body" emphasis="medium" style={styles.title}>{finding && !looking ? t('pageEditor.noneFitsBody') : press}</Text></View>
+                    : <View testID="page-event.point" accessibilityLiveRegion="polite">
+                        <PanelNote icon={looking ? 'magnifying-glass' : 'cursor'} title={press} body={looking && sentence ? t('pageEditor.lookingForBody', { sentence }) : t(finding ? 'pageEditor.noneFitsBody' : 'pageEditor.countBody')}>{looking ? <View style={styles.looking}>{looking}</View> : null}</PanelNote>
+                    </View>}
             </ScrollView>
         );
     }
@@ -247,6 +287,7 @@ const styles = StyleSheet.create((theme) => ({
     mean: { marginBottom: theme.space.s8 },
     refused: { color: theme.colors.state.danger.textForeground },
     next: { height: 52, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: theme.space.s8 },
+    looking: { paddingTop: theme.space.s8 },
     versions: { alignItems: 'center', paddingTop: theme.space.s10 },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s6 },
     choice: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: theme.space.s6, borderRadius: theme.borderRadius.lg, borderWidth: 1, borderColor: theme.colors.border.default },

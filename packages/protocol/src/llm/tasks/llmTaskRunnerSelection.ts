@@ -22,7 +22,7 @@ const BACKGROUND_EXECUTION_RUN_TASK_IDS_V1 = ['session_title', 'voice_cleanup'] 
 export const ExecutionRunOwnTaskIdV1Schema = lazyZodSchema(() => z.enum([
   ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1, 'deploy_suggestion', 'session_replay_summary', 'bot_template_try',
 ]));
-export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question', ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1] as const);
+export const LLM_TASK_IDS_V1 = Object.freeze(['memory_hints', 'deploy_suggestion', 'scm_commit_message', 'scm_diff_summary', 'session_replay_summary', 'side_question', 'page_part', ...BACKGROUND_EXECUTION_RUN_TASK_IDS_V1] as const);
 export type LlmTaskIdV1 = typeof LLM_TASK_IDS_V1[number];
 export const LlmTaskIdV1Schema = lazyZodSchema(() => z.enum(LLM_TASK_IDS_V1));
 
@@ -48,6 +48,8 @@ export const LLM_TASK_DECLARATIONS_V1: Readonly<Record<LlmTaskIdV1, LlmTaskDecla
   // Fast: the low tier ranks first. Its prompt asks for JSON. Commit generation is never tool-capable.
   scm_commit_message: { settingKey: 'sourceControl.commitMessageAgent', backgroundDefault: true, structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
   scm_diff_summary: { settingKey: 'sourceControl.summaryModel', structuredOutput: 'required', permissionModes: ['read_only'], costTiers: 'low_only' },
+  // A person waits for it. It has no choice of its own: the default for background tasks decides.
+  page_part: { settingKey: 'backgroundTasks.defaultRunner', structuredOutput: 'required', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },
   side_question: { settingKey: 'session.resume.sideQuestionRunner', structuredOutput: 'optional', permissionModes: ['read_only', 'no_tools'], costTiers: 'cheapest_first' },
   session_replay_summary: { settingKey: 'session.resume.summaryModel', structuredOutput: 'optional', permissionModes: ['no_tools', 'read_only'], costTiers: 'cheapest_first' },
   session_title: { settingKey: 'backgroundTasks.sessionTitleRunner', backgroundDefault: true, structuredOutput: 'optional', permissionModes: ['no_tools'], costTiers: 'cheapest_first' },

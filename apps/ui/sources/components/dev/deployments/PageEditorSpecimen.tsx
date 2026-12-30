@@ -16,7 +16,7 @@ import { Text } from '@/components/ui/text/Text';
 import type { PageEditor, PageEditorAuthor, PageEditorEntry, PageEditorPart, PageEditorPreviewResult, PageEditorRect, PageEditorSelection } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
 
-export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'look', 'look-some'] as const;
+export const PAGE_EDITOR_STATES = ['empty', 'part', 'part-text', 'changes', 'code', 'code-css', 'working', 'answer', 'needs-code', 'live', 'chrome', 'strange', 'opening', 'unclear', 'policy', 'scripts', 'publish', 'publish-flag', 'publish-lost', 'publish-again', 'publish-named', 'count', 'count-new', 'count-tried', 'count-form', 'count-already', 'count-find', 'count-found', 'count-none', 'look', 'look-some'] as const;
 export type PageEditorSpecimenState = (typeof PAGE_EDITOR_STATES)[number];
 
 const PERSON: PageEditorAuthor = { kind: 'person', accountId: 'account-jule' };
@@ -82,7 +82,7 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     };
     const eventId = snapshot.draft.entries.find((candidate) => candidate.payload.kind === 'event')?.id;
     const editor: PageEditor = {
-        availability: { kind: 'ready', environmentId: 'env-production' }, openManaged: async () => ({ kind: 'ok' }), pick: async () => ({ kind: 'noElement' }), writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
+        availability: { kind: 'ready', environmentId: 'env-production' }, openManaged: async () => ({ kind: 'ok' }), pick: async (point) => { if (!('listed' in point)) return { kind: 'noElement' }; select('link'); return { kind: 'picked', part: { ...parts.link, rect: { x: 0, y: 0, width: 0, height: 0 } } }; }, writing: false, writeOnPage: async () => ({ kind: 'unavailable' }),
         selectedPart: selected, selectedRect: stores.selected, hoveredPart: stores.hover, clearSelection: () => select(null), deviceShown: phone ? 'phones' : 'computers',
         ...(counting ? { versions: [{ id: 'b', entries: [] }], activeVersionId: shown, selectVersion: (id: PageEditorSelection) => { select(null); setShown(id); } } : { versions: snapshot.versions, activeVersionId: snapshot.activeVersionId, selectVersion: source.selectVersion }), draft: snapshot.draft, addVersion: source.addVersion,
         change: (command) => source.change(command, PERSON), takeScriptsOut: () => {}, canUndo: snapshot.canUndo, canRedo: snapshot.canRedo, showToday: source.showToday,
@@ -117,7 +117,8 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
     const counted = (pressed: PageEditorPart) => pressed.kind === 'button' ? { name: 'basket_added', perWeek: 382 } : null;
     const panel = (
         <PageEditorPanel screen={screen} phone={phone} serverId="home-little-kiln">
-            {counting ? <PageEventPanel screen={screen} path="/shop/teapot" phone={phone} counted={counted} onCancel={() => select(null)} onPublish={async () => ({ kind: 'ok' })} /> : null}
+            {counting ? <PageEventPanel screen={screen} path="/shop/teapot" phone={phone} counted={counted}
+                {...(state === 'count-find' || state === 'count-found' || state === 'count-none' ? { event: { name: 'When somebody asks about a piece' }, onFind: () => state === 'count-find' ? new Promise<never>(() => {}) : Promise.resolve(state === 'count-found' ? { kind: 'part' as const, listed: 0, seen: false, agent: 'Claude' } : { kind: 'notFound' as const }) } : {})} onCancel={() => select(null)} onPublish={async () => ({ kind: 'ok' })} /> : null}
         </PageEditorPanel>
     );
     const address = <View style={styles.address}><Text variant="body" numberOfLines={1}>littlekiln.example/shop/teapot</Text></View>;

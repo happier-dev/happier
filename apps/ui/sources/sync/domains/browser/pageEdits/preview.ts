@@ -17,13 +17,14 @@ import type { FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntime
 
 import { pageEditorEffectTarget } from './draft';
 import { emptyPageEditorRequestRules, pageEditorInstalledTagsExpression, preparePageEditorPreviewRules } from './previewDelivery';
-import { pageEditorRectSchema, pickedPagePartSchema } from './partFacts';
+import { listedPagePartsSchema, pageEditorRectSchema, pickedPagePartSchema } from './partFacts';
 import type {
     PageEditorElementEdit,
     PageEditorEntry,
     PageEditorPart,
     PageEditorPartStore,
     PageEditorPick,
+    PageEditorListedPart,
     PageEditorPoint,
     PageEditorEventRule,
     PageEditorPolicyBlock,
@@ -71,7 +72,8 @@ type PreviewEvent = PageEditorEventRule & { id: string };
 export type PageEditorPreviewRequest = { owner: string } & (
     | { kind: 'apply'; revisionId: string; edits: PreviewEdit[]; publishedPage?: PageEditorPublishedPage }
     | { kind: 'event'; attemptId: string; rule: PreviewEvent }
-    | { kind: 'pick'; point: PageEditorPoint; selectionId: string; keepSelectionVisibleOnResize?: boolean }
+    | { kind: 'list' }
+    | { kind: 'pick'; selectionId: string; keepSelectionVisibleOnResize?: boolean } & ({ point: PageEditorPoint } | { listed: number })
     | { kind: 'write'; point: PageEditorPoint; selectionId: string }
     | { kind: 'awaitWriting'; selectionId: string }
     | { kind: 'pressWhileWriting'; point: PageEditorPoint; selectionId: string }
@@ -95,6 +97,7 @@ const pageResultSchema = z.discriminatedUnion('kind', [
     z.object({ kind: z.literal('writing') }),
     z.object({ kind: z.literal('written'), text: z.string() }),
     pickedPagePartSchema,
+    listedPagePartsSchema,
 ]);
 export type PageEditorPreviewReply = z.infer<typeof pageResultSchema>;
 
@@ -290,9 +293,16 @@ export function createPageEditorPreview({
         updateRect(null);
     }
 
-    function pick(point: PageEditorPoint): Promise<PageEditorPick> {
+    /** The parts of the page as it is shown; null when it could not be read. */
+    async function list(): Promise<readonly PageEditorListedPart[] | null> {
+        await applyTail;
+        const result = disposed ? unavailable : await evaluate({ kind: 'list', owner });
+        return !disposed && result.kind === 'reply' && result.reply.kind === 'parts' ? result.reply.parts : null;
+    }
+
+    function pick(at: PageEditorPoint | Readonly<{ listed: number }>): Promise<PageEditorPick> {
         clearSelection();
-        if (!imageScale || disposed || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return Promise.resolve(unavailable);
+        if (!imageScale || disposed || 'x' in at && (!Number.isFinite(at.x) || !Number.isFinite(at.y))) return Promise.resolve(unavailable);
         const scale = imageScale;
         const id = randomUUID();
         selectionId = id;
@@ -300,7 +310,8 @@ export function createPageEditorPreview({
             await applyTail;
             if (selectionId !== id) return unavailable;
             const result = await evaluate({
-                kind: 'pick', owner, selectionId: id, point: browserPickerPointInCss(point, scale), keepSelectionVisibleOnResize,
+                kind: 'pick', owner, selectionId: id, keepSelectionVisibleOnResize,
+                ...('listed' in at ? at : { point: browserPickerPointInCss(at, scale) }),
             });
             if (selectionId !== id) return unavailable;
             const reply = result.kind === 'reply' ? result.reply : unavailable;
@@ -455,7 +466,7 @@ export function createPageEditorPreview({
         },
         apply,
         picker: {
-            pick, selectedRect, hoveredPart, watchHover, clearSelection, write, pressWhileWriting,
+            list, pick, selectedRect, hoveredPart, watchHover, clearSelection, write, pressWhileWriting,
             pointer(inside: boolean) {
                 pointerInside = inside;
                 updateHover();

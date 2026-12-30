@@ -71,9 +71,9 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
     React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
-    const { editor, request, mode, agent, files, sessionAuthoring, opened } = active ?? {};
+    const { editor, request, mode, agent, files, sessionAuthoring, opened, findPart } = active ?? {};
     React.useLayoutEffect(() => { slot.set(active && screen && lifetime ? { editing: { active, screen, lifetime, title, compact }, pending: null } : pending ? { editing: null, pending } : null); },
-        [editor, request, mode, agent, files, sessionAuthoring, opened, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
+        [editor, request, mode, agent, files, sessionAuthoring, opened, findPart, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
     React.useLayoutEffect(() => { report(mode ?? null); }, [mode, report]);
     React.useLayoutEffect(() => () => { slot.set(null); report(null); }, [report, slot]);
     return null;
@@ -218,7 +218,7 @@ function FootWithWords(words: Words) {
 function Panel({ active, screen, lifetime, compact }: Editing) {
     return (
         <PageEditorPanel screen={screen} phone={compact} serverId={lifetime.scope.serverId}>
-            {active.mode === 'count' ? <PageEventPanel key={active.request.event?.key} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event}
+            {active.mode === 'count' ? <PageEventPanel key={JSON.stringify(active.request.event)} screen={screen} phone={compact} path={readPath(active.request.address)} counted={active.counted} event={active.request.event} onFind={active.findPart}
                 onCancel={active.close} onPublish={async (name) => { const result = await active.publishEvent(name); if (result.kind === 'ok') active.close(); return result; }} /> : null}
         </PageEditorPanel>
     );

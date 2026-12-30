@@ -4,7 +4,7 @@ import {
 import { browserSensitiveFieldMarkers, isSensitiveElement } from '@happier-dev/protocol/browser/context/sensitiveFieldRule';
 
 import { pageUrl, resolvePageTarget } from '../../../../../../../packages/visitor-script/src/pageEditDom';
-import { pageEditorStyleProperties, type PageEditorPartKind, type PageEditorPartReference, type PageEditorPoint } from './types';
+import { pageEditorStyleProperties, type PageEditorListedPart, type PageEditorPartKind, type PageEditorPartReference, type PageEditorPoint } from './types';
 import type { PageEditorPreviewReply } from './preview';
 
 type LocatorReference = { role: string; name: string; selector?: string };
@@ -60,14 +60,50 @@ function pageColors(nodes: Iterable<Element>, window: Window): string[] {
     return [...counts].sort((a, b) => b[1] - a[1]).slice(0, numberOfSwatches).map(([color]) => color);
 }
 
+/** What people press, send or look at; the text between them is not listed. */
+const listable = 'a[href],button,summary,input[type="submit"],input[type="button"],[role="button"],[role="link"],form,img,h1,h2,h3,h4,h5,h6,section,article,nav,footer';
+const longestListedName = 80;
+
+function hasProtectedContent(element: Element): boolean {
+    return ('isContentEditable' in element && element.isContentEditable === true) || !!element.querySelector(protectedDescendants);
+}
+
+function listedName(element: Element): string {
+    const label = element.getAttribute('aria-label')?.trim();
+    if (label || hasProtectedContent(element)) return label ?? '';
+    if (element.matches('form,section,article,nav,footer')) return authoredHeading(element) ?? '';
+    return readBrowserElementName(element) || element.getAttribute('alt') || '';
+}
+
+/** The parts a described one is looked for among. What people typed is never read. */
+export function listPageParts(document: Document): Readonly<{ elements: Element[]; parts: PageEditorListedPart[] }> {
+    const elements: Element[] = [];
+    const parts: PageEditorListedPart[] = [];
+    for (const element of document.querySelectorAll(listable)) {
+        const { width, height } = element.getBoundingClientRect();
+        if (!width || !height || isSensitiveElement(element)) continue;
+        const name = listedName(element).replace(/\s+/gu, ' ').trim().slice(0, longestListedName);
+        if (!name && !element.matches('form')) continue;
+        let under: string | null = null;
+        for (let parent = element.parentElement; parent && !under; parent = parent.parentElement) {
+            if (parent.matches('section,article,nav,footer,form,main,aside,fieldset')) under = listedName(parent).trim().slice(0, longestListedName) || null;
+        }
+        elements.push(element);
+        parts.push({ kind: pageEditorPartKind(readBrowserElementRole(element), element.tagName.toLowerCase()), name, under });
+    }
+    return { elements, parts };
+}
+
 export function readPagePart(
     document: Document,
-    point: PageEditorPoint,
+    at: PageEditorPoint | Element | undefined,
     collect: CollectPagePartReferences,
     readWithoutEdits: <T>(read: () => T) => T,
     onPicked: (element: Element, rect: { x: number; y: number; width: number; height: number }) => void,
 ): PageEditorPreviewReply {
-    const selected = document.elementFromPoint(point.x, point.y);
+    const listed = at && 'tagName' in at ? at : null;
+    listed?.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
+    const selected = listed ?? (at && 'x' in at ? document.elementFromPoint(at.x, at.y) : null);
     if (!selected || selected.matches('html,body')) return { kind: 'noElement' };
     if (selected.matches('iframe,frame')) return { kind: 'frame' };
     const { x, y, width, height } = selected.getBoundingClientRect();
@@ -81,8 +117,7 @@ export function readPagePart(
         function identify(element: Element) {
             if (isSensitiveElement(element)) return null;
             const authoredLabel = element.getAttribute('aria-label')?.trim() || null;
-            const protectedContent = ('isContentEditable' in element && element.isContentEditable)
-                || !!element.querySelector(protectedDescendants);
+            const protectedContent = hasProtectedContent(element);
             const identity = collect(element, nodes)[0];
             if (!identity?.selector) return null;
             const locator = parseLocator(identity.selector);

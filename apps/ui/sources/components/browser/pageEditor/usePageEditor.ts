@@ -9,7 +9,7 @@ import { isSamePart, partEntries } from '@/sync/domains/browser/pageEdits/draft'
 import type { createPageEditorPreview } from '@/sync/domains/browser/pageEdits/preview';
 import type { PageEditorSessionBinding } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type {
-    PageEditor, PageEditorCommand, PageEditorOperationResult, PageEditorPart, PageEditorPartStore, PageEditorPick,
+    PageEditor, PageEditorCommand, PageEditorListedPart, PageEditorOperationResult, PageEditorPart, PageEditorPartStore, PageEditorPick,
     PageEditorPoint, PageEditorPublishedVersion, PageEditorRectStore, PageEditorResult, PageEditorSelection, PageEditorView, PageEditorWriteReply,
 } from '@/sync/domains/browser/pageEdits/types';
 import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versions';
@@ -17,7 +17,8 @@ import { createPageEditorVersions } from '@/sync/domains/browser/pageEdits/versi
 import { usePageEditorRecord, type PageEditorRecordBinding } from './usePageEditorRecord';
 
 type Picker = Readonly<{
-    pick: (point: PageEditorPoint) => Promise<PageEditorPick>;
+    pick: PageEditor['pick'];
+    list?: () => Promise<readonly PageEditorListedPart[] | null>;
     hoveredPart?: PageEditorPartStore;
     watchHover?: () => Promise<void>;
     pointer?: (inside: boolean) => void;
@@ -105,11 +106,11 @@ export function usePageEditor(view: PageEditorBinding | null): PageEditor {
     useEffect(() => { void picker?.watchHover?.(); }, [picker]);
 
     const selectedPart = useSyncExternalStore(selection.subscribe, selection.getSnapshot, selection.getSnapshot);
-    const pick = useEventCallback(async (point: PageEditorPoint): Promise<PageEditorPick> => {
+    const pick = useEventCallback(async (at: Parameters<PageEditor['pick']>[0]): Promise<PageEditorPick> => {
         if (!picker) return unavailable;
         activeWrite.current = null;
         setWritingIn(null);
-        const request = picker.pick(point);
+        const request = picker.pick(at);
         latestPick.current = request;
         const result = await request;
         if (latestSelection.current !== selection || latestPick.current !== request) return unavailable;

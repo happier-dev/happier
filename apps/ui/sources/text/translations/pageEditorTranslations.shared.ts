@@ -155,6 +155,12 @@ export type PageEditorCopy = Readonly<{
     takeScriptsOut: string;
     countTitle: string;
     countBody: string;
+    lookingFor: string;
+    /** Holds {sentence}. */
+    lookingForBody: string;
+    foundBy: string;
+    noneFits: string;
+    noneFitsBody: string;
     countedAlready: string;
     countedAsOne: string;
     countedAsMany: string;
@@ -265,6 +271,8 @@ export function createPageEditorTranslations({ linesOfCodeOne, linesOfCodeMany, 
             scriptNumber: fillTranslation<{ number: number }>(copy.scriptNumber),
             working: fillTranslation<{ agent: string }>(copy.working),
             addAddressWish: fillTranslation<{ address: string; directive: string }>(copy.addAddressWish),
+            lookingForBody: fillTranslation<{ sentence: string }>(copy.lookingForBody),
+            foundBy: fillTranslation<{ agent: string }>(copy.foundBy),
             seenWhile: fillTranslation<{ who: string }>(copy.seenWhile),
             lettersIn: fillTranslation<{ colour: string }>(copy.lettersIn),
             lostBody: fillTranslation<{ part: string }>(copy.lostBody),

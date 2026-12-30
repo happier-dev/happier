@@ -87,6 +87,21 @@ it('reads the pressed part from Today, previews its edit, and keeps the original
             preview.picker.pointer(true);
             await page.locator('#buy').hover();
             await vi.waitFor(() => expect(preview.picker.hoveredPart.getSnapshot()).toMatchObject({ words: 'Buy today' }));
+            const parts = await preview.picker.list();
+            expect(parts).toEqual([
+                { kind: 'button', name: 'Buy today', under: 'Shop' }, { kind: 'button', name: 'Buy today', under: 'Shop' },
+                { kind: 'link', name: 'Checkout', under: 'Shop' }, { kind: 'image', name: 'Product', under: 'Shop' }, { kind: 'button', name: 'Nested label', under: 'Shop' },
+            ]);
+            // Its place in the list picks it, also from below the fold.
+            await page.locator('#nested').evaluate(element => { element.style.marginTop = '2000px'; });
+            const nested = await preview.picker.pick({ listed: 4 });
+            expect(nested).toMatchObject({ kind: 'picked', part: { kind: 'button', target: { selector: '#nested' } } });
+            expect(await page.locator('#nested').evaluate(element => { const { top, bottom } = element.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; })).toBe(true);
+            await page.locator('#nested').evaluate(element => { element.style.marginTop = ''; });
+            // The page drew the part anew since it was listed.
+            await page.locator('#nested').evaluate(element => { element.replaceWith(element.cloneNode(true)); });
+            await expect(preview.picker.pick({ listed: 4 })).resolves.toEqual({ kind: 'noElement' });
+            await page.locator('.scroller').evaluate(element => { element.scrollTop = 0; });
             await page.locator('#email').fill('typed-private-value');
             await page.locator('#email').evaluate(element => Object.defineProperty(element, 'value', {
                 get() { throw new Error('Part facts read a live field value'); },

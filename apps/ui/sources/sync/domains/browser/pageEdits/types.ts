@@ -13,6 +13,8 @@ export type PageEditorAvailability =
     | Readonly<{ kind: 'connectedChrome' | 'unsupportedTarget' | 'noEnvironment' }>;
 
 export type PageEditorPoint = Readonly<{ x: number; y: number }>;
+/** What stands on the page, in its order, for finding a part somebody described. Its place in the list picks it. */
+export type PageEditorListedPart = Readonly<{ kind: PageEditorPartKind; name: string; under: string | null }>;
 export type PageEditorRect = Readonly<PageEditorPoint & { width: number; height: number }>;
 
 export type PageEditorRectStore = Readonly<{
@@ -175,7 +177,7 @@ export type PageEditorView = Readonly<{
 export type PageEditor = Readonly<{
     availability: PageEditorAvailability;
     openManaged: () => Promise<PageEditorOperationResult>;
-    pick: (point: PageEditorPoint) => Promise<PageEditorPick>;
+    pick: (at: PageEditorPoint | Readonly<{ listed: number }>) => Promise<PageEditorPick>;
     selectedPart: PageEditorPart | null;
     writing: boolean;
     writeOnPage: (point: PageEditorPoint) => Promise<PageEditorResult>;

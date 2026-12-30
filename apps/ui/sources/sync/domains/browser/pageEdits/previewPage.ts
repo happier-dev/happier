@@ -2,7 +2,7 @@ import { createPageEditLoader, type PageEditResult, type PageEditSelection } fro
 import { createPageHover } from './hoverPage';
 import { createPageSelectionRect } from './selectionRectPage';
 import { createPageWriting } from './writeOnPage';
-import { readPagePart, type CollectPagePartReferences } from './partFactsPage';
+import { listPageParts, readPagePart, type CollectPagePartReferences } from './partFactsPage';
 import type { PageEditorPreviewReply, PageEditorPreviewRequest } from './preview';
 
 const previewKey = Symbol.for('happier.pageEditPreview');
@@ -49,15 +49,23 @@ function createRuntime(document: Document, owner: string) {
     const writing = createPageWriting(document, loader.pauseObservation);
     const selection = createPageSelectionRect(document, writing.cancel);
     let hover: ReturnType<typeof createPageHover> | undefined;
+    let listed: readonly Element[] = [];
     // Counting can target parts that exist only in the published variant.
     const readPart = <T>(read: () => T) => visual?.assetScope ? read() : loader.readWithoutEdits(read);
     return {
         owner,
         selection,
         writing,
+        async list(): Promise<PageEditorPreviewReply> {
+            const window = document.defaultView!;
+            if (document.readyState !== 'complete') await new Promise(resolve => window.addEventListener('load', resolve, { once: true }));
+            const { elements, parts } = readPart(() => listPageParts(document));
+            listed = elements;
+            return { kind: 'parts', parts };
+        },
         pick(request: Extract<PageEditorPreviewRequest, { kind: 'pick' }>, collect: CollectPagePartReferences) {
             selection.clear();
-            return readPagePart(document, request.point, collect, readPart,
+            return readPagePart(document, 'listed' in request ? listed[request.listed] : request.point, collect, readPart,
                 (element, rect) => selection.pick(request.selectionId, element, rect, request.keepSelectionVisibleOnResize));
         },
         hover(collect: CollectPagePartReferences) {
@@ -153,6 +161,7 @@ export async function runPageEditPreview(
         Reflect.set(document, previewKey, current);
     }
     if (request.kind === 'pick') return collect ? current.pick(request, collect) : unavailable;
+    if (request.kind === 'list') return current.list();
     if (request.kind === 'hover') return collect ? current.hover(collect) : unavailable;
     return request.kind === 'apply' ? current.apply(request) : current.event(request);
 }

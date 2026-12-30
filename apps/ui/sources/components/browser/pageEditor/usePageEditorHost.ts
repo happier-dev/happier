@@ -9,6 +9,7 @@ import { useDeploymentCollection } from '@/components/projects/deployments/useDe
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { randomUUID } from '@/platform/randomUUID';
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
+import { t } from '@/text';
 import type { PageEditor, PageEditorEventRule, PageEditorOperationResult, PageEditorPick, PageEditorPoint, PageEditorPress, PageEditorPublishedVersion, PageEditorResult, PageEditorView } from '@/sync/domains/browser/pageEdits/types';
 import { readPageEditorAvailability, reopenConnectedPageInManagedBrowser } from '@/sync/domains/browser/pageEdits/availability';
 import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
@@ -22,6 +23,7 @@ import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type 
 
 import { subscribePageEditorRequest, takePageEditorRequest, useOpenPageEditor, type OpenedPageEditorRequest, type OpenPageEditorRequest } from './openPageEditor';
 import type { PageEditorNewSessionAuthoring } from './PageEditorNewSessionAuthoring';
+import { findPagePart, type FoundPagePart } from './findPagePart';
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
 import { readPageEditorDraftState, type PageEditorRecordBinding } from './usePageEditorRecord';
 import { usePageEditorRecordSource } from './usePageEditorRecordSource';
@@ -63,6 +65,8 @@ export type PageEditorHost = Readonly<{
         request: OpenPageEditorRequest;
         close(): void;
         counted(part: NonNullable<PageEditor['selectedPart']>): { name: string; perWeek: number } | null;
+        /** Finds the part somebody described; null while the page can't be read or no computer holds the Project. */
+        findPart: ((sentence: string, signal: AbortSignal) => Promise<FoundPagePart>) | null;
         openPublishedOnlyUs(): Promise<boolean>;
         publishEvent(name: string): Promise<PageEditorOperationResult>;
         sessionAuthoring: ComponentProps<typeof PageEditorNewSessionAuthoring> | null;
@@ -378,6 +382,12 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         countRequested && events.status === 'ready' && publishedRules?.environmentId === request?.environmentId
             && publishedRules?.address === currentUrl && publishedRules
             ? readCountedPagePart(part, publishedRules.rules, events.items) : null);
+    const listParts = countRequested ? preview?.picker.list : undefined;
+    const findPart = useEventCallback(async (sentence: string, signal: AbortSignal): Promise<FoundPagePart> => {
+        const parts = lifetime && checkout && listParts ? await listParts() : null;
+        if (!lifetime || !checkout || !parts || signal.aborted) return { kind: 'failed' };
+        return findPagePart({ lifetime, workspace: checkout, sentence, parts, title: t('pageEditor.lookingFor'), signal });
+    });
     const publishEvent = useEventCallback((name: string) => countRequested
         ? editor.publish({ audience: 'everybody', compareWithToday: false, name, share: null }) : Promise.resolve(unavailable));
 
@@ -400,7 +410,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         pending: pending ? { mode: pending.mode, kind: pendingKind, openManaged, close }
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
         onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
-        active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, openPublishedOnlyUs,
+        active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, findPart: listParts && checkout ? findPart : null, openPublishedOnlyUs,
             sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult } : null,
     };
 }

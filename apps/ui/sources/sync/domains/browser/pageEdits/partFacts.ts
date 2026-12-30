@@ -10,6 +10,11 @@ const reference = z.object({
     target,
 });
 
+export const listedPagePartsSchema = z.object({
+    kind: z.literal('parts'),
+    parts: z.array(z.object({ kind: reference.shape.kind, name: z.string(), under: z.string().nullable() })),
+});
+
 export const pageEditorRectSchema = z.object({
     x: z.number(), y: z.number(), width: z.number().nonnegative(), height: z.number().nonnegative(),
 });

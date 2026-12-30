@@ -8,20 +8,68 @@ import type { PageEditorEntry, PageEditorOperationResult } from '@/sync/domains/
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 
+const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
 const { PageEventPanel } = await import('./PageEventPanel');
 const { usePageEditorScreen } = await import('./pageEditorScreen');
 const { createTestPage, pagePart } = await import('./pageEditorTestEditor.testHelpers');
 
 afterEach(standardCleanup);
 
-function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event']) {
+function open(page: ReturnType<typeof createTestPage>, onPublish: (name: string) => Promise<PageEditorOperationResult> = async () => ({ kind: 'ok' }), counted: React.ComponentProps<typeof PageEventPanel>['counted'] = () => null, event?: React.ComponentProps<typeof PageEventPanel>['event'], onFind?: React.ComponentProps<typeof PageEventPanel>['onFind']) {
     function Panel() {
         const screen = usePageEditorScreen(page.useEditor());
-        return <PageEventPanel screen={screen} path="/shop/teapot" counted={counted} event={event} onCancel={() => {}} onPublish={onPublish} />;
+        return <PageEventPanel screen={screen} path="/shop/teapot" counted={counted} event={event} onFind={onFind} onCancel={() => {}} onPublish={onPublish} />;
     }
     return renderScreen(<Panel />);
 }
 const rules = (page: ReturnType<typeof createTestPage>) => page.entries().flatMap((entry) => entry.payload.kind === 'event' ? [entry.payload.rule] : []);
+
+describe('saying what is counted', () => {
+    const named = { name: 'When somebody asks about a piece' };
+
+    it('points at the part that was described, under the words the person used', async () => {
+        const page = createTestPage([], [pagePart('.buy'), pagePart('.ask', { words: 'Ask about this piece' })]);
+        const asked: string[] = [];
+        const names: string[] = [];
+        const screen = await open(page, async (name) => { names.push(name); return { kind: 'ok' }; }, undefined, named, async (sentence) => { asked.push(sentence); return { kind: 'part', listed: 1, seen: false, agent: 'Claude' }; });
+        expect(asked).toEqual(['When somebody asks about a piece']);
+        expect(rules(page)).toEqual([expect.objectContaining({ kind: 'press', name: 'ask_about_this_piece_pressed', targets: [expect.objectContaining({ selector: '.ask' })] })]);
+        await screen.pressByTestIdAsync('page-event.publish');
+        expect(names).toEqual(['When somebody asks about a piece']);
+    });
+
+    it('keeps the part the person presses while the page is still searched', async () => {
+        const page = createTestPage([], [pagePart('.ask')]);
+        let answer: ((found: { kind: 'part'; listed: number; seen: boolean; agent: string }) => void) | undefined;
+        let stopped: AbortSignal | undefined;
+        await open(page, undefined, undefined, named, (_sentence, signal) => { stopped = signal; return new Promise((resolve) => { answer = resolve; }); });
+        await act(async () => page.press(pagePart('.buy')));
+        expect(stopped?.aborted).toBe(true);
+        await act(async () => answer?.({ kind: 'part', listed: 0, seen: false, agent: 'Claude' }));
+        expect(rules(page)).toEqual([expect.objectContaining({ targets: [expect.objectContaining({ selector: '.buy' })] })]);
+    });
+
+    it('says which Agent found the part until the person presses another one', async () => {
+        const page = createTestPage([], [pagePart('.ask')]);
+        await open(page, undefined, undefined, named, async () => ({ kind: 'part', listed: 0, seen: false, agent: 'Codex' }));
+        expect(readPresentationNotice()?.message).toContain('Codex');
+        await act(async () => page.press(pagePart('.buy')));
+        expect(readPresentationNotice()).toBeNull();
+    });
+
+    it('leaves it to the person when nothing fits, and searches an event that is counted already never', async () => {
+        const page = createTestPage();
+        const screen = await open(page, undefined, undefined, named, async () => ({ kind: 'notFound' }));
+        expect(rules(page)).toEqual([]);
+        await act(async () => page.press(pagePart('.buy')));
+        expect(rules(page)).toEqual([expect.objectContaining({ kind: 'press' })]);
+        await screen.unmount();
+
+        let searched = 0;
+        await open(createTestPage(), undefined, undefined, { ...named, key: 'evask' }, async () => { searched += 1; return { kind: 'notFound' }; });
+        expect(searched).toBe(0);
+    });
+});
 
 describe('pointing at what is counted', () => {
     it('keeps the name in the code when the person calls the event something else', async () => {

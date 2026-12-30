@@ -2,10 +2,13 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon } from '@/components/ui/icons/Icon';
+import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
+import { useBottomFooterReport } from '@/modal/components/card/bottomFooterExtent';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { t } from '@/text';
 
@@ -35,7 +38,10 @@ export const PageEditorPanel = React.memo(function PageEditorPanel({ screen, pho
         { id: 'changes' as PageEditorTab, label: t('pageEditor.tabChanges'), ...(count > 0 ? { count: String(count) } : {}) },
         { id: 'code' as PageEditorTab, label: t('pageEditor.tabCode') },
     ]), [count]);
-    if (children) return <View testID="page-editor.panel" style={!phone ? styles.panel : editor.draft.entries.length > 0 || editor.selectedPart ? [styles.below, styles.belowRaised] : styles.below}>{children}</View>;
+    // On a phone a notice stands above what is chosen here, over the page.
+    const chromeBelow = Math.max(useChromeSafeAreaInsets().bottom, useSessionCockpitBottomChromeHeight());
+    const reportBelow = useBottomFooterReport(phone && children ? chromeBelow : null);
+    if (children) return <View testID="page-editor.panel" onLayout={phone ? reportBelow : undefined} style={!phone ? styles.panel : editor.draft.entries.length > 0 || editor.selectedPart ? [styles.below, styles.belowRaised] : styles.below}>{children}</View>;
     if (phone && !screen.open) return null;
     return (
         <View testID="page-editor.panel" style={phone ? styles.sheet : styles.panel}>
