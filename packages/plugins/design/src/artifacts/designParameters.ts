@@ -307,11 +307,12 @@ function readPlacementParameterReset(placement: NonNullable<ReturnType<typeof pl
     }
 }
 
-function replacePlacementTextDefault(work: DesignWorkV1, parameter: PlacementParameter,
-    operations: DesignLayerEditV1[], value: string) {
-    if (!operations.length || parameter.kind !== 'text' || parameter.defaultValue === undefined
-        || parameter.defaultValue === value) return;
-    const updated = { ...parameter, defaultValue: parameter.required && !value.trim() ? undefined : value };
+function replacePlacementDefault(work: DesignWorkV1, parameter: PlacementParameter,
+    operations: DesignLayerEditV1[], value: string | boolean) {
+    if (parameter.kind !== 'text' && parameter.kind !== 'boolean') return;
+    if (!operations.length || parameter.defaultValue === undefined || parameter.defaultValue === value) return;
+    const updated = withDefaultValue(parameter,
+        parameter.kind === 'text' && parameter.required && typeof value === 'string' && !value.trim() ? undefined : value);
     operations.push({ op: 'set_parameters', parameters: work.parameters!.map(field =>
         field.key === parameter.key ? updated : field) });
 }
@@ -343,13 +344,14 @@ export function planDesignPlacementParameterReset(work: DesignWorkV1, frameId: s
                 layerTree: { roots: [id], nodes: { [id]: { kind: 'text', text: child.text } } } });
         }
     }
-    if (operations.length && field.parameter.kind === 'text' && field.parameter.defaultValue !== undefined) {
+    const { parameter } = field;
+    if (operations.length && (parameter.kind === 'text' || parameter.kind === 'boolean') && parameter.defaultValue !== undefined) {
         const originalValues = new Set(field.targets
-            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), true))
-            .map(([, , original]) => original && readPlacementValue(baseline, original, field.parameter)));
+            .filter(([nodeId]) => !isDesignLayerEditLocked(placement.locks.get(nodeId), isPlacementContentParameter(parameter)))
+            .map(([, , original]) => original && readPlacementValue(baseline, original, parameter)));
         const [original] = originalValues;
-        if (originalValues.size === 1 && typeof original === 'string') {
-            replacePlacementTextDefault(work, field.parameter, operations, original);
+        if (originalValues.size === 1 && (typeof original === 'string' || typeof original === 'boolean')) {
+            replacePlacementDefault(work, parameter, operations, original);
         }
     }
     return { operations };
@@ -468,7 +470,9 @@ export function planDesignPlacementParameterEdit(work: DesignWorkV1, frameId: st
             }
         }
     }
-    if (binding.kind === 'text') replacePlacementTextDefault(work, field.parameter, operations, binding.text);
+    if (binding.kind === 'text' || binding.kind === 'boolean') {
+        replacePlacementDefault(work, field.parameter, operations, binding.kind === 'text' ? binding.text : binding.visible);
+    }
     return { operations, asset: added.values().next().value };
 }
 

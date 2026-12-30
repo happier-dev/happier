@@ -1430,3 +1430,49 @@ it('keeps the next Fill of an untouched Bulk slide independent of its sibling ed
     expect(await fillSlide(first!)).toContain('>Personal</h1>');
     expect(await fillSlide(second!)).toContain('>Original headline</h1>');
 });
+
+it.each(['reset', 'replacement'] as const)('keeps a visibility %s through another Fill and Undo', async operation => {
+    const { rows, seed, invoke, readWork, context } = setup();
+    const { planDesignPlacementParameterEdit, planDesignPlacementParameterReset } = await import('../artifacts/designParameters.js');
+    seed('system', { ...system, blocks: [{ id: 'hero', title: 'Hero', revision: 1,
+        parameters: [
+            { key: 'visible', kind: 'boolean', label: 'Show heading', defaultValue: true },
+            { key: 'caption', kind: 'text', label: 'Caption', defaultValue: 'Caption' },
+        ],
+        layerTree: importDesignHtml('<article><h1 data-design-param="visible" style="display:grid">Heading</h1><p data-design-param="caption">Caption</p></article>'),
+    }] });
+    await invoke(ids.insert, { ref: ref('target'), expectedRevision: revision,
+        frameId: 'frame', systemRef: ref('system'), blockId: 'hero' });
+    const [visibility, caption] = readWork('target').parameters!;
+    const fill = async (artifactId: string, values: Record<string, boolean | string>) => {
+        const result = await designActions[DESIGN_ACTION_IDS.templateApply].run({
+            ref: ref(artifactId), revision: rows.get(artifactId)!.revision, title: 'Fill visibility', rows: [{ values }],
+        }, context) as { works: { ref: { artifactId: string } }[] };
+        return readWork(result.works[0]!.ref.artifactId);
+    };
+    const hidden = await fill('target', { [visibility!.key]: false, [caption!.key]: 'Personal caption' });
+    const filledId = 'filled-visibility';
+    seed(filledId, hidden);
+    const readHeading = (work: ReturnType<typeof readWork>) =>
+        Object.values(Object.values(work.frames)[0]!.layerTree.nodes).find(layer => layer.kind === 'element' && layer.tag === 'h1');
+    expect(readHeading(await fill(filledId, {}))).toMatchObject({ styles: { display: 'none' } });
+    const [frame] = Object.values(readWork(filledId).frames);
+    const rootId = frame!.layerTree.roots[1]!;
+    const plan = operation === 'reset'
+        ? planDesignPlacementParameterReset(readWork(filledId), frame!.frameId, rootId, visibility!.key)
+        : planDesignPlacementParameterEdit(readWork(filledId), frame!.frameId, rootId, visibility!.key, true);
+    const change = await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(filledId), expectedRevision: rows.get(filledId)!.revision, mutationId: 'show-filled-heading',
+        frameId: frame!.frameId, expectedFrameRevision: frame!.frameRevision, operations: plan.operations,
+    }, context) as { result: { inverse: Parameters<typeof editDesignWorkLayers>[2] } };
+    expect(readHeading(readWork(filledId))).toMatchObject({ styles: { display: 'grid' } });
+    const refilled = await fill(filledId, {});
+    expect(readHeading(refilled)).toMatchObject({ styles: { display: 'grid' } });
+    expect(serializeDesignMarkup(Object.values(refilled.frames)[0]!.layerTree)).toContain('>Personal caption</p>');
+
+    await designActions[DESIGN_ACTION_IDS.edit].run({
+        ref: ref(filledId), expectedRevision: rows.get(filledId)!.revision, mutationId: 'undo-show-filled-heading',
+        frameId: frame!.frameId, expectedFrameRevision: readWork(filledId).frames[frame!.frameId]!.frameRevision, operations: change.result.inverse,
+    }, context);
+    expect(readHeading(await fill(filledId, {}))).toMatchObject({ styles: { display: 'none' } });
+});
