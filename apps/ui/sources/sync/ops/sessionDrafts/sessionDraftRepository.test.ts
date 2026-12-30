@@ -138,6 +138,49 @@ describe('a sent message until its handover', () => {
         expect(read(repository)).toEqual(both);
     });
 
+    it('merges refusals in submission order when the later Send settles first', () => {
+        const repository = createSessionDraftRepository({ storage: createMemoryStorage(), cipher: plainCipher(), syncEnabled: false });
+        const draft = { scope, address: sessionAddress };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const first = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: first, localId: 'sent-1' });
+        const later = { text: `${token} again`, mentions: [mention(0)], attachments: [attachment('later')] };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: later });
+        const second = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: second, localId: 'sent-2' });
+
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: second });
+        expect(read(repository)).toEqual(later);
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: first });
+        expect(read(repository)).toEqual({
+            text: `ask ${token}\n\n${token} again`,
+            mentions: [mention(4), mention(6 + token.length)],
+            attachments: [attachment('sent'), attachment('later')],
+        });
+    });
+
+    it('returns a previously refused Send after reopening when the later Send is accepted', async () => {
+        const storage = createMemoryStorage();
+        const repository = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        const draft = { scope, address: sessionAddress };
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: sent });
+        const first = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: first, localId: 'sent-1' });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'Send this later message' } });
+        const second = repository.captureSessionDraftCurrentness(draft);
+        repository.holdSubmittedComposerDraft({ ...draft, currentness: second, localId: 'sent-2' });
+        repository.restoreSubmittedComposerDraft({ ...draft, currentness: first });
+        repository.writeExistingSessionDraft({ scope, sessionId: 'session-a', patch: { text: 'Keep my unsent text' } });
+        await repository.flushSessionDraftLocally({ scope });
+
+        const reopened = createSessionDraftRepository({ storage, cipher: plainCipher(), syncEnabled: false });
+        const abandoned = reopened.takeAbandonedSubmittedComposerDrafts(draft);
+        expect(abandoned.map(({ localId }) => localId)).toEqual(['sent-2']);
+        reopened.clearSessionDraftCurrentnessLocal({ ...draft, currentness: abandoned[0].currentness });
+
+        expect(read(reopened)).toEqual({ ...sent, text: sent.text + '\n\nKeep my unsent text' });
+    });
+
     it('keeps the Home copy until the handover, then removes it', async () => {
         const remote = createRemote();
         const repository = createSessionDraftRepository({ storage: createMemoryStorage(), cipher: plainCipher(), transport: remote.transport, syncEnabled: true });

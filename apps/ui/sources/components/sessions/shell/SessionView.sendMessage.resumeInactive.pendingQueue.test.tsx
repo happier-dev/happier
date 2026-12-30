@@ -2343,6 +2343,49 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
         } finally { await screen.unmount(); }
     });
 
+    it('retains both messages in composer order when Home refuses two quick Sends', async () => {
+        updateSession({ active: true, activeAt: Date.now(), presence: 'online', agentStateVersion: 1 });
+        const firstReply = deferred<void>();
+        const secondReply = deferred<void>();
+        homeSendResult = async localId => {
+            await (homeSends[0]?.localId === localId ? firstReply.promise : secondReply.promise);
+            return {
+                ok: false, errorCode: 'action_forbidden', error: 'Permission denied',
+                failureCause: { phase: 'home.authorization.verification_purpose', errorClass: 'Error',
+                    errorCode: 'action_forbidden', httpStatus: 403 },
+            };
+        };
+        mountedAgentInput = (await import('@/components/sessions/agentInput/AgentInput')).AgentInput;
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        const firstText = 'Check the release notes';
+        const secondText = 'Include the migration instructions';
+        const unsentText = 'Leave this in the composer';
+        try {
+            await changeText(screen, firstText);
+            await screen.pressByTestIdAsync('session-composer-send');
+            const first = await expectHomeSend({ message: firstText });
+
+            await changeText(screen, secondText);
+            await screen.pressByTestIdAsync('session-composer-send');
+            expect(readComposerText(findAgentInput(screen))).toBe('');
+            expect(homeSends).toHaveLength(1);
+            await changeText(screen, unsentText);
+
+            await act(async () => { firstReply.resolve(); });
+            const second = await expectHomeSend({ message: secondText });
+            expect(second).not.toBe(first);
+            await act(async () => { secondReply.resolve(); });
+            await waitForSubmittedDraft(screen);
+
+            expect(readComposerText(findAgentInput(screen))).toBe([firstText, secondText, unsentText].join('\n\n'));
+        } finally {
+            firstReply.resolve();
+            secondReply.resolve();
+            mountedAgentInput = undefined;
+            await screen.unmount();
+        }
+    });
+
     it.each([
         { turn: 'a finished turn', latestTurnStatus: 'completed' as const, active: true },
         { turn: 'no turn yet', latestTurnStatus: null, active: true },
