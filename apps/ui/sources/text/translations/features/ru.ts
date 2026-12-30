@@ -27188,7 +27188,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             onlyWhen: "Только если",
             where: "Где",
             review: "Проверка",
-            promptHint: "Введите@  или нажмите значение в разделе «Вход»",
+            promptHint: "Введите @ или нажмите значение в разделе «Вход»",
             insertHint: "Нажмите значение, чтобы вставить его туда, где вы печатали в последний раз.",
             schema: "Схема",
             values: "Значения",

@@ -27149,7 +27149,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             onlyWhen: "Solo quando",
             where: "Dove",
             review: "Revisione",
-            promptHint: "Digita@  o fai clic su un valore in Input",
+            promptHint: "Digita @ o fai clic su un valore in Input",
             insertHint: "Fai clic su un valore per inserirlo dove hai scritto per ultimo.",
             schema: "Schema",
             values: "Valori",

@@ -27088,7 +27088,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             onlyWhen: "Solo cuando",
             where: "Dónde",
             review: "Revisión",
-            promptHint: "Escribe@  o haz clic en un valor de Entrada",
+            promptHint: "Escribe @ o haz clic en un valor de Entrada",
             insertHint: "Haz clic en un valor para insertarlo donde escribiste por última vez.",
             schema: "Esquema",
             values: "Valores",

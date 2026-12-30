@@ -27134,7 +27134,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
             onlyWhen: "Somente quando",
             where: "Onde",
             review: "Revisão",
-            promptHint: "Digite@  ou clique em um valor em Entrada",
+            promptHint: "Digite @ ou clique em um valor em Entrada",
             insertHint: "Clique em um valor para inseri-lo onde você digitou por último.",
             schema: "Esquema",
             values: "Valores",

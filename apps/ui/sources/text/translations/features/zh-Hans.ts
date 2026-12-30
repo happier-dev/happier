@@ -27025,7 +27025,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             onlyWhen: "仅当",
             where: "位置",
             review: "审核",
-            promptHint: "输入@  或点击“输入”中的值",
+            promptHint: "输入 @ 或点击“输入”中的值",
             insertHint: "点击一个值，将其插入到你上次输入的位置。",
             schema: "结构",
             values: "值",

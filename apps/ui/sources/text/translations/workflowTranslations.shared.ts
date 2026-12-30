@@ -1109,7 +1109,7 @@ export const en = {
             onlyWhen: "Only when",
             where: "Where",
             review: "Review",
-            promptHint: "Type@  or click a value in Input",
+            promptHint: "Type @ or click a value in Input",
             insertHint: "Click a value to insert it where you last typed.",
             schema: "Schema",
             values: "Values",

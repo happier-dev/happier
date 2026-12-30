@@ -27177,7 +27177,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
             onlyWhen: "Tylko gdy",
             where: "Gdzie",
             review: "Sprawdzenie",
-            promptHint: "Wpisz@  lub kliknij wartość w Wejściu",
+            promptHint: "Wpisz @ lub kliknij wartość w Wejściu",
             insertHint: "Kliknij wartość, aby wstawić ją tam, gdzie ostatnio pisano.",
             schema: "Schemat",
             values: "Wartości",

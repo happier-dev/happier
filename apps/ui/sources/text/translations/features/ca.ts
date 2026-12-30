@@ -27166,7 +27166,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             onlyWhen: "Només quan",
             where: "On",
             review: "Revisió",
-            promptHint: "Escriu@  o fes clic en un valor d’Entrada",
+            promptHint: "Escriu @ o fes clic en un valor d’Entrada",
             insertHint: "Fes clic en un valor per inserir-lo on has escrit per última vegada.",
             schema: "Esquema",
             values: "Valors",
