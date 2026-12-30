@@ -4,7 +4,12 @@ import { AutomationMissedIssueEvidenceV1Schema } from '@happier-dev/protocol/aut
 import type { AutomationStoredContentEnvelopeV1 } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { openAccountScopedBlobCiphertextWithHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { projectAccountEncryptionIdentity } from '@happier-dev/sync-client';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
+import {
+    TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1,
+    TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
+    TriageReadConfiguredSourceInstancesResultV1Schema,
+    type TriageEntryRefV1,
+} from '@happier-dev/triage-protocol/v1';
 
 import { readAutomationMissedIssueEvidenceEnvelope } from '@/sync/api/automations/apiAutomationRuns';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -15,16 +20,17 @@ import { captureLazyActionAccountContext, withActionAccountRequestSignal } from 
 export type MissedIssueHistorySelection = Readonly<{
     entryRef: TriageEntryRefV1;
     sourceInstanceId: string;
+    title: string;
+    label: string;
 }>;
 
-type ReadExactSource = (selection: MissedIssueHistorySelection, signal: AbortSignal) => Promise<boolean>;
+type TriageActionHost = Parameters<typeof import('@happier-dev/plugins-triage').readTriageExactEntryObservation>[0];
 
 /** The returned selection can be handed to the ordinary Triage issue detail and Fix flow. */
 export async function openAutomationMissedIssueForHistory(
     envelope: AutomationStoredContentEnvelopeV1 | null,
     opening: AccountScopedStorageContext,
-    readerSourceInstanceId: string,
-    readExactSource: ReadExactSource,
+    host: TriageActionHost,
     signal: AbortSignal,
 ): Promise<MissedIssueHistorySelection | null> {
     if (envelope === null || signal.aborted) return null;
@@ -37,10 +43,27 @@ export async function openAutomationMissedIssueForHistory(
             }))?.value : undefined;
         const evidence = AutomationMissedIssueEvidenceV1Schema.safeParse(value);
         if (!evidence.success || signal.aborted) return null;
-        // The retained binding is the webhook's. Triage admits the reader's exact configured connection.
-        const selection = { entryRef: evidence.data.entryRef, sourceInstanceId: readerSourceInstanceId };
-        const readable = await readExactSource(selection, signal);
-        return readable && !signal.aborted ? selection : null;
+        // The webhook's binding belongs to the event. Triage admits each of the reader's connections.
+        const { entryRef } = evidence.data;
+        const configured = TriageReadConfiguredSourceInstancesResultV1Schema.parse(await host.executeAction(
+            TRIAGE_SOURCES_READ_CONFIGURED_ACTION_LOCAL_ID_V1, { v: 1, source: entryRef.source }, { signal },
+        ));
+        if (configured.kind !== 'read') return null;
+
+        const { readTriageExactEntryObservation } = await import('@happier-dev/plugins-triage');
+        for (const connection of configured.instances) {
+            if (signal.aborted) return null;
+            if (connection.lifecycle !== 'active') continue;
+            const { sourceInstanceId } = connection.configured.instance;
+            const observation = await readTriageExactEntryObservation(host, entryRef, { sourceInstanceId }, { signal });
+            if (observation === null) continue;
+            const { snapshot, locator } = observation.outcome;
+            return signal.aborted ? null : {
+                entryRef, sourceInstanceId, title: snapshot.title,
+                label: snapshot.designation ?? locator.displayPath ?? entryRef.entryId,
+            };
+        }
+        return null;
     } catch {
         return null;
     }
@@ -51,7 +74,6 @@ export async function readAutomationMissedIssueForHistory(params: Readonly<{
     scope: ServerAccountScope;
     automationId: string;
     dispositionId: string;
-    readerSourceInstanceId: string;
     signal: AbortSignal;
 }>): Promise<MissedIssueHistorySelection | null> {
     try {
@@ -67,24 +89,18 @@ export async function readAutomationMissedIssueForHistory(params: Readonly<{
                     usage: 'identity', serverId: account.serverId, serverUrl: account.endpointUrl, signal,
                     readIdentity: async () => projectAccountEncryptionIdentity(await account.readBorrowedAccountEncryptionCurrentness(signal)),
                 });
-                const { readTriageExactEntryObservation } = await import('@happier-dev/plugins-triage');
                 const execute = createFrontDoorActionExecute();
-                const selection = await openAutomationMissedIssueForHistory(
-                    envelope, opening, params.readerSourceInstanceId, async (target, signal) => {
-                        const observation = await readTriageExactEntryObservation({
-                            executeAction: async (localId, input) => {
-                                const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
-                                    action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId }, input,
-                                }, {
-                                    surface: 'ui', serverId: account.serverId, expectedAccountId: account.accountId, signal,
-                                });
-                                requireActionSuccess(result);
-                                return result.result;
-                            },
-                        }, target.entryRef, { sourceInstanceId: target.sourceInstanceId }, { signal });
-                        return observation !== null;
-                    }, signal,
-                );
+                const selection = await openAutomationMissedIssueForHistory(envelope, opening, {
+                    executeAction: async (localId, input) => {
+                        const result = await execute(ACTION_INVOKE_ACTION_ID_V1, {
+                            action: { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId }, input,
+                        }, {
+                            surface: 'ui', serverId: account.serverId, expectedAccountId: account.accountId, signal,
+                        });
+                        requireActionSuccess(result);
+                        return result.result;
+                    },
+                }, signal);
                 account.assertCurrent();
                 return selection;
             });
