@@ -734,7 +734,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         if (mutation.action === 'complete' || mutation.action === 'fail') {
           mutation = { ...mutation, automationLifecycleFacts: {
             ...mutation.automationLifecycleFacts, changedFiles: turnState?.changedFiles ?? null,
-            ...(turnState?.committed ? { committed: true } : {}),
+            ...(turnState?.committed ? { committed: true as const } : {}),
           } };
         }
         const settledMutation: RuntimeSessionTurnMutationV1 =

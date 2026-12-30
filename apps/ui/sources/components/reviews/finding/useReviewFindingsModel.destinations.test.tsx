@@ -270,7 +270,7 @@ it.each([false, true])('starts in the prepared Review folder and retries the sam
                 } });
                 if (!first) return projectSessionSpawnNewActionResultV1({
                     type: 'success', disposition: 'created', sessionId: startedSessionId,
-                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                    executionTarget: input.executionTarget!, organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'accepted', localId },
                 });
                 const { machine: installedMachine } = await answerExternalActionAccountForHome(homes, serverId, {
@@ -291,7 +291,7 @@ it.each([false, true])('starts in the prepared Review folder and retries the sam
                 homes.answer(serverId, 'GET /v1/machines', { body: [installedMachine] });
                 homes.answer(serverId, 'GET /v1/machines?includeRevoked=true', { body: [installedMachine] });
                 return projectSessionSpawnNewActionResultV1({ type: 'success', disposition: 'created', sessionId,
-                    executionTarget: input.executionTarget, organizationPlacement: { folderId: null, tagIds: [] },
+                    executionTarget: input.executionTarget!, organizationPlacement: { folderId: null, tagIds: [] },
                     initialInput: { status: 'outcomeUnknown', localId, code: 'machine_socket_ack_timeout' } });
             },
         });

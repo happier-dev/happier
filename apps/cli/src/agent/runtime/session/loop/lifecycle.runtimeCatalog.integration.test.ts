@@ -1902,7 +1902,7 @@ describe('runSessionLoopLifecycle daemon exact-turn custody', () => {
       for (const listener of runtimeEventListeners) listener(event);
     };
     const scmCommandRunner = createHostScmCommandRunner({ isCurrent: () => true });
-    const runtime: SessionLoopLifecycleParams['runtime'] = {
+    const runtime: SessionLoopLifecycleParams['runtime'] & SessionLoopLifecycleParams['hookRuntime'] = {
       ...base.runtime,
       subscribeRuntimeEvents(listener) {
         runtimeEventListeners.add(listener);

@@ -646,7 +646,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 3, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 2, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
                     rounds: [{ roundOrdinal: ordinal, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] },
             }], cursor: null } };
         } });
@@ -695,7 +695,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
                     rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
         });
         homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
@@ -818,7 +818,7 @@ describe('/reviews live host', () => {
                 createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
                 needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false,
                     requestedVerdict: false, pendingDecisions: false, canSubmitVerdict: false },
-                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId),
+                roundEvidence: { contentArtifact: homes.artifacts(serverId).read(reviewId)!,
                     rounds: [{ roundOrdinal: 1, requiredRepliesSettled: true, changesRequested: false, hasOpenFinding: false }] } };
         });
         homes.answer(serverId, 'POST /v1/reviews/list', { select: (_rawInput, request) => {
