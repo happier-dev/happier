@@ -30,9 +30,8 @@ export type DeploymentContentReference = Pick<DeploymentEnvironmentCreateInputV1
 function projectDeploymentStoredContentAuthority(artifact: AdmittedArtifact, owner: ProjectSourceOwnerV1,
     expectedStoredKind: string, access: 'read' | 'write', ownerControlsContent: boolean,
 ): DeploymentFailure | null {
-    const ownsContent = owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
-        || expectedStoredKind === DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 && ownerControlsContent
-        : (artifact.owner.kind === 'team' && artifact.owner.teamId === owner.teamId) || ownerControlsContent;
+    const ownsContent = ownerControlsContent || (owner.kind === 'account' ? artifact.ownerAccountId === owner.accountId
+        : (artifact.owner.kind === 'team' && artifact.owner.teamId === owner.teamId));
     if (!ownsContent || artifact.publicAudience !== 'none'
         || (access === 'write' && !hasResourceAccessLevelV1(artifact.access, 'edit'))) return deploymentFailure('deployment_content_unavailable');
     const expected = decodeArtifactKindV1(expectedStoredKind);
@@ -50,7 +49,7 @@ export async function admitDeploymentStoredContentInTx(tx: Tx, actorAccountId: s
         [{ reference, expectedStoredKind, access, pendingDeploy, preserveOwnerMode }]))[0]!;
 }
 
-type DeploymentStoredContentInput = Readonly<{ reference: RetainedDeploymentArtifactContentReferenceV1; expectedStoredKind: string;
+type DeploymentStoredContentInput = Readonly<{ sourceControlsContent?: true; reference: RetainedDeploymentArtifactContentReferenceV1; expectedStoredKind: string;
     access?: 'read' | 'write'; pendingDeploy?: DeploymentPendingDeployV1; preserveOwnerMode?: true }>;
 
 /** One finite parent read admits its exact Artifact heads together, retaining each reference's failure. */
@@ -71,8 +70,8 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
     const ownershipKey = (artifactId: string, kind: 'team' | 'account', principalId: string) => JSON.stringify([artifactId, kind, principalId]);
     const teamGrants = new Map<string, { artifactId: string; teamId: string }>();
     const accountGrants = new Map<string, { artifactId: string; accountId: string }>();
-    for (const { reference, owner, expectedStoredKind } of inputs) {
-        if (!hasDeploymentArtifactContentV1(reference)) continue;
+    for (const { reference, owner, expectedStoredKind, sourceControlsContent } of inputs) {
+        if (sourceControlsContent || !hasDeploymentArtifactContentV1(reference)) continue;
         const artifactId = reference.contentArtifactId;
         const read = reads.get(artifactId);
         if (!read?.ok) continue;
@@ -101,12 +100,12 @@ export async function admitDeploymentStoredContentReadsInTx(tx: Tx,
             if (grant.accountId) ownerControlled.add(ownershipKey(grant.artifactId, 'account', grant.accountId));
         }
     }
-    return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy, preserveOwnerMode }) => {
+    return inputs.map(({ reference, owner, expectedStoredKind, access = 'write', pendingDeploy, preserveOwnerMode, sourceControlsContent }) => {
         if (!hasDeploymentArtifactContentV1(reference)) return deploymentFailure('deployment_content_unavailable');
         const read = reads.get(reference.contentArtifactId);
         if (!read?.ok) return deploymentFailure('deployment_content_unavailable');
         const authorityFailure = projectDeploymentStoredContentAuthority(read.artifact, owner, expectedStoredKind, access,
-            ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
+            sourceControlsContent === true || ownerControlled.has(ownershipKey(read.artifact.id, owner.kind, owner.kind === 'team' ? owner.teamId : owner.accountId)));
         if (authorityFailure) return authorityFailure;
         // A Home Artifact from an encrypted Account cannot be supplied as prepared Machine content.
         if (preserveOwnerMode && read.artifact.owner.kind === 'account'

@@ -7,6 +7,7 @@ import type { ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { CREW_ARTIFACT_KIND_V1, DESIGN_SYSTEM_ARTIFACT_KIND_V1 } from '../../artifacts/artifactKindV1.js';
 import { parseActionExecuteFailure, type ActionExecuteFailure } from '../../actions/actionExecutionResult.js';
 import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '../projectSetupV1.js';
+import { DeploymentVersionListResultV1Schema } from '../../deployments/deploymentVersionsV1.js';
 import type { DeploymentArtifactContentReferenceV1 } from '../../deployments/deploymentArtifactContentReferenceV1.js';
 
 export type ProjectSourceArtifactReadOptionsV1 = Readonly<{
@@ -69,6 +70,13 @@ export async function admitProjectSourceAttachmentV1(input: Readonly<{
   }
 }
 
+export type ProjectSourceVersionMovePortsV1 = Readonly<{
+  list(input: Readonly<{ serverId: string; projectSourceId: string }>): Promise<unknown>;
+  open(artifactId: string, options: ProjectSourceArtifactReadOptionsV1): Promise<Readonly<{
+    revision: Readonly<{ headerVersion: number; bodyVersion: number }>;
+  }> | null>;
+}>;
+
 /** Select publication inputs once; the existing Artifact reader owns recipient-key preparation. */
 export async function prepareProjectSourceUpdateV1(input: Readonly<{
   input: ProjectSourcesUpdateInputV1;
@@ -77,6 +85,7 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
   openedSource?: ProjectSourceV1;
   readSource(): Promise<ProjectSourcesReadOutputV1 | ActionExecuteFailure>;
   readArtifact: Parameters<typeof admitProjectSourceAttachmentV1>[0]['readArtifact'];
+  versionMove?: ProjectSourceVersionMovePortsV1;
   prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, shares?: ItemSharesV1): Promise<DeploymentArtifactContentReferenceV1 | null | undefined>;
 }>): Promise<Readonly<{ ok: true; telemetryCollectorGrant?: DeploymentArtifactContentReferenceV1 | null }> | ProjectSourcesFailureV1 | ActionExecuteFailure> {
   const { patch, serverId, sourceId } = input.input;
@@ -89,8 +98,7 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
     projectSourceId: sourceId, ...(input.shares ? { shares: input.shares } : {}), ...(changesProjectSourceAudienceV1(input.input) ? { projectSourcePatch: publicationPatch } : {}) });
   const attached = intent?.kind === 'attach' && intent.attachment.purpose === 'setup' ? intent.attachment : undefined;
   let setup: Extract<SourceAttachmentV1, { purpose: 'setup' }> | undefined;
-  if (attached) setup = attached;
-  else if (changesProjectSourceAudienceV1(input.input)) {
+  if (changesProjectSourceAudienceV1(input.input)) {
     input.signal?.throwIfAborted();
     let source = input.openedSource;
     if (!source || source.id !== sourceId || source.revision !== input.input.expectedRevision) {
@@ -99,11 +107,35 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
       if (!current.ok) return current;
       source = current.source;
     }
+    const owner = patch.owner;
+    const move = input.versionMove;
+    if (owner?.kind === 'team' && (source.owner?.kind !== 'team' || owner.teamId !== source.owner.teamId) && move) {
+      try {
+        const response = await move.list({ serverId, projectSourceId: sourceId });
+        const versions = DeploymentVersionListResultV1Schema.safeParse(response);
+        if (!versions.success) return parseActionExecuteFailure(response) ?? { ok: false, error: 'source_move_documents_unavailable' };
+        const references = new Map(versions.data.items.flatMap(item => item.mayChange && item.content
+          ? [[item.content.artifactId, item.content] as const] : []));
+        for (const reference of references.values()) {
+          input.signal?.throwIfAborted();
+          const opened = await move.open(reference.artifactId, {
+            signal: input.signal, projectSourceId: sourceId, projectSourcePatch: publicationPatch, attaching: true, shares: input.shares,
+          });
+          if (opened?.revision.headerVersion !== reference.headerVersion || opened.revision.bodyVersion !== reference.bodyVersion) {
+            return { ok: false, error: 'source_move_documents_unavailable' };
+          }
+        }
+      } catch (error) {
+        input.signal?.throwIfAborted();
+        return parseActionExecuteFailure(error) ?? { ok: false, error: 'source_move_documents_unavailable' };
+      }
+    }
     setup = source.attachments?.find(attachment => attachment.purpose === 'setup');
     if (setup && intent?.kind === 'detach' && intent.purpose === 'setup'
       && setup.ref.artifactId === intent.ref.artifactId && setup.ref.kind === intent.ref.kind
       && (setup.ref.serverId ?? serverId) === (intent.ref.serverId ?? serverId)) setup = undefined;
   }
+  if (attached) setup = attached;
   if (setup) {
     const admission = await admitProjectSourceAttachmentV1({ attachment: setup, sourceServerId: serverId,
       signal: input.signal, readArtifact: (ref, options) => publicationRead(ref, setup === attached ? { ...options, attaching: true } : options) });

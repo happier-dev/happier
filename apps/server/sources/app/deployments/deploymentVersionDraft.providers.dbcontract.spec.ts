@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { DeploymentVersionListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { projectSourceRoutes } from '@/app/api/routes/projects/projectSourceRoutes';
 import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { createProjectSourceInTx } from '@/app/projects/sources/projectSourceService';
@@ -20,6 +21,7 @@ import { inTx } from '@/storage/inTx';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createAccountTokenForTests } from '@/testkit/lightSqliteHarness';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
+import { createDeploymentEnvironmentPrincipalRows } from './deploymentEnvironmentDeployers';
 
 const serverId = `srv_${'a'.repeat(32)}`;
 
@@ -36,19 +38,23 @@ describe('Deployment version draft saves through Home', () => {
     it.each([
         { scope: 'shared Account Source', save: 'inline draft' },
         { scope: 'shared Account Source', save: 'Artifact reference' },
+        { scope: 'Team Environment', save: 'inline draft' },
         { scope: 'Team Environment', save: 'Artifact reference' },
     ] as const)('saves and reopens $save in a $scope', async ({ scope, save }) => {
         const actor = await db.account.create({ data: { encryptionMode: 'plain' } });
         const reader = await db.account.create({ data: { encryptionMode: 'plain' } });
         const team = scope === 'Team Environment' ? await db.team.create({ data: { name: 'Visitors Team' } }) : null;
-        if (team) {
+        const otherMember = team ? await db.account.create({ data: { encryptionMode: 'plain' } }) : null;
+        if (team && otherMember) {
             await db.teamMembership.createMany({ data: [
                 { teamId: team.id, accountId: actor.id, role: 'owner' },
                 { teamId: team.id, accountId: reader.id, role: 'member' },
+                { teamId: team.id, accountId: otherMember.id, role: 'member' },
             ] });
         } else {
             await makeShareEligibleForTest(actor.id, reader.id);
         }
+        const deployer = team ? reader : actor;
         const teamOwner = team ? { kind: 'team' as const, teamId: team.id } : undefined;
         const source = await inTx(tx => createProjectSourceInTx(tx, actor.id, {
             serverId, requestKey: randomUUID(), name: 'Visitors',
@@ -66,16 +72,17 @@ describe('Deployment version draft saves through Home', () => {
         await withAuthenticatedTestApp(app => {
             registerDeploymentRoutes(app);
             artifactsRoutes(app);
+            projectSourceRoutes(app);
         }, async app => {
             const post = (actionId: typeof DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
                 payload: object, bearer = headers) => {
                 const bound = bindHomeDomainActionHttpRequestV1(actionId, { serverId, ...payload });
                 return app.inject({ method: 'POST', url: bound.path, headers: bearer, payload: bound.body as object });
             };
-            const postArtifact = async (storedKind: string, header: object, body: object) => {
+            const postArtifact = async (storedKind: string, header: object, body: object, staged = false) => {
                 const artifactId = randomUUID();
-                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers, payload: {
-                    id: artifactId, ...(teamOwner ? { owner: teamOwner } : {}), kind: storedKind,
+                const created = await app.inject({ method: 'POST', url: '/v1/artifacts', headers: staged ? readerHeaders : headers, payload: {
+                    id: artifactId, ...(teamOwner && !staged ? { owner: teamOwner } : {}), kind: storedKind,
                     header: encodePlainArtifactStoredContent(header),
                     body: encodePlainArtifactStoredContent({ body: JSON.stringify(body) }),
                     dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -89,21 +96,27 @@ describe('Deployment version draft saves through Home', () => {
                 { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: environmentDraft.name }, environmentDraft);
             const environment = await db.deploymentEnvironment.create({ data: {
                 id: environmentId, projectSourceId: source.source.id, createdByAccountId: actor.id, purpose: 'standard',
-                protection: 'nonProduction', deployerMode: 'managers', contentArtifactId: environmentContent.artifactId,
+                protection: 'nonProduction', deployerMode: team ? 'chosen' : 'managers',
+                ...(team ? { principals: { create: createDeploymentEnvironmentPrincipalRows(actor.id, { deploy: [{ kind: 'account', accountId: reader.id }] }) } } : {}),
+                contentArtifactId: environmentContent.artifactId,
                 contentHeaderVersion: environmentContent.headerVersion, contentBodyVersion: environmentContent.bodyVersion,
             } });
-            if (team) {
-                const denied = await post(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId, key, expectedRevision: null, draft });
-                expect(denied.statusCode, denied.body).toBe(403);
-                expect(denied.json()).toMatchObject({ error: 'deployment_access_denied' });
-            }
             const document = save === 'inline draft' ? { draft } : {
                 content: await postArtifact(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
-                    { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId, title: draft.title }, draft),
+                    { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId, title: draft.title }, draft, !!team),
             };
+            const readAs = (artifactId: string, bearer: typeof headers) =>
+                app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}`, headers: bearer });
+            if (team && document.content) {
+                const stale = await post(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
+                    environmentId, key, expectedRevision: 7, ...document,
+                }, readerHeaders);
+                expect(stale.json()).toMatchObject({ error: 'deployment_conflict' });
+                expect((await readAs(document.content.artifactId, headers)).statusCode).toBe(404);
+            }
             const saved = await post(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, {
                 environmentId: environment.id, key, expectedRevision: null, ...document,
-            });
+            }, await auth(deployer.id));
             expect(saved.statusCode, saved.body).toBe(200);
             expect(saved.json()).toMatchObject({ environmentId: environment.id, key, revision: 1 });
             const change = buildDeploymentAccountChangeV1({
@@ -112,7 +125,7 @@ describe('Deployment version draft saves through Home', () => {
             const recipients = await db.accountChange.findMany({
                 where: { entityId: change.entityId, kind: change.kind }, select: { accountId: true, hint: true },
             });
-            expect(recipients).toHaveLength(2);
+            expect(recipients).toHaveLength(team ? 3 : 2);
             expect(recipients).toEqual(expect.arrayContaining([
                 { accountId: actor.id, hint: change.hint }, { accountId: reader.id, hint: change.hint },
             ]));
@@ -129,10 +142,55 @@ describe('Deployment version draft saves through Home', () => {
             expect(decodePlainArtifactStoredContent(opened.json().body)).toEqual({ body: JSON.stringify(draft) });
             const readOnly = await list(readerHeaders);
             expect(readOnly.statusCode, readOnly.body).toBe(200);
-            expect(readOnly.json().items).toEqual([{ environmentId: environment.id, mayChange: false }]);
-            if (!team) {
-                const privateArtifact = await app.inject({ method: 'GET', url: draftUrl, headers: readerHeaders });
-                expect(privateArtifact.statusCode).toBe(404);
+            if (team && otherMember) {
+                const chosen = await readAs(item.content.artifactId, readerHeaders);
+                expect(chosen.statusCode, chosen.body).toBe(200);
+                expect(decodePlainArtifactStoredContent(chosen.json().body)).toEqual({ body: JSON.stringify(draft) });
+                const notChosenHeaders = await auth(otherMember.id);
+                expect((await list(notChosenHeaders)).json().items).toEqual([{ environmentId: environment.id, mayChange: false }]);
+                expect.soft((await readAs(item.content.artifactId, notChosenHeaders)).statusCode).toBe(404);
+                const overwrite = await app.inject({ method: 'POST', url: draftUrl, headers: readerHeaders, payload: {
+                    expectedBodyVersion: 1,
+                    body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...draft, title: 'Unaccepted wording' }) }),
+                } });
+                expect(overwrite.statusCode, overwrite.body).toBe(403);
+                const outsider = await db.account.create({ data: { encryptionMode: 'plain' } });
+                expect((await readAs(item.content.artifactId, await auth(outsider.id))).statusCode).toBe(404);
+                await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { deployerMode: 'managers' } });
+                expect((await list(readerHeaders)).json().items).toEqual([{ environmentId: environment.id, mayChange: false }]);
+                expect.soft((await readAs(item.content.artifactId, readerHeaders)).statusCode).toBe(404);
+            } else {
+                expect(readOnly.json().items).toEqual([{ environmentId: environment.id, mayChange: false }]);
+                const read = await readAs(item.content.artifactId, readerHeaders);
+                expect.soft(read.statusCode).toBe(404);
+                if (save === 'inline draft') {
+                    const destination = await db.team.create({ data: { name: 'New project owner' } });
+                    const successor = await db.account.create({ data: { encryptionMode: 'plain' } });
+                    await db.teamMembership.createMany({ data: [
+                        { teamId: destination.id, accountId: actor.id, role: 'owner' },
+                        { teamId: destination.id, accountId: successor.id, role: 'member' },
+                    ] });
+                    const machine = await db.machine.create({ data: { id: randomUUID(), accountId: actor.id,
+                        installationId: randomUUID(), metadata: '{}' } });
+                    await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'team',
+                        teamId: destination.id, accessLevel: 'admin', createdByAccountId: actor.id } });
+                    await db.artifactGrant.create({ data: { artifactId: environmentContent.artifactId, principalKind: 'team',
+                        teamId: destination.id, accessLevel: 'admin', createdByAccountId: actor.id } });
+                    await db.artifactGrant.create({ data: { artifactId: environmentContent.artifactId, principalKind: 'account',
+                        accountId: reader.id, accessLevel: 'view', createdByAccountId: actor.id } });
+                    await db.deploymentEnvironment.update({ where: { id: environment.id }, data: {
+                        controllerMachineId: machine.id, referencedSavedSecretRevisions: [], deployerMode: 'members',
+                    } });
+                    const successorHeaders = await auth(successor.id);
+                    expect((await readAs(item.content.artifactId, successorHeaders)).statusCode).toBe(404);
+                    const moved = await app.inject({ method: 'PATCH', url: `/v1/projects/sources/${source.source.id}`, headers,
+                        payload: { serverId, sourceId: source.source.id, expectedRevision: source.source.revision,
+                            patch: { owner: { kind: 'team', teamId: destination.id } } } });
+                    expect(moved.json(), moved.body).toMatchObject({ ok: true, source: { owner: { kind: 'team', teamId: destination.id } } });
+                    const afterMove = await readAs(item.content.artifactId, successorHeaders);
+                    expect(afterMove.statusCode, afterMove.body).toBe(200);
+                    expect(decodePlainArtifactStoredContent(afterMove.json().body)).toEqual({ body: JSON.stringify(draft) });
+                }
             }
         }, { authentication: 'real' });
     }, 60_000);

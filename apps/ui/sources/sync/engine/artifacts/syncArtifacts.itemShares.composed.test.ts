@@ -8,14 +8,16 @@ import { addSealingAccountHomeForTests, captureFixtureServerCredentialScope } fr
 import { createArtifactShareHome } from '@/dev/testkit/harness/artifactShareHome';
 import { createAccountTokenForTests, createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { serveItemShareRecord } from '@/dev/testkit/harness/itemShareRecordHome';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
+import { admitItemRecipientsV1, emptyItemSharesV1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { nameArtifactProjectSourceV1, projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import { encodeBase64 } from '@/encryption/base64';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import { Encryption } from '@/sync/encryption/encryption';
 import { recordItemShare } from '@/sync/ops/teams/shareRecordTransport';
-import { createArtifactWithHeaderViaApi, fetchArtifactsWithBodiesFromApi, prepareOwedArtifactRecipientKeys, restoreArtifactBodyRevisionViaApi,
+import { createArtifactWithHeaderViaApi, fetchArtifactWithBodyFromApi, fetchArtifactsWithBodiesFromApi, prepareOwedArtifactRecipientKeys, restoreArtifactBodyRevisionViaApi,
     updateArtifactWithHeaderViaApi, type ArtifactDataKeyCache } from './syncArtifacts';
 
 const homes = createHomeGovernanceHarness();
@@ -203,6 +205,25 @@ describe('App Artifacts and the owner\'s own record of whom they shared with', (
         await f.choose(projectSourceOwnerShareIdV1('project-1'), [], ['team-1']);
         await prepareOwedArtifactRecipientKeys(f.shared);
         expect(f.holders(id)).toEqual(['carol']);
+    });
+
+    it('prepares an encrypted version draft only for the locally recorded recipients', async () => {
+        const f = await fixture();
+        const environmentId = 'version-environment';
+        const artifactId = await f.create('Private version wording', false, {
+            kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId,
+        });
+        f.grants.add('carol');
+        f.grants.add('dave');
+        const shareRecord = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [{ id: artifactId, audience: { accountIds: ['carol'], teamIds: [], groupIds: [] } }]);
+        const versionCensus = new URLSearchParams({ versionEnvironmentId: environmentId });
+        const recipients = `/v1/artifacts/${artifactId}/access/recipients`;
+        const opened = await fetchArtifactWithBodyFromApi({ ...f.shared, artifactId, versionEnvironmentId: environmentId,
+            request: (path, init) => f.request(path === `${recipients}?${versionCensus}` ? recipients : path, init),
+            readShareAdmissions: async () => census => admitItemRecipientsV1(shareRecord, census.artifactId),
+        });
+        expect(opened).toMatchObject({ isDecrypted: true, body: 'Private version wording' });
+        expect(f.holders(artifactId)).toEqual(['carol']);
     });
 
     it('delivers on opening an item only to people in the record', async () => {

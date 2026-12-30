@@ -1,3 +1,5 @@
+import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
+import type { ProjectSourceIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import type { InstallationKeyPinV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { prepareRuntimeLinkCollectorPinHeaderV1 } from '@happier-dev/deployments/telemetry';
 import { readActionMachineAtHome, readActiveContentRoot, readCurrentActionMachine } from '@/sync/api/externalActionAccountTransport';
@@ -66,7 +68,6 @@ import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
     DeploymentVersionDraftV1Schema, DeploymentVersionListResultV1Schema, type DeploymentVersionDraftV1,
 } from '@happier-dev/protocol';
-import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceIdentityV1';
 import { projectDeploymentVersionReadRow } from './versions/deploymentVersionReadRow';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
 
@@ -493,16 +494,20 @@ function getSharedDeploymentAccountHolder(lifetime: ServerAccountScopeLifetime):
 }
 
 /** Prepare the exact private reference accepted by the version Save Action. */
-export async function prepareDeploymentVersionContent(lifetime: ServerAccountScopeLifetime, owner: ProjectSourceOwnerV1,
+export async function prepareDeploymentVersionContent(lifetime: ServerAccountScopeLifetime, source: Pick<ProjectSourceIdentityV1, 'id' | 'owner'>,
     environmentId: string, draft: DeploymentVersionDraftV1, requireReference = false) {
     const account = await getSharedDeploymentAccountHolder(lifetime).acquire(new AbortController().signal);
-    if (!requireReference && owner.kind === 'account' && owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
+    if (!requireReference && source.owner.kind === 'account' && source.owner.accountId === account.accountId && await account.resolveAccountMode() === 'plain') {
         return { draft };
     }
     const { artifactId, revision } = await account.createArtifactDocument({
-        owner, header: { environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: draft.title ?? '' },
+        header: nameArtifactProjectSourceV1({ environmentId, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: draft.title ?? '' },
+            source.id, source.owner, lifetime.scope.accountId),
         body: JSON.stringify(draft),
     });
+    if (!await account.readArtifactContent(artifactId, { versionEnvironmentId: environmentId, fresh: true })) {
+        throw new Error('deployment_content_unavailable');
+    }
     return { content: { artifactId, ...revision } };
 }
 

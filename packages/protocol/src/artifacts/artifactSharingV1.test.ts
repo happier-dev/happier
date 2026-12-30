@@ -206,10 +206,14 @@ describe('Document sharing kind owner', () => {
     expect(getArtifactUseTargetV1({ artifactId: 'malformed', header: { ...header, version: 'broken' } }).kind).toBe('open');
   });
   it('keeps deployment content unlisted and private to authenticated grants needed by Source Move', () => {
-    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
+    for (const kind of [DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, PROJECT_SETUP_ARTIFACT_KIND_V1]) {
       expect(getArtifactUseTargetV1({ artifactId: 'deployment-content', header: { kind }, body: '{}' }))
         .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: true });
     }
+  });
+  it('takes Version wording access from the saved Source reference', () => {
+    expect(getArtifactUseTargetV1({ artifactId: 'version-content', header: { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 }, body: '{}' }))
+      .toMatchObject({ browserListed: false, publicLinkAllowed: false, canShare: false });
   });
   it('reports the saved HTML or definition policy and never opens egress from arbitrary header metadata', () => {
     const bundle = ArtifactHtmlBundleV1Schema.parse({ v: 1, entrypoint: 'index.html', requestedCapabilities: { networkOrigins: ['https://assets.example.test'] },

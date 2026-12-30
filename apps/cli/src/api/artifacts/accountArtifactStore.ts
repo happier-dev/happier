@@ -1114,12 +1114,12 @@ export function createAccountArtifactStore(params: Readonly<{
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' |
     'provenance' | 'provenanceDataEncryptionKey' | 'owner' | 'canManageGrants'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders,
-    publication?: ProjectSourceArtifactReadOptionsV1 & Readonly<{ history?: ResourceDataKeyHistory }>,
+    publication?: ProjectSourceArtifactReadOptionsV1 & Readonly<{ history?: ResourceDataKeyHistory; versionEnvironmentId?: string }>,
     readRecorded: ReadShareAdmissions = publication?.shares ? namedBy(publication.shares) : readRecordedShares(signal),
     receiptOwner?: DeploymentReceiptCustody) => {
     // The Environment owner can open a member's new receipt even though the writer has no member share record.
     const teamManager = canPrepareTeamRecipients(stored);
-    if (codec.mode === 'plain' || (codec.historical && !teamManager) || cannotOpenAuthorNote && !receiptOwner) return;
+    if (codec.mode === 'plain' || (codec.historical && !teamManager) || cannotOpenAuthorNote && !receiptOwner && !publication?.versionEnvironmentId) return;
     const provenanceCodec = teamManager && !publication?.history
       ? await withPredecessorHistory({ signal, authorizationHeaders }, history => openProvenanceCodec(stored, history))
       : await openProvenanceCodec(stored, teamManager ? publication?.history : undefined);
@@ -1128,6 +1128,7 @@ export function createAccountArtifactStore(params: Readonly<{
       sourceQuery.set('projectSourceId', publication.projectSourceId);
       if (publication.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(publication.projectSourcePatch));
     }
+    if (publication?.versionEnvironmentId) sourceQuery.set('versionEnvironmentId', publication.versionEnvironmentId);
     const recipientsLeaf = `recipients${sourceQuery.size ? `?${sourceQuery}` : ''}`;
     let ownerWaits = false;
     let withoutKey: ReadonlySet<string> = new Set();
@@ -1151,7 +1152,8 @@ export function createAccountArtifactStore(params: Readonly<{
         return census;
       },
       commit: async (input) => {
-        const body = { ...input, ...(publication?.projectSourceId ? { projectSourceId: publication.projectSourceId,
+        const body = { ...input, ...(publication?.versionEnvironmentId ? { versionEnvironmentId: publication.versionEnvironmentId } : {}),
+          ...(publication?.projectSourceId ? { projectSourceId: publication.projectSourceId,
           ...(publication.projectSourcePatch ? { projectSourcePatch: publication.projectSourcePatch } : {}) } : {}) };
         return ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(
           await axios.post(accessUrl(stored.id, 'key-envelopes'), body, await authorizedAccessConfig(stored.id, 'key-envelopes', 'POST', signal, authorizationHeaders, body))));
@@ -2315,7 +2317,7 @@ export function createAccountArtifactStore(params: Readonly<{
     });
   };
   /** One creation body; writeNotice passes the notice id it already derived, so creation never derives it twice. */
-  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
+  const create = async (input: Readonly<{ includeAcknowledgedContent?: boolean; creationSource?: string; artifactId?: string; idScope?: ArtifactIdScopeV1; noticeAccountId?: string; owner?: ArtifactOwnerV1; header: Readonly<Record<string, unknown>>; reviewMetadata?: ReviewMetadataWriteV1; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; memoryDecisionSource?: CoordinationMessageRefV1; signal?: AbortSignal; beforeWrite?: () => void | Promise<void>; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; prepareRecipients?: boolean; versionEnvironmentId?: string; receiptEnvironmentOwner?: ArtifactOwnerV1; sealAsOwner?: false }> & ArtifactWriteContent, noticeSourceId?: string, admittedMode?: ConnectedServiceAccountEncryptionMode): Promise<AccountArtifactCreateResult> => {
     input.signal?.throwIfAborted();
     if (input.memoryDecisionSource && typeof input.body !== 'string')
       throw Object.assign(new Error('memory_decision_source_unsupported'), { code: 'memory_decision_source_unsupported' });
@@ -2477,11 +2479,12 @@ export function createAccountArtifactStore(params: Readonly<{
     // Reuse the new content key; only its canonical recipient census is read.
     // A Team's default can share a new Review at once. Its people get the key with it, or at the owner's next look if that fails now.
     const reviewOfProject = Boolean(input.reviewMetadata && 'projectSourceId' in input.reviewMetadata && input.reviewMetadata.projectSourceId);
-    if (input.prepareRecipients || reviewOfProject) {
+    if (input.prepareRecipients || reviewOfProject || input.versionEnvironmentId) {
       const prepared = prepare({ id: artifactId, header, encryptionMode: codec.mode,
         dataEncryptionKey: codec.dataEncryptionKey, provenance: provenance.provenance, provenanceDataEncryptionKey: provenance.provenanceDataEncryptionKey },
-        codec, input.signal, input.authorizationHeaders, undefined, undefined, readReceiptOwner(input.receiptEnvironmentOwner));
-      await (input.prepareRecipients ? prepared : prepared.catch(() => undefined));
+        codec, input.signal, input.authorizationHeaders,
+        input.versionEnvironmentId ? { versionEnvironmentId: input.versionEnvironmentId } : undefined, undefined, readReceiptOwner(input.receiptEnvironmentOwner));
+      await (input.prepareRecipients || input.versionEnvironmentId ? prepared : prepared.catch(() => undefined));
     }
     // The create response contains the committed incumbent on same-id retries.
     // Decode those acknowledged bytes instead of issuing a second content read.

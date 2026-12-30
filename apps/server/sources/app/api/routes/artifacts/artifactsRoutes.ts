@@ -761,12 +761,14 @@ export function artifactsRoutes(app: Fastify) {
     app.get('/v1/artifacts/:id/access/recipients', {
         preHandler: app.authenticate,
         schema: { params: accessParams, querystring: z.strictObject({ projectSourceId: z.optional(z.string().check(z.minLength(1))),
+            versionEnvironmentId: z.optional(z.string().check(z.minLength(1))),
             projectSourcePatch: z.optional(z.pipe(z.pipe(z.string(), z.transform(value => {
                 try { return JSON.parse(value) as unknown; } catch { return value; }
             })), ProjectSourcePublicationPatchV1Schema)) }), response: { 200: ArtifactAccessRecipientCensusResponseV1Schema, ...accessErrors } },
     }, async (request, reply) => {
         const result = await readArtifactRecipientCensus({ actorAccountId: request.userId, artifactId: request.params.id,
             projectSourceId: request.query.projectSourceId, projectSourcePatch: request.query.projectSourcePatch,
+            versionEnvironmentId: request.query.versionEnvironmentId,
             authentication: readSessionAccessAuthenticationFromRequest(request) },
             candidateMutationGuard(request, request.params.id));
         return result.ok ? reply.send(result.value) : reply.code(accessErrorStatus(result.error)).send({ error: result.error });

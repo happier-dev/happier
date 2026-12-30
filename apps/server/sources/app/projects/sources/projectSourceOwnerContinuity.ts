@@ -1,5 +1,5 @@
 import type { ProjectSourceV1, ProjectSourceOwnerV1, ProjectSourceMoveContinuityFailureV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { getArtifactGrantInspectionPolicyV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { parseEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { readDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
@@ -36,6 +36,7 @@ async function recipientsReadyBatchInTx(
     headerReads: ReadonlyMap<string, AdmittedHeaderRead>,
     audience: readonly string[],
     destinationMembers: ReadonlySet<string>,
+    sourceControlled: ReadonlySet<string> = new Set(),
 ): Promise<{ ok: boolean; awaitingSignIn: DocumentRecipientAwaitingSignIn[] } | null> {
     if (artifactIds.length === 0) return { ok: true, awaitingSignIn: [] };
     const uniqueAudience = [...new Set(audience)];
@@ -49,8 +50,10 @@ async function recipientsReadyBatchInTx(
         if (!read?.ok) return null;
         const inspectAudience = read.artifact.access === 'owner'
             || getArtifactGrantInspectionPolicyV1(read.artifact.kindHint ?? null) === 'all';
-        if (!inspectAudience && hasExternalAudience) return null;
-        if (inspectAudience && hasExternalAudience) fullInspectIds.push(artifactId);
+        if (!sourceControlled.has(artifactId) && hasExternalAudience) {
+            if (!inspectAudience) return null;
+            fullInspectIds.push(artifactId);
+        }
         if (read.artifact.encryptionMode === 'e2ee') {
             e2eeArtifactIds.push(artifactId);
             if (read.artifact.access !== 'owner') nonOwnerE2eeIds.push(artifactId);
@@ -278,7 +281,10 @@ export async function readProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountI
     const references = await readProjectSourceContentReferencesInTx(tx, { sourceIds: [input.source.id] });
     const inputs: Parameters<typeof admitDeploymentStoredContentReadsInTx>[2][number][] = references
         .filter(reference => reference.expectedStoredKind !== PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1)
-        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read', owner: input.owner }));
+        .map(reference => ({ reference, expectedStoredKind: reference.expectedStoredKind, access: 'read', owner: input.owner,
+            // A saved Version reference is already the Source's custody, including during Move.
+            ...(reference.expectedStoredKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 ? { sourceControlsContent: true } : {}),
+        }));
     const uniqueArtifactIds = [...new Set(references.map(reference => reference.contentArtifactId))];
     const headerReads = uniqueArtifactIds.length === 0
         ? new Map<string, AdmittedHeaderRead>()
@@ -289,7 +295,9 @@ export async function readProjectSourceOwnerContinuityInTx(tx: Tx, actorAccountI
         input.source,
         ...(input.owner.kind === 'team' ? [{ ...input.source, owner: input.owner, audience: [] }] : []),
     ]);
-    const readiness = await recipientsReadyBatchInTx(tx, actorAccountId, uniqueArtifactIds, headerReads, audience, new Set(destinationMembers));
+    const versionContents = new Set(references.flatMap(reference => reference.expectedStoredKind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1
+        ? [reference.contentArtifactId] : []));
+    const readiness = await recipientsReadyBatchInTx(tx, actorAccountId, uniqueArtifactIds, headerReads, audience, new Set(destinationMembers), versionContents);
     if (!readiness) return 'source_move_documents_unavailable';
     const details = readiness.awaitingSignIn.length ? { documentRecipientsAwaitingSignIn: readiness.awaitingSignIn } : null;
     if (!readiness.ok) return details ? { error: 'source_move_documents_unavailable', details } : 'source_move_documents_unavailable';

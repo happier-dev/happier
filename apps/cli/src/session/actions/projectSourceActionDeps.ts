@@ -7,7 +7,7 @@ import { projectConfirmedActionHttpRefusal } from '@happier-dev/protocol/actions
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol';
 import { projectActionFailureCauseV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
-import { admitProjectSourceAttachmentV1, changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { admitProjectSourceAttachmentV1, changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceVersionMovePortsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { LEVELED_SESSION_SETTINGS_HTTP_PROJECTION_V1 } from '@happier-dev/protocol/teams';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { isReviewRecordWriteActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
@@ -39,6 +39,7 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       | Promise<Readonly<Record<string, string>> | null>;
   readArtifact?(ref: Parameters<SourceArtifactReader>[0], options: Parameters<SourceArtifactReader>[1],
     context: ActionExecutorContext): ReturnType<SourceArtifactReader>;
+  versionMove?(context: ActionExecutorContext): ProjectSourceVersionMovePortsV1 | undefined;
   /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
   prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context: ActionExecutorContext): Promise<unknown>;
   prepareTelemetryCollectorGrant?(input: ReturnType<typeof ProjectSourcesUpdateInputV1Schema.parse>, context: ActionExecutorContext, shares?: ItemSharesV1):
@@ -152,7 +153,7 @@ export function createCliProjectSourceActionDeps(params: Readonly<{
       const updated = await request('projects.sources.update', input.serverId, `/v1/projects/sources/${encodeURIComponent(input.sourceId)}`, 'PATCH', input,
         ProjectSourcesUpdateOutputV1Schema, context,
         attachment?.kind === 'attach' || changesProjectSourceAudienceV1(input) ? () => prepareProjectSourceUpdateV1({
-          input, signal: context.signal, ...(shares ? { shares } : {}),
+          input, signal: context.signal, versionMove: params.versionMove?.(context), ...(shares ? { shares } : {}),
           prepareTelemetryCollectorGrant: params.prepareTelemetryCollectorGrant
             ? request => params.prepareTelemetryCollectorGrant!(request, context, shares) : undefined,
           readSource: () => request('projects.sources.read', input.serverId,

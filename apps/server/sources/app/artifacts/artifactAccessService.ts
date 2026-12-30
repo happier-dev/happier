@@ -60,7 +60,7 @@ import { projectTeamGroupNameForRecipient } from '@/app/teams/groups/privateLabe
 import { APPROVAL_ARTIFACT_KINDS_V1, isApprovalArtifactSubjectIndexedKindV1,
     type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import type { DeploymentArtifactContentReferenceV1 } from '@happier-dev/protocol';
-import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import type { ArtifactTemplateAcceptedVersionInputV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { projectAdmittedTemplateAcceptedVersionsInTx, writeAdmittedTemplateAcceptedVersionInTx } from './artifactTemplateAcceptedVersionStorage';
@@ -2373,7 +2373,7 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
 
 /** Current audience plus verified binding and envelope state for a key-holding host. */
 export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ actorAccountId: string; artifactId: string;
-    projectSourceId?: string; projectSourcePatch?: ProjectSourcePublicationPatchV1; authentication?: SessionAccessAuthentication }>,
+    projectSourceId?: string; projectSourcePatch?: ProjectSourcePublicationPatchV1; versionEnvironmentId?: string; authentication?: SessionAccessAuthentication }>,
     mutationGuard?: ArtifactMutationTransactionGuard,
 ): Promise<AccessResult<ArtifactAccessRecipientCensusResponseV1>> {
     if (input.projectSourcePatch && !input.projectSourceId) return { ok: false, error: 'artifact_access_forbidden' };
@@ -2381,8 +2381,8 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
         ...artifactAccessFactsSelect(input.actorAccountId), kind: true, dataEncryptionKey: true, provenanceDataEncryptionKey: true,
     } });
     if (!row) return { ok: false, error: "artifact_not_found" };
-    const publicationReaders = input.projectSourceId ? await readArtifactSourcePublicationReadersInTx(tx, {
-        ...input, artifact: row, projectSourceId: input.projectSourceId }) : [];
+    const publicationReaders = input.projectSourceId || input.versionEnvironmentId
+        ? await readArtifactSourcePublicationReadersInTx(tx, { ...input, artifact: row }) : [];
     if (!publicationReaders) {
         // A caller with no access to this artifact cannot tell it from a missing one.
         const visible = resolveArtifactAccessFromFacts((await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId,
@@ -2396,10 +2396,12 @@ export async function readArtifactRecipientCensusInTx(tx: Tx, input: Readonly<{ 
     if (mutationGuard && !candidateAdmission) return { ok: false, error: 'artifact_access_forbidden' };
     const sourceReaders = [...publicationReaders, ...(candidateAdmission?.sourceReaders ?? [])];
     const admitted = (await withArtifactAccessFactsInTx(tx, [row], input.actorAccountId, undefined, undefined, input.authentication))[0]!;
-    const access = resolveArtifactAccessFromFacts({ ...admitted, sourceReaderAccounts: [...admitted.sourceReaderAccounts, ...sourceReaders] }, input.actorAccountId);
+    const versionPublication = row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1
+        && (input.versionEnvironmentId !== undefined || input.projectSourcePatch !== undefined);
+    const access = resolveArtifactAccessFromFacts(versionPublication ? admitted : { ...admitted, sourceReaderAccounts: [...admitted.sourceReaderAccounts, ...sourceReaders] }, input.actorAccountId);
     if (!access) return { ok: false, error: "artifact_not_found" };
     if (!access.encryptionMode) return { ok: false, error: "artifact_content_unavailable" };
-    const inspectAudience = mayInspectArtifactAudience(row.kind, access);
+    const inspectAudience = versionPublication || mayInspectArtifactAudience(row.kind, access);
     const audienceFacts = inspectAudience ? (await readArtifactAudienceRowsInTx(tx, [input.artifactId]))[0] : undefined;
     const audience = audienceFacts ? [...new Set([...resolveArtifactAudienceFromFacts(audienceFacts),
         ...sourceReaders.map(reader => reader.accountId)])] : [input.actorAccountId];
@@ -2481,14 +2483,15 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
 ): Promise<AccessResult<ArtifactRecipientKeyEnvelopeCommitResponseV1>> {
     if (input.projectSourcePatch && !input.projectSourceId) return { ok: false, error: 'artifact_access_forbidden' };
     // The owed list names no Source, so readers of a setup or of telemetry pins come from the Sources that carry it.
+    const scoped = input.projectSourceId !== undefined || input.versionEnvironmentId !== undefined;
     const sourceRow = await tx.artifact.findFirst({ where: { ...artifactAddress(input.artifactId),
-        ...(input.projectSourceId ? {} : { kind: { in: [...projectSourceDirectContentStoredKinds] }, accountId: input.actorAccountId }) },
+        ...(scoped ? {} : { kind: { in: [...projectSourceDirectContentStoredKinds] }, accountId: input.actorAccountId }) },
         select: artifactAccessFactsSelect() });
-    const publicationReaders = !sourceRow ? [] : input.projectSourceId
-        ? await readArtifactSourcePublicationReadersInTx(tx, { ...input, artifact: sourceRow, projectSourceId: input.projectSourceId })
+    const publicationReaders = !sourceRow ? [] : scoped
+        ? await readArtifactSourcePublicationReadersInTx(tx, { ...input, artifact: sourceRow })
         : (await readDirectSourceContentReadersInTx(tx, { actorAccountId: input.actorAccountId, artifacts: [sourceRow],
             authentication: input.authentication })).get(input.artifactId) ?? [];
-    if (input.projectSourceId && (!sourceRow || !publicationReaders)) return { ok: false, error: 'artifact_access_forbidden' };
+    if (scoped && (!sourceRow || !publicationReaders)) return { ok: false, error: 'artifact_access_forbidden' };
     const admission = await admitArtifactMutationInTx(tx, input, mutationGuard, { intent: 'content',
         additionalAccountIds: publicationReaders?.map(reader => reader.accountId) });
     if (!admission) {
@@ -2507,7 +2510,8 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     const recipientFacts = candidateReaders.length === 0 ? currentFacts : {
         ...currentFacts, sourceReaderAccounts: [...currentFacts.sourceReaderAccounts, ...candidateReaders],
     };
-    const access = resolveArtifactAccessFromFacts(recipientFacts, input.actorAccountId);
+    const versionContent = row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1;
+    const access = resolveArtifactAccessFromFacts(versionContent ? currentFacts : recipientFacts, input.actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
     if (access.encryptionMode === 'plain') return { ok: false, error: 'data_key_not_required' };
     if (access.encryptionMode !== 'e2ee') return { ok: false, error: 'artifact_content_unavailable' };
@@ -2525,7 +2529,8 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
         return header.ok ? projectArtifactRevisionMetadata(header.artifact, row!) : header;
     }
     const teamOwned = access.owner.kind === 'team';
-    const mayRepairAudience = teamOwned ? access.canManageGrants : mayInspectArtifactAudience(row.kind, access);
+    const mayRepairAudience = (versionContent && scoped)
+        || (teamOwned ? access.canManageGrants : mayInspectArtifactAudience(row.kind, access));
     if (!mayRepairAudience && input.recipientKeyEnvelopes.some(envelope => envelope.recipientAccountId !== input.actorAccountId)) {
         return { ok: false, error: 'artifact_access_forbidden' };
     }
@@ -2577,8 +2582,11 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
         recipientKeyEnvelopes = recipientKeyEnvelopes.filter(({ recipientAccountId }) =>
             recipientAccountId === input.actorAccountId || owed.has(recipientAccountId));
     }
+    const admittedRecipients = versionContent ? new Set([
+        ...resolveArtifactAudienceFromFacts(audience!), ...candidateReaders.map(reader => reader.accountId),
+    ]) : undefined;
     const committed = await applyArtifactRecipientKeyEnvelopesInTx(tx,
-        { ...input, recipientKeyEnvelopes, ownerSelfRefreshAccountId }, artifactGrantFacts(audienceFacts));
+        { ...input, recipientKeyEnvelopes, ownerSelfRefreshAccountId }, artifactGrantFacts(audienceFacts), admittedRecipients);
     return { ok: true, value: { ...committed, skippedRecipientAccountIds: [...committed.skippedRecipientAccountIds,
         ...input.recipientKeyEnvelopes.filter(envelope => !recipientKeyEnvelopes.includes(envelope)).map(envelope => envelope.recipientAccountId)] } };
 }
@@ -2591,7 +2599,7 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
     actorAccountId?: string;
     ownerSelfRefreshAccountId?: string;
 }>, admittedFacts?: ReturnType<typeof artifactGrantFacts>,
-    teamAudience?: ReadonlySet<string>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
+    admittedRecipients?: ReadonlySet<string>): Promise<ArtifactRecipientKeyEnvelopeCommitResponseV1> {
     const newlyReadable = new Set<string>();
     const adapter: typeof artifactRecipientEnvelopeStorageAdapter = { ...artifactRecipientEnvelopeStorageAdapter,
         ...(admittedFacts ? { readAccessFactsInTx: async () => admittedFacts } : {}),
@@ -2606,8 +2614,9 @@ export async function applyArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Read
                 admittedAccountIds: accountIds });
         },
     };
-    if (teamAudience) return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
-        resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, admittedRecipientAccountIds: teamAudience,
+    if (admittedRecipients) return applyAdmittedResourceRecipientKeyEnvelopesInTx(tx, adapter, {
+        resourceId: input.artifactId, recipientKeyEnvelopes: input.recipientKeyEnvelopes, admittedRecipientAccountIds: admittedRecipients,
+        ownerSelfRefreshAccountId: input.ownerSelfRefreshAccountId,
     });
     return applyResourceRecipientKeyEnvelopesInTx(tx, adapter, { ...input, resourceId: input.artifactId });
 }

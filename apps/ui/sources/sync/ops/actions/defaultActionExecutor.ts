@@ -2213,7 +2213,7 @@ function deferActionPort<T>(create: () => T): () => T {
     ? deferActionPort(() => createUiDeploymentActionDeps(accountContext, opts?.deliverDeploymentInventoryArtifacts, opts?.hostedDeploymentBrokerEntry)) : undefined;
   const readProjectSourceRecipients = deferActionPort(() => {
     const deploymentAction = readDeploymentActionDeps?.()?.deploymentAction;
-    return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction) : undefined;
+    return accountContext && deploymentAction ? createUiProjectSourceRecipientDelivery(accountContext, deploymentAction, homeDomainAction) : undefined;
   });
   const privateLabelPrepare = accountContext ? createPrivateLabelActionPreparer(accountContext) : undefined;
   const prepareApiTokenAuthoringHost = (deployment: AccountApiTokenDeploymentInputV1 | null | undefined): ApiTokenDeploymentAuthoringHost => {
@@ -5489,6 +5489,7 @@ function deferActionPort<T>(create: () => T): () => T {
     },
     ...(accountContext ? createProjectSourceActionDeps(accountContext, {
       listedRequirements: opts?.listedProjectSourceRequirements,
+      versionMove: context => readProjectSourceRecipients()?.versionMove(context),
       prepareDeploymentRecipients: (input, context) => readProjectSourceRecipients()?.prepareDeploymentRecipients(input, context) ?? Promise.resolve(),
       prepareTelemetryCollectorGrant: (input, context, shares) =>
         readProjectSourceRecipients()?.prepareTelemetryCollectorGrant(input, context, shares) ?? Promise.resolve(undefined),

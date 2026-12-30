@@ -64,7 +64,7 @@ export function createDeploymentVersionActions(lifetime: ServerAccountScopeLifet
         if (!admitted.success) return refusal('invalid_action_output');
         if (!admitted.data.ok) return beforeWrite({ ...failed(admitted.data.error), details: admitted.data });
         try {
-            const content = await prepareDeploymentVersionContent(lifetime, admitted.data.source.owner, environmentId, draft, requireReference);
+            const content = await prepareDeploymentVersionContent(lifetime, admitted.data.source, environmentId, draft, requireReference);
             return apply(content);
         } catch (error) {
             const cause = projectActionFailureCauseV1(error, 'deployment.artifact.prepare', { allowUnknownErrorCode: true });

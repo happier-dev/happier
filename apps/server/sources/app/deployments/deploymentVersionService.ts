@@ -1,3 +1,4 @@
+import { readProjectSourceContentReferencesInTx } from '@/app/projects/sources/projectSourceContentReferences';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -47,6 +48,7 @@ import { canDeployDeploymentEnvironment, deploymentFailure, resolveDeploymentEnv
 import { deploymentWriteIsolationLevel, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from './deploymentEnvironmentService';
 import { DeploymentWriteEffect, prepareDeploymentPagePublication, storeDeploymentPageFiles } from './deploymentPagePublication';
 import { readDeploymentDomainAnalyticsOrigins } from './deploymentReadService';
+import { acquireArtifactPublicationLocksInTx } from '@/app/artifacts/artifactAccessService';
 import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx, readPlainDeploymentContentsInTx } from './deploymentStoredContent';
 
 import { setHostedDeploymentVersionMorningInTx } from '@/app/automations/deploymentVersionCloseOccurrence';
@@ -96,16 +98,22 @@ async function admitOriginsInTx(tx: Tx, actor: string, owner: DeploymentSourceAd
 
 async function prepareContentInTx(tx: Tx, actor: string, admission: DeploymentSourceAdmission,
     input: z.infer<typeof DeploymentVersionSaveInputV1Schema>): Promise<PreparedVersionContent | DeploymentFailure | undefined> {
-    const { owner } = admission;
     if (input.content) {
         const content = {
             contentArtifactId: input.content.artifactId, contentHeaderVersion: input.content.headerVersion,
             contentBodyVersion: input.content.bodyVersion,
         };
-        return await admitDeploymentStoredContentInTx(tx, actor, owner, content, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) ?? { content };
+        const publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [admission.source]);
+        await acquireArtifactPublicationLocksInTx(tx, content.contentArtifactId, [actor, ...publicationAccountIds]);
+        const stagedOwner = { kind: 'account', accountId: actor } as const;
+        const invalid = await admitDeploymentStoredContentInTx(tx, actor, stagedOwner, content, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1);
+        if (invalid) return invalid;
+        const references = await readProjectSourceContentReferencesInTx(tx, { artifactIds: [content.contentArtifactId],
+            storedKind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 });
+        if (references.some(ref => ref.environmentId !== input.environmentId)) return deploymentFailure('deployment_content_unavailable');
+        return { content, publicationAccountIds };
     }
     if (!input.draft) return undefined;
-    if (owner.kind !== 'account' || owner.accountId !== actor) return deploymentFailure('deployment_access_denied');
     const account = await tx.account.findUnique({ where: { id: actor }, select: { encryptionMode: true } });
     if (account?.encryptionMode !== 'plain') return deploymentFailure('deployment_content_unavailable');
     const publicationAccountIds = await resolveProjectSourceAudienceInTx(tx, [admission.source]);

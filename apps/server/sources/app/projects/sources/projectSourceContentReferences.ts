@@ -1,6 +1,6 @@
 import {
     DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1,
     SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_STORED_KIND_V1,
 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
@@ -10,6 +10,9 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 
+import type { canDeployDeploymentEnvironment } from '@/app/deployments/deploymentAdmission';
+import { deploymentEnvironmentPrincipalSelect } from '@/app/deployments/deploymentEnvironmentDeployers';
+
 export interface ProjectSourceContentReference {
     readonly projectSourceId: string;
     readonly contentArtifactId: string;
@@ -17,6 +20,7 @@ export interface ProjectSourceContentReference {
     readonly contentBodyVersion: number;
     readonly expectedStoredKind: string;
     readonly environmentId?: string;
+    readonly versionEnvironment?: Parameters<typeof canDeployDeploymentEnvironment>[1];
     readonly targetLinkId?: string;
     readonly receiptTargetLinkId?: string;
     readonly deploymentReceiptState?: string;
@@ -94,6 +98,13 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 select: { environment: { select: { projectSourceId: true } }, environmentId: true,
                     state: true, targetLinkId: true, requestedByAccountId: true, ...contentSelect } })
             : [];
+        const versions = includesKind(DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1)
+            ? await tx.deploymentVersion.findMany({
+                where: { ...artifactWhere, environment: { ...sourceWhere, ...('sourceIds' in input ? { deletedAt: null } : {}) } },
+                select: { environmentId: true, environment: { select: { projectSourceId: true, deletedAt: true,
+                    deployerMode: true, principals: deploymentEnvironmentPrincipalSelect } }, ...contentSelect },
+            })
+            : [];
         const domains = includesKind(DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1)
             ? await tx.deploymentDomain.findMany({
                 where: { ...environmentWhere, ...artifactWhere, ...('sourceIds' in input ? { deletedAt: null } : {}) },
@@ -120,6 +131,13 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                     ...(createdByAccountId ? { hostedDeploymentAuthorAccountId: createdByAccountId } : {}) });
             }
         }
+        for (const { environment, environmentId, contentArtifactId, contentHeaderVersion, contentBodyVersion } of versions) {
+            if (contentArtifactId && contentHeaderVersion !== null && contentBodyVersion !== null) {
+                references.push({ projectSourceId: environment.projectSourceId, contentArtifactId, contentHeaderVersion,
+                    contentBodyVersion, environmentId, expectedStoredKind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+                    versionEnvironment: environment });
+            }
+        }
         for (const { environment, ...content } of domains) {
             if (content.contentArtifactId !== null) {
                 references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
@@ -133,7 +151,7 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
 export const projectSourceDeploymentContentStoredKinds: readonly string[] = [
     PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
     DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1,
-    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
+    DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
 ];
 
 export function isProjectSourceContentStoredKind(kind: string | null): boolean {

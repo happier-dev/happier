@@ -5,6 +5,7 @@ import { DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actio
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentReadAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { shareArtifactWithV1 } from '@happier-dev/protocol/actions/executor/artifactShares';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ARTIFACT_LIBRARY_ITEM_OWN_KEY_PURPOSE_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1 } from '@happier-dev/protocol/prompts/library/artifactFolderActionIdsV1';
 import { buildItemSharesKvKeyV1, emptyItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
@@ -131,6 +132,21 @@ describe('Artifacts and the owner\'s own record of whom they shared with', () =>
     await f.record(document => shareArtifactWithV1(document, ids[1]!, { kind: 'team', teamId: 'team-1' }));
     await f.store.read(ids[1]!);
     expect(f.holders(ids[1]!)).toEqual(['carol', 'dave']);
+  });
+
+  it('prepares an encrypted version draft only for the locally recorded recipients', async () => {
+    const f = await fixture();
+    const environmentId = 'version-environment';
+    const artifactId = '42cef420-0214-4aeb-97ce-0e69c65fd9dc';
+    f.home.grant('carol');
+    f.home.grant('dave');
+    await f.record(document => shareArtifactWithV1(document, artifactId, carol));
+    await f.store.create({
+      artifactId,
+      header: { kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, environmentId, title: 'Version' },
+      body: 'Private version wording', versionEnvironmentId: environmentId,
+    });
+    expect(f.holders(artifactId)).toEqual(['carol']);
   });
 
   it('delivers a share to the person it names now, not to everybody the Home lists', async () => {

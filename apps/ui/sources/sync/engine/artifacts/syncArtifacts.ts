@@ -21,6 +21,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/execut
 import { doesApprovalInventoryKindMatchHeader, isArtifactRowClassified, type ArtifactInventoryPublication } from '@/sync/domains/artifacts/artifactInventory';
 import { resolveArtifactReadOnlyViewer } from '@/components/artifacts/artifactReadOnlyViewer';
 import { resolveFileViewerKind } from '@/scm/utils/filePresentation';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { deriveArtifactKindV1, deriveArtifactKindWriteItemV1, resolveArtifactDataKeyPurposeV1, resolveArtifactLibraryItemOwnKeyPurposeV1, shouldSealArtifactOwnDataKeyCopyV1, tryDeriveArtifactStoredKindV1, writeArtifactKindBatchesV1,
     type ArtifactKindWriteBatchInputV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { deriveApprovalArtifactQueryHintsV1, isApprovalArtifactKindV1, type ApprovalArtifactStateV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -1524,6 +1525,7 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
 
 type ArtifactBodyReadParams = {
     projectSourceId?: string;
+    versionEnvironmentId?: string;
     /** The person attaches this Artifact to that Project now. */
     attaching?: true;
     projectSourcePatch?: ArtifactApiOptions['projectSourcePatch'];
@@ -1551,7 +1553,7 @@ export async function fetchArtifactWithBodyFromApi(params: ArtifactBodyReadParam
 export async function fetchArtifactDetailFromApi(params: ArtifactBodyReadParams): Promise<OpenedArtifactDetail | null> {
     // Keyless/inspection reads retain locked rows without demanding a census.
     // Source publication reads this exact row, then acquires its scoped census.
-    if (!params.encryption || params.prepareRecipientKeys === false || params.projectSourceId) {
+    if (!params.encryption || params.prepareRecipientKeys === false || params.projectSourceId || params.versionEnvironmentId) {
         try {
             throwIfAborted(params.signal);
             const artifact = await fetchArtifactApi(params.credentials, params.artifactId, params);
@@ -1624,6 +1626,7 @@ export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadP
 /** Both authenticated read forms open content and prepare keys through the same owner. */
 async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     projectSourceId?: string;
+    versionEnvironmentId?: string;
     attaching?: true;
     projectSourcePatch?: ArtifactApiOptions['projectSourcePatch'];
     ownerOnly?: boolean;
@@ -1644,18 +1647,21 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     const opened = await decryptArtifactWithBody(params);
     throwIfAborted(params.signal);
     const census = params.recipientCensus;
+    const versionPublication = opened?.rawHeader?.kind === DEPLOYMENT_VERSION_ARTIFACT_KIND_V1
+        && (params.versionEnvironmentId === opened.rawHeader.environmentId && params.versionEnvironmentId !== undefined
+            || params.projectSourcePatch !== undefined);
     const preparesSourceKeys = params.projectSourceId
         && (params.attaching || params.projectSourcePatch || artifact.access === 'owner')
         && (artifact.owner?.kind !== 'team' || artifact.canManageGrants === true);
     if (opened?.isDecrypted && opened.storageMode === 'e2ee' && params.prepareRecipientKeys !== false
-        && (census || preparesSourceKeys)) {
+        && (census || preparesSourceKeys || versionPublication)) {
         const key = artifactDataKeys.get(artifact.id);
         // A Project Source can locate many kinds of content. Only Project Setup
         // publication prepares keys against the selected Source's audience.
         if (!key || key.envelope !== artifact.dataEncryptionKey) {
             throw Object.assign(new Error('artifact_content_unavailable'), { code: 'artifact_content_unavailable' });
         }
-        const sourcePublication = params.projectSourcePatch !== undefined || artifact.kindHint === PROJECT_SETUP_ARTIFACT_KIND_V1;
+        const sourcePublication = versionPublication || params.projectSourcePatch !== undefined || artifact.kindHint === PROJECT_SETUP_ARTIFACT_KIND_V1;
         const accessApi = createArtifactAccessApi(params.credentials, sourcePublication ? params
             : { ...params, projectSourceId: undefined, projectSourcePatch: undefined });
         await runArtifactRecipientKeyPreparationV1({
@@ -1668,7 +1674,7 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
                 ...(params.attaching && params.projectSourceId ? { publishedTo: params.projectSourceId } : {}),
                 readRecorded: params.readShareAdmissions ?? readRecordedArtifactShares(params),
                 readOpenedItem: () => openArtifactForSealing(key.dataKey, key.provenanceDataKey, artifact) }),
-            readCensus: () => params.projectSourceId ? accessApi.readRecipients(artifact.id, params.signal) : Promise.resolve(census!),
+            readCensus: () => params.projectSourceId || versionPublication ? accessApi.readRecipients(artifact.id, params.signal) : Promise.resolve(census!),
             commit: input => accessApi.commitKeyEnvelopes(input, params.signal),
         });
     }

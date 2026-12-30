@@ -17,7 +17,7 @@ import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol
 import type { CredentialAuthorityKind } from '@/auth/context/credentialAuthority';
 import type { ServerFetch } from '@/sync/http/client';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
-import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
+import { changesProjectSourceAudienceV1, prepareProjectSourceUpdateV1, type ProjectSourceArtifactReadOptionsV1, type ProjectSourceVersionMovePortsV1 } from '@happier-dev/protocol/projects/sources/projectSourceAttachmentAdmissionV1';
 import { isPresentUserHostInvocation } from '@happier-dev/protocol/actions/invocationAuthority';
 import { withUiPromptLibraryArtifactReader } from '@/sync/ops/promptLibrary/promptLibraryArtifactStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -85,6 +85,7 @@ async function readProjectSourceBatch(transport: CapturedServerReadTransport, so
 export function createProjectSourceActionDeps(account: SourceAccountPort, options: Readonly<{
     /** Reuse Source metadata admitted by the catalog for this requirement-name read. */
     listedRequirements?: ListedProjectSourceRequirements;
+    versionMove?(context?: ActionExecutorContext): ProjectSourceVersionMovePortsV1 | undefined;
     /** Keyholder delivery of the Source's deployment content to its committed audience (best effort). */
     prepareDeploymentRecipients?(input: Readonly<{ serverId: string; projectSourceId: string; shares?: ItemSharesV1 }>, context?: ActionExecutorContext): Promise<unknown>;
     prepareTelemetryCollectorGrant?(input: ProjectSourcesUpdateInputV1, context?: ActionExecutorContext, shares?: ItemSharesV1):
@@ -204,7 +205,7 @@ export function createProjectSourceActionDeps(account: SourceAccountPort, option
                     const openedSource = opened?.accountId === account.accountId
                         && areServerProfileIdentifiersEquivalent(opened.serverId, account.serverId) ? opened.source : undefined;
                     const admission = await prepareProjectSourceUpdateV1({
-                        input, openedSource, signal: context?.signal, ...(shares ? { shares } : {}),
+                        input, openedSource, signal: context?.signal, versionMove: options.versionMove?.(context), ...(shares ? { shares } : {}),
                         prepareTelemetryCollectorGrant: options.prepareTelemetryCollectorGrant
                             ? request => options.prepareTelemetryCollectorGrant!(request, context, shares) : undefined,
                         readSource: () => request(`/v1/projects/sources/${encodeURIComponent(input.sourceId)}?serverId=${encodeURIComponent(input.serverId)}`,

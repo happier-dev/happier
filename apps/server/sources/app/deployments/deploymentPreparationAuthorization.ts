@@ -729,7 +729,7 @@ export async function isDeploymentEnvironmentHttpReadInAdmittedScopeInTx(tx: Tx,
     const url = new URL(proof.path, 'http://home.invalid');
     const path = /^\/v1\/deployments\/environments\/([^/?#]+)$/u.exec(url.pathname);
     const versionDraft = url.searchParams.get('versionDraft');
-    if (versionDraft !== null && (!approvalProjection || versionDraft !== 'true'
+    if (versionDraft !== null && (!approvalProjection
         || binding.actionId !== deploymentActionIds.DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1)) return false;
     if (!path || url.hash || url.searchParams.size !== (approvalProjection ? 2 : 1) + Number(versionDraft !== null)) return false;
     let environmentId: string;
@@ -1776,17 +1776,26 @@ export async function readDeploymentEnvironmentContentPreparationHttpPurpose(tx:
                 && proof.path === deploymentVersionWriteHttpPathV1(binding.actionId)
                     .replace(':environmentId', encodeURIComponent(environmentId));
         }
+        const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId });
+        const access = `/v1/artifacts/${encodeURIComponent(id)}/access`;
+        if (proof.path === `${access}/recipients?versionEnvironmentId=${encodeURIComponent(environmentId)}`) {
+            return proof.method.toUpperCase() === 'GET' && proof.body === undefined
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id, versionEnvironmentId: environmentId }));
+        }
+        if (proof.path === `${access}/key-envelopes`) {
+            const body = readBodyRecord(proof.body);
+            return proof.method.toUpperCase() === 'POST' && body !== null && body.artifactId === id
+                && body.versionEnvironmentId === environmentId && body.projectSourceId === undefined && body.projectSourcePatch === undefined
+                && (proof.routeInput === undefined || sameStrictJsonValue(proof.routeInput, { id, ...body }));
+        }
         if (proof.path !== '/v1/artifacts') return null;
         const artifact = readBodyRecord(proof.body);
         if (!artifact || artifact.owner !== undefined || artifact.recipientKeyEnvelopes !== undefined || artifact.idScope !== undefined)
             return false;
-        const id = createDeploymentEnvironmentContentArtifactIdV1({ ...binding, environmentId });
-        if (await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId, proof,
-            id, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) !== true) return false;
-        const environment = await tx.deploymentEnvironment.findFirst({ where: { id: environmentId, deletedAt: null },
-            select: { projectSourceId: true } });
-        const owner = environment ? await readProjectSourceOwnerInTx(tx, environment.projectSourceId) : null;
-        return owner?.kind === 'account' && owner.accountId === binding.accountId;
+        // The signed root admits the requester and Environment. This child may stage only
+        // its private Account Artifact. Neither creation nor this proof grants it readers.
+        return await readDeploymentPrivateCandidatePublicationHttpPurpose(tx, environmentId, proof,
+            id, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1);
     }
     const native = binding.deploymentNativeAdmission;
     if (binding.actionId === DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1

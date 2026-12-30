@@ -207,6 +207,7 @@ export type ArtifactApiOptions = Readonly<{
     audience?: 'received';
     /** Exact Source parent whose selected setup attachment admits this read. */
     projectSourceId?: string;
+    versionEnvironmentId?: string;
     projectSourcePatch?: ProjectSourcePublicationPatchV1;
     serverId?: string;
     coarseKind?: ArtifactCoarseKindV1;
@@ -679,7 +680,7 @@ export async function postArtifactKindWriteBatch(credentials: AuthCredentials, i
 }
 
 /** The existing Artifact HTTP owner carries grants and fenced recipient keys. */
-export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick<ArtifactApiOptions, 'request' | 'serverId' | 'readTransport' | 'projectSourceId' | 'projectSourcePatch'> = {}) {
+export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick<ArtifactApiOptions, 'request' | 'serverId' | 'readTransport' | 'projectSourceId' | 'projectSourcePatch' | 'versionEnvironmentId'> = {}) {
     // A null Artifact addresses the caller's owned set (`/v1/artifacts/access/<leaf>`).
     const send = async <T>(artifactId: string | null, leaf: string, schema: { parse: (value: unknown) => T },
         method?: string, input?: unknown, signal?: AbortSignal,
@@ -695,6 +696,7 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
                 sourceQuery.set('projectSourceId', opts.projectSourceId);
                 if (opts.projectSourcePatch) sourceQuery.set('projectSourcePatch', JSON.stringify(opts.projectSourcePatch));
             }
+            if (leaf === 'recipients' && opts.versionEnvironmentId) sourceQuery.set('versionEnvironmentId', opts.versionEnvironmentId);
             const base = artifactId === null ? '/v1/artifacts' : `/v1/artifacts/${encodeURIComponent(artifactId)}`;
             const path = `${base}/access/${leaf}${sourceQuery.size ? `?${sourceQuery}` : ''}`;
             const conditional = !method && leaf === 'grants'
@@ -755,6 +757,7 @@ export function createArtifactAccessApi(credentials: AuthCredentials, opts: Pick
             send(null, 'recipients/owed', ArtifactOwedRecipientCensusPageV1Schema, undefined, undefined, signal, { cursor: cursor ?? undefined }),
         commitKeyEnvelopes: (input: ArtifactRecipientKeyEnvelopeCommitInputV1, signal?: AbortSignal) =>
             send(input.artifactId, 'key-envelopes', ArtifactRecipientKeyEnvelopeCommitResponseV1Schema, 'POST', { ...input,
+                ...(opts.versionEnvironmentId ? { versionEnvironmentId: opts.versionEnvironmentId } : {}),
                 ...(opts.projectSourceId ? { projectSourceId: opts.projectSourceId,
                     ...(opts.projectSourcePatch ? { projectSourcePatch: opts.projectSourcePatch } : {}) } : {}) }, signal),
     };

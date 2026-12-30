@@ -60,7 +60,7 @@ import { accountEncryptionCurrentnessSelect, projectAccountEncryptionCurrentness
 import { readDeploymentTargetLinkArtifactV1 } from '@happier-dev/deployment-protocol';
 import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import type { HostedDeploymentBrokerEntryV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
-import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
+import { DeploymentApprovalEnvironmentInputV1Schema, DeploymentApprovalEnvironmentResultV1Schema, VERSION_DRAFT_SOURCE_PROJECTION_V1 } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { readArtifactHeadersForCallerInTx, readArtifactsForCallerInTx, readBodiesForAdmittedArtifactHeadersInTx,
     type ArtifactListItemForCaller } from '@/app/artifacts/artifactAccessService';
 import { projectArtifactHttpRead } from '@/app/artifacts/artifactHttpRead';
@@ -75,14 +75,13 @@ type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest
 
 /** Approval needs the admitted relationship, never private definition or Link content. */
 export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccountId: string,
-    input: Readonly<{ serverId: string; environmentId: string; versionDraft?: 'true' }>, authentication: DeploymentAuthentication,
+    input: Readonly<Omit<ReturnType<typeof DeploymentApprovalEnvironmentInputV1Schema.parse>, 'projection'>>, authentication: DeploymentAuthentication,
     admittedEnvironmentId?: string,
 ) {
     const loaded = input.versionDraft || admittedEnvironmentId === undefined
         ? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication)
         : null;
     if (input.versionDraft && (!loaded?.ok || loaded.row.deletedAt
-        || loaded.admission.owner.kind !== 'account' || loaded.admission.owner.accountId !== actorAccountId
         || !canDeployDeploymentEnvironment(loaded.admission, loaded.row))) return deploymentFailure('deployment_access_denied');
     if (loaded && !loaded.ok) return loaded;
     const environment = loaded?.row ?? await tx.deploymentEnvironment.findUnique({ where: { id: admittedEnvironmentId ?? input.environmentId },
@@ -93,6 +92,7 @@ export async function readDeploymentApprovalEnvironmentInTx(tx: Tx, actorAccount
     const previewTemplateEnvironmentId = readDeploymentPreviewTemplateEnvironmentId(environment);
     return DeploymentApprovalEnvironmentResultV1Schema.parse({ ok: true, environment: {
         id: environment.id, projectSourceId: environment.projectSourceId, purpose: environment.purpose,
+        ...(input.versionDraft === VERSION_DRAFT_SOURCE_PROJECTION_V1 && loaded?.ok ? { projectOwner: loaded.admission.owner } : {}),
         ...(environment.previewCompanionOfEnvironmentId ? { previewCompanionOfEnvironmentId: environment.previewCompanionOfEnvironmentId } : {}),
         ...(previewTemplateEnvironmentId ? { previewTemplateEnvironmentId } : {}),
     } });

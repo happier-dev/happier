@@ -1,4 +1,5 @@
 import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, projectApprovalProfileCredentialRulesV1, readApprovalProfileArtifactV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { ApprovalProfileRulesChangeV1 } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { withdrawBoundApiTokenGrantsInTx, type ProfileRulesUpdate } from '@/app/auth/apiTokenProfileBindings';
 import { removeHostedDataViewsForArtifactInTx } from '@/app/dataViews/hostedDataViewRemovalService';
@@ -1367,6 +1368,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
     if (!kind || publication?.requiredStoredKind !== undefined && kind.kind !== publication.requiredStoredKind) {
         return { ok: false, error: 'invalid-params' };
     }
+    if (teamOwned && kind.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'artifact_access_forbidden' };
     if (params.hostedDeploymentContent && !isHostedDeploymentArtifactStoredKind(kind.kind)) return { ok: false, error: 'invalid-params' };
     if (!await admitSessionApprovalConsentWriteInTx(tx, { actorAccountId: params.actorUserId, ownerAccountId: teamOwned ? null : params.actorUserId,
         writerAuthTokenKind: params.writerAuthTokenKind, current: null, next: kind })) return { ok: false, error: 'artifact_access_forbidden' };
@@ -1994,6 +1996,8 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     });
     const current = batch ? batch.revisions.get(params.artifactId) : stored;
     if (!current) return { ok: false, error: 'not-found' };
+    // A Version Save accepts this exact head. Different wording is a new draft and a new Save.
+    if (current.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) return { ok: false, error: 'artifact_access_forbidden' };
     if (isEditor && current.kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 && !await mayManageDeploymentTargetLinkGrantsAsActorInTx(tx, {
         actorAccountId: params.actorUserId, artifactId: params.artifactId, authentication: params.authentication })) {
         return { ok: false, error: 'artifact_access_forbidden' };
@@ -2094,7 +2098,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
     }
     if (nextKind && nextKind.kind !== current.kind &&
         (isDesignArtifactKindV1(currentKind) ||
-            isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint) ||
+            isDesignArtifactKindV1(decodeArtifactKindV1(nextKind.kind).kindHint) || nextKind.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 ||
             (currentKind !== null && isDeploymentArtifactKindV1(currentKind)))) {
         return { ok: false, error: 'invalid-params' };
     }

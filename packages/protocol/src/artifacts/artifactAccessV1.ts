@@ -176,6 +176,7 @@ export const ArtifactRecipientKeyEnvelopeCommitInputV1Schema = lazyZodSchema(() 
   artifactId: z.string().check(z.minLength(1)),
   projectSourceId: z.optional(z.string().check(z.minLength(1))),
   projectSourcePatch: z.optional(ProjectSourcePublicationPatchV1Schema),
+  versionEnvironmentId: z.optional(z.string().check(z.minLength(1))),
   expectedProvenanceDataEncryptionKey: z.optional(z.nullable(SessionDataKeyEnvelopeBytesV1Schema)),
   recipientKeyEnvelopes: ArtifactRecipientKeyEnvelopesV1Schema,
 }));

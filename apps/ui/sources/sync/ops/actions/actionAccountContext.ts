@@ -161,7 +161,7 @@ type ArtifactUpdateOperation = Omit<Parameters<WorkflowDefinitionArtifactOperati
     crewMutation?: true;
 }>;
 type ArtifactContentReadOptions = NonNullable<Parameters<WorkflowDefinitionArtifactOperations['read']>[1]> & ProjectSourceArtifactReadOptionsV1
-    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean; revision?: ArtifactReadOptions['revision']; prepareRecipientKeys?: boolean }>;
+    & Readonly<{ includeGrants?: boolean; includeAssociatedContentOpener?: boolean; revision?: ArtifactReadOptions['revision']; prepareRecipientKeys?: boolean; versionEnvironmentId?: string; fresh?: boolean }>;
 type ArtifactHeaderRead = DecryptedArtifact & Readonly<{ authoredBy?: 'account' }>;
 export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinitionArtifactOperations['read']>>> & Readonly<{
     /** The exact opened row, retained by readers that also need its authenticated access metadata. */
@@ -178,7 +178,7 @@ export type ArtifactContentRead = NonNullable<Awaited<ReturnType<WorkflowDefinit
 }>;
 type ArtifactPublicLinkReadOptions = Readonly<{ prepareRecipientKeys?: boolean; projection?: ArtifactPublicLinkReadProjectionV1 }>;
 type ArtifactHtmlBundleRead = Readonly<{ bundle: ArtifactHtmlBundleV1; revision: Readonly<{ headerVersion: number; bodyVersion: number }> }>;
-type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean; readShareAdmissions?: ReadArtifactShareAdmissions;
+type ArtifactReadOptions = ProjectSourceArtifactReadOptionsV1 & Readonly<{ versionEnvironmentId?: string; prepareRecipientKeys?: boolean; fresh?: boolean; ownerOnly?: boolean; readShareAdmissions?: ReadArtifactShareAdmissions;
     revision?: ArtifactActionInputV1<'artifact.get'>['revision']; captureRevision?: (revision: ArtifactViewRevision) => void }>;
 type ActionEffectClass = ReturnType<typeof getActionSpec>['sideEffectClass'];
 
@@ -877,11 +877,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                 const params = { ...await artifactParams(), artifactId, signal: borrowerSignal,
                     projectSourceId: options?.projectSourceId,
                     projectSourcePatch: options?.projectSourcePatch, attaching: options?.attaching,
+                    versionEnvironmentId: options?.versionEnvironmentId,
                     prepareRecipientKeys: options?.prepareRecipientKeys, fresh: options?.fresh, ownerOnly: options?.ownerOnly,
                     readShareAdmissions: options?.readShareAdmissions, ...readSharesOf(options) };
                 const reading = fetchArtifactDetailFromApi(params);
                 const key = !options?.fresh && !options?.revision && !options?.ownerOnly
-                    && !options?.projectSourceId && !options?.projectSourcePatch ? artifactTitleReadKey(artifactId) : undefined;
+                    && !options?.projectSourceId && !options?.projectSourcePatch && !options?.versionEnvironmentId ? artifactTitleReadKey(artifactId) : undefined;
                 if (key && !pendingArtifactTitles.has(key)) {
                     const title = reading.then(detail => {
                         assertCurrent();

@@ -4,7 +4,7 @@ import { createDeploymentReadControllerV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import {
     DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1,
-    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1,
     DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, deploymentVersionWriteHttpPathV1,
     type DeploymentVersionServingV1,
 } from '@happier-dev/protocol';
@@ -56,6 +56,56 @@ describe('the Deployment Changes Home read', () => {
         legacy = true;
         expect(await loadRows()).toMatchObject({ ok: true, value: { closedEnvironmentIds: ['production'] } });
         expect(homes.requests.filter(request => request.path === DEPLOYMENT_VERSION_LIST_HTTP_PATH_V1)).toHaveLength(3);
+    });
+
+    it.each(['plain', 'e2ee'] as const)('keeps a refused %s Team draft private through the App Save', async mode => {
+        const accountId = 'team-deployer';
+        const projectSourceId = 'team-project';
+        const environmentId = 'team-preview';
+        const owner = { kind: 'team' as const, teamId: 'team-a' };
+        const serverIdentityId = `srv_${'4'.repeat(32)}`;
+        const home = { name: 'Team Home', serverUrl: 'https://team-save.test', serverIdentityId, accountId, currentAccount: true };
+        const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+        const serverId = mode === 'e2ee'
+            ? (await addSealingAccountHomeForTests(homes, {
+                ...home, credentials: { token, secret: encodeBase64(new Uint8Array(32).fill(11), 'base64url') },
+            })).serverId
+            : await homes.addHome({ ...home, accountEncryptionMode: 'plain' });
+        const environment = createDeploymentEnvironmentHeaderV1({ id: environmentId, serverId: serverIdentityId, projectSourceId, owner });
+        homes.answer(serverId, `/v1/deployments/environments/${environmentId}`, {
+            body: { ok: true, environment, targetLinks: [] },
+        });
+        const lifetime: ServerAccountScopeLifetime = {
+            scope: { serverId, accountId }, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+        };
+        homes.answer(serverId, `/v1/projects/sources/${projectSourceId}`, { body: {
+            ok: true, canManage: false, canManageOwner: false, canManageSessionDefaults: false,
+            source: { id: projectSourceId, revision: 1, name: 'Team Project', createdByAccountId: 'other', owner, audience: [] },
+        } });
+        await homes.setActionPolicy(serverId, ['projects.sources.read', DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1], 'ui', 'allowed');
+        const draft = { title: 'Untitled candidate', sentence: 'Only after Save', choices: [{ id: 'offer', name: 'Offer', sentence: null }] };
+        const savePath = deploymentVersionWriteHttpPathV1(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1).replace(':environmentId', environmentId);
+        homes.answer(serverId, savePath, {
+            select: input => {
+                expect(input).toMatchObject({ environmentId, key: 'offer', expectedRevision: 1 });
+                const [staged] = homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST');
+                expect(staged?.input).not.toHaveProperty('owner.kind', 'team');
+                expect(input).toMatchObject({ content: { artifactId: expect.any(String), headerVersion: 1, bodyVersion: 1 } });
+                expect(input).not.toHaveProperty('draft');
+                expect(staged?.input).toMatchObject({ id: (input as { content: { artifactId: string } }).content.artifactId });
+                return { status: 409, body: { ok: false, error: 'deployment_conflict' } };
+            },
+        });
+        const page = await renderHook(() => useDeploymentVersionActions(lifetime, projectSourceId));
+        try {
+            await act(async () => {
+                const result = await page.getCurrent().saveDraft({ environmentId, key: 'offer', expectedRevision: 1, draft });
+                expect(result, homes.requests.map(request => request.path).join(', ')).toMatchObject({
+                    status: 'changedMeanwhile', code: 'deployment_conflict',
+                });
+            });
+            expect(homes.requestsFor('/v1/artifacts').filter(request => request.method === 'POST')).toHaveLength(1);
+        } finally { await page.unmount(); }
     });
 
     it('retries the same explanation after a failed Home read', async () => {
