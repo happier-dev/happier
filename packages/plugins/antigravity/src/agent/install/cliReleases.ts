@@ -17,6 +17,7 @@ export const ANTIGRAVITY_CLI_RELEASES = {
   connectedAccounts: '1.5.16',
   /** First release with `agy usage`. */
   usageCommand: '1.5.22',
+  restrictedRuns: '1.5.30',
 } as const;
 
 export type AntigravityCliRelease = keyof typeof ANTIGRAVITY_CLI_RELEASES;

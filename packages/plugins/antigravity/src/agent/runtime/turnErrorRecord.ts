@@ -5,7 +5,6 @@ import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 
 import { ANTIGRAVITY_APP_DATA_DIR } from '../install/cliRuntime.js';
 import { isSafeAntigravityConversationId } from '../cliPrint/conversationStore.js';
-import { resolveAntigravityProfileDir } from './subagents/brainRecords.js';
 
 /** CORTEX_STEP_TYPE_ERROR_MESSAGE: the step agy appends to a conversation when a turn fails. */
 const ERROR_STEP_TYPE = 17;
@@ -30,12 +29,12 @@ function decodePayload(payload: unknown): string | null {
  * error (observed: a 404 error step followed by step type 101). A read failure is reported and leaves the chunk as the only evidence.
  */
 export function readAntigravityTurnErrorRecord(
-  geminiDir: string | null,
+  profileDir: string,
   providerSessionId: string | null | undefined,
   onReadFailure: (reason: string) => void,
 ): string | null {
   if (!providerSessionId || !isSafeAntigravityConversationId(providerSessionId)) return null;
-  const path = join(resolveAntigravityProfileDir(geminiDir), ANTIGRAVITY_APP_DATA_DIR, 'conversations', `${providerSessionId}.db`);
+  const path = join(profileDir, ANTIGRAVITY_APP_DATA_DIR, 'conversations', `${providerSessionId}.db`);
   if (!existsSync(path)) return null;
   try {
     const database = openSqliteDatabaseSync(path, { readOnly: true });

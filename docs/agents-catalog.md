@@ -3183,7 +3183,7 @@ for that match; generic missing authentication remains distinct.
 
 Antigravity runs one runtime in 0.3 development: Google's `agy acp`. The plugin's
 `resolveAntigravityLaunch` (`packages/plugins/antigravity/src/agent/runtime/factory.ts`) is the
-single launch decision for create, resume and finite Runs, and for the sessionless ACP preflight
+single launch decision for create, resume and Runs, and for the sessionless ACP preflight
 (`ANTIGRAVITY_PREFLIGHT_SESSION_CONTROLS`), whose `prepareLaunchEnvironment` appends the same
 profile flags for a selected Connected Account and whose authentication reuses
 `selectAntigravityAuthentication`. Only a sign-in whose variables the host lists in
@@ -3198,7 +3198,7 @@ negotiated `agentInfo.version` is older than 1.5.16 (the first release binary co
 variable) or unknown; machine sign-in is refused below 1.5.1 (the 1.5.0 ACP server offers
 non-Gemini models only to allowlisted editors; an unknown version is admitted). Every agy floor
 (sessions 1.5.1, the 1.5.15 background-command change, connected accounts 1.5.16, `agy usage`
-1.5.22) lives in `packages/plugins/antigravity/src/agent/install/cliReleases.ts`. The refusal is the host-owned startup code `agent_cli_update_required`,
+1.5.22, restricted Runs 1.5.30) lives in `packages/plugins/antigravity/src/agent/install/cliReleases.ts`. The refusal is the host-owned startup code `agent_cli_update_required`,
 which the primary-session classifier reports as a `dependency_failure` issue whose preview is the
 Agent's message (minimum version and `agy update`). Without the variable an empty
 profile silently uses the machine keyring login, and a Windows refresh moves the profile token
@@ -3208,13 +3208,19 @@ later OAuth launch of that profile then fails authentication. The materializer w
 native token file `antigravity-cli/antigravity-oauth-token` through the codec shared with
 native-login import, keeping a newer native refresh of the same grant. Shared state links
 `antigravity-cli/{conversations,brain,annotations}`; `antigravity-cli/settings.json` (trusted
-workspaces) is copied. agy reports a failed turn as a terminal `⚠ <error>` assistant chunk
+workspaces) is copied. Read-only and no-tools Runs launch with per-Run native permission settings
+inside the selected profile. The settings retain the profile's deny and ask rules, and the opener
+removes the temporary settings when the Run closes or fails to open. Discarding an ephemeral
+helper also removes its entries from the profile's conversation index.
+
+agy reports a failed turn as a terminal `⚠ <error>` assistant chunk
 followed by `end_turn`, except an exhausted quota, which ends with the ACP stop reason `refusal`.
 The host gives `sessionUpdates.projectOutputDiagnostic` and `projectTerminalEvidence` the turn's
 native session id (`turn.providerSessionId`), and calls `projectTerminalEvidence` for every completed
 or refused prompt response, with `meta: null` when the response has no `_meta`.
-`agent/runtime/nativeFailures.ts` admits only the terminal chunk (quoted text and the CLI's plugin
-sign-in notice never fail a turn) or a `refusal`, and also reads the error agy recorded for the turn,
+`agent/runtime/nativeFailures.ts` recognizes the terminal chunk or a `refusal`. A terminal-looking
+line after assistant prose needs a `refusal` or the current turn's native error record. The CLI's
+plugin sign-in notice is informational. The classifier reads the native error record
 read-only from the conversation's native store (`agent/runtime/turnErrorRecord.ts`:
 `<profile>/antigravity-cli/conversations/<id>.db`, the last error step, type 17, after the latest
 user-input step, type 14, that no planner response, type 15, followed; other bookkeeping steps may
@@ -3227,7 +3233,7 @@ empty-prepaid-wallet message as `plan`. Verification (`VALIDATION_REQUIRED`, obs
 `Verification required`) and the Terms of Service block fail the turn as `authentication_required`;
 the connected-account classifier reports them as `validation` and `account_disabled`, and the
 recorded ErrorInfo `validation_url` or a link agy prints becomes the issue's `open_url` action. Any
-other chunk fails the turn as `unclassified_provider_error`. An upstream 404 (`NOT_FOUND (code
+other recognized failure chunk fails the turn as `unclassified_provider_error`. An upstream 404 (`NOT_FOUND (code
 404)`, one local sample) after the model had already written output in the turn (the SDK output
 projector's `turnText`), typically right after a mid-turn steer, additionally carries
 `details.turnFailureContinuation: true`: the host continues the turn once (see

@@ -20,6 +20,7 @@ import { ANTIGRAVITY_MODEL_CONFIG_ID, antigravityModelControls } from './modelCo
 import { isUnlinkedAntigravityVerificationFailure, projectAntigravityNativeFailure } from './nativeFailures.js';
 import { readAntigravityTurnErrorRecord } from './turnErrorRecord.js';
 import { ANTIGRAVITY_PERMISSION_MODE_MAPPING } from './permissionModes.js';
+import { prepareAntigravityRestrictedRunSettings } from './restrictedRunSettings.js';
 import { createAntigravitySubagentActivity } from './subagentActivity.js';
 import { createAntigravityManagedHookFiles } from './managedHookFiles.js';
 import { resolveAntigravityProfileDir } from './subagents/brainRecords.js';
@@ -50,8 +51,9 @@ export type AntigravityLaunch = Readonly<{
   authenticationMethodId: string | null;
   /** Native `--gemini-dir` root; null keeps agy's default `~/.gemini`. */
   geminiDir: string | null;
+  profileDir: string;
   launchEnvironment: AgentLaunchEnvironment;
-  options: AgentAcpRuntimeOptions;
+  options: AgentAcpRuntimeOptions & { transport: Extract<AgentAcpRuntimeOptions['transport'], { kind: 'stdio' }> };
 }>;
 
 function nonBlank(value: string | undefined): string | null {
@@ -84,8 +86,12 @@ export function selectAntigravityAuthentication(input: Readonly<{
   agentVersion: string | null | undefined;
   connected: boolean;
   methodId: string | null;
+  restrictedRun?: boolean;
 }>): Readonly<{ methodId: string }> | null {
   const { agentVersion } = input;
+  if (input.restrictedRun && !isAntigravityCliAtLeast(agentVersion, 'restrictedRuns')) {
+    throw antigravityCliUpdateRequired(agentVersion, 'restrictedRuns', 'for restricted execution runs');
+  }
   if (input.connected && !isAntigravityCliAtLeast(agentVersion, 'connectedAccounts')) {
     throw antigravityCliUpdateRequired(agentVersion, 'connectedAccounts', 'to use a connected account');
   }
@@ -98,6 +104,7 @@ export function selectAntigravityAuthentication(input: Readonly<{
 }
 
 export function resolveAntigravityLaunchProfile(input: Readonly<{
+  cwd?: string;
   launchEnvironment?: AgentLaunchEnvironment;
   inheritedEnvironment?: Readonly<Record<string, string>>;
 }>) {
@@ -116,8 +123,9 @@ export function resolveAntigravityLaunchProfile(input: Readonly<{
     throw new PluginError({ code: 'antigravity_connected_home_unavailable',
       message: 'The selected Antigravity account has no private profile on this machine. Select the account again to prepare it.' });
   }
-  const geminiDir = materializedHome
+  const configuredDir = materializedHome
     ?? (unset.includes(GEMINI_HOME_ENV) ? null : nonBlank(input.inheritedEnvironment?.[GEMINI_HOME_ENV]));
+  const geminiDir = configuredDir && input.cwd ? resolve(input.cwd, configuredDir) : configuredDir;
   const launchEnvironment: AgentLaunchEnvironment = connected
     ? { values: { ...values, [ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV]: '1' }, unset: unset.filter(key => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV) }
     // Machine sign-in keeps agy's own keyring selection.
@@ -125,7 +133,7 @@ export function resolveAntigravityLaunchProfile(input: Readonly<{
         values: Object.fromEntries(Object.entries(values).filter(([key]) => key !== ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV)),
         unset: [...new Set([...unset, ANTIGRAVITY_FILE_TOKEN_STORAGE_ENV])],
       };
-  return { connected, methodId, geminiDir, launchEnvironment,
+  return { connected, methodId, geminiDir, profileDir: resolveAntigravityProfileDir(geminiDir, launchEnvironment.values), launchEnvironment,
     commandArgsSuffix: geminiDir ? ['--gemini-dir', geminiDir, '--app-data-dir', ANTIGRAVITY_APP_DATA_DIR] : [],
   };
 }
@@ -133,11 +141,12 @@ export function resolveAntigravityLaunchProfile(input: Readonly<{
 export function resolveAntigravityLaunch(input: Parameters<typeof resolveAntigravityLaunchProfile>[0] & Readonly<{
   /** Reports a conversation store whose recorded turn error could not be read. */
   onTurnErrorRecordUnreadable?: (reason: string) => void;
+  restrictedRun?: boolean;
 }>): AntigravityLaunch {
-  const { connected, methodId, geminiDir, launchEnvironment, commandArgsSuffix } = resolveAntigravityLaunchProfile(input);
+  const { connected, methodId, geminiDir, profileDir, launchEnvironment, commandArgsSuffix } = resolveAntigravityLaunchProfile(input);
   const connectedServiceId = connected && methodId === null ? ANTIGRAVITY_GOOGLE_ACCOUNT_SERVICE_ID : undefined;
   return {
-    connected, authenticationMethodId: methodId, geminiDir, launchEnvironment,
+    connected, authenticationMethodId: methodId, geminiDir, profileDir, launchEnvironment,
     options: {
       transport: {
         kind: 'stdio',
@@ -156,7 +165,7 @@ export function resolveAntigravityLaunch(input: Parameters<typeof resolveAntigra
         delivery: { steerByPrompt: true },
         managedHookFiles: createAntigravityManagedHookFiles(geminiDir),
         auth: {
-          selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, methodId }),
+          selectMethod: ({ agentVersion }) => selectAntigravityAuthentication({ agentVersion, connected, methodId, restrictedRun: input.restrictedRun }),
         },
         modelConfigOptionId: ANTIGRAVITY_MODEL_CONFIG_ID,
         models: antigravityModelControls,
@@ -167,7 +176,7 @@ export function resolveAntigravityLaunch(input: Parameters<typeof resolveAntigra
           project: projectAntigravityAutoReview,
           projectOutputDiagnostic: (text, turn) => projectAntigravityNativeFailure({
             text, turnText: turn?.turnText, refusal: turn?.stopReason === 'refusal', connectedServiceId,
-            readRecord: () => readAntigravityTurnErrorRecord(geminiDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})),
+            readRecord: () => readAntigravityTurnErrorRecord(profileDir, turn?.providerSessionId, input.onTurnErrorRecordUnreadable ?? (() => {})),
           }),
         },
         mcp: { policy: 'pass_through' },
@@ -180,18 +189,51 @@ async function prepareAntigravityConversation(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
 ): Promise<AgentAcpConversationLaunch> {
+  const runConfiguration = 'runId' in request || context.session?.executionRunId ? request.configuration : undefined;
+  const permissionIntent = runConfiguration?.permissionIntent.value;
+  const closedToolList = runConfiguration?.unlistedTools === 'deny' && !runConfiguration.allowedTools?.length;
+  // The host refuses explicit workspace-role denial before opening ACP.
+  const restriction = runConfiguration?.workspaceWrites === 'deny' ? null
+    : closedToolList ? 'no-tools'
+    : permissionIntent === 'read-only' || permissionIntent === 'plan' ? 'read-only' : null;
   const launch = resolveAntigravityLaunch({
+    cwd: request.cwd,
     launchEnvironment: request.launchEnvironment,
     inheritedEnvironment: context.services.exec.readEnvironment?.([GEMINI_HOME_ENV, ANTIGRAVITY_ADC_AUTH_ENV]),
+    restrictedRun: restriction !== null,
     onTurnErrorRecordUnreadable: reason => context.services.logger.warn('[antigravity] Turn error record unreadable', { reason }),
   });
-  const launched = { request: { launchEnvironment: launch.launchEnvironment }, options: launch.options };
-  // The rest writes into a Session, or needs the conversation id that only a Session resumes with.
-  if ('runId' in request || !context.session) return launched;
+  const options = 'runId' in request || !context.session ? launch.options
+    : await prepareAntigravitySessionOptions(request, context, context.session, launch);
+  const launched = { request: { launchEnvironment: launch.launchEnvironment }, options };
+  if (!restriction) return launched;
+
+  const overlay = await prepareAntigravityRestrictedRunSettings(launch.profileDir, restriction,
+    () => context.services.logger.warn('[antigravity] Could not remove restricted Run settings'));
+  const transport = launch.options.transport;
+  return {
+    ...launched,
+    options: {
+      ...options,
+      transport: { ...transport, args: [
+        ...(transport.args ?? []), ...(runConfiguration?.nativeSandbox === 'off' ? [] : ['--sandbox']),
+        '--cli_dir_name', overlay.cliDirName,
+      ] },
+    },
+    dispose: overlay.dispose,
+  };
+}
+
+async function prepareAntigravitySessionOptions(
+  request: AgentSessionOpenRequest,
+  context: AgentSessionRuntimeContext | AgentExecutionRunRuntimeContextV1,
+  session: AgentSessionRuntimeContext['session'],
+  launch: AntigravityLaunch,
+): Promise<AgentAcpRuntimeOptions> {
   if (request.kind === 'resume') {
     await adoptAntigravityLegacyConversation({ geminiDir: launch.geminiDir, conversationId: request.providerSessionId });
   }
-  const { transcripts } = context.session.services;
+  const { transcripts } = session.services;
   const definition = launch.options.definition;
   // A connected Google account whose verification failure carried no link is told where to verify;
   // Happier never asks Google for the link.
@@ -209,20 +251,19 @@ async function prepareAntigravityConversation(
   } satisfies NonNullable<typeof definition.sessionUpdates> : definition?.sessionUpdates;
   // One owner of this session's subagent state: the transport keeps a launch open, the continuation closes it.
   const subagents = createAntigravitySubagentWork();
-  return { ...launched, options: {
+  return {
     ...launch.options,
     ...(definition ? { definition: { ...definition, sessionUpdates, sanitizeToolUpdateContent: subagents.reviseToolUpdate } } : {}),
     providerTurnSource: createAntigravityBackgroundContinuation({}, {
-      profileDir: resolveAntigravityProfileDir(launch.geminiDir), subagents,
+      profileDir: launch.profileDir, subagents,
       warn: message => context.services.logger.warn(message),
     }),
-  } };
+  };
 }
 
 export const createAntigravityAgentRuntime = ((_context: Parameters<AgentRuntimeFactory>[0]) => ({
   sessions: {
     open: createAcpConversationOpener(prepareAntigravityConversation),
-    ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(
-      launchEnvironment => resolveAntigravityLaunch({ launchEnvironment }).geminiDir),
+    ephemeralRunIsolation: createAntigravityEphemeralRunIsolation(request => resolveAntigravityLaunchProfile(request).profileDir),
   },
 })) satisfies AgentRuntimeFactory;

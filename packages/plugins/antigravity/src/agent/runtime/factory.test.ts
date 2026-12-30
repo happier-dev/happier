@@ -1,5 +1,5 @@
-import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import type { AgentConversationOpener, AgentExecutionRunOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vitest';
@@ -7,6 +7,7 @@ import type {
   AgentAcpRuntimeOptions, AgentExecutionRunConversationRuntimeV1, AgentExecutionRunRuntimeContextV1, AgentLaunchEnvironment,
   AgentRuntime, AgentSessionRuntime, AgentSessionRuntimeContext,
 } from '@happier-dev/plugin-sdk/agents/runtime';
+import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import { HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import { createPluginTestkit, type PluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
@@ -48,7 +49,15 @@ async function selectPreflightMethod(values: Record<string, string>, version: st
 type Opened = Readonly<{ launchEnvironment: AgentLaunchEnvironment | undefined; options: AgentAcpRuntimeOptions }>;
 
 /** Host ACP transport and inherited environment are the boundaries; plugin launch decisions stay real. */
-async function openAll(values: Record<string, string>, inherited: Record<string, string> = {}): Promise<readonly Opened[]> {
+async function openAll(
+  values: Record<string, string>,
+  inherited: Record<string, string> = {},
+  run?: Readonly<{
+    configuration: AgentExecutionRunOpenRequest['configuration'];
+    retained?: boolean;
+    inspectLaunch(options: AgentAcpRuntimeOptions): Promise<void>;
+  }>,
+): Promise<readonly Opened[]> {
   const opened: Opened[] = [];
   const sessionBoundary: AgentSessionRuntime = {
     async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; }, async dispose() {},
@@ -65,8 +74,16 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
     services: { exec: { readEnvironment: (keys: readonly string[]) =>
       Object.fromEntries(keys.flatMap(key => inherited[key] === undefined ? [] : [[key, inherited[key]]])) } },
     protocols: { acp: {
-      async open(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) { record(request, options); return sessionBoundary; },
-      async openExecutionRunConversationV1(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) { record(request, options); return runBoundary; },
+      async open(request: { sessionId: string; launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) {
+        record(request, options);
+        if (request.sessionId === 'fake-retained-run') await run?.inspectLaunch(options);
+        return sessionBoundary;
+      },
+      async openExecutionRunConversationV1(request: { launchEnvironment?: AgentLaunchEnvironment }, options: AgentAcpRuntimeOptions) {
+        record(request, options);
+        await run?.inspectLaunch(options);
+        return runBoundary;
+      },
     } },
   } as unknown as AgentSessionRuntimeContext;
   const sessions = runtime.sessions;
@@ -76,9 +93,18 @@ async function openAll(values: Record<string, string>, inherited: Record<string,
   await sessions.open({ kind: 'create', sessionId: 'fake-create', cwd: '/fake-workspace', launchEnvironment }, context);
   await sessions.open({ kind: 'resume', sessionId: 'fake-resume', cwd: '/fake-workspace',
     providerSessionId: 'fake-native-session', launchEnvironment }, context);
-  await openRun({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
-    profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'antigravity' }, input: { text: 'fake request' }, launchEnvironment },
-  context as unknown as AgentExecutionRunRuntimeContextV1);
+  if (run?.retained) {
+    const retained = await sessions.open({ kind: 'create', sessionId: 'fake-retained-run', cwd: '/fake-workspace',
+      launchEnvironment, configuration: run.configuration },
+    { ...context, session: { ...context.session, executionRunId: 'fake-run' } });
+    await retained.dispose();
+    return opened;
+  }
+  const openedRun = await openRun({ kind: 'create', runId: 'fake-run', cwd: '/fake-workspace',
+    profile: { pluginId: PLUGIN_MANIFEST.id, localId: 'antigravity' }, input: { text: 'fake request' }, launchEnvironment,
+    configuration: run?.configuration,
+  }, context as unknown as AgentExecutionRunRuntimeContextV1);
+  await openedRun.dispose();
   return opened;
 }
 
@@ -218,6 +244,17 @@ it('classifies the native invalid API-key refusal and selects models from the na
   expect(options.definition?.auth).not.toHaveProperty('setupFailure');
 });
 
+it('ignores a quoted terminal warning after the assistant has answered', async () => {
+  const [{ options }] = await openAll({}) as [Opened];
+  const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
+  const warning = '\n⚠ You have exhausted your quota on this model.\n';
+  const turnText = `The warning you asked about is:${warning}`;
+
+  expect(project?.(turnText)).toBeNull();
+  expect(project?.(warning, { providerSessionId: null, turnText })).toBeNull();
+  expect(project?.(warning)).toMatchObject({ details: { usageLimit: { limitCategory: 'usage_limit' } } });
+});
+
 it('distinguishes a plain native 429 from a subscription quota', async () => {
   const [{ options }] = await openAll({}) as [Opened];
   const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
@@ -247,7 +284,7 @@ it.each([
 ])('classifies the native terminal failure %j', async (failure, failureReason, message) => {
   const [{ options }] = await openAll({}) as [Opened];
   const project = options.definition?.sessionUpdates?.projectOutputDiagnostic;
-  expect(project?.(`I will check.\n⚠ ${failure}\n`)).toMatchObject({
+  expect(project?.(`\n⚠ ${failure}\n`)).toMatchObject({
     message, details: { failureCause: { phase: 'turn', failureReason } },
   });
   expect(project?.(`The CLI said: ${failure}`)).toBeNull();
@@ -370,7 +407,8 @@ it('classifies the error agy recorded for the failed turn in the profile convers
     const turn = { providerSessionId: 'native-session' };
     const expectedLimit = { limitCategory: 'usage_limit', quotaScope: 'account', retryAfterMs: 282_500,
       connectedService: { serviceId: 'happier.agent.antigravity/antigravity-account' } };
-    const fromChunk = updates?.projectOutputDiagnostic?.('\n⚠ Agent execution terminated due to error.\n', turn);
+    const warning = '\n⚠ Agent execution terminated due to error.\n';
+    const fromChunk = updates?.projectOutputDiagnostic?.(warning, { ...turn, turnText: `Partial answer.${warning}` });
     expect(fromChunk).toMatchObject({ details: { usageLimit: expectedLimit } });
     expect(fromChunk?.details).not.toHaveProperty('usageLimitEvidence');
     expect(updates?.projectOutputDiagnostic?.('', { ...turn, stopReason: 'refusal' }))
@@ -456,13 +494,56 @@ it('tells a connected account without a verification link where to verify, witho
   expect(session.requests).toEqual([]);
 });
 
-it('isolates an ephemeral helper Run: discards its conversation, also while global hooks or MCP servers are configured', async () => {
+it.each([
+  { retained: false, noTools: false, extraDeny: ['write_file(*)'] },
+  { retained: false, noTools: true, extraDeny: ['read_file(*)', 'write_file(*)', 'command(*)', 'read_url(*)', 'execute_url(*)'] },
+  { retained: true, noTools: false, extraDeny: ['write_file(*)'] },
+])('enforces native restrictions for a Run (retained: $retained, no tools: $noTools)', async ({ retained, noTools, extraDeny }) => {
+  const profile = await mkdtemp(join(tmpdir(), 'agy-restricted-run-'));
+  const appData = join(profile, 'antigravity-cli');
+  const settings = { model: 'test-model', agentMode: 'auto', permissions: { allow: ['write_file(*)'], deny: ['read_file(private.txt)'] } };
+  try {
+    await mkdir(appData);
+    await writeFile(join(appData, 'settings.json'), JSON.stringify(settings));
+    await openAll({ GEMINI_HOME: profile }, {}, {
+      retained,
+      configuration: {
+        permissionIntent: { value: 'read-only', updatedAt: 0 },
+        mode: { value: null, updatedAt: 0 }, model: { value: null, updatedAt: 0 }, options: {},
+        ...(noTools ? { allowedTools: [], unlistedTools: 'deny' as const } : {}),
+      },
+      async inspectLaunch(options) {
+        if (options.transport.kind !== 'stdio') throw new Error('Expected stdio transport');
+        const args = options.transport.args ?? [];
+        expect(args).toContain('--sandbox');
+        const overlayName = args.at(args.indexOf('--cli_dir_name') + 1)!;
+        expect(args).toContain('--cli_dir_name');
+        const overlay = JSON.parse(await readFile(join(appData, overlayName, 'settings.json'), 'utf8'));
+        expect(overlay).toMatchObject({
+          model: 'test-model',
+          toolPermission: noTools ? 'strict' : 'request-review',
+          permissions: { allow: [], deny: ['read_file(private.txt)', ...extraDeny] },
+        });
+        expect(() => selectMethod(options, '1.5.29')).toThrow();
+        expect(selectMethod(options, '1.5.30')).toBeNull();
+        if (retained) expect(options.providerTurnSource).toEqual(expect.any(Function));
+      },
+    });
+    expect(await readdir(appData)).toEqual(['settings.json']);
+    expect(JSON.parse(await readFile(join(appData, 'settings.json'), 'utf8'))).toEqual(settings);
+  } finally {
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+it.each([false, true])('discards an ephemeral helper from the launch profile and its index (file removal fails: %s)', async fileRemovalFails => {
   const isolation = runtime.sessions?.ephemeralRunIsolation;
   if (!isolation) throw new Error('Ephemeral Run isolation unavailable');
-  const profile = await mkdtemp(join(tmpdir(), 'agy-ephemeral-'));
+  const cwd = await mkdtemp(join(tmpdir(), 'agy-ephemeral-'));
   try {
+    const profile = join(cwd, 'profile');
     const store = join(profile, 'antigravity-cli');
-    const request = { runId: 'run-helper', cwd: '/fake-workspace', launchEnvironment: { values: { GEMINI_HOME: profile }, unset: [] } };
+    const request = { runId: 'run-helper', cwd, launchEnvironment: { values: { GEMINI_HOME: 'profile' }, unset: [] } };
     await mkdir(join(profile, 'config'), { recursive: true });
     const admitted = await isolation.prepare(request);
     if (admitted.status !== 'admitted') throw new Error('expected an admitted Run');
@@ -471,19 +552,53 @@ it('isolates an ephemeral helper Run: discards its conversation, also while glob
     await mkdir(join(store, 'conversations'), { recursive: true });
     await mkdir(join(store, 'brain', id), { recursive: true });
     await mkdir(join(store, 'annotations'), { recursive: true });
-    for (const name of [`${id}.db`, `${id}.db-wal`, `${id}.db-shm`, 'kept.db']) await writeFile(join(store, 'conversations', name), 'x');
+    for (const name of [`${id}.db`, `${id}.db-shm`, 'kept.db']) await writeFile(join(store, 'conversations', name), 'x');
+    const wal = join(store, 'conversations', `${id}.db-wal`);
+    if (fileRemovalFails) await mkdir(wal);
+    else await writeFile(wal, 'x');
     await writeFile(join(store, 'annotations', `${id}.pbtxt`), 'title');
-    await admitted.discard?.({ providerSessionIds: [id, '../escape'] });
+    const indexPath = join(store, 'conversation_summaries.db');
+    const index = openSqliteDatabaseSync(indexPath);
+    try {
+      index.exec(`
+        CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT);
+        CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED, body);
+        CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY, parent_id TEXT);
+      `);
+      for (const conversationId of [id, 'kept']) {
+        index.prepare('INSERT INTO conversation_summaries VALUES (?, ?)').run(conversationId, 'title');
+        index.prepare('INSERT INTO conversations_fts VALUES (?, ?)').run(conversationId, 'text');
+        index.prepare('INSERT INTO conversation_parents VALUES (?, ?)').run(conversationId, 'parent');
+      }
+      index.prepare('INSERT INTO conversation_parents VALUES (?, ?)').run('child', id);
+    } finally {
+      index.close();
+    }
+
+    const discard = admitted.discard?.({ providerSessionIds: [id, '../escape'] });
+    if (fileRemovalFails) {
+      await expect(discard).rejects.toBeInstanceOf(AggregateError);
+      await rm(wal, { recursive: true });
+    } else await discard;
     expect(await readdir(join(store, 'conversations'))).toEqual(['kept.db']);
     expect(await readdir(join(store, 'brain'))).toEqual([]);
     expect(await readdir(join(store, 'annotations'))).toEqual([]);
+
+    const persistedIndex = openSqliteDatabaseSync(indexPath, { readOnly: true });
+    try {
+      for (const table of ['conversation_summaries', 'conversations_fts', 'conversation_parents']) {
+        expect(persistedIndex.prepare(`SELECT conversation_id FROM ${table}`).all()).toEqual([{ conversation_id: 'kept' }]);
+      }
+    } finally {
+      persistedIndex.close();
+    }
 
     // The account's own agy sessions run the same servers and hooks; a helper Run runs with them too.
     await writeFile(join(profile, 'config', 'mcp_config.json'), JSON.stringify({ mcpServers: { docs: { command: 'docs' } } }));
     await writeFile(join(profile, 'config', 'hooks.json'), JSON.stringify({ PreToolUse: [{ command: 'audit' }] }));
     await expect(isolation.prepare(request)).resolves.toMatchObject({ status: 'admitted' });
   } finally {
-    await rm(profile, { recursive: true, force: true });
+    await rm(cwd, { recursive: true, force: true });
   }
 });
 

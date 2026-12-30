@@ -145,8 +145,8 @@ function modelAnsweredBeforeFailure(turnText: string | undefined, line: string):
 
 /**
  * Session diagnostic for agy's terminal failure chunk or a `refusal`. `readRecord` supplies the
- * error agy recorded for the turn, read only when there is a warning or refusal. An unknown warning
- * after prose in the same segment needs that record to distinguish it from quoted text. Before the model
+ * error agy recorded for the turn, read only when there is a warning or refusal. A warning after
+ * assistant prose needs that record or a refusal to distinguish it from quoted text. Before the model
  * answers, a 404 means an unknown or unentitled model; after it answered in the same turn (`turnText`,
  * typically right after a mid-turn steer) it is a transient edge error that the host continues once
  * (`turnFailureContinuation`).
@@ -158,10 +158,12 @@ export function projectAntigravityNativeFailure(input: Readonly<{
   const line = chunk && !NOTICE_RECORD.test(chunk.trim()) ? chunk : null;
   if (!line && !input.refusal) return null;
   const record = input.readRecord?.() ?? null;
+  const answeredBeforeWarning = line !== null
+    && (modelAnsweredBeforeFailure(input.turnText, line) || modelAnsweredBeforeFailure(input.text, line));
+  if (answeredBeforeWarning && !record && !input.refusal) return null;
   const failure = matchFailure(line, record, input.refusal === true);
   if (!failure) {
-    if (!record && modelAnsweredBeforeFailure(input.text, line!)) return null;
-    const continuable = NOT_FOUND_FAILURE.test(record ? `${line!}\n${record}` : line!) && modelAnsweredBeforeFailure(input.turnText, line!);
+    const continuable = answeredBeforeWarning && NOT_FOUND_FAILURE.test(record ? `${line!}\n${record}` : line!);
     return { code: 'acp_turn_failed', severity: 'error' as const, message: line!, details: {
       ...(continuable ? { turnFailureContinuation: true } : {}),
       failureCause: { phase: 'turn' as const, failureReason: 'unclassified_provider_error', providerErrorMessage: line! },
