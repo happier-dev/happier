@@ -2,6 +2,7 @@ import { buildHomeQuestionFacts } from '@/activity/presentation/homeQuestionFact
 import { createQuestionAttentionFixture, QUESTION_FIXTURE_HOME } from '@/components/dev/inbox/questionAttentionFixtures';
 import type { MachinesNeedingAttentionSummary } from '@/components/machines/attention/useMachinesNeedingAttention';
 import { describeMachineReasonPhrase, resolveMachineReasonAction } from '@/components/machines/summary/machineResourceSentences';
+import type { HomeAttention } from '@/hooks/inbox/useHomeAttention';
 import { listPendingUserActionRequestsFromSession } from '@/sync/domains/session/pending/listPendingSessionRequests';
 
 export type HomeAttentionFixtureScene = 'question' | 'longQuestion' | 'computerAndQuestion' | 'quiet';
@@ -19,9 +20,9 @@ export function createHomeAttentionFixture(scene: HomeAttentionFixtureScene, now
     const request = session ? listPendingUserActionRequestsFromSession(session, [])[0] : undefined;
     const facts = session && request && scene !== 'quiet'
         ? buildHomeQuestionFacts({ serverId: QUESTION_FIXTURE_HOME, sessionId: id }, 'specimen-account', session, request) : null;
-    const attention = {
+    const attention: HomeAttention = {
         question: facts ? { ...facts, leadTitle: facts.leadId ? source.sessionsById[facts.leadId]?.metadata?.name ?? null : null,
-            open: noop, phase: 'idle' as const, waitsForResume: false, answeredElsewhere: false, error: null, answer: noop, retry: noop, check: noop } : null,
+            open: noop, phase: 'idle', answersHeld: false, waitsForResume: false, answeredElsewhere: false, error: null, answer: noop, retry: noop, check: noop } : null,
         otherCount: scene === 'question' ? 3 : 0,
         incomplete: false,
     };
