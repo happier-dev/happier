@@ -11972,7 +11972,7 @@ const fr: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Dernier signe reçu par Happier à ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '1 de tes sessions y tourne.' : `${count} de tes sessions y tournent.`,
-            backSince: ({ time }: { time: string }) => `Reconnecté à ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Reconnecté à ${time}.${resumed ? ` ${resumed} sur ${count} reprises.` : ''}`,
             working: 'Au travail quand le contact a été perdu',
             workingHint: 'Chacune était en plein tour quand la connexion s’est arrêtée. Sa session l’indique.',
             notAffected: 'Non touchées',

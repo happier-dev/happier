@@ -11834,7 +11834,7 @@ const zhHans: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier 最后一次收到它的消息是在 ${time}。`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '你有 1 个会话在那里运行。' : `你有 ${count} 个会话在那里运行。`,
-            backSince: ({ time }: { time: string }) => `已于 ${time} 重新连接。`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `已于 ${time} 重新连接。${resumed ? `${count} 个中已恢复 ${resumed} 个。` : ''}`,
             working: '失去联系时正在工作',
             workingHint: '连接中断时，它们都正处于一个回合中。会话里也会显示。',
             notAffected: '不受影响',

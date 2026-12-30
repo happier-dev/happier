@@ -11894,7 +11894,7 @@ const ja: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happierが最後に応答を確認したのは${time}です。`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? 'あなたのセッション1件がここで動いています。' : `あなたのセッション${count}件がここで動いています。`,
-            backSince: ({ time }: { time: string }) => `${time}に再接続しました。`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `${time}に再接続しました。${resumed ? `${count}件中${resumed}件が再開。` : ''}`,
             working: '接続が切れたとき作業中',
             workingHint: '接続が切れたとき、それぞれターンの途中でした。セッションにもそう表示されます。',
             notAffected: '影響なし',

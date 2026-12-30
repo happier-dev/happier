@@ -11948,7 +11948,7 @@ const de: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier hat zuletzt um ${time} von ihm gehört.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '1 deiner Sessions läuft dort.' : `${count} deiner Sessions laufen dort.`,
-            backSince: ({ time }: { time: string }) => `Seit ${time} wieder verbunden.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Seit ${time} wieder verbunden.${resumed ? ` ${resumed} von ${count} fortgesetzt.` : ''}`,
             working: 'In Arbeit, als der Kontakt abriss',
             workingHint: 'Jede war gerade am Arbeiten, als die Verbindung endete. Das steht auch in der Session.',
             notAffected: 'Nicht betroffen',

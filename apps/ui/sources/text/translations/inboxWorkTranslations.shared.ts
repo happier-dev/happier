@@ -163,7 +163,7 @@ export const en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier last heard from it at ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '1 of your sessions runs there.' : `${count} of your sessions run there.`,
-            backSince: ({ time }: { time: string }) => `Connected again at ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Connected again at ${time}.${resumed ? ` ${resumed} of ${count} resumed.` : ''}`,
             working: 'Working when contact ended',
             workingHint: 'Each was in a turn when the connection ended. Its session says so.',
             notAffected: 'Not affected',

@@ -954,10 +954,9 @@ describe('continueSessionAfterUsageLimitReset', () => {
   });
 
   describe.each([true, false])('after the sign-in that ended its Turn (still running: %s)', active => {
-    const selection = (binding: Readonly<Record<string, string>>) => ({ v: 2, bindingsByServiceId: {
-      [serviceId]: { source: 'connected', ...binding },
-    } }) as ConnectedServiceBindingsV2;
-    const ownAccount = selection({ selection: 'profile', profileId: 'account-1' });
+    const selection = (binding: ConnectedServiceBindingsV2['bindingsByServiceId'][string]): ConnectedServiceBindingsV2 =>
+      ({ v: 2, bindingsByServiceId: { [serviceId]: binding } });
+    const ownAccount = selection({ source: 'connected', selection: 'profile', profileId: 'account-1' });
     const signedOut = (groupId: string | null = null, profileId: string | null = 'account-1'): SessionRuntimeIssueV1 => ({
       ...issue, code: 'provider_endpoint_auth_required', source: 'auth_error',
       usageLimit: { ...issue.usageLimit!, resetAtMs: null, connectedService: { serviceId, profileId, groupId } },
@@ -973,7 +972,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
       })({ sessionId, attemptId: 'signed-in', action: 'restart_requested', switchReason, previousBindings, serviceIds: new Set([service]) });
       return http.post.mock.calls.map(([, body]) => body);
     };
-    const pool = selection({ selection: 'group', groupId: 'pool-1' });
+    const pool = selection({ source: 'connected', selection: 'group', groupId: 'pool-1' });
 
     it('goes on once, with the account itself and with the pool it came from', async () => {
       const [sent, ...more] = await signInAgain();
@@ -1030,7 +1029,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         { latestTurnStatus: 'completed' as const }, { latestTurnStatus: 'cancelled' as const }, { latestTurnStatus: 'in_progress' as const },
       ]) expect(await signInAgain(changed), JSON.stringify(changed)).toEqual([]);
       // The refusal of another account, a lent one (named or not), another service, and no act of the person.
-      expect(await signInAgain({}, selection({ selection: 'profile', profileId: 'account-2' }))).toEqual([]);
+      expect(await signInAgain({}, selection({ source: 'connected', selection: 'profile', profileId: 'account-2' }))).toEqual([]);
       expect(await signInAgain({ lastRuntimeIssue: signedOut('pool-2') }, pool)).toEqual([]);
       const lent: ConnectedServiceBindingsV2 = { v: 2, bindingsByServiceId: {
         [serviceId]: { source: 'team_resource', resourceId: 'lent', deliveryMode: 'brokered' } } };

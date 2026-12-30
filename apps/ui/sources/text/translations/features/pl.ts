@@ -11974,7 +11974,7 @@ const pl: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier ostatnio miał z nim kontakt o ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? 'Działa tam 1 z twoich sesji.' : `Liczba twoich sesji, które tam działają: ${count}.`,
-            backSince: ({ time }: { time: string }) => `Połączono ponownie o ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Połączono ponownie o ${time}.${resumed ? ` Wznowiono ${resumed} z ${count}.` : ''}`,
             working: 'W trakcie pracy, gdy urwał się kontakt',
             workingHint: 'Każda była w trakcie tury, gdy połączenie się skończyło. Jej sesja to pokazuje.',
             notAffected: 'Bez wpływu',

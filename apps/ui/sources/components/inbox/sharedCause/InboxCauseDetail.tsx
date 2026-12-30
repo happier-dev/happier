@@ -1,6 +1,7 @@
 import * as React from 'react';
+import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { HappierDivider, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { shallow } from 'zustand/shallow';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -10,12 +11,15 @@ import { SessionListIdentity } from '@/components/sessions/shell/SessionListIden
 import { SESSION_LIST_ROW_IDENTITY_METRICS } from '@/components/sessions/shell/resolveSessionListDensityViewState';
 import { formatTranscriptNavigationClockTime } from '@/components/sessions/transcript/navigation/transcriptNavigationTimeFormat';
 import { ManagedSectionCount } from '@/components/settings/machines/managed/ManagedSectionCount';
+import { ConnectedServiceMark } from '@/components/settings/connectedServices/ConnectedServiceMark';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -46,36 +50,46 @@ function MachineCauseDetail({ cause }: Readonly<{ cause: InboxMachineCause }>) {
     const repaired = cause.standing === 'repaired';
     const at = repaired ? cause.repairedAtMs : cause.sinceMs;
     const time = at === null ? null : formatTranscriptNavigationClockTime(at);
+    const { theme } = useUnistyles();
     return (
         <ItemList testID="inbox.cause.detail">
             <PageHeader
                 testID="inbox.cause.header"
                 alwaysShowTitle
+                leading={<Icon name={repaired ? 'desktop' : 'cloud-slash'} size={22} color={theme.colors.text.secondary} />}
+                actionsLayout="hang"
                 title={t(repaired ? 'inbox.work.sharedCause.backOnline' : 'inbox.work.sharedCause.offline', { name })}
                 description={[
-                    time === null ? null : t(repaired ? 'inbox.work.sharedCause.away.backSince' : 'inbox.work.sharedCause.away.lastHeard', { time }),
+                    time === null ? null : repaired ? t('inbox.work.sharedCause.away.backSince', { time, count: cause.affected.length,
+                        resumed: cause.affected.filter(worker => worker.standing === 'resumed').length }) : t('inbox.work.sharedCause.away.lastHeard', { time }),
                     repaired ? null : t('inbox.work.sharedCause.away.yoursThere', { count: cause.workerCount }),
                 ].filter(Boolean).join(' ') || undefined}
                 descriptionLines={0}
                 actions={<RoundButton testID="inbox.cause.open-computer" size="small" display="secondary" title={t('inbox.work.sharedCause.openComputer')}
                     onPress={() => router.push(machinePageHref({ door: 'rail', target: { machineId: cause.machineId, serverId: cause.serverId } }) as never)} />}
-                actionsPlacement="page"
             />
             {repaired ? <StandingSections
                 // Everybody waited for the computer; now that it is back, one that shows nothing yet says exactly that.
                 sessions={cause.affected.map(worker => worker.standing === 'waiting' ? { ...worker, standing: 'unknown' } : worker)} /> : (
                 <>
-                    <ItemGroup testID="inbox.cause.working" title={t('inbox.work.sharedCause.away.working')} surface="none"
+                    <ItemGroup testID="inbox.cause.working" title={t('inbox.work.sharedCause.away.working')} surface="none" density="compact"
                         titleAccessory={<ManagedSectionCount count={cause.affected.length} />} description={t('inbox.work.sharedCause.away.workingHint')}>
                         {cause.affected.map(worker => <CauseSession key={worker.itemKey} session={worker} state="offline" />)}
                     </ItemGroup>
+                    {cause.idle.length > 0 ? <SectionRule /> : null}
                     {cause.idle.length > 0 ? (
                         <ItemGroup testID="inbox.cause.idle" title={t('inbox.work.sharedCause.away.notAffected')} surface="none"
                             titleAccessory={<ManagedSectionCount count={cause.idle.length} />} description={<IdleSentence idle={cause.idle} name={name} />}>{null}</ItemGroup>
                     ) : null}
+                    <SectionRule />
                     <ItemGroup testID="inbox.cause.not-known" title={t('inbox.work.sharedCause.away.notKnown')} surface="none"
                         description={t('inbox.work.sharedCause.away.notKnownWhy', { name })}>{null}</ItemGroup>
-                    <ItemGroup testID="inbox.cause.when-back" surface="none" description={t('inbox.work.sharedCause.away.whenBack', { name })}>{null}</ItemGroup>
+                    <ItemGroup testID="inbox.cause.when-back" surface="none">
+                        <View style={styles.after}>
+                            <Icon name="info" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+                            <Text style={styles.afterText}>{t('inbox.work.sharedCause.away.whenBack', { name })}</Text>
+                        </View>
+                    </ItemGroup>
                 </>
             )}
         </ItemList>
@@ -89,6 +103,8 @@ function AccountCauseDetail({ cause }: Readonly<{ cause: InboxAccountCause }>) {
             <PageHeader
                 testID="inbox.cause.header"
                 alwaysShowTitle
+                leading={<ConnectedServiceMark legacyServiceId={null} service={state.account?.service} size="title" />}
+                actionsLayout="hang"
                 title={accountCauseTitle(state)}
                 description={joinHappierFacts(...accountCauseFacts(cause, state)) || undefined}
                 descriptionLines={0}
@@ -102,15 +118,24 @@ function AccountCauseDetail({ cause }: Readonly<{ cause: InboxAccountCause }>) {
 
 /** The Sessions under what each of them does now: those that went on first, then the ones that still ask for something. */
 function StandingSections({ sessions }: Readonly<{ sessions: readonly RepairedSession[] }>) {
-    return ORDER.map(standing => {
+    const shown = ORDER.filter(standing => sessions.some(session => session.standing === standing));
+    return shown.map((standing, index) => {
         const those = sessions.filter(session => session.standing === standing);
-        return those.length === 0 ? null : (
-            <ItemGroup key={standing} testID={`inbox.cause.standing.${standing}`} title={t(`inbox.work.sharedCause.${STANDINGS[standing]}`)} surface="none"
-                titleAccessory={<ManagedSectionCount count={those.length} />}>
-                {those.map(session => <CauseSession key={session.itemKey} session={session} state={standing === 'resumed' ? 'progress' : null} />)}
-            </ItemGroup>
+        return (
+            <React.Fragment key={standing}>
+                {index > 0 ? <SectionRule /> : null}
+                <ItemGroup testID={`inbox.cause.standing.${standing}`} title={t(`inbox.work.sharedCause.${STANDINGS[standing]}`)} surface="none" density="compact"
+                    titleAccessory={<ManagedSectionCount count={those.length} />}>
+                    {those.map(session => <CauseSession key={session.itemKey} session={session} state={standing === 'resumed' ? 'progress' : null} />)}
+                </ItemGroup>
+            </React.Fragment>
         );
     });
+}
+
+function SectionRule() {
+    const { theme } = useUnistyles();
+    return <ItemGroup header="none" surface="none"><HappierDivider decorative color={theme.colors.border.default} style={styles.rule} /></ItemGroup>;
 }
 
 function CauseSession({ session, state }: Readonly<{ session: RepairedSession; state: 'offline' | 'progress' | null }>) {
@@ -120,7 +145,9 @@ function CauseSession({ session, state }: Readonly<{ session: RepairedSession; s
     const row = useSessionListRowSelector(serverId, sessionId, value => value);
     const working = state === 'progress' && row?.latestTurnStatus === 'in_progress';
     // A request of its own stays said while its computer is away.
-    const word = state === 'offline' ? t(session.standing === 'needs_you' ? 'inbox.work.sharedCause.needsYou' : 'sessionWork.workerFollow.offline') : working ? t('workStatus.buckets.working') : null;
+    const asks = session.standing === 'needs_you';
+    const word = asks ? t('inbox.work.sharedCause.needsYou') : state === 'offline' ? t('sessionWork.workerFollow.offline')
+        : working ? t('workStatus.buckets.working') : null;
     const size = SESSION_LIST_ROW_IDENTITY_METRICS.compact;
     const title = row ? readInboxSessionTitle(row, serverId) : t('session.untitled');
     return (
@@ -131,10 +158,10 @@ function CauseSession({ session, state }: Readonly<{ session: RepairedSession; s
             accessibilityLabel={joinHappierFacts(title, word ?? t(`inbox.work.sharedCause.${STANDINGS[session.standing]}`), session.refusal)}
             leftElement={row ? <SessionListIdentity session={row} display="agentLogo" serverId={serverId} color={theme.colors.text.primary}
                 avatarSize={size.slotSize} agentLogoSize={size.agentLogoSize} connected={state !== 'offline'} /> : undefined}
-            rightElement={word === null ? undefined : <>
+            rightElement={word === null ? undefined : <View style={styles.side}>
                 {working ? <ActivitySpinner size={12} color={theme.colors.text.secondary} /> : null}
-                <Text style={[styles.state, state === 'offline' && styles.stateOffline]}>{word}</Text>
-            </>}
+                <Text style={[styles.state, (asks || state === 'offline') && styles.stateAttention]}>{word}</Text>
+            </View>}
             showChevron={false}
             onPress={() => router.push(resolveInboxItemPageRoute(session.address) as never)}
         />
@@ -150,6 +177,10 @@ function IdleSentence({ idle, name }: Readonly<{ idle: readonly SessionAddress[]
 }
 
 const styles = StyleSheet.create((theme) => ({
+    side: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6 },
+    rule: { marginTop: theme.space.s12, marginHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    after: { flexDirection: 'row', gap: theme.space.s8, paddingHorizontal: PAGE_LIST_METRICS.headingOpticalInsetPx },
+    afterText: { ...Typography.variant('label', 'regular'), color: theme.colors.text.secondary, flex: 1 },
     state: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
-    stateOffline: { color: theme.colors.state.attention.foreground },
+    stateAttention: { color: theme.colors.state.attention.foreground },
 }));

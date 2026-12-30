@@ -30,7 +30,7 @@ export function useMachineCauseNames(shown: boolean): void {
     React.useLayoutEffect(() => {
         if (!shown) return;
         const rows = Object.fromEntries(Object.entries({ ...WORKERS, ...IDLE }).map(([id, name]) => [id, buildSessionListRenderableFromSession(
-            createSessionFixture({ id, serverId: HOME, encryptionMode: 'plain', metadata: { path: '/shop', host: 'workshop', name, flavor: 'claude' } }))]));
+            createSessionFixture({ id, serverId: HOME, encryptionMode: 'plain', ...(id === 'tax-service' ? { latestTurnId: 'went-on', latestTurnStatus: 'in_progress' } : null), metadata: { path: '/shop', host: 'workshop', name, flavor: 'claude' } }))]));
         storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [HOME]: rows } }));
         storage.getState().applyMachines([createMachineFixture({ id: MACHINE, metadata: createMachineMetadataFixture({ host: 'workshop', displayName: 'Workshop' }) })],
             true, { sourceServerId: HOME });

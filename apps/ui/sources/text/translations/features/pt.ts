@@ -11933,7 +11933,7 @@ const pt: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `O Happier teve notícias dele pela última vez às ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '1 das suas sessões roda lá.' : `${count} das suas sessões rodam lá.`,
-            backSince: ({ time }: { time: string }) => `Conectado de novo às ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Conectado de novo às ${time}.${resumed ? ` ${resumed} de ${count} retomadas.` : ''}`,
             working: 'Trabalhando quando o contato acabou',
             workingHint: 'Cada uma estava em um turno quando a conexão acabou. A sessão dela mostra isso.',
             notAffected: 'Não afetadas',

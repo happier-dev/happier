@@ -11855,7 +11855,7 @@ const zhHant: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier 最後一次收到它的消息是在 ${time}。`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '你有 1 個工作階段在那裡執行。' : `你有 ${count} 個工作階段在那裡執行。`,
-            backSince: ({ time }: { time: string }) => `已於 ${time} 重新連線。`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `已於 ${time} 重新連線。${resumed ? `${count} 個中已恢復 ${resumed} 個。` : ''}`,
             working: '失去聯繫時正在工作',
             workingHint: '連線中斷時，它們都正處於一個回合中。工作階段裡也會顯示。',
             notAffected: '不受影響',

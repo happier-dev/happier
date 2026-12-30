@@ -11834,7 +11834,7 @@ const es: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier supo de él por última vez a las ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? '1 de tus sesiones se ejecuta ahí.' : `${count} de tus sesiones se ejecutan ahí.`,
-            backSince: ({ time }: { time: string }) => `Conectado de nuevo a las ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Conectado de nuevo a las ${time}.${resumed ? ` ${resumed} de ${count} reanudadas.` : ''}`,
             working: 'Trabajaban cuando se perdió el contacto',
             workingHint: 'Cada una estaba en un turno cuando se cortó la conexión. Su sesión lo indica.',
             notAffected: 'Sin afectar',

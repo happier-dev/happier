@@ -11983,7 +11983,7 @@ const ru: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Последний раз Happier получал от него ответ в ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? 'На нём работает 1 ваша сессия.' : `Ваших сессий на нём: ${count}.`,
-            backSince: ({ time }: { time: string }) => `Снова на связи с ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Снова на связи с ${time}.${resumed ? ` Возобновлено ${resumed} из ${count}.` : ''}`,
             working: 'Работали, когда связь прервалась',
             workingHint: 'Каждая выполняла ход, когда соединение прервалось. Это видно и в самой сессии.',
             notAffected: 'Не затронуты',

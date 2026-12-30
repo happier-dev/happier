@@ -11939,7 +11939,7 @@ const ca: typeof en = {
         away: {
             lastHeard: ({ time }: { time: string }) => `Happier en va saber per última vegada a les ${time}.`,
             yoursThere: ({ count }: { count: number }) => count === 1 ? 'S’hi executa 1 de les teves sessions.' : `S’hi executen ${count} de les teves sessions.`,
-            backSince: ({ time }: { time: string }) => `Connectat de nou a les ${time}.`,
+            backSince: ({ time, resumed, count }: { time: string; resumed: number; count: number }) => `Connectat de nou a les ${time}.${resumed ? ` ${resumed} de ${count} represes.` : ''}`,
             working: 'Treballaven quan es va perdre el contacte',
             workingHint: 'Cadascuna era en un torn quan es va tallar la connexió. La seva sessió ho diu.',
             notAffected: 'Sense afectar',
