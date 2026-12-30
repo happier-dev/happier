@@ -2039,7 +2039,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     action={{ label: t('common.retry'), onPress: () => workflowInvocations.retry(item.run.id) }} /> : null}</>;
         }
         if (item.kind === 'participant_reply') return null;
-        if (item.kind === 'made_task') return <View style={[threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
+        if (item.kind === 'made_task') return <View style={[styles.reference, threadColumn, styles.threadTextLine]}><DiscussionMadeTaskLine
             taskKey={item.task.entry.entryId} title={item.task.title} onOpen={() => openTaskSource(item.task.entry)} /></View>;
         if (item.kind === 'workflow_round') {
             const digest = item.rows.find(row => row.message.id === item.round.digestMessageId);
