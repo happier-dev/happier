@@ -640,7 +640,7 @@ it("lists who reacted by the names people signed with, and lets only the guest's
   });
   const react = vi.fn<PublicShareReviewClient["react"]>(async () => ({ ok: true, value: [] }));
   const client: PublicShareReviewClient = {
-    readable: true, react, discardPostDraft() {},
+    readable: true, canAddReaction: true, react, discardPostDraft() {},
     list: async () => ({ ok: true, value: { review, nextBeforeSeq: null, comments: [
       comment("root", "Jules Roche", { mine: true, author: "guest", guestActorId: "me", reactions: [
         pill("❤️", [{ actorId: "owner", author: "owner", mine: false }, { actorId: "ben", author: "guest", mine: false }]),
@@ -1028,7 +1028,8 @@ it.each([
       }
     } else {
       if (change === "removed") await vi.waitFor(() => expect(panel.querySelector("[data-comments-more]")).toBeNull());
-      // Once new evidence admits the target again, its former draft must stay discarded.
+      expect(panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-reply"]')?.value).toBe("Keep this draft");
+      // Once new evidence admits the target again, the recovered text does not reattach.
       review = initialReview;
       newest = [older, observer];
       latestCursor = null;
@@ -1045,7 +1046,57 @@ it.each([
   }
 });
 
-it.each(["pin", "reply"] as const)("preserves the next %s draft when a guest post finishes", async kind => {
+it("keeps a withdrawn reply draft without offering another send to its parent", async () => {
+  const panel = document.createElement("aside");
+  const controller = new AbortController();
+  const first = { ...plainComment("first", "First topic", 1), mine: false };
+  const second = plainComment("second", "Second topic", 2);
+  const page = (comments: readonly (typeof first)[]) => Response.json({ ...openReview, nextBeforeSeq: null, comments });
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(page([first, second]))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ error: "discussion_invalid_reply_target" }, { status: 400 }))
+    .mockResolvedValueOnce(page([second]));
+  const enter = (area: HTMLTextAreaElement, value: string) => {
+    area.value = value;
+    area.dispatchEvent(new Event("input", { bubbles: true }));
+  };
+  const replyTo = (topic: string) => threadFor(panel, topic);
+  const submitReply = () => replyTo("First topic").querySelector<HTMLButtonElement>("[data-primary]")!.click();
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment-thread]")).toHaveLength(2));
+    panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    const rootDraft = panel.querySelector<HTMLTextAreaElement>('textarea[aria-label="Comment"]')!;
+    enter(rootDraft, "Unsent comment");
+    clickButton(replyTo("Second topic"), "Reply");
+    enter(replyTo("Second topic").querySelector("textarea")!, "Other reply");
+    clickButton(replyTo("First topic"), "Reply");
+    enter(replyTo("First topic").querySelector("textarea")!, "Reply to keep");
+
+    submitReply();
+    await vi.waitFor(() => expect(panel.querySelector("[data-comments-status]")?.textContent).toContain("Try again"));
+    expect(replyTo("First topic").querySelector("textarea")?.value).toBe("Reply to keep");
+    submitReply();
+
+    await vi.waitFor(() => expect(panel.textContent).toContain("That comment is no longer available."));
+    expect(panel.querySelector('[data-comment-thread="first"]')).toBeNull();
+    const recovered = panel.querySelector<HTMLTextAreaElement>('[data-comment-draft="withdrawn-reply"]')!;
+    expect(recovered.value).toBe("Reply to keep");
+    expect(recovered.readOnly).toBe(true);
+    expect(rootDraft.value).toBe("Unsent comment");
+    clickButton(replyTo("Second topic"), "Reply");
+    expect(replyTo("Second topic").querySelector("textarea")?.value).toBe("Other reply");
+    expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST", "POST", "GET"]);
+    const replies = fetch.mock.calls.filter(([, options]) => options?.method === "POST");
+    expect(replies[1]?.[1]?.body).toBe(replies[0]?.[1]?.body);
+  } finally {
+    controller.abort();
+  }
+});
+
+it.each(["pin", "reply", "identical root text"] as const)("preserves the next %s draft when a guest post finishes", async kind => {
   const submitted = createDeferred<Response>();
   const first = { ...plainComment("first", "First topic", 1), author: "guest" };
   const second = { ...plainComment("second", "Second topic", 2), author: "guest" };
@@ -1058,7 +1109,7 @@ it.each(["pin", "reply"] as const)("preserves the next %s draft when a guest pos
     .mockResolvedValueOnce(page([first, second, posted]));
   const panel = document.createElement("aside");
   const controller = new AbortController();
-  const field = () => panel.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${kind === "pin" ? "Comment" : "Reply"}"]`)!;
+  const field = () => panel.querySelector<HTMLTextAreaElement>(`textarea[aria-label="${kind === "reply" ? "Reply" : "Comment"}"]`)!;
   const enter = (value: string) => {
     const area = field();
     area.value = value;
@@ -1069,8 +1120,8 @@ it.each(["pin", "reply"] as const)("preserves the next %s draft when a guest pos
       encrypted: false, storage: null, signal: controller.signal });
     await vi.waitFor(() => expect(panel.querySelectorAll("[data-comment-thread]")).toHaveLength(2));
     panel.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
-    if (kind === "pin") {
-      layer.pick?.({ frameId: "frame", nodeId: "first", x: 0.25, y: 0.5 }, "First layer");
+    if (kind !== "reply") {
+      if (kind === "pin") layer.pick?.({ frameId: "frame", nodeId: "first", x: 0.25, y: 0.5 }, "First layer");
       enter("Sent draft");
       panel.querySelector("form")!.dispatchEvent(new Event("submit", { cancelable: true }));
     } else {
@@ -1081,15 +1132,17 @@ it.each(["pin", "reply"] as const)("preserves the next %s draft when a guest pos
     }
     await vi.waitFor(() => expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST"]));
     if (kind === "pin") layer.pick?.({ frameId: "frame", nodeId: "second", x: 0.5, y: 0.5 }, "Second layer");
-    else clickButton(threadFor(panel, "Second topic"), "Reply");
-    enter("Next draft");
+    else if (kind === "reply") clickButton(threadFor(panel, "Second topic"), "Reply");
+    if (kind === "identical root text") enter("");
+    const nextDraft = kind === "identical root text" ? "Sent draft" : "Next draft";
+    enter(nextDraft);
 
     const { author: _author, ...result } = posted;
     submitted.resolve(Response.json({ comment: result }));
     await vi.waitFor(() => expect(panel.textContent).toContain("Sent draft"));
-    expect(field()?.value).toBe("Next draft");
+    expect(field()?.value).toBe(nextDraft);
     if (kind === "pin") expect(panel.querySelector("[data-comments-context]")?.textContent).toContain("Second layer");
-    else expect(field().closest("[data-comment-thread]")?.getAttribute("data-comment-thread")).toBe("second");
+    else if (kind === "reply") expect(field().closest("[data-comment-thread]")?.getAttribute("data-comment-thread")).toBe("second");
   } finally {
     controller.abort();
   }
@@ -1854,6 +1907,58 @@ it.each(["narrowed on tab return", "narrowed while paging", "closed", "unchanged
   }
 });
 
+it("keeps the failed comments read retry when the guest tries to react to their acknowledged post", async () => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const controller = new AbortController();
+  const posted = plainComment("posted", "Comment just posted", 1);
+  const emoji = { kind: "unicode", emoji: "🚀" } as const;
+  const target = { targetKind: "discussion_message", targetId: posted.id, actorId: "visitor" } as const;
+  const fact = { ...target, author: "guest", mine: true, encryptedPayload: { t: "plain", v: emoji },
+    equalityToken: deriveMessageReactionEqualityTokenV1(target, emoji, null) };
+  const fetch = vi.fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ comment: posted }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ ...openReview, nextBeforeSeq: null, guestActorId: "visitor", comments: [posted] }))
+    .mockResolvedValueOnce(Response.json({ facts: [fact] }));
+  const react = () => {
+    const picker = panel.querySelector<HTMLButtonElement>("[data-comment-react]")!;
+    if (picker.getAttribute("aria-expanded") !== "true") picker.click();
+    panel.querySelector<HTMLButtonElement>('[data-reaction-add="🚀"]')!.click();
+  };
+  const retry = () => [...panel.querySelectorAll<HTMLButtonElement>("[data-comments-status] button")]
+    .find(button => button.textContent === "Try again");
+  try {
+    mountPublicShareReviewPanel(panel, { client: createPanelClient(fetch), review: openReview,
+      encrypted: false, storage: null, signal: controller.signal });
+    await vi.waitFor(() => expect(retry()).toBeDefined());
+    const form = panel.querySelector("form")!;
+    form.querySelector<HTMLInputElement>('input[autocomplete="name"]')!.value = "Guest";
+    const text = form.querySelector("textarea")!;
+    text.value = "Comment just posted";
+    text.dispatchEvent(new Event("input", { bubbles: true }));
+    form.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+    await vi.waitFor(() => {
+      expect(panel.textContent).toContain("Comment just posted");
+      expect(retry()).toBeDefined();
+      expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST", "GET"]);
+    });
+
+    react();
+    await vi.waitFor(() => expect(panel.querySelector<HTMLButtonElement>("[data-comment-react]")?.disabled).toBe(false));
+    expect(retry()).toBeDefined();
+    expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST", "GET"]);
+    retry()!.click();
+    await vi.waitFor(() => expect(retry()).toBeUndefined());
+    react();
+    await vi.waitFor(() => expect(panel.querySelector("[data-reaction-pill]")?.getAttribute("aria-pressed")).toBe("true"));
+    expect(fetch.mock.calls.map(([, options]) => options?.method)).toEqual(["GET", "POST", "GET", "GET", "PUT"]);
+  } finally {
+    controller.abort();
+    panel.remove();
+  }
+});
+
 it("disables a second comment action while a reply is being sent", async () => {
   const panel = document.createElement("aside");
   const controller = new AbortController();
@@ -2263,6 +2368,7 @@ describe("S1: publicShareReviewPanel lifecycle listener & detached DOM cleanup",
 
     const client: PublicShareReviewClient = {
       readable: true,
+      canAddReaction: true,
       discardPostDraft() {},
       list: async () => ({ ok: true as const, value: { review, comments, nextBeforeSeq: null } }),
       post: async () => ({ ok: false as const, failure: "invalid" as const }),

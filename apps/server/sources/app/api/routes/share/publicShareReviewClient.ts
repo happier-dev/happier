@@ -81,6 +81,7 @@ export type PublicShareCommentDraft = Readonly<{ text: string; name: string; ema
 export type PublicShareReviewClient = Readonly<{
     /** Comments can be sealed and opened on this device (an encrypted link needs its review key). */
     readable: boolean;
+    readonly canAddReaction: boolean;
     list(beforeSeq?: number): Promise<PublicShareReviewResult<PublicShareReviewPage>>;
     post(draft: PublicShareCommentDraft): Promise<PublicShareReviewResult<PublicShareGuestComment>>;
     /** Forgets the unconfirmed send of a new comment, or of the reply to the named comment. */
@@ -121,7 +122,9 @@ export function createPublicShareReviewClient(input: Readonly<{
         try { raw = await response.json(); } catch { /* An empty or broken body is judged by its status below. */ }
         if (response.ok) return { ok: true as const, raw };
         const code = raw !== null && typeof raw === 'object' && 'error' in raw ? (raw as { error: unknown }).error : null;
-        if (code === 'discussion_not_found') return { ok: false as const, failure: 'comment_missing' as const };
+        if (code === 'discussion_not_found' || code === 'discussion_invalid_reply_target') {
+            return { ok: false as const, failure: 'comment_missing' as const };
+        }
         return {
             ok: false as const,
             failure: code === 'public_share_comments_disabled'
@@ -287,6 +290,7 @@ export function createPublicShareReviewClient(input: Readonly<{
 
     return {
         readable,
+        get canAddReaction() { return guestActorId !== null; },
         async list(beforeSeq) {
             const response = await request('GET', base, beforeSeq === undefined ? {} : { beforeSeq: String(beforeSeq) });
             if (!response.ok) return response;
