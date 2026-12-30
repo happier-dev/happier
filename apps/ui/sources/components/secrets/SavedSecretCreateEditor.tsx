@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { SavedSecret } from '@happier-dev/protocol/profiles/backendProfileSchema';
 
+import { cancelPendingAccountPqSelfEnrollmentWait } from '@/auth/flows/accountPqSelfEnrollment';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import { SavedSecretConnectionTest } from '@/components/settings/secrets/SavedSecretConnectionTest';
@@ -162,7 +163,10 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         || chosenOrigin !== VALUE_ORIGIN || linkAccount.length > 0 || linkReference.length > 0 || vaultChoice.dirty;
     React.useEffect(() => { props.onDirtyChange?.(dirty); }, [dirty, props.onDirtyChange]);
     const operationInFlight = React.useRef(false);
-    const scopeKey = props.scope ? `${props.scope.serverId}:${props.scope.accountId}` : 'unscoped';
+    const createLifetime = React.useRef<AbortController | null>(null);
+    const scopeServerId = props.scope?.serverId;
+    const scopeAccountId = props.scope?.accountId;
+    const scopeKey = props.scope ? `${scopeServerId}:${scopeAccountId}` : 'unscoped';
     const mounted = useMountedRef();
     const currentScopeKey = React.useRef(scopeKey);
     currentScopeKey.current = scopeKey;
@@ -187,10 +191,17 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
     }
 
     React.useEffect(() => {
+        const lifetime = new AbortController();
+        createLifetime.current = lifetime;
         operationInFlight.current = false;
         setSubmitting(false);
         setFailure(null);
-    }, [scopeKey]);
+        return () => {
+            if (scopeServerId && scopeAccountId) {
+                cancelPendingAccountPqSelfEnrollmentWait({ serverId: scopeServerId, accountId: scopeAccountId }, lifetime);
+            }
+        };
+    }, [scopeServerId, scopeAccountId]);
 
     const finishCreated = React.useCallback(async (ref: string, requestedScopeKey: string, created: SecretStorage) => {
         if (!mounted.current || currentScopeKey.current !== requestedScopeKey) return;
@@ -209,7 +220,8 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
 
     const submitPersonal = React.useCallback(async (trimmedName: string) => {
         const create = props.onCreatePersonal;
-        if (!create) return;
+        const signal = createLifetime.current?.signal;
+        if (!create || !signal || signal.aborted) return;
         operationInFlight.current = true;
         setSubmitting(true);
         setFailure(null);
@@ -226,18 +238,22 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 : { name: trimmedName, value };
             let approvalDeclined = false;
             const createdId = await create(props.fixedKind ? { ...input, kind: props.fixedKind } : input, {
+                signal,
                 onApprovalPending: props.requestApproval,
                 onApprovalDeclined: () => { approvalDeclined = true; },
             });
-            if (currentScopeKey.current !== scopeKey) return;
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
             if (createdId) {
                 await finishCreated(createdId, scopeKey, 'personal');
                 return;
             }
             if (!approvalDeclined) setFailure(t('secrets.catalog.operationFailed'));
         } catch (cause) {
-            if (currentScopeKey.current !== scopeKey) return;
-            const continuation = SavedSecretVaultStoreContinuationV1Schema.safeParse(cause instanceof HappyError ? cause.details : undefined);
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
+            const details = cause instanceof HappyError ? cause.details : undefined;
+            const continuation = SavedSecretVaultStoreContinuationV1Schema.safeParse(
+                typeof details === 'object' && details !== null && 'storedSource' in details ? { storedSource: details.storedSource } : undefined,
+            );
             if (continuation.success) {
                 setStoredSource(continuation.data.storedSource);
                 setValue('');
@@ -247,20 +263,21 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
         }
         operationInFlight.current = false;
         setSubmitting(false);
-    }, [finishCreated, linkedField, linkedSource, props.fixedKind, props.onCreatePersonal, props.requestApproval, scopeKey, storedSource, value,
+    }, [finishCreated, linkedField, linkedSource, mounted, props.fixedKind, props.onCreatePersonal, props.requestApproval, scopeKey, storedSource, value,
         vaultChoice.target, vaultMode]);
 
     const submitLink = React.useCallback(async () => {
         const link = props.onLinkVault;
         const target = vaultChoice.target;
-        if (!link || !target) return;
+        const signal = createLifetime.current?.signal;
+        if (!link || !target || !signal || signal.aborted) return;
         operationInFlight.current = true;
         setSubmitting(true);
         setFailure(null);
         try {
             const outcome = await link({ source: target,
-                ...(itemSelection === 'all' ? {} : { itemIds: [...itemSelection] }) });
-            if (currentScopeKey.current !== scopeKey) return;
+                ...(itemSelection === 'all' ? {} : { itemIds: [...itemSelection] }) }, signal);
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
             if (outcome.kind === 'succeeded') {
                 const first = outcome.value.secrets[0]?.secretRef;
                 if (first) { await finishCreated(first, scopeKey, 'personal'); return; }
@@ -270,17 +287,18 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', outcome.failure, t('secretsSettings.vaultLinkFailed')), homeDomainActionFailureFromDomainFailure('secrets', outcome.failure));
             }
         } catch (cause) {
-            if (currentScopeKey.current !== scopeKey) return;
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
             if (isTeamActionApprovalPendingError(cause)) { props.requestApproval(cause.registration); return; }
             setFailure(savedSecretVaultRepairCopy(linkedSource?.title ?? '', cause, t('secretsSettings.vaultLinkFailed')), cause);
         }
         operationInFlight.current = false;
         setSubmitting(false);
-    }, [finishCreated, itemSelection, linkedSource?.title, props.onLinkVault, props.requestApproval, scopeKey, vaultChoice.target]);
+    }, [finishCreated, itemSelection, linkedSource?.title, mounted, props.onLinkVault, props.requestApproval, scopeKey, vaultChoice.target]);
 
     const submitShared = React.useCallback(async (trimmedName: string) => {
         const scope = props.scope;
-        if (!scope) return;
+        const signal = createLifetime.current?.signal;
+        if (!scope || !signal || signal.aborted) return;
         const source = linkedSource && linkedField ? { kind: 'external' as const, contribution: linkedSource.contribution,
             account: linkedField.account, reference: linkedField.reference } : undefined;
         operationInFlight.current = true;
@@ -293,25 +311,26 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
                 kind,
                 ...(source ? { source } : { value }),
                 ...savedSecretGrantInputs(grants),
+                signal,
                 onApprovalSucceeded: ({ resourceRef }) => finishCreated(resourceRef, scopeKey, 'shared'),
                 onApprovalFailed: (code, actionFailure) => {
-                    if (currentScopeKey.current !== scopeKey) return;
+                    if (!mounted.current || currentScopeKey.current !== scopeKey) return;
                     operationInFlight.current = false;
                     setSubmitting(false);
                     setFailure(resolveActionExecutionErrorMessage(actionFailure ?? { code }, t('secrets.catalog.approvalDeclined')), actionFailure);
                 },
             });
-            if (currentScopeKey.current !== scopeKey) return;
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
             if (result.ok) await finishCreated(result.resourceRef, scopeKey, 'shared');
             else {
                 operationInFlight.current = false;
                 setSubmitting(false);
                 setFailure(result.reason === 'outcome_unknown'
                     ? t('secrets.catalog.outcomeUnknown')
-                    : resolveActionExecutionErrorMessage(result.failure, t('secrets.catalog.operationFailed')), result.failure);
+                    : resolveActionExecutionErrorMessage(result.failure?.actionFailure ?? result.failure, t('secrets.catalog.operationFailed')), result.failure);
             }
         } catch (cause) {
-            if (currentScopeKey.current !== scopeKey) return;
+            if (!mounted.current || currentScopeKey.current !== scopeKey) return;
             if (isTeamActionApprovalPendingError(cause)) {
                 props.requestApproval(cause.registration);
                 return;
@@ -320,7 +339,7 @@ export const SavedSecretCreateEditor = React.memo(function SavedSecretCreateEdit
             setSubmitting(false);
             setFailure(resolveActionExecutionErrorMessage(cause, t('secrets.catalog.operationFailed')), cause);
         }
-    }, [finishCreated, grants, kind, linkedField, linkedSource, props.requestApproval, props.scope, scopeKey, value]);
+    }, [finishCreated, grants, kind, linkedField, linkedSource, mounted, props.requestApproval, props.scope, scopeKey, value]);
 
     const submit = React.useCallback(async () => {
         const trimmedName = effectiveName;

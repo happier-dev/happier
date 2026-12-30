@@ -1,5 +1,6 @@
 import { resolveKeptSavedSecretOwnerKeys } from '@/sync/encryption/scopedAccountEncryption';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
+import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { ItemRecipientAdmissionV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { readItemShareAdmissions } from '@/sync/ops/teams/shareRecordTransport';
 import { formatSavedSecretCatalogReferenceV1, formatSavedSecretCatalogFingerprintV1, nameNewSavedSecretsV1, SavedSecretCatalogEntryV1Schema, SavedSecretResourceEnvelopeCensusRequestV1Schema, SavedSecretResourceEnvelopeCensusResponseV1Schema, SavedSecretResourceOwedEnvelopeCensusResponseV1Schema, type SavedSecretGrantAutomationScopeV1, type SavedSecretResourceEnvelopeCensusRecipientV1, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
@@ -138,6 +139,10 @@ export function readSavedSecretResourceOperationError(error: unknown): HomeDomai
     const actionFailure = parseActionExecuteFailure(error)
         ?? (error && typeof error === 'object' && 'actionFailure' in error ? readActionFailureEnvelope(error.actionFailure) : null);
     if (actionFailure) return homeDomainFailureFromActionFailure(actionFailure);
+    if (error instanceof AccountRecipientKeyUnavailableError) {
+        return homeDomainFailureFromActionFailure({ errorCode: error.code,
+            details: { reason: error.reason }, effectAttempted: false });
+    }
     if (error instanceof HappyError && error.code) {
         return homeDomainFailureFromActionFailure({
             ...(error.requestId === undefined ? {} : { requestId: error.requestId }),

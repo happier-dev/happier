@@ -1,5 +1,6 @@
 import { sealRestrictedReviewBirthV1, type RestrictedReviewBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { readAccountResourceSealCurrentness } from './account/readAccountResourceSealRecipient';
 
 export async function createGuestReviewBirth(input: Readonly<{
@@ -12,6 +13,7 @@ export async function createGuestReviewBirth(input: Readonly<{
     signal?: AbortSignal;
     assertCurrent?: () => void;
 }>): Promise<RestrictedReviewBirthV1> {
+    await waitForAccountPqSelfEnrollment({ serverId: input.homeId, accountId: input.accountId }, { signal: input.signal });
     const currentness = await readAccountResourceSealCurrentness(input);
     const birth = await sealRestrictedReviewBirthV1({ ...input, currentness });
     input.assertCurrent?.();

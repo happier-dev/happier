@@ -37,9 +37,7 @@ export function scheduleCreatedAccountPqEnrollment(
     const publish = (state: Parameters<typeof publishAccountPqSelfEnrollment>[1]) => {
         if (scope) publishAccountPqSelfEnrollment(scope, state);
     };
-    // Publish before resolving the transport. An available recipient only needs background verification.
-    publish('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable ? null : { status: 'enrolling' });
-    const run = (async () => {
+    const run = Promise.resolve().then(async () => {
         let home: CreatedAccountHome | null = null;
         const isActiveSignIn = () => home?.isCurrent?.() !== false
             && areServerProfileIdentifiersEquivalent(target.serverId, getActiveServerSnapshot().serverId);
@@ -74,7 +72,14 @@ export function scheduleCreatedAccountPqEnrollment(
         } finally {
             await acquired?.close();
         }
-    })();
+    });
+    const completion = run.catch(() => {});
+    // Publish before resolving the transport. An available recipient only needs background verification.
+    if (scope && !('recipientAlreadyAvailable' in target && target.recipientAlreadyAvailable)) {
+        publishAccountPqSelfEnrollment(scope, { status: 'enrolling' }, completion);
+    } else {
+        publish(null);
+    }
     fireAndForget(run, {
         onError: (error) => {
             // Report only codes owned by enrollment. Transport errors may contain sensitive details.
@@ -85,5 +90,5 @@ export function scheduleCreatedAccountPqEnrollment(
             });
         },
     });
-    return run.catch(() => {});
+    return completion;
 }

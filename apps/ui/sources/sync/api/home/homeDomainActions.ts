@@ -1,4 +1,5 @@
 import { ActionExecuteFailureSchema, isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ArtifactAccessErrorCodeV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { ReviewCommentActionIdV1Schema } from '@happier-dev/protocol/reviews/comments/actions';
 import { bindHomeDomainActionHttpRequestV1, bindPublicProfilePreparedHttpRequestV1, homeDomainActionOutputSchemaV1, leveledSessionSettingsHttpProjectionForOutputSchemaV1, readHomeDomainActionErrorV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
@@ -148,6 +149,17 @@ export function homeDomainFailureFromActionFailure(
     // uncertainty: presenting it as a definite offline refusal invites a
     // second, non-idempotent mutation.
     const storedVaultSource = actionId === 'secrets.create' ? SavedSecretVaultStoreContinuationV1Schema.safeParse(failure.details) : null;
+    if (code === 'recipient_key_unavailable' && typeof failure.details === 'object'
+        && failure.details !== null && 'reason' in failure.details) {
+        const { reason } = failure.details;
+        const source = actionId === 'secrets.create' && 'storedSource' in failure.details
+            ? SavedSecretVaultStoreContinuationV1Schema.safeParse({ storedSource: failure.details.storedSource })
+            : null;
+        if (reason === 'update_required' || AccountRecipientEnvelopeUnavailableReasonSchema.safeParse(reason).success) {
+            return { kind: 'unknown', retryable: false, code, ...evidence,
+                details: { ...(source?.success ? source.data : {}), reason } };
+        }
+    }
     if (code === 'outcome_unknown') {
         return Object.freeze({ kind: 'outcome_unknown' as const, retryable: false, code, ...evidence,
             ...(storedVaultSource?.success ? { details: storedVaultSource.data } : {}) });

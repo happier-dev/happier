@@ -3,9 +3,20 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { EMAIL_CHANNEL_PLUGIN_ID, IMAP_SMTP_CONNECTED_ACCOUNT_ID } from '@happier-dev/channels-protocol/v1';
 import { deriveAccountContentRootV2, deriveAccountXWingSeedV1, deriveSavedSecretOwnerKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { createXWingDraft11Recipient, loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
-import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
-import { PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH } from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import {
+    AccountPqEnrollmentMutationRequestV1Schema,
+    AccountPqEnrollmentMutationResponseV1Schema,
+    enrollAccountFromRecoverySecretV1,
+    verifyAccountPqEnrollmentV1,
+    type AccountPqEnrollmentV1,
+} from '@happier-dev/protocol/crypto/accountPqEnrollment';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1, AccountRecipientEnvelopeUnavailableReasonSchema } from '@happier-dev/protocol/account/encryptionMode';
+import {
+    PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH,
+    PrivateLabelRecipientCensusRequestV1Schema,
+    PrivateLabelRecipientCensusResponseV1Schema,
+} from '@happier-dev/protocol/crypto/privateLabelRecipientCensusV1';
+import { REQUEST_ORIGIN_HEADER, readRequestOrigin } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import tweetnacl from 'tweetnacl';
@@ -32,7 +43,7 @@ import { AUTHORING_MEMORY_ROUTE_V1, AuthoringMemoryListResponseV1Schema } from '
 import { SavedSecretResourceMaterialsResponseV1Schema, type SavedSecretResourceMaterialV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { PROFILE_ROWS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema, sealProfileRecordContentV1, type ProfileRowV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
-import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1, deriveAccountMachineKeyFromRecoverySecret, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { encryptSecretStringV1, deriveSettingsSecretsKeyV1 } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1, convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
@@ -263,12 +274,73 @@ async function openPluginSecretPlainHome(accountId: string, guardRevision: numbe
     }
 }
 
+function createFreshSavedSecretHome(setup: 'enroll' | 'refuse' = 'enroll') {
+    const resumeEnrollment = createDeferred<void>();
+    const rosterReads: ('pending' | 'enrolled')[] = [];
+    let prepareRequests = 0;
+    let enrollment: AccountPqEnrollmentV1 | undefined;
+    onTestFinished(() => resumeEnrollment.resolve());
+    return {
+        rosterReads,
+        get prepareRequests() { return prepareRequests; },
+        releaseEnrollment: () => resumeEnrollment.resolve(),
+        async mutateEnrollment(init: RequestInit, homeId: string, accountId: string, recoverySecret: Uint8Array) {
+            const request = AccountPqEnrollmentMutationRequestV1Schema.parse(JSON.parse(String(init.body)));
+            const identity = { homeId, accountId, ed25519Pk: encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url') };
+            const facts = { ...identity, predecessorInstallations: [] };
+            if (request.operation === 'prepare_pq_enrollment') {
+                prepareRequests += 1;
+                await resumeEnrollment.promise;
+                if (setup === 'refuse') return Response.json({ error: 'account_pq_enrollment_conflict' }, { status: 409 });
+                return Response.json(AccountPqEnrollmentMutationResponseV1Schema.parse({ status: 'ready', ...facts }));
+            }
+            const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+            const candidate: AccountPqEnrollmentV1 = {
+                binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature,
+            };
+            if (!await verifyAccountPqEnrollmentV1(candidate, identity)) {
+                return Response.json({ error: 'account_pq_enrollment_conflict' }, { status: 409 });
+            }
+            enrollment = candidate;
+            return Response.json(AccountPqEnrollmentMutationResponseV1Schema.parse({ status: 'enrolled', enrollment }));
+        },
+        recipientFields(recoverySecret: Uint8Array) {
+            if (!enrollment) return {
+                readiness: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+            };
+            const contentPublicKey = tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(recoverySecret)).publicKey;
+            return {
+                readiness: { status: 'available' as const, contentPublicKey: encodeBase64(contentPublicKey, 'base64'),
+                    contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(contentPublicKey) },
+                signedXWingRecipient: enrollment,
+                recipientEd25519Pk: enrollment.binding.ed25519Pk,
+            };
+        },
+        readRoster(init: RequestInit, accountId: string, recoverySecret: Uint8Array) {
+            const request = PrivateLabelRecipientCensusRequestV1Schema.parse(JSON.parse(String(init.body)));
+            expect(request.owner).toEqual({ kind: 'account', accountId });
+            rosterReads.push(enrollment ? 'enrolled' : 'pending');
+            return Response.json(PrivateLabelRecipientCensusResponseV1Schema.parse({
+                contentEncryptionMode: 'e2ee',
+                recipients: [{
+                    account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+                    envelopeStatus: 'missing',
+                    ...this.recipientFields(recoverySecret),
+                }],
+            }));
+        },
+    };
+}
+
 async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?: Awaited<ReturnType<typeof createRotatedAccountFixture>>; ask?: boolean; askAgentUpdate?: boolean; teams?: boolean; home?: string;
-    raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string; observeRequest?: (path: string, init?: RequestInit) => void } = {}) {
+    raw?: Record<string, unknown>; captureSourceTrace?: boolean; historySnapshot?: Record<string, unknown>; encryptedVaultMachine?: boolean; callerSessionId?: string;
+    observeRequest?: (path: string, init?: RequestInit) => void; freshHome?: ReturnType<typeof createFreshSavedSecretHome>; accountId?: string } = {}) {
     // Each fixture replaces its HTTP database with version 7. Do not rewind
     // one physical Home under evidence retained by the real history owner.
     const home = options.home ?? `_fixture_${++accountFixtureSequence}`;
-    const accountId = 'secret-owner';
+    const accountId = options.accountId ?? 'secret-owner';
+    const homeId = `srv_secret_operations_${mode}${home}`;
+    const recoverySecret = options.rotated?.secret ?? new Uint8Array(32).fill(24);
     const credentials = options.rotated ? options.rotated.credentials : mode === 'plain'
         ? { token: createAccountTokenForTests(accountId, { currentAccount: true }) }
         : { token: createAccountTokenForTests(accountId, { currentAccount: true }), secret: encodeBase64(new Uint8Array(32).fill(24), 'base64url') };
@@ -293,7 +365,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         'secrets.shared.repair': ['ui', 'agent'],
     } }) });
     let raw: Record<string, unknown> = { ...options.raw, actionsSettingsV1 };
-    let settingsVersion = 7;
+    let settingsVersion = options.freshHome ? 0 : 7;
     let referenceGuardRevision = 3;
     let profileReadStatus = 200;
     const resources = new Map<string, SavedSecretResourceMaterialV1>();
@@ -333,9 +405,9 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     expect(tryWriteServerEnabledBitInPlace(features, 'teams.credentialResources', true)).toBe(true);
     let effect: ((path: string, body: unknown) => Promise<Response> | Response) | undefined;
     let credentialRequest: ((url: URL, method: string) => Response) | undefined;
-    const ownerRecipientCensus = createOwnerRecipientCensusBoundary({ homeId: `srv_secret_operations_${mode}${home}`, accountId,
-        recoverySecret: options.rotated?.secret ?? new Uint8Array(32).fill(24) });
+    const ownerRecipientCensus = createOwnerRecipientCensusBoundary({ homeId, accountId, recoverySecret });
     const sourceContent = () => {
+        if (settingsVersion === 0) return null;
         if (persistedMode === 'plain') return { t: 'plain', v: raw };
         if (options.rotated) return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: options.rotated.writePolicy,
             kind: 'account_settings', material: options.rotated.material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
@@ -344,7 +416,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         return { t: 'encrypted', c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings', material, payload: raw, randomBytes: tweetnacl.randomBytes }) };
     };
     connection = await restoreServerAccountForTest({ serverUrl: `https://saved-secret-operations-${mode}${home}.test`,
-        serverIdentityId: `srv_secret_operations_${mode}${home}`, accountId, credentials,
+        serverIdentityId: homeId, accountId, credentials,
         request: createSessionReadBatchFetchBoundary(async (rawUrl, init) => {
             const url = new URL(String(rawUrl));
             const path = url.pathname;
@@ -390,7 +462,12 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
             if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(features);
             // 2b368c6a4a16 moved Action check selection onto its indexed Account projection.
             if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return Response.json(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }));
-            if (path === '/v1/account/encryption') return Response.json({ mode: persistedMode, updatedAt: 1 });
+            if (path === '/v1/account/encryption') {
+                if (options.freshHome && init?.method === 'PATCH') {
+                    return options.freshHome.mutateEnrollment(init, homeId, accountId, recoverySecret);
+                }
+                return Response.json({ mode: persistedMode, updatedAt: 1 });
+            }
             if (path === '/v1/machines/presets/list' && init?.method === 'POST') {
                 return Response.json({ kind: 'listed', presets: [] });
             }
@@ -403,9 +480,10 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
                 const material = resolveAccountScopedCryptoMaterialFromCredentials(serverCredentials);
                 if (!material) throw new Error('Expected genuine E2EE credential material');
                 const fingerprint = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee', material }).contentPublicKeyFingerprint;
+                const { readiness, ...proof } = options.freshHome?.recipientFields(recoverySecret) ?? { readiness: undefined };
                 return Response.json({ mode: persistedMode, version: 1, settingsVersion, signingKeyFingerprint: null,
                     contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(fingerprint),
-                    updatedAt: 1, recipientEnvelopeReadiness: { status: 'available' } });
+                    updatedAt: 1, recipientEnvelopeReadiness: readiness?.status === 'unavailable' ? readiness : { status: 'available' }, ...proof });
             }
             if (path === '/v2/account/settings' && init?.method === 'POST') {
                 const input = AccountSettingsV2UpdateRequestSchema.parse(JSON.parse(String(init.body)));
@@ -511,7 +589,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
             // The recipient census carries its seal capability in the query.
             const mutationPath = path + url.search;
             if (mutationPath === PRIVATE_LABEL_SEAL_RECIPIENT_CENSUS_PATH && init?.method === 'POST' && persistedMode === 'e2ee') {
-                return ownerRecipientCensus(init);
+                return options.freshHome?.readRoster(init, accountId, recoverySecret) ?? ownerRecipientCensus(init);
             }
             if (init?.method === 'POST' && mutationPaths.has(mutationPath)) {
                 const body: unknown = JSON.parse(String(init.body));
@@ -524,7 +602,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
     await waitForHomeGovernance(() => {
         expect(getActiveServerAccountScope()).toEqual(scope);
         expect(storage.getState().settingsScope).toEqual(scope);
-        expect(storage.getState().settings.actionsSettingsV1).toEqual(actionsSettingsV1);
+        if (!options.freshHome) expect(storage.getState().settings.actionsSettingsV1).toEqual(actionsSettingsV1);
     });
     function materialRow(resourceId: string, resourceMode: 'plain' | 'e2ee', storedContent: SavedSecretResourceStoredContentV1,
         revision = 3, key?: Uint8Array, relationship: 'owner' | 'recipient' = 'owner',
@@ -550,7 +628,7 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         resources.set(resourceId, material);
         return material;
     }
-    return { scope, homeId: `srv_secret_operations_${mode}${home}`, writes, settingsWriteStacks, sourceReads, censusReads, owedCensusReads, catalogReadPaths, materialReadPaths, metadataReadPaths, historyReadPaths, get artifacts() { return artifacts.list(); }, rows, catalogRows, resources, kvRows, materialRow,
+    return { scope, homeId, serverUrl: connection.home.serverUrl, writes, settingsWriteStacks, sourceReads, censusReads, owedCensusReads, catalogReadPaths, materialReadPaths, metadataReadPaths, historyReadPaths, get artifacts() { return artifacts.list(); }, rows, catalogRows, resources, kvRows, materialRow,
         get raw() { return raw; }, set raw(value: Record<string, unknown>) { raw = value; },
         get settingsVersion() { return settingsVersion; }, set settingsVersion(value: number) { settingsVersion = value; },
         get referenceGuardRevision() { return referenceGuardRevision; }, set referenceGuardRevision(value: number) { referenceGuardRevision = value; },
@@ -568,6 +646,49 @@ async function openAccount(mode: 'plain' | 'e2ee' = 'plain', options: { rotated?
         rotateServerContentKey() { serverCredentials = { ...serverCredentials, secret: encodeBase64(new Uint8Array(32).fill(25), 'base64url') }; },
         setPersistedMode(value: 'plain' | 'e2ee') { persistedMode = value; },
         setEffect(value: typeof effect) { effect = value; }, setCredentialRequest(value: typeof credentialRequest) { credentialRequest = value; } };
+}
+
+const FIRST_SECRET_INPUT = { name: 'First application token', kind: 'token', value: 'synthetic-first-value' } as const;
+
+async function openFirstSecretAccount(mode: 'plain' | 'e2ee', freshHome: ReturnType<typeof createFreshSavedSecretHome>) {
+    let admitted = false;
+    let submitted = false;
+    const account = await openAccount(mode, { freshHome, observeRequest: (path, init) => {
+        if (!submitted || path !== ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return;
+        const origin = readRequestOrigin(new Headers(init?.headers).get(REQUEST_ORIGIN_HEADER));
+        if (origin?.owner === 'account-encryption' && origin.purpose === 'fresh-authority') admitted = true;
+    } });
+    // The browser omits request-origin telemetry on cross-origin Homes unless the exact test origin is enabled.
+    vi.stubGlobal('__HAPPIER_PERF_REQUEST_ORIGIN__', new URL(account.serverUrl).origin);
+    onTestFinished(() => vi.unstubAllGlobals());
+    const createPath = SHARED_SAVED_SECRET_ACTION_PATHS_V1['secrets.shared.create'];
+    const createWrites = () => account.writes.filter(write => write.path === createPath);
+    account.setEffect((path, body) => {
+        if (path.endsWith('/envelope-census/owed')) return Response.json({ resources: [] });
+        if (path.endsWith('/envelope-census')) {
+            const input = SharedSavedSecretCreateInputV1Schema.parse(createWrites()[0]?.body);
+            return Response.json({ resourceId: input.resourceId, revision: 1, nextCursor: null, recipients: [] });
+        }
+        expect(path).toBe(createPath);
+        const input = SharedSavedSecretCreateInputV1Schema.parse(body);
+        const ownerEnvelope = input.keyEnvelopes?.find(envelope => envelope.recipientAccountId === account.scope.accountId);
+        account.materialRow(input.resourceId, input.encryptionMode, input.storedContent, 1, undefined, 'owner', {
+            name: input.displayName ?? null, kind: input.kind,
+            recipientEnvelope: ownerEnvelope ? { encryptedDataKey: ownerEnvelope.encryptedDataKey,
+                recipientContentPublicKeyFingerprint: ownerEnvelope.recipientContentPublicKeyFingerprint } : null,
+        });
+        return Response.json({ resourceId: input.resourceId, revision: 1 });
+    });
+    return { account, createWrites,
+        waitForAdmission: () => vi.waitFor(() => expect(admitted, 'Expected the Home to receive fresh write authority').toBe(true)),
+        submit() {
+            submitted = true;
+            return runTeamAction({
+                scope: account.scope, actionId: 'secrets.create', input: FIRST_SECRET_INPUT,
+                outputSchema: PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1['secrets.create'],
+            });
+        },
+    };
 }
 
 function createTeamSecretRecipient() {
@@ -809,6 +930,90 @@ describe('Saved Secret operations through their real Account and Action owners',
             executeAdmittedMutation: runTeamAction })).toEqual({ ok: false, reason: 'unavailable', copies: [],
             diagnosticCode: 'preparing_encrypted_access' });
         expect(account.writes).toEqual([]);
+    });
+
+    it('saves and reopens the first Saved Secret after the existing self-enrollment settles', async () => {
+        const home = createFreshSavedSecretHome();
+        const attempt = await openFirstSecretAccount('e2ee', home);
+        await vi.waitFor(() => expect(home.prepareRequests).toBe(1));
+
+        const action = attempt.submit();
+        try {
+            await attempt.waitForAdmission();
+            await flushHookEffects();
+            expect.soft(home.rosterReads).toEqual([]);
+            expect(attempt.createWrites()).toHaveLength(0);
+        } finally {
+            home.releaseEnrollment();
+        }
+
+        const outcome = await action;
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ kind: 'succeeded' });
+        if (outcome.kind !== 'succeeded') throw new Error('Expected the first Saved Secret reference');
+        expect(home.rosterReads).toEqual(['enrolled']);
+        expect(home.prepareRequests).toBe(1);
+        expect(attempt.createWrites()).toHaveLength(1);
+        expect(attempt.account.settingsVersion).toBe(0);
+        expect(await withProfileAccount(attempt.account.scope, undefined, context =>
+            readSavedSecretReferenceInContext(context, outcome.value.secretRef)))
+            .toMatchObject({ ok: true, value: FIRST_SECRET_INPUT.value, revision: 1 });
+    });
+
+    it('preserves the typed first Saved Secret refusal when self-enrollment fails', async () => {
+        const home = createFreshSavedSecretHome('refuse');
+        const attempt = await openFirstSecretAccount('e2ee', home);
+        await vi.waitFor(() => expect(home.prepareRequests).toBe(1));
+
+        const action = attempt.submit();
+        try {
+            await attempt.waitForAdmission();
+            await flushHookEffects();
+            expect(attempt.createWrites()).toHaveLength(0);
+        } finally {
+            home.releaseEnrollment();
+        }
+
+        const outcome = await action;
+        expect(home.rosterReads).toEqual(['pending']);
+        expect(attempt.createWrites()).toHaveLength(0);
+        expect(outcome).toMatchObject({
+            kind: 'failed',
+            failure: { code: 'recipient_key_unavailable', details: { reason: 'encryption_setup_required' } },
+        });
+    });
+
+    it('retires the first Saved Secret create on an Account change during self-enrollment', async () => {
+        const home = createFreshSavedSecretHome();
+        const attempt = await openFirstSecretAccount('e2ee', home);
+        const initialConnection = connection;
+        await vi.waitFor(() => expect(home.prepareRequests).toBe(1));
+
+        let settled = false;
+        const action = attempt.submit().finally(() => { settled = true; });
+        try {
+            await attempt.waitForAdmission();
+            await flushHookEffects();
+            expect.soft(settled).toBe(false);
+            const replacement = await openAccount('plain', { accountId: 'other-secret-owner' });
+            expect(await action).toMatchObject({ kind: 'failed' });
+            expect(replacement.writes).toHaveLength(0);
+        } finally {
+            home.releaseEnrollment();
+            await initialConnection?.dispose();
+        }
+        expect(attempt.createWrites()).toHaveLength(0);
+    });
+
+    it('saves the first Saved Secret for a Plain Account without self-enrollment', async () => {
+        const home = createFreshSavedSecretHome();
+        const attempt = await openFirstSecretAccount('plain', home);
+
+        const outcome = await attempt.submit();
+        expect(outcome, JSON.stringify(outcome)).toMatchObject({ kind: 'succeeded' });
+        expect(home.prepareRequests).toBe(0);
+        expect(home.rosterReads).toEqual([]);
+        expect(attempt.createWrites()).toHaveLength(1);
+        expect(attempt.account.settingsVersion).toBe(0);
     });
 
     it.each(['account_mode_mismatch', 'recipient_mode_unsupported'])('presents a personal create mode refusal through the mounted editor (%s)', async code => {

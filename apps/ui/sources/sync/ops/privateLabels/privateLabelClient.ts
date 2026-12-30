@@ -22,9 +22,10 @@ import { sealSavedSecretResourceRecipientEnvelopesV1 } from '@happier-dev/protoc
 import type { SavedSecretResourceEnvelopeCensusRecipientV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 
+import { waitForAccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 /** A label reader must not turn withdrawn Account custody into an unavailable label. */
@@ -96,6 +97,10 @@ export type PrivateLabelAccountContextResponseV1 = Readonly<{
 export type PrivateLabelAccountContextV1 = Readonly<{
     accountId: string;
     homeId?: string | null;
+    /** Directory label custody does not borrow the Home Account's enrollment. */
+    enrollmentScope?: ServerAccountScope;
+    accountLifetime?: ServerAccountScopeLifetime;
+    invocationSignal?: AbortSignal;
     isCurrent: () => boolean;
     /** Captured Account mode is the authority for a new label; a census only names its audience. */
     resolveContentEncryptionMode: (signal?: AbortSignal) => Promise<'plain' | 'e2ee' | null>;
@@ -110,7 +115,8 @@ export type PrivateLabelAccountContextV1 = Readonly<{
  * an ambient Home for every row.
  */
 export type PrivateLabelActionAccountContextV1 = Pick<LazyActionAccountContext,
-    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'> & Partial<Pick<LazyActionAccountContext, 'serverIdentityId'>>;
+    'accountId' | 'assertCurrent' | 'request' | 'resolveAccountEncryption' | 'serverId'>
+    & Partial<Pick<LazyActionAccountContext, 'serverIdentityId' | 'accountLifetime' | 'invocationSignal'>>;
 
 /**
  * The only UI owner for label sealing/opening: it asks the Home for the exact current
@@ -138,6 +144,12 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
 
     async function sealManyWithRefusal(input: PrivateLabelSealBatchInputV1): Promise<PrivateLabelStoredV1[] | PrivateLabelCensusRefusal | null> {
         assertContextCurrent(context, input.signal);
+        if (context.enrollmentScope) {
+            await waitForAccountPqSelfEnrollment(context.enrollmentScope, {
+                accountLifetime: context.accountLifetime, signal: input.signal ?? context.invocationSignal,
+            });
+            assertContextCurrent(context, input.signal);
+        }
         const census = await requestRecipientCensus(input.owner, input.signal);
         if (!census || 'error' in census) return census;
         let contentEncryptionMode: 'plain' | 'e2ee' | null;
@@ -273,6 +285,9 @@ export function createPrivateLabelClientForActionAccountContext(account: Private
     return createPrivateLabelClientForAccountContext({
         accountId: account.accountId,
         homeId: account.serverIdentityId,
+        enrollmentScope: { serverId: account.serverId, accountId: account.accountId },
+        accountLifetime: account.accountLifetime,
+        invocationSignal: account.invocationSignal,
         isCurrent: () => {
             account.assertCurrent();
             return true;
@@ -353,6 +368,7 @@ export function createPrivateLabelClient(scope: ServerAccountScope) {
     return createPrivateLabelClientForAccountContext({
         accountId: scope.accountId,
         homeId: getServerProfileById(scope.serverId)?.serverIdentityId,
+        enrollmentScope: scope,
         isCurrent: () => true,
         resolveContentEncryptionMode: async (signal) => {
             const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
