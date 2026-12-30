@@ -426,7 +426,7 @@ describe('Workflow Step I/O & Loop visual contracts', () => {
     // Each earlier step's result is named by its step, so two results never read alike.
     const { Item } = await import('@/components/ui/lists/Item');
     const inputs = screen.findAllByType(Item).filter((node) => String(node.props.testID).startsWith('wf-step-io-input-option-'))
-      .map((node) => node.props.title as string);
+      .map((node) => node.props.accessibilityLabel as string);
     expect(inputs).toContain('Fetch release board');
   });
 

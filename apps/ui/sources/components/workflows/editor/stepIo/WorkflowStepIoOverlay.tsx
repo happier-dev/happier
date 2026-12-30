@@ -502,6 +502,7 @@ export function WorkflowStepIoOverlay(
       )}
       {canTestStep ? (
         <ToolbarButton
+          icon={<StepIoTestGlyph />}
           label={t('workflows.run.stepIo.testStep')}
           busy={testStepBusy}
           disabled={testStepBusy || sourceUnresolved || lastResults.unavailable !== null}
@@ -559,6 +560,7 @@ export function WorkflowStepIoOverlay(
       onSelectOutputResult={selectOutputResult}
       renderStepTab={renderStepTab}
       settings={props.settings}
+      {...(kindLabel === null ? {} : { settingsNote: kindLabel })}
       {...(props.topInsetPx === undefined ? {} : { topInsetPx: props.topInsetPx })}
     />
   );
@@ -576,6 +578,11 @@ function StepIoMark(props: Readonly<{ name: IconName; testID?: string }>) {
       <Icon name={props.name} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
     </View>
   );
+}
+
+function StepIoTestGlyph() {
+  const { theme } = useUnistyles();
+  return <Icon name="play" size={ICON_SIZE.xs} color={theme.colors.text.primary} />;
 }
 
 /** Shared Step I/O presentation for authored blocks and triggers. The subject supplies its content and writes. */
@@ -602,6 +609,8 @@ export function WorkflowStepIoFrame(props: Readonly<{
   onSelectOutputResult?: () => void;
   renderStepTab?: ((navigation: WorkflowStepIoNavigation) => React.ReactNode) | null;
   settings: WorkflowStepIoSettings;
+  /** The subject's kind, read beside the Settings column's name. */
+  settingsNote?: string;
   /** Where the host's tool band ends; the layer, its dim and the surface start below it. */
   topInsetPx?: number;
 }>): React.ReactElement {
@@ -781,7 +790,7 @@ export function WorkflowStepIoFrame(props: Readonly<{
       </ResizableDockedPane> : null}
       {showsCentre ? (
         <View style={tabs ? styles.fill : styles.centre} testID={tabs ? undefined : `${id}-centre`}>
-          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} />}
+          {tabs ? null : <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.settings')} {...(props.settingsNote ? { note: props.settingsNote } : {})} />}
           {tabs ? null : centreTabs}
           <View style={styles.fill}>{centre}</View>
         </View>
@@ -953,7 +962,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   columns: { flex: 1, minHeight: 0, flexDirection: 'row' },
   compactNotice: { paddingHorizontal: theme.space.s16, paddingTop: theme.space.s8 },
+  // The values stand on the raised plane's quietest step, apart from what the step does with them (lab `.ioc.in`).
   inputPaneFrame: {
+    backgroundColor: theme.colors.surface.inset,
     borderRightWidth: RNStyleSheet.hairlineWidth,
     borderRightColor: theme.colors.border.default,
   },

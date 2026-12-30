@@ -1092,7 +1092,7 @@ export const en = {
             nextStep: "Next step",
             position: ({ position, total }: { position: number; total: number }) => `${position} of ${total}`,
             search: "Search values",
-            allSteps: "All steps",
+            canRead: "What this step can read",
             schema: "Schema",
             values: "Values",
             insert: "Insert",

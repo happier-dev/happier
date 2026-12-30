@@ -5517,7 +5517,8 @@ describe('Step I/O overlay (Plan D UD4)', () => {
             // The prompt edit contains no mention query, so suggestion lookups do not project inputs.
             const countInputProjections = () => inputProjection.mock.calls.filter(([, consumer]) =>
                 consumer === 'analyze').length;
-            expect(option('report1')).toBe(true);
+            // The nearest earlier step is the source that stands open.
+            expect(option('report3')).toBe(true);
             expect(canvasProjection.mock.calls.length).toBeGreaterThan(0);
             expect(countInputProjections()).toBeGreaterThan(0);
             for (const counter of [canvas, input, output]) counter.reset();
@@ -5555,12 +5556,12 @@ describe('Step I/O overlay (Plan D UD4)', () => {
 
             // Genuine draft changes still reach the panes and the Canvas on return.
             await act(async () => {
-                const upstream = harness.updateWorkflowBlock(store.get(), 'collect-0', block =>
+                const upstream = harness.updateWorkflowBlock(store.get(), 'collect-2', block =>
                     block.kind === 'step' ? { ...block, result: result('publishedReport') } : block);
                 store.set(harness.updateWorkflowBlock(upstream, 'analyze', block =>
                     block.kind === 'step' ? { ...block, name: 'Check the release', result: result('verdict') } : block));
             });
-            expect(option('report1')).toBe(false);
+            expect(option('report3')).toBe(false);
             expect(option('publishedReport')).toBe(true);
             expect(screen.findByTestId('workflow-editor-step-io-output-result-field-verdict-header')).not.toBeNull();
             await screen.pressByTestIdAsync('workflow-editor-step-io-close');

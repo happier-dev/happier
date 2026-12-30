@@ -38,6 +38,16 @@ const { useWorkflowEditorRun } = await import('../useWorkflowEditorRun');
 const { useActiveServerAccountScopeLifetime } = await import('@/sync/domains/state/storage');
 const { WorkflowStepIoInputPane } = await import('./WorkflowStepIoInputPane');
 const { WorkflowStepIoOverlay } = await import('./WorkflowStepIoOverlay');
+const { t: translate } = await import('@/text');
+
+/** Opens every folded source this step can read, but the named ones. */
+async function openSources(screen: Awaited<ReturnType<typeof renderScreen>>, ...except: readonly string[]) {
+  const kept = [translate('workflows.input.notAvailableHere'), ...except];
+  const folded = new Set(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+    && node.props.expanded === false && typeof node.props.accessibilityLabel === 'string' && !kept.includes(node.props.accessibilityLabel))
+    .map(node => node.props.testID as string));
+  for (const testID of folded) await screen.pressByTestIdAsync(testID);
+}
 const { createWorkflowEditorReadable } = await import('../workflowEditorDraftStore');
 const { buildWorkflowDefinitionCandidate, buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
 
@@ -87,13 +97,42 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     const insert = vi.fn();
     const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer"
       pins={[]} onInsert={insert} testIDPrefix="editor-step-io" />);
-    const row = (name: string) => screen.findAllByType(Item).find(item => item.props.title === name);
+    const row = (blockId: string) => screen.findAllByType(Item).find(item => String(item.props.testID).includes(`"blockId":"${blockId}"`));
+    // What this step cannot read stays folded until it is asked for.
+    expect(row('later')).toBeUndefined();
+    const unavailable = screen.findAll(node => node.props.accessibilityLabel === t('workflows.input.notAvailableHere')
+      && typeof node.props.testID === 'string' && node.props.expanded === false).at(-1);
+    await screen.pressByTestIdAsync(unavailable!.props.testID);
     expect(row('later')?.props).toMatchObject({ disabled: true, subtitle: t('workflows.input.scopeRunsLater') });
     expect(row('later')?.props.onPress).toBeUndefined();
     await screen.pressByTestIdAsync(row('earlier')?.props.testID);
     expect(insert).toHaveBeenCalledWith(expect.objectContaining({ reference: expect.objectContaining({
       producer: expect.objectContaining({ blockId: 'earlier' }),
     }) }));
+  });
+
+  it('opens the nearest source and the workflow inputs, and leaves the other sources folded', async () => {
+    const step = (id: string) => ({ kind: 'step' as const, id, name: id,
+      document: { text: id, references: [], attachments: [] }, input: [], result: { kind: 'text' as const } });
+    const definition = createWorkflowDefinitionFixture({ inputs: [{ name: 'repo', valueType: 'string', required: true }],
+      blocks: [step('first'), step('second'), step('consumer')] });
+    const draftStore = createWorkflowEditorReadable(buildWorkflowEditorDraftFromDefinition({ draftId: sourceArtifactId, name: 'Scope', definition }));
+    const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="consumer"
+      pins={[]} onInsert={() => {}} testIDPrefix="editor-step-io" />);
+    const sections = () => new Map(screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+      && typeof node.props.expanded === 'boolean').map(node => [node.props.testID as string, node.props.expanded as boolean]));
+    const [nearest, further] = [...sections().keys()];
+    expect(screen.findAll(node => node.props.testID === nearest && typeof node.props.accessibilityLabel === 'string')[0]?.props.accessibilityLabel).toBe('second');
+    const rest = [...sections()].slice(2).map(([, expanded]) => expanded);
+    expect(sections().get(nearest!)).toBe(true);
+    expect(sections().get(further!)).toBe(false);
+    expect(rest).toContain(true);
+    // A source the person opens stays open; its filter shows it without another press.
+    await screen.pressByTestIdAsync(further!);
+    expect(sections().get(further!)).toBe(true);
+    await screen.pressByTestIdAsync(further!);
+    await screen.pressByTestIdAsync('editor-step-io-input-filter-step:first');
+    expect(sections().get(further!)).toBe(true);
   });
 
   it('lets Values recover a failed selected Run while Schema remains usable', async () => {
@@ -206,6 +245,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { occurrencePath: { blockId: 'retained', scope: [] }, output: 'Retained result' }]}
       runId={runId} runDefinition={recorded} onInsert={insert} testIDPrefix="editor-step-io" />);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
+    await openSources(screen);
     const reference = (blockId: string) => ({ kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path: [] });
     const rowId = (blockId: string) => `editor-step-io-input-option-${JSON.stringify(reference(blockId))}`;
     const removed = screen.findAllByType(Item).find(row => row.props.testID === rowId('removed'));
@@ -413,6 +453,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }));
     const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="notify"
       pins={[]} testIDPrefix="editor-step-io" />);
+    await openSources(screen);
     const { t } = await import('@/text');
     const warning = t('workflows.run.stepIo.mightNotHaveRun');
     const sourceRow = (blockId: string, scope: { kind: 'current' } | { kind: 'outer'; levels: number }) =>
@@ -442,6 +483,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }));
     const screen = await renderScreen(<WorkflowStepIoInputPane draftStore={draftStore} blockId="notify"
       pins={[{ occurrencePath: { blockId: 'extract', scope: [] }, output: 'Recorded body result' }]} runId={runId} runDefinition={definition} testIDPrefix="editor-step-io" />);
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const { t } = await import('@/text');
     const warning = t('workflows.run.stepIo.mightNotHaveRun');
@@ -543,6 +585,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { kind: 'iteration', blockId: 'inner', index: 2 },
       ] }} pins={[]} testIDPrefix="editor-step-io" />);
 
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const valueFor = (reference: { kind: 'iteration' | 'item'; field: 'count' | 'value' | 'position' }) =>
       screen.findAllByType(Item).find(row => row.props.testID ===
@@ -586,6 +629,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
         { kind: 'iteration', blockId: 'inner', index: 2 },
       ] }} pins={[]} testIDPrefix="editor-step-io" />);
 
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     const valueFor = (reference: { kind: 'iteration' | 'item'; field: 'count' | 'value' | 'position' }) =>
       screen.findAllByType(Item).find(row => row.props.testID ===
@@ -832,6 +876,7 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
     }
     const screen = await renderScreen(<Pane />);
     expect(bodyDemands).toEqual([]);
+    await openSources(screen);
     await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
     await waitForHomeGovernance(() => {
       const row = screen.findAllByType(Item).find(item => item.props.testID ===
@@ -1098,11 +1143,13 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       expect(progressRequests()).toEqual([]);
 
       const selectInputGroup = async (group: '0' | 'all' | 'step:producer' | 'step:consumer') => {
-        await screen.pressByTestIdAsync('editor-step-io-input-filter-trigger');
-        await flushHookEffects({ frames: 1 });
-        await act(async () => { reportPopoverContentLayout(screen, { width: 260, height: 240 }); });
         await screen.pressByTestIdAsync(`editor-step-io-input-filter-${group}`);
+        await flushHookEffects({ frames: 1 });
       };
+
+      // Every source but Workspace is open before Values asks, so one request can carry them all.
+      const { t } = await import('@/text');
+      await openSources(screen, t('workflows.workspace.title'));
 
       await selectInputGroup('0');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
@@ -1115,7 +1162,6 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
 
       await selectInputGroup('all');
       // The Workspace group starts folded; its producer path shows only once it is opened.
-      const { t } = await import('@/text');
       const workspace = screen.findAll(node => node.props.accessibilityLabel === t('workflows.workspace.title')
         && typeof node.props.testID === 'string' && typeof node.props.expanded === 'boolean').at(-1);
       expect(workspace?.props.expanded).toBe(false);
@@ -1159,8 +1205,10 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       expect(screen.getTextContent()).toContain('Producer output 1');
       expect(screen.getTextContent()).not.toContain('Consumer output 0');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:schema');
-      expect(screen.getTextContent()).toContain('1 · Read files');
-      expect(screen.getTextContent()).not.toContain('2 · Read files');
+      const sections = screen.findAll(node => typeof node.props.testID === 'string' && node.props.testID.endsWith('-toggle')
+        && typeof node.props.accessibilityLabel === 'string').map(node => node.props.accessibilityLabel);
+      expect(sections).toContain('1 · Read files');
+      expect(sections.filter(name => name.startsWith('2 · '))).toEqual([]);
 
       // The exact recorded Output uses the contract opened with the invocation.
       await screen.pressByTestIdAsync('editor-step-io-tabs:output');
@@ -1196,9 +1244,8 @@ describe('WorkflowStepIoInputPane hydrated Run values (D-C1)', () => {
       await screen.pressByTestIdAsync('editor-step-io-occurrence-consumer-0');
       await screen.pressByTestIdAsync('editor-step-io-tabs:input');
       await screen.pressByTestIdAsync('editor-step-io-input-mode:values');
-      // The Input pane remounted after the Output tab, so its Workspace group starts folded again.
-      await screen.pressByTestIdAsync(screen.findAll(node => node.props.accessibilityLabel === t('workflows.workspace.title')
-        && typeof node.props.testID === 'string' && node.props.expanded === false).at(-1)!.props.testID);
+      // The Input pane remounted after the Output tab, so its further sources start folded again.
+      await openSources(screen);
 
       await waitForHomeGovernance(() => {
         const text = screen.getTextContent();

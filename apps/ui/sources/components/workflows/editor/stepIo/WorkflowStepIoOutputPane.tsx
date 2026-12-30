@@ -279,13 +279,15 @@ export function WorkflowStepIoOutputPane(
   );
   if (resultBlock !== null) tabs.push({ id: 'result', label: t('workflows.run.stepIo.result') });
   const format = tabs.some(tab => tab.id === props.format) ? props.format : 'preview';
+  const formatTabs = (
+    <SegmentedTabBar compact segmentSizing="content" testIDPrefix={`${testIDPrefix}-output-format`}
+      tabs={tabs} activeTabId={format} onSelectTab={props.onSelectFormat} />
+  );
   return (
     <View style={styles.root} testID={`${testIDPrefix}-output`}>
-      <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')} />
-      {tabs.length > 1 ? <View style={styles.inset}>
-        <SegmentedTabBar compact segmentSizing="content" testIDPrefix={`${testIDPrefix}-output-format`}
-          tabs={tabs} activeTabId={format} onSelectTab={props.onSelectFormat} />
-      </View> : null}
+      <WorkflowStepIoPaneHeading title={t('workflows.run.stepIo.output')}
+        {...(tabs.length > 1 && tabs.length <= HEADING_TABS_MAX ? { action: formatTabs } : {})} />
+      {tabs.length > HEADING_TABS_MAX ? <View style={styles.inset}>{formatTabs}</View> : null}
       {format === 'result' && resultBlock !== null ? (
         <WorkflowStepIoResultEditor key={resultBlock.id} draftStore={props.draftStore} blockId={props.blockId}
           onChange={props.onChange} editable={props.editable} testIDPrefix={`${testIDPrefix}-output`} />
@@ -404,6 +406,9 @@ export function WorkflowStepIoOutputPane(
     </View>
   );
 }
+
+/** The column's name and up to this many choices share one line; more take the line below it. */
+const HEADING_TABS_MAX = 3;
 
 const styles = StyleSheet.create((theme) => ({
   root: { gap: theme.space.s12, paddingBottom: theme.space.s16 },

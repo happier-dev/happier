@@ -9,11 +9,12 @@ import { t } from '@/text';
 
 import { formatWorkflowProblemMessage } from '../../presentation/workflowProblemPresentation';
 
-/** The heading every Step I/O column opens with: its name, then the column's one control at the line's end. */
-export function WorkflowStepIoPaneHeading(props: Readonly<{ title: string; action?: React.ReactNode }>) {
+/** The heading every Step I/O column opens with: its name, what it holds, then the column's one control at the line's end. */
+export function WorkflowStepIoPaneHeading(props: Readonly<{ title: string; note?: string; action?: React.ReactNode }>) {
   return (
     <View style={styles.headerRow}>
       <Text style={styles.headerTitle} numberOfLines={1}>{props.title}</Text>
+      {props.note === undefined ? <View style={styles.headerRoom} /> : <Text style={styles.headerNote} numberOfLines={1}>{props.note}</Text>}
       {props.action ?? null}
     </View>
   );
@@ -44,7 +45,6 @@ const styles = StyleSheet.create((theme) => ({
   headerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
     gap: theme.space.s8,
     // The compact tab bar's height, so a column with a control and one without open on the same line.
     minHeight: theme.space.s24,
@@ -55,7 +55,15 @@ const styles = StyleSheet.create((theme) => ({
   headerTitle: {
     ...Typography.variant('label', 'semiBold'),
     color: theme.colors.text.primary,
-    flexShrink: 1,
+    flexShrink: 0,
+  },
+  headerRoom: { flex: 1 },
+  // The note gives way first.
+  headerNote: {
+    ...Typography.variant('meta'),
+    color: theme.colors.text.secondary,
+    flex: 1,
+    minWidth: 0,
   },
   note: { paddingHorizontal: theme.space.s16, paddingVertical: theme.space.s8 },
   noteText: { ...Typography.variant('meta'), color: theme.colors.text.secondary },

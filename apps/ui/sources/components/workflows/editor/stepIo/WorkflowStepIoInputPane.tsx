@@ -1,20 +1,23 @@
 import * as React from 'react';
 import { View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { HappierPressable, HAPPIER_PRESS_FEEDBACK_V1 } from '@happier-dev/plugin-ui/presentation';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { sameStrictJsonValue, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { findWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { listWorkflowBlockOrdinalsV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import type { WorkflowInvocationPathV1, WorkflowProgressEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
+import { workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
-import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
-import { IconButton } from '@/components/ui/buttons/IconButton';
+import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { CompactSearchField } from '@/components/ui/forms/CompactSearchField';
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
+import { DisclosureCaret } from '@/components/ui/lists/DisclosureCaret';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { SelectionListFilterChips } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -24,6 +27,7 @@ import type { WorkflowRunInvocationHistoryRead } from '@/components/workflows/ru
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 import { buildWorkflowEditorDraftFromDefinition } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowPinnedOutput } from '@/sync/domains/workflows/workflowPinnedOutputs';
+import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { t } from '@/text';
 
 import {
@@ -37,6 +41,8 @@ import {
   type WorkflowEditorDraftStore,
   useWorkflowReferenceDraft,
 } from '../workflowEditorDraftStore';
+import { WORKFLOW_BLOCK_KIND_GLYPH } from '../../presentation/workflowBlockKindGlyph';
+import { resolveWorkflowStepAgentId } from '../WorkflowBlockSummary';
 import { WorkflowValueReferenceEditor } from '../WorkflowStepDataEditor';
 import { useWorkflowTriggerSetupNote } from '../WorkflowEventValueContext';
 import { useWorkflowInputProducerProgress } from '../useWorkflowTestRunPresentation';
@@ -49,6 +55,41 @@ import {
 type InputMode = 'schema' | 'values';
 const ALL_INPUTS = 'all';
 const producerFilterId = (blockId: string): string => `step:${blockId}`;
+
+/** Where a value comes from: its step for a result this block can read, otherwise its group in the one value list. */
+type InputSection = Readonly<{
+  key: string;
+  title: string;
+  /** The group it belongs to, so a group filter still finds it. */
+  group: string;
+  blockId?: string;
+  kind: WorkflowValueReference['kind'];
+  unavailable: boolean;
+}>;
+
+function sectionOf(option: WorkflowConditionValueOption): InputSection {
+  const source = { group: option.group, kind: option.reference.kind, unavailable: option.unavailableReason !== undefined };
+  return option.reference.kind === 'result' && option.unavailableReason === undefined
+    ? { key: JSON.stringify(option.reference.producer), title: option.category, ...source, blockId: option.reference.producer.blockId }
+    : { key: `group:${option.group}`, title: option.group, ...source };
+}
+
+/** Nearest first (lab `inputSources`): what this round holds, then the steps from the last one back, then every other source. */
+function sourceRank(source: Readonly<{ kind: WorkflowValueReference['kind']; blockId?: string }>): number {
+  if (source.blockId !== undefined) return 1;
+  return source.kind === 'item' || source.kind === 'iteration' ? 0 : 2;
+}
+
+/** A value's type at a glance (lab `io-*` type marks); the type's words stand on the row's right. */
+function typeGlyph(option: WorkflowConditionValueOption): string {
+  switch (option.facts.type) {
+    case 'number': return '#';
+    case 'boolean': return '\u2713';
+    case 'list': return '[ ]';
+    case 'unknown': return '{ }';
+    default: return 'Aa';
+  }
+}
 
 export function sameWorkflowCodeInputReference(left: WorkflowValueReference, right: WorkflowValueReference): boolean {
   if (left.kind === 'input' && right.kind === 'input' && !left.path?.length && !right.path?.length) {
@@ -127,18 +168,25 @@ export function WorkflowStepIoInputPane(
   );
   const [query, setQuery] = React.useState('');
   const [filterId, setFilterId] = React.useState(ALL_INPUTS);
-  const [folded, setFolded] = React.useState<ReadonlySet<string>>(
-    () => new Set([t('workflows.workspace.title')]),
-  );
-  const [filterOpen, setFilterOpen] = React.useState(false);
-  const filterAnchorRef = React.useRef<React.ComponentRef<typeof View> | null>(
-    null,
-  );
+  /** The sections the person opened or closed; the others follow `openSections`. */
+  const [toggled, setToggled] = React.useState<ReadonlyMap<string, boolean>>(() => new Map());
   const triggerSetupNote = useWorkflowTriggerSetupNote();
   const groups = React.useMemo(
     () => [...new Set(options.map((option) => option.group))],
     [options],
   );
+  const sections = React.useMemo(() => {
+    const byKey = new Map<string, InputSection>();
+    for (const option of options) {
+      const section = sectionOf(option);
+      if (!byKey.has(section.key)) byKey.set(section.key, section);
+    }
+    const all = [...byKey.values()];
+    return [...all.filter((section) => sourceRank(section) === 0), ...all.filter((section) => sourceRank(section) === 1).reverse(),
+      ...all.filter((section) => sourceRank(section) === 2)];
+  }, [options]);
+  const ordinals = React.useMemo(() => optionsDraft === null ? null
+    : listWorkflowBlockOrdinalsV1(workflowDefinitionInvocationBlocksV1(optionsDraft)), [optionsDraft]);
   const filters = React.useMemo(() => {
     const producers = new Map<string, Readonly<{ title: string; id: string; testIdSuffix: string }>>();
     for (const option of options) {
@@ -146,14 +194,23 @@ export function WorkflowStepIoInputPane(
       const { blockId, scope } = option.reference.producer;
       const id = producerFilterId(blockId);
       if (scope.kind === 'previous_iteration' && producers.has(id)) continue;
-      producers.set(id, { id, title: option.category, testIdSuffix: id });
+      const ordinal = ordinals?.get(blockId);
+      const title = ordinal == null || option.category.startsWith(`${ordinal} `) ? option.category : `${ordinal} ${option.category}`;
+      producers.set(id, { id, title, testIdSuffix: id });
     }
+    // As the sections stand (lab `io-*`): what this block cannot read is no filter.
+    const sources = groups.flatMap((title, index) => {
+      const source = options.find(option => option.group === title
+        && option.reference.kind !== 'result' && option.unavailableReason === undefined);
+      return source === undefined ? [] : [{ id: `group:${title}`, title, testIdSuffix: String(index), rank: sourceRank(source.reference) }];
+    });
     return [
-      { id: ALL_INPUTS, title: t('workflows.run.stepIo.allSteps'), testIdSuffix: 'all' },
-      ...groups.map((title, index) => ({ id: `group:${title}`, title, testIdSuffix: String(index) })),
-      ...producers.values(),
+      { id: ALL_INPUTS, title: t('common.all'), testIdSuffix: 'all' },
+      ...sources.filter(({ rank }) => rank === 0),
+      ...[...producers.values()].reverse(),
+      ...sources.filter(({ rank }) => rank !== 0),
     ];
-  }, [groups, options]);
+  }, [groups, options, ordinals]);
   const activeFilter = filters.find(filter => filter.id === filterId) ?? filters[0]!;
   const scopedOptions = React.useMemo(() => {
     if (activeFilter.id === ALL_INPUTS) return options;
@@ -162,22 +219,28 @@ export function WorkflowStepIoInputPane(
       || (option.reference.kind === 'result' && option.unavailableReason === undefined
         && producerFilterId(option.reference.producer.blockId) === activeFilter.id));
   }, [activeFilter.id, options]);
+  // The nearest source and the workflow's inputs are open (lab `io-*`), and so is what a filter asks for; the rest
+  // waits for its caret, and what this block cannot read always does.
+  const openSections = React.useMemo(() => new Set(sections.filter((section, index) => toggled.get(section.key)
+    ?? (!section.unavailable && (activeFilter.id !== ALL_INPUTS || index === 0 || section.kind === 'input')))
+    .map(({ key }) => key)), [activeFilter.id, sections, toggled]);
   const { pins } = props;
   const runDetail = props.runDetail ?? null;
   const search = query.trim().toLocaleLowerCase();
   const searchingValues = mode === 'values' && search.length > 0;
   const visitProducerPaths = React.useCallback((readProducerProgress: (path: WorkflowInvocationPathV1) => WorkflowProgressEnvelopeV1 | undefined) => {
     if (mode !== 'values' || valuesDraft === null) return;
-    for (const { group: title, reference, unavailableReason } of scopedOptions) {
-      if (unavailableReason !== undefined) continue;
+    for (const option of scopedOptions) {
+      const { reference } = option;
+      if (option.unavailableReason !== undefined) continue;
       // Values search can match the body of a row in a folded group.
-      if (!searchingValues && folded.has(title)) continue;
+      if (!searchingValues && !openSections.has(sectionOf(option).key)) continue;
       // Use the same occurrence and pin rules when requesting and displaying a value.
       readWorkflowOccurrenceValue({
         draft: valuesDraft, reference, consumerOccurrencePath, pins, readProducerProgress, inputs: runDetail?.acceptedContext.inputs, triggerEventValues: runDetail?.triggerEventValues,
       });
     }
-  }, [consumerOccurrencePath, folded, mode, pins, runDetail, scopedOptions, searchingValues, valuesDraft]);
+  }, [consumerOccurrencePath, openSections, mode, pins, runDetail, scopedOptions, searchingValues, valuesDraft]);
   const producerProgress = useWorkflowInputProducerProgress({
     enabled: mode === 'values',
     runId: props.runId ?? null,
@@ -220,6 +283,7 @@ export function WorkflowStepIoInputPane(
     <View style={styles.root} testID={`${testIDPrefix}-input`}>
       <WorkflowStepIoPaneHeading
         title={t('workflows.run.stepIo.input')}
+        note={t('workflows.run.stepIo.canRead')}
         action={
           <SegmentedTabBar<InputMode>
             compact
@@ -255,35 +319,22 @@ export function WorkflowStepIoInputPane(
           testID={`${testIDPrefix}-input-search`}
         />
         {filters.length > 2 ? (
-          <View style={styles.filter}>
-            <DropdownMenu
-              testID={`${testIDPrefix}-input-filter`}
-              open={filterOpen}
-              onOpenChange={setFilterOpen}
-              selectedId={activeFilter.id}
-              matchTriggerWidth={false}
-              items={filters.map(({ id, title, testIdSuffix }) => ({
-                id,
-                title,
-                checked: id === activeFilter.id,
-                testID: `${testIDPrefix}-input-filter-${testIdSuffix}`,
-              }))}
-              trigger={({ toggle }) => (
-                <SessionAuthoringFieldSelectTrigger
-                  anchorRef={filterAnchorRef}
-                  title={t('workflows.run.stepIo.allSteps')}
-                  label={activeFilter.title}
-                  open={filterOpen}
-                  onPress={toggle}
-                  testID={`${testIDPrefix}-input-filter-trigger`}
-                />
-              )}
-              onSelect={(id) => {
-                setFilterOpen(false);
+          <SelectionListFilterChips
+            placement="wrap"
+            testID={`${testIDPrefix}-input-filter`}
+            filters={filters.map(({ id, title, testIdSuffix }) => ({
+              id,
+              label: title,
+              selected: id === activeFilter.id,
+              muted: id !== activeFilter.id,
+              onToggle: () => {
                 setFilterId(id);
-              }}
-            />
-          </View>
+                // Choosing a source shows its values, also where the person had folded it.
+                setToggled((current) => new Map([...current].filter(([, open]) => open)));
+              },
+              testID: `${testIDPrefix}-input-filter-${testIdSuffix}`,
+            }))}
+          />
         ) : null}
       </View>
       {mode === 'values' && selectedRun && recordedDraft === null ? (
@@ -301,37 +352,31 @@ export function WorkflowStepIoInputPane(
           </Text>
         </View>
       ) : (
-        groups.map((title) => {
-          const rows = visible.filter((option) => option.group === title);
+        sections.map((section, index) => {
+          const rows = visible.filter((option) => sectionOf(option).key === section.key);
           if (rows.length === 0) return null;
-          const isFolded = folded.has(title);
-          const index = groups.indexOf(title);
+          // A search opens the values it found; otherwise a section keeps the state it was left in.
+          const isFolded = !openSections.has(section.key) && (search.length === 0 || rows[0]!.unavailableReason !== undefined);
+          const ordinal = section.blockId === undefined ? undefined : ordinals?.get(section.blockId);
           return (
-            <ItemGroup
-              key={title}
-              title={title}
-              action={
-                <IconButton
-                  iconName={isFolded ? 'caret-right' : 'caret-down'}
-                  variant="plain"
-                  accessibilityLabel={title}
-                  expanded={!isFolded}
-                  onPress={() =>
-                    setFolded((current) => {
-                      const next = new Set(current);
-                      if (next.has(title)) next.delete(title);
-                      else next.add(title);
-                      return next;
-                    })
-                  }
-                  testID={`${testIDPrefix}-input-group-${index}-toggle`}
-                />
-              }
-            >
-              {isFolded
-                ? null
-                : rows.map((option) => {
+            <View key={section.key}>
+              <InputSectionHead
+                title={section.title}
+                {...(ordinal == null || section.title.startsWith(`${ordinal} `) ? {} : { note: t('workflows.run.stepNumber', { ordinal: String(ordinal) }) })}
+                leading={<InputSectionGlyph section={section} draft={optionsDraft} reference={rows[0]!.reference}
+                  unavailable={rows[0]!.unavailableReason !== undefined} />}
+                count={rows.length}
+                expanded={!isFolded}
+                onPress={() =>
+                  setToggled((current) => new Map(current).set(section.key, isFolded))
+                }
+                testID={`${testIDPrefix}-input-group-${index}-toggle`}
+              />
+              {isFolded ? null : <View style={styles.sectionRows}><ItemGroup header="none" accessibilityLabel={section.title}>
+                {rows.map((option) => {
                     const label = formatWorkflowValueOptionLabel(option);
+                    // Its section already names the step a result comes from; the row's name for a screen reader keeps both.
+                    const title = option.reference.kind === 'result' ? option.title : label;
                     if (option.unavailableReason !== undefined) {
                       return <Item
                         key={option.id}
@@ -356,8 +401,13 @@ export function WorkflowStepIoInputPane(
                     return (
                       <Item
                         key={option.id}
-                        title={label}
+                        title={title}
+                        titleStyle={styles.valueName}
+                        accessibilityLabel={label}
+                        icon={<Text style={styles.typeGlyph} aria-hidden>{typeGlyph(option)}</Text>}
+                        iconBoxSize={TYPE_GLYPH_WIDTH}
                         {...(detail === undefined ? {} : { detail })}
+                        detailStyle={styles.valueDetail}
                         density="compact"
                         showChevron={false}
                         {...(selected === undefined ? {} : { selected })}
@@ -369,7 +419,8 @@ export function WorkflowStepIoInputPane(
                       />
                     );
                   })}
-            </ItemGroup>
+              </ItemGroup></View>}
+            </View>
           );
         })
       )}
@@ -377,14 +428,127 @@ export function WorkflowStepIoInputPane(
   );
 }
 
+/** A source's line: fold caret, its mark, its name, then how many values it holds (lab `io-*` `.insh`). */
+function InputSectionHead(props: Readonly<{
+  title: string;
+  note?: string;
+  leading: React.ReactNode;
+  count: number;
+  expanded: boolean;
+  onPress: () => void;
+  testID: string;
+}>) {
+  const { theme } = useUnistyles();
+  return (
+    <HappierPressable
+      testID={props.testID}
+      onPress={props.onPress}
+      accessibilityRole="button"
+      accessibilityLabel={props.title}
+      expanded={props.expanded}
+      style={(state) => [
+        styles.sectionHead,
+        state.hovered ? styles.sectionHeadHovered : null,
+        state.pressed ? { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle } : null,
+        focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
+      ]}
+    >
+      <DisclosureCaret expanded={props.expanded} density="compact" />
+      {props.leading}
+      <Text style={styles.sectionTitle} numberOfLines={1}>{props.title}</Text>
+      {props.note === undefined ? null : <Text style={styles.sectionNote} numberOfLines={1}>{props.note}</Text>}
+      <View style={styles.sectionRoom} />
+      <Text style={styles.sectionCount}>{props.count}</Text>
+    </HappierPressable>
+  );
+}
+
+function InputSectionGlyph(props: Readonly<{
+  section: InputSection;
+  draft: WorkflowEditorDraft | null;
+  reference: WorkflowValueReference;
+  unavailable: boolean;
+}>) {
+  const { theme } = useUnistyles();
+  const block = props.section.blockId === undefined || props.draft === null ? null : findWorkflowBlock(props.draft, props.section.blockId);
+  if (block?.kind === 'step' && props.draft !== null) {
+    return <AgentMarkGlyph agentId={resolveWorkflowStepAgentId(props.draft.defaults, block, undefined)}
+      iconName={WORKFLOW_BLOCK_KIND_GLYPH.step} size={ICON_SIZE.sm} />;
+  }
+  const name = block !== null ? WORKFLOW_BLOCK_KIND_GLYPH[block.kind]
+    : props.unavailable ? 'lock' : SOURCE_GLYPH[props.reference.kind] ?? 'code';
+  return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
+}
+
+/** The mark of a source that is no step; the workflow's own inputs keep the code mark. */
+const SOURCE_GLYPH: Readonly<Partial<Record<WorkflowValueReference['kind'], IconName>>> = {
+  trigger_event: 'lightning',
+  step_failure: 'warning',
+  item: 'repeat',
+  iteration: 'repeat',
+  workspace: 'folder',
+};
+
+/** The type mark's box, as wide as its widest mark. */
+const TYPE_GLYPH_WIDTH = 22;
+
 const styles = StyleSheet.create((theme) => ({
+  sectionHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: theme.space.s8,
+    minHeight: 36,
+    marginHorizontal: theme.space.s8,
+    paddingHorizontal: theme.space.s8,
+    borderRadius: 8,
+  },
+  sectionHeadHovered: { backgroundColor: theme.colors.surface.pressed },
+  sectionTitle: { ...Typography.variant('body', 'semiBold'), color: theme.colors.text.primary, flexShrink: 1 },
+  sectionNote: { ...Typography.variant('meta'), color: theme.colors.text.secondary, flexShrink: 2 },
+  sectionRoom: { flex: 1 },
+  // Under the section's own mark, past its caret.
+  sectionRows: { paddingStart: theme.space.s20 },
+  valueDetail: { ...Typography.variant('meta'), color: theme.colors.text.secondary },
+  sectionCount: {
+    ...Typography.variant('micro', 'medium'),
+    ...Typography.tabular(),
+    color: theme.colors.text.secondary,
+    paddingHorizontal: theme.space.s8,
+    paddingVertical: theme.space.s2,
+    borderRadius: 10,
+    overflow: 'hidden',
+    backgroundColor: theme.colors.surface.pressed,
+  },
+  typeGlyph: {
+    ...Typography.mono(),
+    width: TYPE_GLYPH_WIDTH,
+    fontSize: 10.5,
+    lineHeight: 18,
+    textAlign: 'center',
+    borderRadius: 5,
+    overflow: 'hidden',
+    color: theme.colors.text.secondary,
+    backgroundColor: theme.colors.surface.pressed,
+  },
+  // The value reads as something to take: its name in the outlined chip the prompt then shows it in.
+  valueName: {
+    ...Typography.variant('meta', 'semiBold'),
+    alignSelf: 'flex-start',
+    maxWidth: '100%',
+    paddingHorizontal: theme.space.s8,
+    paddingVertical: theme.space.s4,
+    borderRadius: 7,
+    borderWidth: 1,
+    borderColor: theme.colors.border.strong,
+    backgroundColor: theme.colors.surface.base,
+    color: theme.colors.text.primary,
+  },
   root: { gap: theme.space.s8, paddingBottom: theme.space.s16 },
   tools: {
     gap: theme.space.s8,
     paddingHorizontal: theme.space.s16,
     paddingBottom: theme.space.s4,
   },
-  filter: { minWidth: 0 },
   note: {
     paddingHorizontal: theme.space.s16,
     paddingVertical: theme.space.s12,

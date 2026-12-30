@@ -27006,7 +27006,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
             nextStep: "Paso siguiente",
             position: ({ position, total }: { position: number; total: number }) => `${position} de ${total}`,
             search: "Buscar valores",
-            allSteps: "Todos los pasos",
+            canRead: "Lo que este paso puede leer",
             schema: "Esquema",
             values: "Valores",
             insert: "Insertar",

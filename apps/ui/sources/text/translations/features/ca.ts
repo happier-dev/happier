@@ -27084,7 +27084,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             nextStep: "Pas següent",
             position: ({ position, total }: { position: number; total: number }) => `${position} de ${total}`,
             search: "Cerca valors",
-            allSteps: "Tots els passos",
+            canRead: "El que aquest pas pot llegir",
             schema: "Esquema",
             values: "Valors",
             insert: "Insereix",

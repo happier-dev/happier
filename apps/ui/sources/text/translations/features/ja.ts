@@ -27003,7 +27003,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
             nextStep: "次のステップ",
             position: ({ position, total }: { position: number; total: number }) => `${position} / ${total}`,
             search: "値を検索",
-            allSteps: "すべてのステップ",
+            canRead: "このステップが読み取れる内容",
             schema: "スキーマ",
             values: "値",
             insert: "挿入",

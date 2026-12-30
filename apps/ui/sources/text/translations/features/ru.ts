@@ -27106,7 +27106,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
             nextStep: "Следующий шаг",
             position: ({ position, total }: { position: number; total: number }) => `${position} из ${total}`,
             search: "Искать значения",
-            allSteps: "Все шаги",
+            canRead: "Что может прочитать этот шаг",
             schema: "Схема",
             values: "Значения",
             insert: "Вставить",

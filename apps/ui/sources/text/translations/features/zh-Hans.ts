@@ -26943,7 +26943,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             nextStep: "下一步",
             position: ({ position, total }: { position: number; total: number }) => `${position} / ${total}`,
             search: "搜索值",
-            allSteps: "所有步骤",
+            canRead: "此步骤可读取的内容",
             schema: "结构",
             values: "值",
             insert: "插入",

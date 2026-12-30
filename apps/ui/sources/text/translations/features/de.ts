@@ -26575,7 +26575,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             nextStep: "Nächster Schritt",
             position: ({ position, total }: { position: number; total: number }) => `${position} von ${total}`,
             search: "Werte suchen",
-            allSteps: "Alle Schritte",
+            canRead: "Was dieser Schritt lesen kann",
             schema: "Schema",
             values: "Werte",
             insert: "Einfügen",
