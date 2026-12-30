@@ -31,7 +31,10 @@ function withTaskFactsWitness(fragment: PluginJsonSchema): PluginJsonSchema {
                     blockedBy: [ENTRY_REF],
                 } } : key === 'taskCapabilities' ? { const: {
                     editFields: ['title'], transitions: [{ id: 'start', label: 'Start', state: { presentation: 'active', stage: 'started' } }],
-                } } : key === 'facts' && child.type === 'array'
+                } } : key === 'taskReadiness' && child.anyOf !== undefined
+                    // A Task hold includes a native free-form reason. Keep the finite readiness arms here.
+                    ? { ...child, anyOf: child.anyOf.filter(arm => arm.properties?.reason?.const !== 'on_hold') }
+                    : key === 'facts' && child.type === 'array'
                     ? { ...withTaskFactsWitness(child), maxItems: 4 }
                     : withTaskFactsWitness(child),
             ]),

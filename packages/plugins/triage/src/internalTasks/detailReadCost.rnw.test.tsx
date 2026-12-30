@@ -11,6 +11,7 @@ import {
   type TriageDetailSurfaceInputV1,
 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1 } from '../actions/entryDetailProtocol.js';
+import { TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1 } from '../actions/resolveResourceProtocol.js';
 import {
   getInternalTask,
   INTERNAL_TASK_DRAFT_V1,
@@ -116,8 +117,10 @@ describe('F4 + F5: triage detail read cost contracts', () => {
     expect(result.kind).toBe('present');
   });
 
-  it('F4b: opening InternalTaskDetail with getInternalTask detailData triggers 0 extra tasks.internal.read calls (1 total, not 2)', async () => {
+  it.each(['absent', 'empty', 'linked'] as const)('F4b: opens a Task with one exact Task read and resolves only its links (%s)', async (links) => {
+    const link = { url: 'https://example.test/doc', title: 'Spec' };
     const readCalls: string[] = [];
+    const resolutionInputs: unknown[] = [];
     const context = {
       signal: new AbortController().signal,
       accountScope: SCOPE,
@@ -134,7 +137,7 @@ describe('F4 + F5: triage detail read cost contracts', () => {
                   title: 'Single read task',
                   notes: 'Loaded once from exact read.',
                   access: 'edit',
-                  links: [{ url: 'https://example.test/doc', title: 'Spec' }],
+                  ...(links === 'absent' ? {} : { links: links === 'empty' ? [] : [link] }),
                   state: 'started',
                   done: false,
                   createdAt: 1,
@@ -171,13 +174,11 @@ describe('F4 + F5: triage detail read cost contracts', () => {
         launchInput,
         adapter: createPluginUiRnwSemanticSurfaceAdapter(),
         handlers: {
-          executeAction: async ({ action }) => {
+          executeAction: async ({ action, input }) => {
             readCalls.push(`surface:${action}`);
-            return {
-              status: 'applied',
-              scope: SCOPE,
-              todo: { id: 'task-a', title: 'Single read task', notes: 'Duplicate read!', state: 'started', done: false, createdAt: 1, updatedAt: 500 },
-            };
+            if (action !== TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1) throw new Error(`Unexpected action ${action}`);
+            resolutionInputs.push(input);
+            return { kind: 'unavailable', code: 'sourceUnavailable', remedy: 'The link has no connected source.' };
           },
         },
       });
@@ -186,8 +187,15 @@ describe('F4 + F5: triage detail read cost contracts', () => {
 
     await expect(fixture.getByText('Loaded once from exact read.')).resolves.toBeDefined();
     await expect(fixture.getByText('Shared with you · You can edit')).resolves.toBeDefined();
-    await expect(fixture.getByRole('button', { name: 'Spec' })).resolves.toBeDefined();
-    expect(readCalls).toEqual(['getInternalTask']);
+    if (links === 'linked') {
+      await expect(fixture.getByRole('button', { name: link.title })).resolves.toBeDefined();
+      expect(resolutionInputs).toEqual([{ v: 1, kind: 'conversationAmongLinks', links: [{ url: link.url }] }]);
+      expect(readCalls).toEqual(['getInternalTask', `surface:${TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1}`]);
+    } else {
+      await expect(fixture.queryByRole('button', { name: link.title })).resolves.toBeUndefined();
+      expect(resolutionInputs).toEqual([]);
+      expect(readCalls).toEqual(['getInternalTask']);
+    }
   });
 
   it('F4c: InternalTaskDetail fallback ignores N unchanged observedAtMs ticks and refreshes once on sourceUpdatedAtMs/version change', async () => {

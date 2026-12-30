@@ -10,7 +10,7 @@ import {
     type TriageConfiguredSourceInstanceV1,
     type TriageScanResultV1,
 } from '@happier-dev/triage-protocol/v1';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
     listTriageEntries,
@@ -19,6 +19,7 @@ import {
 } from '../actions/listEntries.js';
 import { TriageListEntriesInputV1Schema } from '../actions/listEntriesProtocol.js';
 import { TriageMountedUiInputV1Schema } from '../actions/mountedUiProtocol.js';
+import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../actions/tasksProtocol.js';
 import { listTriagePinnedEntries } from '../actions/userMarks.js';
 import {
     TRIAGE_LIST_PINNED_ENTRIES_ACTION_LOCAL_ID_V1,
@@ -130,6 +131,7 @@ function createHarness() {
             sourceInstances: collections.sourceInstances,
             readSourceSnapshot: async () => ({ contributions: admitted }),
             executeScan,
+            taskOnly: request.action === TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1,
             nowMs: () => Date.now(),
         });
     }
@@ -143,7 +145,7 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
     shell: PluginUiTestkit;
     locations: readonly string[];
     views: readonly (string | undefined)[];
-    listWindow: ReturnType<typeof readTriageListWindowReadOwner>;
+    readListWindow: () => ReturnType<typeof readTriageListWindowReadOwner>;
     chooseTasks: () => ReturnType<typeof invokeTriageMountedUiAction>;
 }>> {
     const harness = createHarness();
@@ -187,7 +189,7 @@ async function mountShell(subPath?: string, onCommit?: () => void, retainLocatio
         shell: fixture,
         locations,
         views,
-        listWindow: readTriageListWindowReadOwner(fixture.context.hostApi, ephemeralSharedScope),
+        readListWindow: () => readTriageListWindowReadOwner(fixture.context.hostApi, ephemeralSharedScope),
         chooseTasks: () => {
             if (tasks === undefined) throw new Error('Missing mounted Tasks command');
             return invokeTriageMountedUiAction(ephemeralSharedScope, tasks.mountId, tasks.operation, new AbortController().signal);
@@ -317,28 +319,18 @@ describe('the page view under a slow host location write', () => {
 describe('the PRs & Issues lens controls', () => {
     it('does no extra render or host write for ten requests for the selected view', async () => {
         let commits = 0;
-        const { shell, chooseTasks, locations, listWindow } = await mountShell('', () => { commits += 1; });
-        if (listWindow === null) throw new Error('Missing mounted list window');
-        const initialPasses = listWindow.getSnapshot().passes;
+        const { shell, chooseTasks, locations, readListWindow } = await mountShell('', () => { commits += 1; });
+        const issuesWindow = readListWindow();
         const initialCommits = commits;
         await act(async () => { await expect(chooseTasks()).resolves.toEqual({ status: 'applied' }); });
         await expect(shell.getByRole('radio', { name: 'Tasks', state: { checked: true } })).resolves.toBeDefined();
         expect(commits).toBeGreaterThan(initialCommits);
 
-        // Route acknowledgement can precede the Tasks read. Count commits only after that read settles.
-        await act(async () => {
-            const settled = () => {
-                const { passes, pending, configuredSourcesReady } = listWindow.getSnapshot();
-                return passes > initialPasses && pending === 'idle' && configuredSourcesReady === true;
-            };
-            if (settled()) return;
-            await new Promise<void>(resolve => {
-                const unsubscribe = listWindow.subscribe(() => {
-                    if (!settled()) return;
-                    unsubscribe();
-                    resolve();
-                });
-            });
+        // Route acknowledgement can precede the Tasks roster read. This fixture has no task sources.
+        const tasksWindow = readListWindow();
+        expect(tasksWindow).not.toBe(issuesWindow);
+        await vi.waitFor(() => {
+            expect(tasksWindow?.getSnapshot()).toMatchObject({ pending: 'idle', configuredSourcesReady: true });
         });
         const before = commits;
         const writes = locations.length;
@@ -399,10 +391,20 @@ describe('the PRs & Issues lens controls', () => {
     });
 
     it('offers the search control on an unnarrowed page too', async () => {
-        const { shell } = await mountShell();
+        const { shell, locations, readListWindow } = await mountShell();
 
         const search = await shell.getByRole('textbox');
         expect(search.value).toBe('');
+        await expect(shell.getByText('Replace the duplicated normalizer')).resolves.toBeDefined();
+
+        await act(async () => {
+            const input = document.querySelector('input[aria-label="Search PRs & Issues"]');
+            if (!(input instanceof HTMLInputElement)) throw new Error('Missing PRs & Issues search input');
+            Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'no matching issue');
+            input.dispatchEvent(new InputEvent('input', { bubbles: true }));
+        });
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).query).toBe('no matching issue');
+        expect(readListWindow()?.getSnapshot().window?.rows).toHaveLength(0);
     });
 
     it('shows an active Type facet and lets one press take it off', async () => {
@@ -426,13 +428,12 @@ describe('the PRs & Issues lens controls', () => {
     });
 
     it('shows an active Scope facet the route carried', async () => {
-        const { shell } = await mountShell(
+        const { shell, locations } = await mountShell(
             `fp,${SOURCE.pluginId},${SOURCE.localId},${encodeURIComponent(SCOPE)}`,
         );
 
-        await expect(filterFacetOption(shell, 'Scope', {
-            name: SCOPE,
-            state: { checked: true },
-        })).resolves.toBeTruthy();
+        const active = await filterFacetOption(shell, 'Scope', { name: SCOPE, state: { checked: true } });
+        await act(async () => { await shell.press(active); });
+        expect(parseTriageRouteSubPathV1(locations.at(-1)).filters.scopes).toEqual([]);
     });
 });
