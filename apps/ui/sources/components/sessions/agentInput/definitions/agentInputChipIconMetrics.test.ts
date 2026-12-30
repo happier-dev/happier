@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import ts from 'typescript';
 
 import {
     AGENT_INPUT_CHIP_ICON_SIZE_PX,
@@ -66,12 +67,18 @@ describe('composer chip icon sizes', () => {
 
         for (const dir of [DEFINITIONS_DIR, SESSION_ACTIONS_DIR]) {
             for (const [file, source] of chipFiles(dir)) {
+                const module = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+                const menuSteps = module.statements.filter(statement =>
+                    ts.isFunctionDeclaration(statement) && statement.type?.getText(module) === 'SelectionListStep');
                 for (const match of source.matchAll(/<Icon\b[^>]*?size=\{([^}]+)\}/gs)) {
                     const actual = match[1].trim();
                     // A local helper that forwards its own `size` argument is not a size decision -
                     // its callers make that, and they are checked like any other call site.
                     if (actual === 'size') continue;
-                    const expected = EXPECTED_CONSTANT[classifySurface(source, match.index ?? 0)];
+                    const index = match.index;
+                    const surface = menuSteps.some(step => index >= step.getStart(module) && index < step.end)
+                        ? 'menu' : classifySurface(source, index);
+                    const expected = EXPECTED_CONSTANT[surface];
                     if (actual !== expected) offenders.push(`${file}: size={${actual}}, expected ${expected}`);
                 }
             }
