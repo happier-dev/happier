@@ -259,6 +259,11 @@ export function resolveProcessOwnership(input: Readonly<{
             }
         }
         const ownerEnded = selected ? !(indexedByRoot.get(selected)?.live ?? false) : false;
+        // A shared host cannot select a Session by itself, but is a real ancestor
+        // once the child's marker or fence has attributed it to this hosted Session.
+        if (selected?.hostedSession && !ownerEnded && selected.pid === sharedHostPid && row.pid !== sharedHostPid) {
+            evidence[1] = { kind: 'parent_chain', state: 'met', reason: 'live_root_chain' };
+        }
         const missing = partial.get(row.pid) ?? [];
         const observationsIncomplete = markerUnknown || missing.some(field => ['principal', 'start', 'ownerTag', 'environ', 'argv', 'cmdline', 'commandLine', 'ppid', 'cgroup'].includes(field));
         const result: ResolvedProcessOwnership = { pid: row.pid, start: row.start, owner: selected?.owner ?? null, ownerEnded,

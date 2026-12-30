@@ -30,7 +30,7 @@ import type {
     NormalizedSessionBackgroundProgram,
 } from './scanner';
 import type { TerminalProcessRegistry, TerminalSessionRecord } from './terminalRegistry';
-import type { SessionHeldAgentProcesses } from '../sessionHeldAgents';
+import { indexSessionHeldAgentProcesses, type SessionHeldAgentProcesses } from '../sessionHeldAgents';
 
 export type LocalServiceInventorySubscriber = () => void;
 
@@ -461,18 +461,9 @@ export function projectSessionBackgroundPrograms(
     const sessionRootPids = new Set(input.processRoots?.flatMap(root =>
         root.live && root.owner.kind === 'session' ? [root.pid] : [],
     ));
-    const sessionHostedPids = new Set(input.sessionHeldAgents?.flatMap(held => [held.holderPid, held.agentPid]));
-    // The Agent's MCP relay is its Session holder's own binary run as the Agent's child. The scan reads
-    // argv only for seeded Session roots, so the holder's recorded process identifies the binary.
-    const holderNameByAgentPid = new Map(input.sessionHeldAgents?.flatMap(held => {
-        const name = input.processes.get(held.holderPid)?.censusRow?.name;
-        return name ? [[held.agentPid, name] as const] : [];
-    }));
     const parentPidOf = (proc: LocalServiceProcessFact | undefined) => proc?.ppid ?? proc?.censusRow?.ppid;
-    const isSessionMcpRelay = (proc: LocalServiceProcessFact) => {
-        const parentPid = parentPidOf(proc);
-        return parentPid != null && proc.censusRow?.name !== undefined && holderNameByAgentPid.get(parentPid) === proc.censusRow.name;
-    };
+    const heldAgents = indexSessionHeldAgentProcesses(input.sessionHeldAgents ?? [],
+        pid => input.processes.get(pid)?.censusRow?.name);
     const programs: NormalizedSessionBackgroundProgram[] = [];
 
     for (const row of ownership) {
@@ -483,7 +474,8 @@ export function projectSessionBackgroundPrograms(
         if (!proc || proc.pid <= 1) continue;
         if (owner.kind === 'session') {
             if (sessionRootPids.has(row.pid)) continue;
-            if (sessionHostedPids.has(row.pid) || isSessionMcpRelay(proc)) continue;
+            if (heldAgents.agentPids.has(row.pid)
+                || heldAgents.isHolderProcess(row.pid, parentPidOf(proc), proc.censusRow?.name)) continue;
             const { role } = classifyProcessRole({ command: proc.command, cwd: proc.cwd, ...input.processRoleCatalog });
             if (role === 'agent' || role === 'mcp_server') continue;
         }

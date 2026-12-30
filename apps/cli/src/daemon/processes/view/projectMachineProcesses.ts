@@ -10,7 +10,7 @@ import { classifyProcessRole, type LocalServiceProcessClassification } from '@/p
 import { serviceOwnerDisplayName, serviceOwnerRole } from '@/lsp/processOwner';
 import { readLanguageServerDefinitions, type LanguageServerDefinition } from '@/lsp/languageServerDefinitions';
 import type { ProcessRoleCatalog } from '@/processes/classification/processRoleCatalog';
-import { redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
+import { redactProcessArgv, redactProcessCommand } from '@/processes/redaction/redactProcessCommand';
 import type { ProcessCensusRow } from '@/processes/census/processCensus';
 import type { NormalizedLocalServiceInventorySnapshot } from '@/daemon/local/services/inventory/scanner';
 import { processRef } from './processRef';
@@ -101,6 +101,12 @@ function appGroup(row: ProcessCensusRow, platform: ProcessesProjectionOptions['p
 function belongsToSession(owner: ProcessOwnerRef, sessionId: string): boolean {
     return 'sessionId' in owner && owner.sessionId === sessionId;
 }
+function processProgramName(name: string, executable?: string): string {
+    if (name !== 'node-MainThread') return name || 'unknown';
+    const basename = executable?.split(/[\\/]/u).at(-1);
+    return basename ? redactProcessArgv([basename])[0] || 'node' : 'node';
+}
+
 function matches(row: ProcessRowV1, queryLower: string): boolean {
     if (!queryLower) return true;
     if (row.name.toLocaleLowerCase().includes(queryLower)) return true;
@@ -214,6 +220,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
     const foreignNames = new Set<string>();
     const othersWork = new Set<string>();
     let unverifiableCount = 0;
+    let liveDetail: ProcessRowV1 | undefined;
     const history: Record<string, ProcessMetricSample[]> = {};
     let displayIdentities = options.requesterIdentities;
     const openOwner = (ownerRef: ProcessOwnerRef, ownerKey: string, identity: ProcessRequesterIdentity | null): OwnerRowV1 => {
@@ -289,7 +296,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         const parentOwner = parent ? ownership.get(parent.pid) : undefined;
         const ports = portsByPid.get(row.pid)?.filter(port => port.startTimeMs === undefined || port.startTimeMs === row.start.startTimeMs)
             .map(({ port, inventoryEntryId }) => ({ port, inventoryEntryId }));
-        const processRow: ProcessRowV1 = { rowId: ref, ref, name: row.name || 'unknown', pid: row.pid,
+        const processRow: ProcessRowV1 = { rowId: ref, ref, name: processProgramName(row.name, row.executablePath ?? row.argv?.[0]), pid: row.pid,
             startedAtMs: options.platform === 'linux' ? options.bootTimeMs! + row.start.startTimeMs : row.start.startTimeMs,
             ...facts, memoryKind: row.memory?.kind ?? null, level: level === 'not_happier' ? 'unknown' : level,
             ...(parent && parentOwner?.owner && processOwnerKey(parentOwner.owner) === ownerKey ? { parentRowId: processRef(parent.pid, parent.start) } : { parentRowId: ownerKey }),
@@ -297,7 +304,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             ...(classification.displayName ? { displayName: classification.displayName } : {}),
             ...(classification.browserEngine ? { browserEngine: classification.browserEngine, browserHelper: classification.browserHelper } : {}),
             ...(classification.driverLabel ? { driverLabel: classification.driverLabel } : {}),
-            ...(ports?.length ? { ports } : {}), ...(request.detailToken === ref ? { evidence: [...resolved.evidence], chain: [...resolved.chain],
+            ...(ports?.length ? { ports } : {}), ...(request.detailToken === ref ? { evidence: [...resolved.evidence], chain: resolved.chain.map(link => ({ ...link, name: processProgramName(link.name) })),
                 ...(options.principalName ? { principalName: options.principalName(row) } : {}) } : {}) };
         if (level === 'left_behind') {
             if (!matches(processRow, queryLower)) return;
@@ -306,6 +313,7 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             leftBehind.push({ ...processRow, level: 'left_behind', owner: ownerRef, confirmedAtMs: item.confirmedAtMs });
         } else if (ownerMember) {
             openOwner(ownerRef, ownerKey, identity).members.push(processRow);
+            if (processRow.chain && !resolved.ownerEnded) liveDetail = processRow;
         }
         if (request.detailToken === ref) {
             const samples = options.history?.(ref);
@@ -404,6 +412,24 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
             const totals = owner.members.length ? legacyTotals(visible) : { processCount: 0, memoryBytes: null };
             return { ...owner, members: visible, totals };
         }).filter(owner => owner.members.length || owner.hostedSession && !queryLower);
+        // Reuse the labels already disclosed for these live members. An ancestor
+        // outside this answer keeps the census program name, with no command data.
+        if (liveDetail?.chain) {
+            const names = new Map<number, string>();
+            for (const owner of ownerRows) {
+                for (const row of owner.members) names.set(row.pid, row.displayName ?? row.name);
+            }
+            liveDetail.chain = liveDetail.chain.map(link => {
+                const shown = names.get(link.pid);
+                if (shown) return { ...link, name: shown };
+                const claim = ownership.get(link.pid);
+                const native = index.byPid.get(link.pid);
+                if (native && claim?.owner?.kind === 'happier' && claim.level === 'proven') {
+                    return { ...link, name: processProgramName(native.name, native.executablePath ?? native.argv?.[0]) };
+                }
+                return link;
+            });
+        }
         // Owner observations were aggregated at capture time, before membership can change.
         // No process detail or recipient-hidden owner history enters the wire answer.
         if (options.history) for (const owner of ownerRows) {

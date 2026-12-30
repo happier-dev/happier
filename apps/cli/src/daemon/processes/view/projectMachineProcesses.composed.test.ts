@@ -99,6 +99,93 @@ it('carries the hosted Session lifecycle fact through strict Machine and Session
         members: [{ pid: 22, level: 'proven' }] }, associatedOwners: [] });
 });
 
+function readHostedAgentProcessTree() {
+    const happierHomeDir = '/happier';
+    const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
+    const sessionId = 'agent-session';
+    const owner = { kind: 'session' as const, sessionId };
+    const tag = (owner: Parameters<typeof formatProcessOwnerTag>[0]['owner']) =>
+        formatProcessOwnerTag({ happierHomeDir, platform: 'linux', owner });
+    const daemonTag = tag({ kind: 'happier' });
+    const sessionTag = tag(owner);
+    const cgroup = `/${createHappierLinuxScopeName(daemonTag)}`;
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000,
+        rows: [
+            { pid: 10, ppid: 1, argv: ['/bin/happier-process'], ownerTag: daemonTag },
+            { pid: 20, ppid: 10, argv: ['/bin/happier-session'], ownerTag: daemonTag },
+            { pid: 19, ppid: 20, name: 'happier-session', argv: ['/native/happier-session-holder.linux-x64'], ownerTag: sessionTag },
+            { pid: 21, ppid: 19, argv: ['/usr/bin/node', '/tools/acp-agent.js'], ownerTag: sessionTag },
+            { pid: 22, ppid: 21, argv: ['/usr/bin/node', '/workspace/node_modules/.bin/vite'] },
+            { pid: 23, ppid: 1, argv: ['/usr/bin/node', '/workspace/node_modules/.bin/vite'], ownerTag: sessionTag },
+            { pid: 24, ppid: 21, name: 'happier-session', argv: ['/native/happier-session-holder.linux-x64', 'mcp-relay'] },
+        ].map((row, i) => ({
+            name: 'node-MainThread', ...row, cgroup, start: { startTimeMs: row.pid === 19 ? 20 : row.pid, native: `linux-proc:${row.pid}` },
+            principal: { kind: 'uid' as const, value: '1' }, memory: { bytes: 100 + i, kind: 'rss' as const }, cpuTimeUs: 0,
+        })),
+    };
+    const roots = listHappierProcessRoots({ snapshot, selfPid: 10, platform: 'linux', bootTimeMs: 1000, daemonScopeKey,
+        trackedSessions: [sessionId, 'sibling-session'].map(happySessionId => ({
+            pid: 20, processStartTimeMs: 20, happySessionId, hostedSession: hostedSessionFixture(),
+            ...(happySessionId === sessionId ? { heldAgentsV1: [{ role: 'primary' as const,
+                socketPath: '/holder.sock', holderPid: 19, agentPid: 21 }] } : {}),
+        })) });
+    const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal,
+        daemonScopeKey, platform: 'linux' });
+    const discovery = { status: 'ok' as const, snapshot, roots, rows };
+    const requester = { accountId: 'owner', custodianAccountId: 'owner' };
+    const options = { platform: 'linux' as const, selfPid: 10, allProcessesVisible: false, confirmed: [], bootTimeMs: 1000,
+        requesterForOwner: () => ({ accountId: requester.accountId, displayName: 'Owner' }) };
+    function ref(pid: number) {
+        return processRef(pid, snapshot.rows.find(row => row.pid === pid)!.start);
+    }
+    function read(detailPid: number, scopeSessionId?: string) {
+        return MachineProcessesAnswerV1Schema.parse(projectMachineProcesses(discovery,
+            { machineId: 'machine', scope: 'happier', view: 'tree', sessionId: scopeSessionId, detailToken: ref(detailPid) }, requester, options));
+    }
+    function detail(pid: number) {
+        const tree = read(pid, sessionId);
+        return MachineProcessesScopedDetailV1Schema.parse(toScopedDetail({
+            kind: 'detail', sessionId, platform: tree.platform, evidenceModel: tree.evidenceModel,
+        }, tree.owners, indexProcessDiscovery(discovery), new Map(), snapshot.capturedAtMs, { ref: ref(pid), readHistory: () => undefined }));
+    }
+    return { read, detail, sessionId, owner, rows };
+}
+
+it('reports the live Happier ancestor of a Session child and excludes it from a detached child’s evidence', () => {
+    const { detail, owner } = readHostedAgentProcessTree();
+    expect(detail(22)).toMatchObject({ state: 'live', sessionOwner: { owner }, process: { row: {
+        chain: expect.arrayContaining([expect.objectContaining({ pid: 20 }), expect.objectContaining({ pid: 21 })]),
+        evidence: expect.arrayContaining([{ kind: 'parent_chain', state: 'met', reason: 'live_root_chain' }]),
+    } } });
+    expect(detail(23)).toMatchObject({ state: 'live', sessionOwner: { owner }, process: { row: {
+        evidence: expect.arrayContaining([{ kind: 'parent_chain', state: 'not_met', reason: 'no_live_root' }]),
+    } } });
+});
+
+it('carries the same program names on the process list and the Session child’s Started by chain', () => {
+    const { read, detail } = readHostedAgentProcessTree();
+    const listed = new Map(read(22).owners.flatMap(owner => owner.members.map(row => [row.pid, row.displayName ?? row.name] as const)));
+    expect(detail(22)).toMatchObject({ state: 'live', process: { row: { name: 'node', chain: [
+        { pid: 10, name: 'happier-process' }, { pid: 20, name: 'happier-session' }, { pid: 19, name: 'happier-session' },
+        { pid: 21, name: 'node' }, { pid: 22, name: 'Vite' },
+    ] } } });
+    expect([10, 20, 19, 21, 22].map(pid => listed.get(pid))).toEqual(['happier-process', 'happier-session', 'happier-session', 'node', 'Vite']);
+});
+
+it('keeps the holder in Session custody and totals while hiding its row and detail in Session Resources', () => {
+    const { read, detail, owner, rows } = readHostedAgentProcessTree();
+    expect(rows.filter(row => row.pid === 24 || row.pid === 19)).toMatchObject([{ owner, level: 'proven' }, { owner, level: 'proven' }]);
+    expect(read(24).owners.find(row => row.owner.kind === 'session' && row.owner.sessionId === owner.sessionId)).toMatchObject({
+        members: expect.arrayContaining([expect.objectContaining({ pid: 24 })]),
+    });
+    const resources = detail(24);
+    expect(resources).toMatchObject({ state: 'live', sessionOwner: {
+        owner, members: [{ pid: 21 }, { pid: 22 }, { pid: 23 }],
+    }, total: { state: 'measured', processCount: 5, memoryBytes: { state: 'known', value: 520 } } });
+    expect(resources).not.toHaveProperty('process');
+});
+
 it('gives every Session in the shared host its own row when the host holds no process of theirs', () => {
     const happierHomeDir = '/happier';
     const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');

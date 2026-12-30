@@ -1,6 +1,8 @@
 import type {
     MachineProcessesScopedDetailV1, OwnerRowV1, ProcessRowV1, ScopedLinkedProcessOwnerV1, ScopedProcessOwnerV1, ScopedProcessRowV1,
 } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
+import { indexSessionHeldAgentProcesses } from '@/daemon/local/services/sessionHeldAgents';
+import { processOwnerKey } from '../ownership/types';
 import type { ProcessMetricSample, ProcessMetrics } from './processMetrics';
 import { readProcessMetricsForRow, sessionProcessTotal, type indexProcessDiscovery } from './projectMachineProcesses';
 
@@ -52,11 +54,22 @@ export function toScopedDetail(
     let total: Extract<MachineProcessesScopedDetailV1, { state: 'live' }>['total'] = { state: 'empty' };
     let process: Extract<MachineProcessesScopedDetailV1, { state: 'live' }>['process'];
     for (const owner of owners) {
-        const projected = scopedOwner(owner);
+        let visible = owner;
+        if (owner.owner.kind === 'session') {
+            const heldAgents = discovery.byOwner.get(processOwnerKey(owner.owner))?.flatMap(root => root.heldAgents ?? []);
+            if (heldAgents?.length) {
+                const { isHolderProcess } = indexSessionHeldAgentProcesses(heldAgents, pid => discovery.index.byPid.get(pid)?.name);
+                visible = { ...owner, members: owner.members.filter(row => {
+                    const native = discovery.index.byPid.get(row.pid);
+                    return !isHolderProcess(row.pid, native?.ppid, native?.name);
+                }) };
+            }
+        }
+        const projected = scopedOwner(visible);
         if (selected) {
-            const index = owner.members.findIndex(row => row.ref === selected.ref);
+            const index = visible.members.findIndex(row => row.ref === selected.ref);
             if (index >= 0) {
-                const { cwd, evidence, chain, principalName } = owner.members[index];
+                const { cwd, evidence, chain, principalName } = visible.members[index];
                 const row: ScopedProcessRowV1 = projected.members[index];
                 const history = selected.readHistory();
                 process = { row: { ...row, ...(cwd === undefined ? {} : { cwd }), ...(evidence ? { evidence } : {}),

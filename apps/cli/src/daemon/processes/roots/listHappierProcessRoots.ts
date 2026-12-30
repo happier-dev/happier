@@ -7,6 +7,7 @@ import { compareProcessPrincipals } from '@/processes/ownership/principal';
 import { parseHappierLinuxScopeName } from '@/processes/ownerTag';
 import type { TerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
 import type { DaemonSessionMarker } from '@/daemon/sessionRegistry';
+import { readSessionHeldAgents } from '@/daemon/local/services/sessionHeldAgents';
 import type { TrackedSession } from '@/daemon/types';
 import { equalProcessStart, processOwnerKey, type HappierProcessRoot } from '../ownership/types';
 
@@ -16,6 +17,7 @@ export type HappierProcessRootSource = Readonly<{
     live?: boolean; endedAtMs?: number; workspacePath?: string;
     state?: HappierProcessRoot['state'];
     hostedSession?: HappierProcessRoot['hostedSession'];
+    heldAgents?: HappierProcessRoot['heldAgents'];
     serviceIds?: HappierProcessRoot['serviceIds'];
     ancestryOnly?: HappierProcessRoot['ancestryOnly'];
     containment?: HappierProcessRoot['containment']; stop?: HappierProcessRoot['stop'];
@@ -40,7 +42,7 @@ export type HappierProcessRootsInput = Readonly<{
         stopRequestedAtMs?: number;
         requesterWorkAttributionV1?: HappierProcessRoot['requesterWorkAttributionV1'];
         happySessionMetadataFromLocalWebhook?: Readonly<{ path?: string }>; spawnOptions?: Readonly<{ directory?: string }> }
-        & Pick<TrackedSession, 'hostedSession' | 'scopedSessionRequester'>>>;
+        & Pick<TrackedSession, 'hostedSession' | 'scopedSessionRequester' | 'heldAgentsV1'>>>;
     /** The managed-service owner's saved records of which Session started which server. */
     sessionServices?: readonly Readonly<{ sessionId: string; instanceId: string }>[];
     terminalRegistry?: TerminalProcessRegistry;
@@ -93,7 +95,9 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
         const { pid, processStartTimeMs } = readTrackedSessionProcessIdentity(session);
         // A scoped start leaves no sign-in here, but the Home signed who it runs for.
         const requesterWorkAttributionV1 = session.requesterWorkAttributionV1 ?? session.scopedSessionRequester?.attribution;
+        const heldAgents = session.heldAgentsV1?.length ? readSessionHeldAgents([session]) : undefined;
         sources.push({ owner: { kind: 'session', sessionId: session.happySessionId },
+            ...(heldAgents?.length ? { heldAgents } : {}),
             pid, processStartTimeMs,
             ...(session.linuxLaunchUnit === undefined ? {} : { linuxLaunchUnit: session.linuxLaunchUnit }),
             ownerCreatedAtMs: session.ownerCreatedAtMs, ownerCreatedStartTimeMs: session.ownerCreatedStartTimeMs,
@@ -207,6 +211,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
         const root: HappierProcessRoot = { owner: source.owner, pid: source.pid, start, live, ownerCreatedAtMs: createdAt,
             ...(live && source.state ? { state: source.state } : {}),
             ...(source.hostedSession ? { hostedSession: true } : {}),
+            ...(live && source.heldAgents ? { heldAgents: source.heldAgents } : {}),
             ...(serviceIds ? { serviceIds } : {}),
             ...(platform === 'linux' ? { ownerCreatedStartTimeMs: Math.min(start.startTimeMs, source.ownerCreatedStartTimeMs
                 ?? (source.ownerCreatedAtMs !== undefined && input.bootTimeMs !== undefined ? Math.max(0, createdAt - input.bootTimeMs) : start.startTimeMs)) } : {}),
