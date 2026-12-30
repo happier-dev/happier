@@ -570,7 +570,7 @@ const ConnectedAccountServiceController = React.memo(
         service, selectedMachineId: selectedDescriptionMachineId,
         ...(expectedActiveServer ? { expectedActiveServer } : {}),
         getSignal: getAccountSignal, assertCurrent: assertCapturedAccountCurrent,
-        isCurrent: isAccountControllerCurrent, onError: onDescriptionError,
+        isCurrent: isAccountControllerCurrent,
         enabled: !controllerProps.serviceFacts && exactRoute && accountDirectMode === null,
     });
     const accountServiceDescription = controllerProps.serviceFacts?.description ?? localServiceDescription;

@@ -108,6 +108,8 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const idToken = `e30.${tokenPayload}.signature`;
     const transactions: Parameters<typeof answerAttemptTransaction>[2] = new Map();
     const saved: { current: ReturnType<typeof QualifiedConnectedAccountCredentialSnapshotV4Schema.parse> | null } = { current: null };
+    let blockCodeRequest = mode === 'plain';
+    let codeRequests = 0;
     let vendorPolls = 0;
     let exchanges = 0;
     let writes = 0;
@@ -115,6 +117,7 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
     const bootstrapMachineRead = createDeferred<void>();
     const observations: unknown[][] = [];
     for (const method of ['log', 'info', 'warn', 'error'] as const) vi.spyOn(console, method).mockImplementation((...values) => { observations.push(values); });
+    if (mode === 'plain') runtimeHost.current = 'browser';
     connection = await restoreServerAccountForTest({ serverUrl: url, serverIdentityId, accountId, credentials,
         additionalRequestOrigins: [OPENAI_CODEX_OAUTH_PROFILE.authBaseUrl],
         configureSocket: socket => {
@@ -128,6 +131,8 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
             const request = new URL(String(input));
             const method = init?.method ?? 'GET';
             if (request.href === OPENAI_CODEX_OAUTH_PROFILE.device.userCodeUrl) {
+                codeRequests += 1;
+                if (blockCodeRequest) throw new TypeError('Fixture browser refused the vendor request');
                 return Response.json({ device_auth_id: 'device-id', user_code: 'CODE-X', interval: 1, expires_in: 600 });
             }
             if (request.href === OPENAI_CODEX_OAUTH_PROFILE.device.tokenUrl) {
@@ -202,7 +207,24 @@ it.each([{ mode: 'plain', surface: 'ui' }, { mode: 'e2ee', surface: 'agent' }] a
             if (id.endsWith('pollDevice')) expect(published?.inputSchema).not.toHaveProperty('properties.machineId');
         }
     }
+    if (mode === 'plain') {
+        const failed = await execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' });
+        expect(failed).toMatchObject({ ok: true, result: { status: 'unavailable', code: 'provider_endpoint_unreachable',
+            diagnostic: { code: 'provider_endpoint_unreachable' } } });
+        if (!failed.ok) throw new Error('Missing device-code refusal');
+        const { resolveConnectedServiceSettingsErrorMessage, resolveConnectedServiceSettingsErrorRecovery } =
+            await import('@/components/settings/connectedServices/connectedServiceSettingsErrors');
+        const { t } = await import('@/text');
+        expect(resolveConnectedServiceSettingsErrorMessage(failed.result)).toBe(t('session.providerEndpointFailure.unreachable'));
+        expect(resolveConnectedServiceSettingsErrorRecovery(failed.result)).toBe('retry');
+        expect(codeRequests).toBe(1);
+        expect(vendorPolls + exchanges + writes).toBe(0);
+        expect(observations.filter(values => values[0] === 'provider_endpoint_unreachable')).toEqual([['provider_endpoint_unreachable']]);
+        expect(JSON.stringify([failed, observations])).not.toContain('Fixture browser refused the vendor request');
+        blockCodeRequest = false;
+    }
     const begin = await execute('connectedServices.authentication.beginConnect', { service, modeId: 'device' });
+    expect(codeRequests).toBe(mode === 'plain' ? 2 : 1);
     const diagnostic = begin.ok && begin.result && typeof begin.result === 'object'
         ? { ok: true, ...('status' in begin.result ? { status: begin.result.status } : {}), ...('code' in begin.result ? { code: begin.result.code } : {}) }
         : { ok: begin.ok, ...('errorCode' in begin ? { code: begin.errorCode } : {}) };

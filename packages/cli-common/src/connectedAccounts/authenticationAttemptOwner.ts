@@ -30,6 +30,7 @@ import type { ConnectedAccountDaemonCommand, ConnectedAccountDaemonControlRespon
 import { ConnectedAccountAuthenticationModeUnavailableError, ConnectedAccountRuntimeInvocationNotStartedError } from './runtimeInvocationError.js';
 import { projectConnectedAccountFailure } from './failureProjection.js';
 import type { PluginDiagnosticData } from '../plugins/errors.js';
+import { readPluginFetchTransportFailure } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import type { SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { ConnectedAccountManualAttemptBasis } from './manualAttemptDraft.js';
 
@@ -560,6 +561,21 @@ function isCanonicalAccountId(value: unknown): value is string {
 function snapshotProviderResult(value: unknown): ValidatedProviderResult {
     // Registration owns the typed SDK ABI; this copy only detaches attempt custody.
     return structuredClone(value) as ValidatedProviderResult;
+}
+
+function isInitialProviderEndpointUnreachable(
+    error: unknown,
+    operation: ConnectedAccountAttemptProviderOperation,
+    signal?: AbortSignal,
+): boolean {
+    if (
+        (operation.kind !== 'beginOAuth' && operation.kind !== 'beginDevice')
+        || signal?.aborted
+    ) {
+        return false;
+    }
+    const cause = readPluginFetchTransportFailure(error);
+    return cause !== null && cause.errorClass !== 'AbortError';
 }
 
 export class ConnectedAccountAttemptCleanupError extends Error {
@@ -2686,10 +2702,16 @@ export function createConnectedAccountAuthenticationAttemptOwner(params: Readonl
                 ...(signal ? { signal } : {}),
             });
         } catch (error) {
-            // An effect may have run, so the outcome stays unknown; the provider's cause still travels.
-            const code = 'connected_account_provider_operation_interrupted';
-            const { diagnostic } = projectConnectedAccountFailure(error, { code: { outcome: code }, phase: 'connected_account.provider' });
-            result = { status: 'outcomeUnknown', diagnostic: diagnostic ?? { code, severity: 'error' } };
+            if (isInitialProviderEndpointUnreachable(error, operation, signal)) {
+                const code = 'provider_endpoint_unreachable';
+                console.warn(code);
+                result = { status: 'unavailable', diagnostic: { code, severity: 'error' } };
+            } else {
+                // An effect may have run, so the outcome stays unknown; the provider's cause still travels.
+                const code = 'connected_account_provider_operation_interrupted';
+                const { diagnostic } = projectConnectedAccountFailure(error, { code: { outcome: code }, phase: 'connected_account.provider' });
+                result = { status: 'outcomeUnknown', diagnostic: diagnostic ?? { code, severity: 'error' } };
+            }
         }
         return await handleProviderResult(
             attempt,

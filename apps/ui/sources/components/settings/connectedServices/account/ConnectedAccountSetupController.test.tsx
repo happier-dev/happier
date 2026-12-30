@@ -36,6 +36,7 @@ import { getActiveServerAccountScope, captureActiveServerAccountScopeLifetime } 
 import { installConnectedAccountDescriptorProjection, retireConnectedAccountDescriptorProjection,
     getAccountConnectedServiceConfigurationMode, getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { apiSocket } from '@/sync/api/session/apiSocket';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { settingsDefaults } from '@/sync/domains/settings/settings';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
@@ -131,6 +132,7 @@ import { AppShellPluginUiProjectionProvider } from '@/components/appShell/plugin
 import { buildConnectedServicesIndexModel } from '../model/buildConnectedServicesIndexModel';
 import { buildConnectedAccountSettingsRoute } from '@/sync/domains/connectedServices/connectedAccountSettingsRoute';
 import { getActiveUnsavedChangesGuard } from '@/utils/navigation/runGuardedNavigation';
+import { HappyError } from '@/utils/errors/errors';
 import { HappierChoiceField } from '@happier-dev/plugin-ui/presentation';
 import { resetConnectedMetadataCatalogEngineForTests } from '@/sync/engine/settings/connectedMetadataCatalogEngine';
 import { resetConnectedMetadataCatalogSnapshotsForTests } from '@/sync/store/settings/connectedMetadataCatalogSnapshot';
@@ -3170,7 +3172,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain(JSON.stringify(t('connectedServicesSettings.accountMachineInvitation')));
     });
 
-    it('recovers an unavailable description through user retry without starting authentication first', async () => {
+    it('keeps a served description refusal until manual Retry after the App reconnects', async () => {
         let available = false;
         handleControl = (command) => command.operation === 'listPendingAttempts'
             ? { status: 'pendingAttempts', attempts: [] }
@@ -3179,10 +3181,78 @@ describe('ConnectedAccountSetupController real ownership', () => {
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
         expect(JSON.stringify(screen.tree.toJSON())).not.toContain('connected_account_service_description_unavailable');
         expect(authenticationCommands).toEqual([]);
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
         available = true;
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await flushHookEffects();
+
+        expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect);
         await screen.pressByTestIdAsync('connected-account:error:retry');
         await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
         expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+    });
+
+    it('retries an endpoint-offline description when the App publishes its Home reconnect', async () => {
+        let available = false;
+        handleControl = (command) => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (!available) throw new HappyError('server_unreachable', false, { kind: 'network', code: 'endpoint_offline' });
+            return description;
+        };
+        const screen = await renderScreen(element());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
+        available = true;
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account-manual:token')).not.toBeNull());
+        expect(screen.findHostByTestId('connected-account:error')).toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+        expect(authenticationCommands).toEqual([]);
+    });
+
+    it('lets a newer refusal supersede an older endpoint-offline reconnect failure', async () => {
+        let response: 'offline' | 'refused' | 'available' = 'offline';
+        handleControl = (command) => {
+            if (command.operation === 'listPendingAttempts') return { status: 'pendingAttempts', attempts: [] };
+            if (response === 'offline') return { status: 'unavailable', code: 'endpoint_offline' };
+            if (response === 'refused') {
+                throw new HappyError('request_refused', false, {
+                    kind: 'server', code: 'connected_account_service_description_unavailable',
+                });
+            }
+            return description;
+        };
+        const screen = await renderScreen(element());
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull());
+        const readsBeforeReconnect = controlCommands.filter(command => command.operation === 'describeService').length;
+
+        response = 'refused';
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await vi.waitFor(() => expect(controlCommands.filter(command => command.operation === 'describeService'))
+            .toHaveLength(readsBeforeReconnect + 1));
+
+        response = 'available';
+        await act(async () => publishHomeAccountChange(getActiveServerSnapshot().serverId, undefined, {
+            source: 'connected', changesCatchUp: true,
+        }));
+        await flushHookEffects();
+
+        expect(screen.findHostByTestId('connected-account:error:retry')).not.toBeNull();
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 1);
+        await screen.pressByTestIdAsync('connected-account:error:retry');
+        await vi.waitFor(() => expect(screen.findHostByTestId('connected-account:error')).toBeNull());
+        expect(controlCommands.filter(command => command.operation === 'describeService')).toHaveLength(readsBeforeReconnect + 2);
     });
 
     it('says the sign-in could not load when its description fails without a typed reason', async () => {
