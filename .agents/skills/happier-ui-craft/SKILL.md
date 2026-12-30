@@ -237,13 +237,15 @@ before components"; see `references/anatomy.md`)
    and search for an existing same-concept component before writing one. A second component for an
    existing concept is a defect even if it looks better; so is a local edge, grey, radius or shadow
    where a material or ink role exists. When a shared component falls short of the reference, refine
-   that component for every consumer (and check them) or accept the difference as a refinement; never
-   fork it to match a lab. Merge any duplicates you find into one owner, and build on other lanes'
+   that component for every consumer (and check them); never
+   fork it to match a lab. What an approved lab changes is built exactly as drawn; around it the shipped
+   App is right (`references/validation.md`, step 5). Merge any duplicates you find into one owner, and build on other lanes'
    good improvements to shared components rather than reverting them.
 2. **Start from a reference, not from a blank file.** For a new or reworked surface, sketch it in the
    design lab (`.happier/design-lab/`, HTML in the product's real tokens) or pick the closest shipped
    Happier screen as the reference. Compare two or three compositions when hierarchy is unclear;
-   choose one and write down why. Run lab rounds by `references/design-labs.md`.
+   choose one and write down why. Run lab rounds by `references/design-labs.md`: today's screens, today's
+   logic and the existing labs come before the first drawing.
 3. **Build through the owners**, then render it live — while building, not only at handoff. A UI
    change you cannot see rendered (no stack, rendering not allowed, data missing) is blocked, not done:
    tests and reading code never replace looking. Look at the **whole page**, scrolled top to bottom in
@@ -281,8 +283,9 @@ Seed data that looks like the reference: real-sounding names, lengths and counts
 lane tags such as "QA-B 20261011 prompt". A screen judged on placeholder data hasn't been judged.
 
 Never fork a component to match a reference. When the shared component differs from the lab, either
-refine the shared component itself, for every consumer, when the lab's version is better, or keep the
-shared version and record it as an accepted refinement. A page-local look-alike, a variant prop that
+refine the shared component itself, for every consumer, when the approved lab changes that part, or keep the
+shared version and correct the lab when it only drew the part as surroundings. A better idea than the approved
+lab is a question to the owner, not a refinement to record. A page-local look-alike, a variant prop that
 serves one screen, or a second copy "for now" is a split-brain. Refining a shared component is
 expected. Before changing one, read its recent history and keep improvements other lanes made: undo a
 change only when it is wrong, never merely because the lab is older. When you find two components or
@@ -300,6 +303,6 @@ two pieces of logic for one concept, unify them at the canonical owner and migra
 - `references/validation.md` — reference-first workflow, side-by-side acceptance, review checklist.
 - `references/premium-feel.md` — what makes a surface feel premium: signature moment, real content,
   aliveness, one hero, one rhythm, inviting states, honest copy, anticipation; with a self-check.
-- `references/design-labs.md` — how to run a lab round that lands premium: standard lab format, product
-  truth first, the user's words and variants, populated data, every state, the output contract, and a brief
+- `references/design-labs.md` — how to run a lab round that lands premium: today's screens, logic and
+  existing labs first, stories with what ifs, What's new marks, standard lab format, product truth first, the user's words and variants, populated data, every state, the output contract, and a brief
   skeleton.

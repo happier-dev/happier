@@ -12,6 +12,8 @@ Load before a rendered surface change, a UI-lane brief, a visual capture or a de
   reference and recomposed what reads wrong, and the orchestrator has viewed the key side-by-sides
   itself. A stale bundle is not evidence; get a hot-reloaded or freshly exported UI first.
 
+- **Design-lab rounds** follow "The way of working" in [design-labs.md](../../.agents/skills/happier-ui-craft/references/design-labs.md). The orchestrator's brief names the shipped pages to capture, the existing labs to develop further, the owners in the code and the owner's own words. Before the owner sees a lab, the orchestrator opens its pictures, and the leads of the touched parts and an independent reviewer have compared it with the code. An approved lab is built exactly; a deviation is a question to the owner.
+
 - **One composition owner per surface.** One lane owns composition for the whole page, sheet or popover across its states and phone layout. Logic and data lanes supply hooks, props and data and coordinate visible changes with the composition owner. Scope UI briefs by surface so the page is judged as a whole. See [Building a designed page](../../.agents/skills/happier-ui-craft/references/validation.md).
 
 - **UI lanes always get a live render path.** Never brief a UI lane with live rendering forbidden or
