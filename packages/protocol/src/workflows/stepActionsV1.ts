@@ -81,13 +81,13 @@ export function readEmptyOptionalWorkflowCommandInputV1(
 }
 
 export const WorkflowEffectActionInputSchemasV1 = {
-  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: WorkflowExperimentInputV1Schema,
+  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: lazyZodSchema(() => WorkflowExperimentInputV1Schema),
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectInputV1Schema),
   'webhooks.call': WorkflowWebhookInputV1Schema,
   'machines.command.run': WorkflowMachineCommandInputV1Schema,
 } as const;
 export const WorkflowEffectActionOutputSchemasV1 = {
-  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: WorkflowExperimentResultV1Schema,
+  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: lazyZodSchema(() => WorkflowExperimentResultV1Schema),
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectResultV1Schema),
   'webhooks.call': WorkflowWebhookOutputV1Schema,
   'machines.command.run': lazyZodSchema(() => WorkflowMachineCommandRunnerOutputV1Schema),
@@ -105,7 +105,8 @@ export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
     title: 'Evaluate experiment readings', description: 'Read admitted experiment rules and compare retained readings.',
     safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
     surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },
-    inputSchema: WorkflowExperimentInputV1Schema, outputSchema: WorkflowExperimentResultV1Schema,
+    inputSchema: WorkflowEffectActionInputSchemasV1[WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1],
+    outputSchema: WorkflowEffectActionOutputSchemasV1[WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1],
   },
   {
     id: 'workflow.discussion.round.project', returnsContent: 'none', approval: { result: 'required' }, title: 'Read Discussion round outcomes',
