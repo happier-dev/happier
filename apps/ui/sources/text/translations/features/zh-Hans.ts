@@ -24818,6 +24818,7 @@ const zhHans: WorkflowEditorPageTranslations = {
         compareChanged: '不同',
         previousSavedVersion: '上一个已保存版本',
         compareOnlyPrevious: '仅在上一个版本中',
+        compareStoreCopy: '你的副本与较新版本之间的变更。',
         compareSavedRevisions: '两个已保存版本之间的变更。',
         compareOnlyYours: '仅在你的修改中',
         compareOnlyNewer: '仅在较新的版本中',

@@ -2589,7 +2589,7 @@ describe('WorkflowEditorHostScreen composition', () => {
                 part: 'Local review', field: t('workflows.page.saveStatus.compareName'),
             });
             expect(screen.getTextContent()).toContain(nameLabel);
-            expect(screen.getTextContent()).toContain(t('workflows.page.saveStatus.compareSaved', { value: 'Release review' }));
+            expect(screen.getTextContent()).toContain(`${t('workflows.page.saveStatus.newerVersion')} · Release review`);
             expect(generalRow?.props['aria-pressed']).toBe(true);
             expect(screen.findHostByTestId(`${comparison}-block:prepare`)).toBeNull();
             expect(screen.findAll(node => typeof node.type === 'string' && node.props.selectable === true)).toHaveLength(0);

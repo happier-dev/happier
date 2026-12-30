@@ -131,6 +131,7 @@ export const en = {
         compareChanged: 'Different',
         previousSavedVersion: 'Previous saved version',
         compareOnlyPrevious: 'Only in the previous version',
+        compareStoreCopy: 'Changes between your copy and the newer version.',
         compareSavedRevisions: 'Changes between the two saved versions.',
         compareOnlyYours: 'Only in your edits',
         compareOnlyNewer: 'Only in the newer version',

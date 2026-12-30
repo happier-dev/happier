@@ -24981,6 +24981,7 @@ const ru: WorkflowEditorPageTranslations = {
         compareChanged: 'Отличается',
         previousSavedVersion: 'Предыдущая сохранённая версия',
         compareOnlyPrevious: 'Только в предыдущей версии',
+        compareStoreCopy: 'Изменения между вашей копией и более новой версией.',
         compareSavedRevisions: 'Изменения между двумя сохранёнными версиями.',
         compareOnlyYours: 'Только в ваших изменениях',
         compareOnlyNewer: 'Только в более новой версии',

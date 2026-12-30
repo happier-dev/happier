@@ -24839,6 +24839,7 @@ const zhHant: WorkflowEditorPageTranslations = {
         compareChanged: '不同',
         previousSavedVersion: '上一個已儲存版本',
         compareOnlyPrevious: '僅在上一個版本中',
+        compareStoreCopy: '你的副本與較新版本之間的變更。',
         compareSavedRevisions: '兩個已儲存版本之間的變更。',
         compareOnlyYours: '僅在你的修改中',
         compareOnlyNewer: '僅在較新的版本中',

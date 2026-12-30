@@ -204,7 +204,11 @@ const designPreviewBrowser: ArtifactReadOnlyViewerV1 = {
         // Open on the breakpoint that fits the guest's screen, so a phone shows the phone design first.
         const screenWidth = document.defaultView?.innerWidth ?? Number.POSITIVE_INFINITY;
         const bySize = [...new Set(frameIds.flatMap(id => designFrameViewports(work, id, viewports)))].sort((left, right) => right.width - left.width);
-        const initialViewportId = (bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
+        // A comparison scales each side to its column, so it opens on the size nearest the window's: a wide page compares
+        // whole desktop frames and keeps what changed in view under them.
+        const initialViewportId = (input.mode === 'compare'
+            ? [...bySize].sort((left, right) => Math.abs(left.width - screenWidth) - Math.abs(right.width - screenWidth))[0]
+            : bySize.find(viewport => viewport.width <= screenWidth) ?? bySize.at(-1))?.id;
         let viewportId = initialViewportId;
         let frameId = frameIds.find(id => { const locked = work.frames[id]!.viewportId; return !locked || locked === viewportId; }) ?? frameIds[0]!;
         const preferredModeId = work.themeModes.find(mode => mode.kind === preferredTheme)?.id ?? work.themeModes[0]?.id;

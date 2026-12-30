@@ -24878,6 +24878,7 @@ const ja: WorkflowEditorPageTranslations = {
         compareChanged: '異なる',
         previousSavedVersion: '以前の保存バージョン',
         compareOnlyPrevious: '以前のバージョンのみ',
+        compareStoreCopy: 'あなたのコピーと新しいバージョンの間の変更です。',
         compareSavedRevisions: '保存された2つのバージョン間の変更です。',
         compareOnlyYours: 'あなたの編集のみ',
         compareOnlyNewer: '新しいバージョンのみ',

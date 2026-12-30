@@ -374,7 +374,8 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
     const same = rows.length === 0 && !differences.members?.length && !differences.automations?.length;
     const lead = attribution ?? (proposal ? (same ? t('files.noChanges') : null)
         : savedRevisions ? t('workflows.page.saveStatus.compareSavedRevisions')
-        : t(same ? 'workflows.page.saveStatus.compareSame' : 'workflows.page.saveStatus.compareIntro'));
+        : t(same ? 'workflows.page.saveStatus.compareSame'
+            : props.basis === 'storeCopy' ? 'workflows.page.saveStatus.compareStoreCopy' : 'workflows.page.saveStatus.compareIntro'));
     return (
         <HappierDraftComparison testID={props.testID} style={styles.comparison}>
             {props.sourceChangedSinceRun ? <Text style={styles.comparisonLead}>{t('workflows.run.stepIo.editedSinceRun')}</Text> : null}
@@ -382,7 +383,7 @@ function WorkflowDraftComparisonContent(props: WorkflowSaveComparisonProps): Rea
             <WorkflowComparisonSection localDraft={localDraft} currentDraft={currentDraft} rows={rows}
                 differences={differences} testID={props.testID} leftLabel={leftLabel} savedRevisions={savedRevisions}
                 proposalLabels={proposalLabels}
-                showMap={props.basis === 'storeCopy'} />
+                storeCopy={props.basis === 'storeCopy'} />
             {differences.members?.map(member => {
                 const content = props.bundle?.members.find(candidate => candidate.key === member.key);
                 if (!content) return null;
@@ -416,7 +417,7 @@ function WorkflowMemberComparison(props: Readonly<{
     return <>
         {props.member.kind === 'changed' ? null : <Text style={styles.status}>{t(DIFFERENCE_WORD[props.member.kind])}</Text>}
         <WorkflowComparisonSection {...props} localDraft={localDraft} currentDraft={currentDraft} rows={rows}
-            differences={differences} wholeKind={props.member.kind} showMap />
+            differences={differences} wholeKind={props.member.kind} storeCopy />
     </>;
 }
 
@@ -424,19 +425,20 @@ function WorkflowMemberComparison(props: Readonly<{
 function WorkflowComparisonSection(props: Readonly<{
     localDraft: WorkflowEditorDraft; currentDraft: WorkflowEditorDraft; rows: readonly ComparisonRow[];
     differences: WorkflowDraftDifferences; testID: string; leftLabel: string; savedRevisions: boolean;
-    showMap: boolean;
+    /** Compared with the Store's newer version: the map stands above the rows, and that side is never called saved. */
+    storeCopy: boolean;
     proposalLabels?: Readonly<{ yours: string; saved: string }>;
     wholeKind?: 'changed' | 'onlyLocal' | 'onlyCurrent';
 }>): React.ReactElement {
     const { theme } = useUnistyles();
     const [selectedBlockId, setSelectedBlockId] = React.useState<string | null>(null);
     const projection = React.useMemo(() => {
-        if (!props.showMap) return null;
+        if (!props.storeCopy) return null;
         const local = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.localDraft));
         const current = projectWorkflowFlow(buildWorkflowDefinitionCandidate(props.currentDraft));
         return buildHappierWorkMap({ relationships: 'authored', nodes: [...current.nodes,
             ...local.nodes.filter(node => !current.nodesById.has(node.nodeId))] });
-    }, [props.localDraft, props.currentDraft, props.showMap]);
+    }, [props.localDraft, props.currentDraft, props.storeCopy]);
     const status = React.useMemo(() => new Map(props.differences.blocks.map(block => [block.blockId,
         { label: t(DIFFERENCE_WORD[block.kind]) }])), [props.differences.blocks]);
     const automations = props.differences.automations ?? [];
@@ -459,12 +461,12 @@ function WorkflowComparisonSection(props: Readonly<{
                         testID={`${props.testID}-${row.key}-${side}`} style={styles.status}>
                         {props.proposalLabels ? `${props.proposalLabels[side]} · ${row.values![side]}`
                             : props.savedRevisions && side === 'yours' ? `${props.leftLabel} · ${row.values![side]}`
-                            : row.storePrompt && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
+                            : props.storeCopy && side === 'saved' ? `${t('workflows.page.saveStatus.newerVersion')} · ${row.values!.saved}`
                             : t(side === 'yours' ? 'workflows.page.saveStatus.compareYours' : 'workflows.page.saveStatus.compareSaved',
                                 { value: row.values![side] })}
                     </Text>) : <Text style={styles.status}>{row.word}</Text>}
                 </>;
-                return !props.showMap || row.blockId === undefined ? <View key={row.key} testID={`${props.testID}-${row.key}`}
+                return !props.storeCopy || row.blockId === undefined ? <View key={row.key} testID={`${props.testID}-${row.key}`}
                     style={row.values ? styles.renamed : styles.difference}>{content}</View>
                     : <HappierPressable key={row.key} testID={`${props.testID}-${row.key}`} accessibilityRole="button"
                         accessibilityLabel={row.label} selected={selectedBlockId === row.blockId}

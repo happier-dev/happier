@@ -253,6 +253,29 @@ it('opens each shared frame in its own saved mode until the guest picks an appea
   }
 });
 
+it.each([[1100, 'compare', 'Desktop'], [390, 'compare', 'Mobile'], [1100, undefined, 'Mobile']] as const)(
+  'opens at %i wide in mode %s on %s', (width, mode, expected) => {
+    vi.stubGlobal('matchMedia', () => ({ matches: false }));
+    vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+    vi.stubGlobal('innerWidth', width);
+    const root = document.createElement('main');
+    document.body.append(root);
+    const work = DesignWorkV1Schema.parse({ v: 1, kind: DESIGN_WORK_ARTIFACT_KIND_V1, assets: [], themeModes: [],
+      nodes: { page: { kind: 'frame', title: 'Pricing', children: [] } }, roots: ['page'],
+      frames: { page: { ...frame(DesignLayerTreeV1Schema.parse({ roots: ['root'], nodes: { root: el('p', []) } })), frameId: 'page' } },
+      viewports: [{ id: 'desktop', name: 'Desktop', width: 1440, height: 900 }, { id: 'mobile', name: 'Mobile', width: 390, height: 844 }],
+    });
+    const dispose = designPreviewBrowser.mount(root, { ...(mode ? { mode } : {}), title: 'Pricing',
+      header: { kind: DESIGN_WORK_ARTIFACT_KIND_V1 }, body: { kind: 'text', text: JSON.stringify(work) }, signal: new AbortController().signal });
+    try {
+      expect(root.querySelector('.design-preview__label')?.textContent).toContain(expected);
+    } finally {
+      dispose?.();
+      root.remove();
+      vi.unstubAllGlobals();
+    }
+  });
+
 it('opens a review pin on a mouse press and leaves background drag available', () => {
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });

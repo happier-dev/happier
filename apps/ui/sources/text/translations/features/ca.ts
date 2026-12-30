@@ -24957,6 +24957,7 @@ const ca: WorkflowEditorPageTranslations = {
         compareChanged: 'Diferent',
         previousSavedVersion: 'Versió desada anterior',
         compareOnlyPrevious: 'Només a la versió anterior',
+        compareStoreCopy: 'Canvis entre la teva còpia i la versió més recent.',
         compareSavedRevisions: 'Canvis entre les dues versions desades.',
         compareOnlyYours: 'Només als teus canvis',
         compareOnlyNewer: 'Només a la versió més recent',

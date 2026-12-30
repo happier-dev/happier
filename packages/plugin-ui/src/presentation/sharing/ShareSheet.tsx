@@ -78,7 +78,7 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
           style={actionStyle} />)}
       </View> : null}
       {/* Leaving stands beside the commit it declines, never adrift between it and the note. */}
-      <View style={stackPhoneFooter ? styles.phoneStack : styles.closing}>
+      <View style={[styles.closing, stackPhoneFooter ? styles.phoneStack : null]}>
         {props.cancel ? <Button {...props.cancel} emphasis="secondary" style={actionStyle} /> : null}
         {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
           : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
