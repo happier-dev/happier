@@ -1711,7 +1711,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
           && context.actionCaller.runId === credentials.heldWorkflowRun.runId && callerSessionId) {
           const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');
           if (isSessionNamedByHeldWorkflowStart(credentials, callerSessionId)) {
-            const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
+            const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/authorizedSession');
             return await resolveWorkflowAuthorizedSession({ credentials, sessionId: callerSessionId, signal: context.signal });
           }
         }

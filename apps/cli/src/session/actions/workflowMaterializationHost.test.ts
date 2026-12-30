@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { SessionDetailInvalidResponseError } from '@/session/transport/http/sessionDetailInvalidResponse';
 // Collect the real Session resolver graph before timing individual admission cases.
-import '@/daemon/workflows/invocationRecoveryObserver';
+import '@/daemon/workflows/authorizedSession';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { bindHeldWorkflowRun } from '@/persistence';

@@ -30,7 +30,7 @@ import type { RoleEngineV1 } from '@happier-dev/protocol/prompts/roles/roleArtif
 import type { PermissionMode } from '@/api/types';
 import { resolveAgentExecutionTargetFromSessionMetadata } from '@happier-dev/agents/runtime/identity/resolveAgentIdFromSessionMetadata';
 import type { resolveSessionCreationAgentTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
-import type { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import type { CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/sessions/creation/spawnSessionErrorCode';
 import type { MachineActionDirectTargetTransport } from '@/session/actions/createCliActionDeps';
@@ -414,7 +414,6 @@ export async function resolveScopedWorkflowOriginSessionRoles(params: Readonly<{
       && sameStoredCredentials(entry.credentials, params.credentials));
     if (!leadEntry) {
       const leadPromise = (async () => {
-        const { resolveWorkflowAuthorizedSession } = await import('./invocationRecoveryObserver');
         const resolved = await resolveWorkflowAuthorizedSession({
           credentials: params.credentials,
           sessionId: params.originSessionId,

@@ -87,7 +87,7 @@ export type WorkflowMaterializationHostDeps = Omit<WorkflowMaterializationHostDe
 
 /** Reads a Session as these credentials may read it, or null. */
 async function readWorkflowSession(deps: Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>, sessionId: string, signal?: AbortSignal) {
-  const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/invocationRecoveryObserver');
+  const { resolveWorkflowAuthorizedSession } = await import('@/daemon/workflows/authorizedSession');
   const read = () => resolveWorkflowAuthorizedSession({ credentials: deps.credentials, sessionId, ...(signal ? { signal } : {}) });
   const { runWithServerHttpBaseUrl } = await import('@/api/client/serverHttpBaseUrl');
   return deps.serverHttpBaseUrl ? runWithServerHttpBaseUrl(deps.serverHttpBaseUrl, read) : read();

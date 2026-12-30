@@ -25,7 +25,7 @@ import type { StoredCredentials } from '@/persistence';
 import type { RpcActionExecutor } from '@/rpc/handlers/_actionDispatchAdapter';
 import type { CliReviewServices } from '@/session/actions/createCliActionExecutor';
 import type { WorkflowStepExecutionResult, WorkflowStepExecutor } from './coordinator';
-import { resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
+import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import { readWorkflowSessionReplyFailureCode, type WorkflowSessionInputObservation } from './stepExecution';
 import { collectReviewTryItViews, joinReviewTryItReport, type ReadReviewTryItViewFacts } from './reviewTryItReport';
 

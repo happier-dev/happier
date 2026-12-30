@@ -967,7 +967,8 @@ export function createCliWorkflowFamily(
             resolveWorkflowRunEncryption(encryptionCaller, signal, approvalRunCredentials ?? await runCredentials(runId)),
           } : {}),
           observeRecovery: async ({ run, index, progress, signal }) => {
-            const { observeWorkflowInvocationRecoveryEvidence, resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/invocationRecoveryObserver");
+            const { observeWorkflowInvocationRecoveryEvidence } = await import("@/daemon/workflows/invocationRecoveryObserver");
+            const { resolveWorkflowAuthorizedSession } = await import("@/daemon/workflows/authorizedSession");
             const { context } = encryptionCaller;
             const authorization = context.externalActionExecutionAuthorization;
             const requester = readRequesterAccountActionContext(authorization);

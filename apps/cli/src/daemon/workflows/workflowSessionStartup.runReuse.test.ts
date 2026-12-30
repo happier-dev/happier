@@ -37,7 +37,7 @@ import * as cliActionExecutorHarness from '@/session/actions/createCliActionExec
 import * as cliActionDeps from '@/session/actions/createCliActionDeps';
 import * as accountSettingsBootstrap from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import * as serverFeaturesClient from '@/features/serverFeaturesClient';
-import * as invocationRecoveryObserver from './invocationRecoveryObserver';
+import * as authorizedSession from './authorizedSession';
 import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture, createEncryptedSessionContentFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { artifactListResponse } from '@/testkit/http/artifactHome';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -817,7 +817,7 @@ describe('workflowSessionStartup Run-claim harness & /v1/features reuse', () => 
     const boundary = installHomeAndMachineBoundaries(credentialsA);
     const settingsBootstrapSpy = vi.spyOn(accountSettingsBootstrap, 'bootstrapAccountSettingsContext');
     const createCliActionDepsSpy = vi.spyOn(cliActionDeps, 'createCliActionDeps');
-    const resolveLeadSpy = vi.spyOn(invocationRecoveryObserver, 'resolveWorkflowAuthorizedSession');
+    const resolveLeadSpy = vi.spyOn(authorizedSession, 'resolveWorkflowAuthorizedSession');
 
     const claim1 = new AbortController();
     const runStartupScope1 = createWorkflowRunSessionStartupScope({ signal: claim1.signal });

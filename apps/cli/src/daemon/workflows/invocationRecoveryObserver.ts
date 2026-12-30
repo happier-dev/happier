@@ -42,13 +42,13 @@ import { cancelSessionInput } from '@/session/services/cancelSessionInput';
 import { requestSessionStop } from '@/session/services/requestSessionStop';
 import { stopDaemonSession } from '@/daemon/controlClient';
 import { isTerminalHostPhysicallyRetiredStopResult } from '@/daemon/sessions/stopSessionContract';
-import { resolveSessionTransportContext, type ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
+import type { ResolvedSessionTransportTarget } from '@/session/services/resolveSessionTransportContext';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
-import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
+import { deriveHeldWorkflowStepSessionId, isHeldWorkflowStepSession } from './heldWorkflowStepSession';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { findKeptScopedWorkflowStepSession } from '@/daemon/sessionRegistry';
-import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
+import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials } from './enrolledStepSession';
 import { stopsWorkflowOwnedWork, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON } from './coordinator';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
 import { classifyWorkflowSessionInputResult, followWorkflowSessionInputContinuation, isWorkflowSessionInputUsageLimit, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind, type ReadWorkflowSessionInputContinuation, type WorkflowSessionInputObservation } from './stepExecution';
@@ -62,8 +62,7 @@ import { WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/work
 import { isWorkflowExecutionRunStartAndWaitV1, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { isSessionStopConfirmed } from '@happier-dev/protocol/sessions/control/contract';
-import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
-import type { SessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { resolveWorkflowAuthorizedSession, type WorkflowAuthorizedSession, type WorkflowSessionAuthorizationHeaders } from './authorizedSession';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { readRetainedWorkflowSessionStartupFailure, readWorkflowSessionStartupError } from './workflowSessionStartupFailure';
 import { WorkflowSessionCompositionError } from './workflowConversation';
@@ -90,71 +89,6 @@ type RecoveryActionExecutor = Readonly<{
     context: Readonly<{ surface: 'agent'; authority: 'account_automation'; executionRunTargetMachineId: string; signal?: AbortSignal }>,
   ) => Promise<Readonly<{ ok: true; result: unknown }> | Readonly<{ ok: false; errorCode: string }>>;
 }>;
-
-type WorkflowSessionAuthorizationHeaders = NonNullable<Parameters<typeof resolveSessionTransportContext>[0]['resolveAuthorizationHeaders']>;
-
-export type WorkflowAuthorizedSession = Readonly<{
-  target: ResolvedSessionTransportTarget; metadata: Record<string, unknown>; machineId: string;
-}>;
-
-export async function resolveWorkflowAuthorizedSession(params: Readonly<{
-  credentials: StoredCredentials; sessionId: string; machineId?: string; signal?: AbortSignal;
-  sessionCreationTag?: SessionCreationTagV1;
-  /** What `sessionCreationTag` was derived from. */
-  creationKey?: string;
-  stoppedStepCreationKey?: string;
-  /** A signed API-token requester reads through its signed Home requests, never a bearer. */
-  resolveAuthorizationHeaders?: WorkflowSessionAuthorizationHeaders;
-  onUnavailable?: (details: WorkflowConversationUnavailableDetailsV1) => void;
-  observedSession?: ResolvedSessionTransportTarget['rawSession'];
-}>): Promise<WorkflowAuthorizedSession | null> {
-  const heldRun = params.credentials.heldWorkflowRun !== undefined;
-  const enrolled = isEnrolledRunCredentials(params.credentials) ? await openEnrolledStepSession(params) : undefined;
-  if (enrolled && !enrolled.ok) {
-    params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: enrolled.reason,
-      expected: { kind: 'session', ids: [params.sessionId] }, observed: { kind: 'unavailable' } });
-    return null;
-  }
-  const target = enrolled ? enrolled.target : await resolveSessionTransportContext({ reason: 'session-control',
-    usage: heldRun ? 'read' : 'owner-read',
-    credentials: params.credentials, idOrPrefix: params.sessionId,
-    ...(heldRun && params.creationKey !== undefined ? { exact: true } : {}),
-    ...(!heldRun && params.observedSession ? { session: params.observedSession } : {}),
-    ...(params.resolveAuthorizationHeaders ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders } : {}),
-    ...(params.signal ? { signal: params.signal } : {}),
-  });
-  if (!target.ok || target.sessionId !== params.sessionId || target.rawSession.id !== params.sessionId) {
-    params.onUnavailable?.({ code: 'workflow_conversation_unavailable',
-      reason: target.ok ? 'session_identity_mismatch' : target.code === 'encryption_material_unavailable' ? 'account_scope_unavailable' : 'session_unavailable',
-      expected: { kind: 'session', ids: [params.sessionId] },
-      observed: target.ok ? { kind: 'session', ids: [target.rawSession.id] } : { kind: 'unavailable', ids: [target.code] } });
-    return null;
-  }
-  const metadata = heldRun || enrolled ? await readSessionOwnerMetadata({
-    credentials: params.credentials,
-    sessionId: params.sessionId,
-    ...(params.creationKey === undefined ? {} : { creationKey: params.creationKey }),
-    ...(params.stoppedStepCreationKey === undefined ? {} : { stoppedStepCreationKey: params.stoppedStepCreationKey }),
-    accountEncryptionMode: target.accountEncryptionCurrentness?.mode ?? target.mode,
-    rawSession: target.rawSession,
-  }) : target.historyView?.ownerMetadata ?? null;
-  if (!metadata || typeof metadata.machineId !== 'string' || !metadata.machineId.trim()
-    || (params.machineId !== undefined && metadata.machineId !== params.machineId)) {
-    params.onUnavailable?.({ code: 'workflow_conversation_unavailable', reason: metadata ? 'machine_mismatch' : 'owner_metadata_unavailable',
-      expected: { kind: 'string', ...(params.machineId ? { ids: [params.machineId] } : {}) },
-      observed: metadata && typeof metadata.machineId === 'string'
-        ? { kind: 'string', ids: [metadata.machineId] } : { kind: 'unavailable' } });
-    return null;
-  }
-  // A held Run's step Session already answered for its step: its id comes from that step.
-  if (heldRun && params.sessionCreationTag && params.creationKey === undefined) return null;
-  if (!heldRun && !enrolled && params.sessionCreationTag) {
-    const correspondence = SessionCreationCorrespondenceV1ReadSchema.safeParse(metadata.sessionCreationCorrespondenceV1);
-    if (!correspondence.success || correspondence.data.sessionCreationTag !== params.sessionCreationTag
-      || correspondence.data.recipe.execution.machineId !== metadata.machineId) return null;
-  }
-  return { target, metadata, machineId: metadata.machineId };
-}
 
 /** An enrolled Run uses its kept start. For an observed account wait, reuse the exact Session already opened by this invocation. */
 export function createWorkflowSessionInputStopTargetResolver(params: Readonly<{
