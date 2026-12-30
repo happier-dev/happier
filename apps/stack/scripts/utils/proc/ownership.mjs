@@ -391,13 +391,24 @@ export async function listPidsWithEnvNeedlesAndEnvBindingNames(needles, bindingN
   }
 }
 
+/** A process's command line, without its environment. */
+export async function getProcessCommandLine(pid) {
+  const n = Number(pid);
+  if (!Number.isInteger(n) || n <= 1 || process.platform === 'win32') return '';
+  if (process.platform === 'linux') return await readLinuxProcCmdline(n);
+  return (await runCapture('ps', ['-o', 'command=', '-p', String(n)]).catch(() => '')).trim();
+}
+
 export async function getProcessGroupId(pid) {
   const n = Number(pid);
   if (!Number.isFinite(n) || n <= 1) return null;
   if (process.platform === 'win32') return null;
   try {
-    const out = await runCapture('ps', ['-o', 'pgid=', '-p', String(n)]);
-    const raw = out.trim();
+    // On Linux `ps -p` reads every process, which takes seconds on a busy computer.
+    // The name in parentheses can itself hold spaces and parentheses.
+    const raw = process.platform === 'linux'
+      ? (await readFile(`/proc/${n}/stat`, 'utf8')).split(')').at(-1).trim().split(' ')[2]
+      : (await runCapture('ps', ['-o', 'pgid=', '-p', String(n)])).trim();
     const pgid = raw ? Number(raw) : NaN;
     return Number.isFinite(pgid) && pgid > 1 ? pgid : null;
   } catch {

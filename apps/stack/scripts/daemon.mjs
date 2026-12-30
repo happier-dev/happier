@@ -65,7 +65,7 @@ import { applyCliRuntimeLaunchProvenanceEnv, resolveCliRuntimeLaunchSpec } from 
 import { sourceDaemonCommandEnv } from './runtime/launch/sourceDaemonCommandEnv.mjs';
 import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import { recordSourceReloadRecovery } from './runtime/shared/source_reload_refusal.mjs';
-import { isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
+import { getPsEnvLine, isRecordedStackProcessRetired, killPidOwnedByStack, listPidsWithEnvNeedles } from './utils/proc/ownership.mjs';
 import { isPidAlive, observePidLiveness } from './utils/proc/pids.mjs';
 import { readProcessInstanceFingerprintSync } from '@happier-dev/cli-common/processInstance';
 import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
@@ -642,20 +642,6 @@ export function resolveAttendedStartupTimeoutMs({ isTui, timeoutMs } = {}) {
   return isTui === true ? Number.POSITIVE_INFINITY : timeoutMs;
 }
 
-async function readDaemonPsEnv(pid) {
-  const n = Number(pid);
-  if (!Number.isFinite(n) || n <= 1) return null;
-  if (process.platform === 'win32') return null;
-  try {
-    const out = await runCapture('ps', ['eww', '-p', String(n)]);
-    const lines = out.split('\n').map((l) => l.trim()).filter(Boolean);
-    // Usually: header + one line.
-    return lines.length >= 2 ? lines[1] : lines[0] ?? null;
-  } catch {
-    return null;
-  }
-}
-
 export function matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, publicServerUrl }) {
   const raw = String(line ?? '');
   if (!raw) return null;
@@ -702,7 +688,7 @@ export function matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, public
 }
 
 async function readDaemonEnvMatch({ pid, cliHomeDir, internalServerUrl, publicServerUrl }) {
-  const line = await readDaemonPsEnv(pid);
+  const line = await getPsEnvLine(pid);
   if (!line) return null; // unknown
   return matchDaemonEnvLine({ line, cliHomeDir, internalServerUrl, publicServerUrl });
 }
