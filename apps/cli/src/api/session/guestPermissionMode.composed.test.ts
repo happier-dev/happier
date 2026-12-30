@@ -267,7 +267,7 @@ describe('permission mode of a guest whose settings do not open on this computer
             expect(await modeAfterRefresh(client)).toBe('read-only');
         });
 
-        it('follows Off, Ask, and Role through a native open and a replacement Session client', async () =>
+        it('follows action, quota wait, and role choices through a native open and a replacement Session client', async () =>
             withTempDir('happier-guest-choices-', async directory => {
                 const features = FeaturesResponseSchema.parse({ features: {
                     sharing: { pendingQueueV2: { enabled: true } },
@@ -289,7 +289,8 @@ describe('permission mode of a guest whose settings do not open on this computer
                 const client = connect();
                 const facts: SessionOwnerRuntimeFacts[] = [];
                 const { input, open } = createNativeChoicesFixture(directory, credentials, async ({ ownerRuntimeFacts }) => {
-                    if (ownerRuntimeFacts?.actionChoices || ownerRuntimeFacts?.sessionRoles || ownerRuntimeFacts?.approvalProfile) facts.push(ownerRuntimeFacts);
+                    if (ownerRuntimeFacts?.actionChoices || ownerRuntimeFacts?.sessionRoles || ownerRuntimeFacts?.approvalProfile
+                        || ownerRuntimeFacts?.automaticUsageLimitWait !== undefined) facts.push(ownerRuntimeFacts);
                 });
                 const plan = await createNativeAgentRuntimeSessionPlan(input);
                 const choices = (settingsVersion: number, setting: 'disabledSurfaces' | 'approvalRequiredSurfaces') => ({
@@ -321,6 +322,7 @@ describe('permission mode of a guest whose settings do not open on this computer
                         expect(open).toHaveBeenCalledOnce();
                         expect(await tell(session, { actionChoices: initialOff })).toEqual({ ok: true });
                         expect(await tell(session, { actionChoices: initialAsk })).toEqual({ ok: true });
+                        expect(await tell(session, { automaticUsageLimitWait: true })).toEqual({ ok: true });
                         const approvalProfile = { id: 'guest-stricter-profile', name: 'Stricter profile',
                             actions: { 'session.title.set': { enabled: false } } };
                         expect(await tell(session, { approvalProfile })).toEqual({ ok: true });
@@ -332,11 +334,16 @@ describe('permission mode of a guest whose settings do not open on this computer
                         await swapClient(replacement);
                         expect(await tell(replacement, { actionChoices: replacementOff })).toEqual({ ok: true });
                         expect(await tell(replacement, { actionChoices: replacementAsk })).toEqual({ ok: true });
+                        expect(await tell(replacement, { automaticUsageLimitWait: false })).toEqual({ ok: true });
                         await expect(chooseRole(replacement, 'reviewer', 2)).rejects.toMatchObject({ code: 'session_role_saved_by_requester' });
                         expect(replacement.getMetadataSnapshot()?.work?.sessionRolesV1?.roleId).toBe('reviewer');
                         expect(facts).toEqual([
-                            { actionChoices: initialOff }, { actionChoices: initialAsk }, { approvalProfile }, roleFacts('builder'),
-                            { actionChoices: replacementOff }, { actionChoices: replacementAsk }, roleFacts('reviewer'),
+                            { actionChoices: initialOff }, { actionChoices: initialAsk },
+                            ...(guest.machineAccountMode === 'plain' ? [{ automaticUsageLimitWait: true }] : []),
+                            { approvalProfile }, roleFacts('builder'),
+                            { actionChoices: replacementOff }, { actionChoices: replacementAsk },
+                            ...(guest.machineAccountMode === 'plain' ? [{ automaticUsageLimitWait: false }] : []),
+                            roleFacts('reviewer'),
                         ]);
                         throw finished;
                     },

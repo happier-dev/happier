@@ -1694,15 +1694,18 @@ export async function updateSessionMarkerHeldAgents(params: Readonly<{
 }
 
 type ScopedRespawnChoices = Pick<SessionRunnerRespawnDescriptorV1, 'permissionMode' | 'approvalProfile'>
-  & Readonly<{ connectedServices?: ConnectedServicesBindingsV2 }>;
+  & Readonly<{ connectedServices?: ConnectedServicesBindingsV2; automaticUsageLimitWait?: boolean }>;
 
 function projectScopedSessionRespawnChoices(
   existing: Pick<StoppedScopedSession, 'respawn' | 'scopedSessionRequester'>,
   choices: ScopedRespawnChoices,
 ) {
-  const { connectedServices, ...otherChoices } = choices;
+  const { connectedServices, automaticUsageLimitWait, ...otherChoices } = choices;
   const respawn = { ...existing.respawn, ...otherChoices };
   let scopedSessionRequester = existing.scopedSessionRequester;
+  if (automaticUsageLimitWait !== undefined) {
+    scopedSessionRequester = { ...scopedSessionRequester, startValues: { ...scopedSessionRequester.startValues, automaticUsageLimitWait } };
+  }
   if (connectedServices) {
     const current = ConnectedServicesBindingsIngressSchema.safeParse(respawn.connectedServices);
     if (!current.success) return null;

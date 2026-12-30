@@ -27,8 +27,8 @@ vi.mock('socket.io-client', () => ({ io: network.io }));
 
 afterEach(() => { resetAccountSettingsV2EtagCacheForTests(); vi.restoreAllMocks(); vi.unstubAllGlobals(); network.io.mockReset(); });
 
-/** An encrypted person's terminal, their running Session and the computer it runs on, which holds only the Session's key. */
-async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; computerOf: 'guest' | 'friend' }>,
+/** A person's terminal, their running Session and the computer it runs on. */
+async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; computerOf: 'guest' | 'friend'; plain?: true }>,
   run: (guest: Readonly<{ executor: ReturnType<typeof createCliActionExecutorFromCredentials>; sessionId: string; told: SessionPersonChoicesV1[];
     credentials: StoredCredentials; computer: { reachable: boolean; asked: number; held?: Promise<void> } }>) => Promise<void>): Promise<void> {
   await withConfiguredDaemonTestHome({ prefix: 'happier-cli-tell-' }, async () => {
@@ -37,11 +37,15 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     const material = { type: 'legacy' as const, secret };
     const token = `e30.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 1, provenance: { v: 1, kind: input.signIn,
       authority: input.signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
-    const credentials = { token, encryption: material, credentialProvenance: 'stored_session' as const };
-    const fields = buildSessionMetadataEnvelopeFields({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-      credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee', encryptionVariant: 'legacy', encryptionKey: secret,
+    const mode = input.plain ? 'plain' : 'e2ee';
+    const credentials: StoredCredentials = { token, encryption: input.plain ? null : material, credentialProvenance: 'stored_session' };
+    const fields = buildSessionMetadataEnvelopeFields({
+      ...(input.plain ? { writePolicy: admitAccountWritePolicy({ mode: 'plain' }), accountEncryptionMode: 'plain', storedContentMode: 'plain' } as const
+        : { writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), accountEncryptionMode: 'e2ee',
+          storedContentMode: 'e2ee', encryptionVariant: 'legacy', encryptionKey: secret } as const),
+      credentials,
       metadata: { machineId, path: '/repo', host: 'owner-host', flavor: 'claude' }, agentState: null });
-    const session = createSessionRecordFixture({ id: sessionId, active: true, machineId, encryptionMode: 'e2ee', share: null,
+    const session = createSessionRecordFixture({ id: sessionId, active: true, machineId, encryptionMode: mode, share: null,
       metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext, ownerMetadata: fields.ownerMetadata, dataEncryptionKey: null,
       effectiveAccess: { v: 1, level: 'owner', sources: [{ kind: 'owner' }],
         capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) } });
@@ -51,14 +55,16 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     vi.spyOn(axios, 'get').mockImplementation(async url => {
       const { pathname } = new URL(url);
       if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
-      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', contentKeyFingerprint }) };
-      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+      if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture({ mode,
+        ...(input.plain ? {} : { contentKeyFingerprint }) }) };
+      if (pathname === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
       if (pathname === '/v2/account/settings') return { status: 200, data: settings };
       if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true, presenceProtocolVersion: 1, kind: 'persistent',
         metadata: encodePlainMachineStoredContent({ host: 'studio', platform: 'linux', happyCliVersion: '0.3.0', homeDir: '/home/owner', happyHomeDir: '/home/owner/.happier' }),
         storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
         installationId: 'installation', installationPublicKey: Buffer.alloc(32, 7).toString('base64'), accessClass: 'full',
-        access: { custodian: { accountId: input.computerOf, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
+        access: { custodian: { accountId: input.computerOf, displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready',
+          ...(input.plain ? { sessionStart: 'scoped' } : {}) } } } };
       throw new Error(`Unexpected fixture Home read: ${pathname}`);
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
@@ -82,7 +88,7 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tell' } } }));
     const told: SessionPersonChoicesV1[] = [];
     const computer: { reachable: boolean; asked: number; held?: Promise<void> } = { reachable: true, asked: 0 };
-    const runner = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'e2ee', encryptionKey: secret, encryptionVariant: 'legacy', logger: () => {} });
+    const runner = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: mode, encryptionKey: secret, encryptionVariant: 'legacy', logger: () => {} });
     runner.registerHandler(SESSION_RPC_METHODS.SESSION_PERSON_CHOICES_FOLLOW_V1, async request => {
       told.push(SessionPersonChoicesV1Schema.parse(request));
       return { ok: true };
@@ -99,7 +105,7 @@ async function withGuest(input: Readonly<{ signIn: 'account' | 'terminal'; compu
     const executor = createCliActionExecutorFromCredentials({ credentials, serverApiUrl, externalActionClient: true,
       serverId: configuration.activeServerId, serverIdentityId: 'srv_tell',
       actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
-        approvalWaivedSurfaces: { 'session.permission_mode.set': ['cli'], 'actions.policy.set': ['cli'] } }) } });
+        approvalWaivedSurfaces: { 'session.permission_mode.set': ['cli'], 'actions.policy.set': ['cli'], 'settings.set': ['cli'] } }) } });
     await run({ executor, sessionId, told, credentials, computer });
   });
 }
@@ -118,6 +124,25 @@ it('tells an encrypted person\'s running Session on somebody else\'s computer th
     await vi.waitFor(() => expect(told).toHaveLength(2));
     expect(told[1]).toMatchObject({ sessionId, permissionMode: { mode: 'read-only' }, actionChoices: { settingsVersion: 5 } });
     expect(JSON.stringify(told[1]?.actionChoices)).toContain('session.stop');
+  });
+});
+
+it.each([{}, { plain: true }] as const)('follows saved quota wait changes from the guest terminal (%j)', async mode => {
+  await withGuest({ signIn: 'account', computerOf: 'friend', ...mode }, async ({ executor, sessionId, told }) => {
+    if (!('plain' in mode)) {
+      const lowered = await executor.execute('session.permission_mode.set', { sessionId, permissionMode: 'read-only' }, person);
+      expect(lowered, JSON.stringify(lowered)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(told).toHaveLength(1));
+      told.length = 0;
+    }
+    const anchor = 'session.providerLimits.autoWait';
+    for (const [index, enabled] of [true, false].entries()) {
+      const updated = await executor.execute('settings.set', { anchor, value: enabled }, {
+        ...person, presentUserConfirmation: { actionId: 'settings.set' },
+      });
+      expect(updated, JSON.stringify(updated)).toMatchObject({ ok: true });
+      await vi.waitFor(() => expect(told[index]).toEqual({ v: 1, sessionId, automaticUsageLimitWait: enabled }));
+    }
   });
 });
 

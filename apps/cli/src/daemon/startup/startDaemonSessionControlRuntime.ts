@@ -140,7 +140,8 @@ import { rm } from 'node:fs/promises';
 import { isAbsolute, join, relative } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { openScopedSessionProviderBinding, reportScopedSessionGivenUp } from '@/daemon/sessions/reopenScopedSession';
-import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
+import { createRequesterSessionAccountContextCustody, findTrackedSessionByHappySessionId, isAnotherAccountsSession, readScopedRequesterSessionCustody, readSessionAccountId, readTrackedRequester, keepsAccountContentClosed, startsOnlyByItsPerson, keepScopedSessionAutomaticUsageLimitWait,
+  readScopedSessionAutomaticUsageLimitWait, type RequesterSessionAccountContextCustody } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { readGuestRuntimeActionAdmission } from '../sessionRuntimeActionAdmission';
 
 import { createSessionStartupReadinessHandler } from './sessionStartupReadiness';
@@ -10454,6 +10455,11 @@ export async function startDaemonSessionControlRuntime(
   const deliverRuntimeAuthRecoveryVisibleEvent = async (
     delivery: RuntimeAuthRecoveryVisibleEventDelivery,
   ): Promise<void> => {
+    if (delivery.recoveryIntent.classification.kind === 'usage_limit' && delivery.recoveryIntent.groupId === null
+      && readScopedSessionAutomaticUsageLimitWait({ scopedSessionRequester: await readKeptScopedSessionRequester(delivery.sessionId) ?? undefined }) !== undefined) {
+      // The scoped runner presents its own account wait over failure intake.
+      return;
+    }
     const usageLimitRecovery = buildRuntimeAuthUsageLimitRecoveryProjection(delivery.recoveryIntent);
     await stageRuntimeAuthRecoveryPresentation({
       sessionId: delivery.sessionId,
@@ -10522,10 +10528,10 @@ export async function startDaemonSessionControlRuntime(
           const binding = runtime.activeBindings.find((candidate) => candidate.serviceId === intent.serviceId);
           return Boolean(binding && binding.profileId === profileId && binding.groupId === null);
         };
-        const credentials = params.credentials;
-        if (readRestrictedMachineCredentialScope(credentials.token) !== undefined) {
+        const scopedRequester = await readKeptScopedSessionRequester(intent.sessionId);
+        if (scopedRequester) {
           return await continueSessionGrantUsageLimitReset({
-            intent, probeRequired, requestedResumePromptMode, credentials, signal,
+            intent, probeRequired, requestedResumePromptMode, credentials: params.credentials, signal, scopedRequester,
             machineId: params.machineId, scheduler: runtimeAuthRecoveryScheduler, readActiveBinding, isBindingCurrent,
             home: { serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl },
             reloadController: pluginRuntimeController,
@@ -15221,6 +15227,9 @@ export async function startDaemonSessionControlRuntime(
       })),
     }, signal).catch(() => { if (!signal.aborted) warnUnavailable(); return null; });
     if (!read || !isCurrent()) return;
+    if ('connectedAccountMissing' in read && readScopedSessionAutomaticUsageLimitWait(tracked) !== undefined) {
+      await runtimeAuthRecoveryScheduler.cancel({ sessionId, reason: 'provider_access_withdrawn' });
+    }
     if ('connectedAccountMissing' in read || ('grants' in read && openedWith.some(([serviceId, grant]) => {
       const current = read.grants.connectedServices.get(serviceId);
       return current && sameQualifiedConnectedAccountRef(current.account, grant.account)
@@ -16629,6 +16638,16 @@ export async function startDaemonSessionControlRuntime(
               return publication;
             };
             if (operation.ownerRuntimeFacts) {
+              const automaticWait = operation.ownerRuntimeFacts.automaticUsageLimitWait;
+              if (automaticWait !== undefined && tracked.scopedSessionRequester && operation.request.sessionId === sessionId) {
+                if (!await keepScopedSessionAutomaticUsageLimitWait(tracked, automaticWait)) {
+                  return { ok: false as const, error: {
+                    code: 'agent_runtime_daemon_service_owner_runtime_publication_failed',
+                    message: 'Session choices could not be kept',
+                  } };
+                }
+                return { ok: true as const, result: { kind: 'session.open.attestation' as const, status: 'recorded' as const } };
+              }
               if (operation.ownerRuntimeFacts.sessionRoles && tracked.scopedSessionRequester && operation.request.sessionId === sessionId) {
                 // The requester writes owner metadata. Update the scoped start through its retained Role owner.
                 if (!await keepScopedSessionRole(tracked, operation.ownerRuntimeFacts.sessionRoles)) {
@@ -18677,6 +18696,10 @@ export async function startDaemonSessionControlRuntime(
       handleConnectedServiceTurnLifecycle: async (input) => {
         if (input.event === 'foreground_stop_requested') {
           connectedServiceTurnDeferralQueue.recordForegroundStop(input.sessionId);
+          const tracked = findTrackedSessionByHappySessionId(params.trackedSessionsByKey.values(), input.sessionId);
+          if (tracked && readScopedSessionAutomaticUsageLimitWait(tracked) !== undefined) {
+            await runtimeAuthRecoveryScheduler.cancel({ sessionId: input.sessionId, reason: 'session_stopped' });
+          }
           return { status: 'foreground_stop_recorded' };
         }
         if (input.event === 'admit_recovery_continuation') {

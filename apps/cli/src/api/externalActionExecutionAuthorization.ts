@@ -2459,9 +2459,16 @@ async function prepareOriginalAccountAction(
       if (agentStartWorkDepth !== undefined) {
         restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, agentStartWorkDepth } };
       }
-      if (!crewBirthMemory && sessionInput.data.memoryEnabled === undefined) {
-        const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
-        requesterMemoryDefault = (await prepared.readRequesterAccountSettings())?.[memorySetting];
+      const readsMemoryDefault = !crewBirthMemory && sessionInput.data.memoryEnabled === undefined;
+      if (readsMemoryDefault || foreign) {
+        const settings = await prepared.readRequesterAccountSettings();
+        if (readsMemoryDefault) {
+          const memorySetting = sessionInput.data.identity?.bot?.kind === 'bot' ? 'memoryUseInNewBots' : 'memoryUseInNewSessions';
+          requesterMemoryDefault = settings?.[memorySetting];
+        }
+        if (foreign && settings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
+          restrictedStart = { ...restrictedStart, startValues: { ...restrictedStart.startValues, automaticUsageLimitWait: true } };
+        }
       }
       // That Machine can't open this Account. An encrypted start seals its Roles further below.
       if (!encryptedRestrictedSpawn && sessionInput.data.roleId) {

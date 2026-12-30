@@ -484,7 +484,7 @@ import { buildSessionUsageLimitRecoveryOperationFailureAlert, isResetCreditNotUs
 import { handleReadyUsageLimitRecoveryResult } from "@/components/sessions/usageLimitRecovery/sessionUsageLimitRecoveryReadyResult";
 import { normalizeSessionUsageLimitRecoveryOperationResultV1, SessionUsageLimitRecoveryOperationResultV1Schema, type SessionUsageLimitRecoveryOperationResultV1 as SessionUsageLimitRecoveryOperationResult } from "@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1";
 import { presentConnectedServiceQuotaFreshness } from '@/sync/domains/connectedServices/presentConnectedServiceQuotaFreshness';
-import { buildUsageLimitIssueFingerprint, isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, isPendingUsageLimitRecoveryStatus, isSessionUsageLimitRecoveryForIssue, readSessionUsageLimitWaitFromMetadata, readUsageLimitIssueFailureIdentity } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { readSharedSessionMachineId } from '@/sync/ops/sessionMachineTarget';
 import { AccountUsageResetStatus, AccountUsageResetWait } from "@/components/settings/connectedServices/usage/AccountUsageResetStatus";
 import { quietQuotaGaugeForSessionFailure } from "@/sync/domains/connectedServices/connectedServiceQuotaGauge";
@@ -2263,11 +2263,14 @@ export function useSessionComposerController({
     const ownsSession = isSessionAccessOwner(session.access, session.accessLevel);
     // The owner's metadata stays with the owner; a guest reads the wait the Session shares with them.
     const guestWithoutOwnerMetadata = !ownsSession && ownerMetadata == null;
-    const usageLimitRecoveryMetadata = guestWithoutOwnerMetadata ? session.metadata : ownerMetadata;
+    const scopedUsageLimitRecovery = !guestWithoutOwnerMetadata && isMachineStartedByWaitingInput(sessionMachineRecord);
+    // A scoped runner publishes the wait in the Session's shared metadata.
+    const readsSharedUsageLimitWait = guestWithoutOwnerMetadata || scopedUsageLimitRecovery;
+    const usageLimitRecoveryMetadata = readsSharedUsageLimitWait ? session.metadata : ownerMetadata;
     const usageLimitRecoveryState = React.useMemo(
-        () => guestWithoutOwnerMetadata ? readSessionUsageLimitWaitFromMetadata(usageLimitRecoveryMetadata)
+        () => readsSharedUsageLimitWait ? readSessionUsageLimitWaitFromMetadata(usageLimitRecoveryMetadata)
             : readSessionUsageLimitRecoveryFromMetadata(usageLimitRecoveryMetadata),
-        [guestWithoutOwnerMetadata, usageLimitRecoveryMetadata],
+        [readsSharedUsageLimitWait, usageLimitRecoveryMetadata],
     );
     const guestMayUseSessionComputer = hasWriteAccess && readSharedSessionMachineId(session) !== null;
     const usageLimitRecoveryGuest = React.useMemo(() => guestWithoutOwnerMetadata
@@ -2322,9 +2325,13 @@ export function useSessionComposerController({
         currentAgentCapabilities: currentLifecycleAgentCapabilities,
     }), [currentLifecycleAgentCapabilities, lifecycleAgentId, session.active, session.lastRuntimeIssue?.agentId,
         session.lastRuntimeIssue?.usageLimit?.connectedService, usageLimitRecoveryMetadata]);
-    // Without its person's sign-in the computer can't open the part of the Session a wait is kept in.
-    const keepsNoUsageLimitWait = !usageLimitRecoveryGuest && isMachineStartedByWaitingInput(sessionMachineRecord);
-    const canCheckUsageLimitNow = !keepsNoUsageLimitWait && usageLimitRecoveryOperations.includes('checkNow');
+    const nativeRecoveryIssue = sessionRuntimeStatusSource.lastRuntimeIssue;
+    const canCheckUsageLimitNow = scopedUsageLimitRecovery
+        ? session.active === true && nativeRecoveryIssue != null
+            && Boolean(usageLimitRecoveryState?.runtimeAuthRecoveryAttemptId
+                && isPendingUsageLimitRecoveryStatus(usageLimitRecoveryState.status)
+                && isSessionUsageLimitRecoveryForIssue(nativeRecoveryIssue, usageLimitRecoveryState))
+        : usageLimitRecoveryOperations.includes('checkNow');
     const nativeResetCreditOperationSupported = usageLimitRecoveryOperations.includes('consumeResetCredit');
     const resetCreditMachineCustodianId = useServerScopedMachine(
         sessionRouteServerId,
@@ -2365,7 +2372,6 @@ export function useSessionComposerController({
         })
         : null, [quotaResetMachineId, quotaResetMachineIsShared, sessionId,
         usageLimitRecoveryCredits, usageLimitRecoveryNowMs]);
-    const nativeRecoveryIssue = sessionRuntimeStatusSource.lastRuntimeIssue;
     const currentIssueAuth = resetCreditMachineCustodianId && nativeRecoveryIssue && usageLimitRecoveryState
         && isSessionUsageLimitRecoveryForIssue(nativeRecoveryIssue, usageLimitRecoveryState)
         && 'selectedAuth' in usageLimitRecoveryState ? usageLimitRecoveryState.selectedAuth.kind : null;
@@ -2420,7 +2426,7 @@ export function useSessionComposerController({
         checkNowSupported: canCheckUsageLimitNow,
         canConsumeResetCredit: canConsumeSessionResetCredit,
         guest: usageLimitRecoveryGuest,
-        keepsNoWait: keepsNoUsageLimitWait,
+        keepsNoWait: scopedUsageLimitRecovery,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
         hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
@@ -2443,7 +2449,7 @@ export function useSessionComposerController({
         usageLimitRecoveryCredits,
         usageLimitRecoverySettings,
         usageLimitRecoveryGuest,
-        keepsNoUsageLimitWait,
+        scopedUsageLimitRecovery,
         usageLimitRecoveryState,
     ]);
     const activeUsageLimitRecoveryOperationStatus = usageLimitRecoveryOperationStatus
@@ -2460,7 +2466,7 @@ export function useSessionComposerController({
         checkNowSupported: canCheckUsageLimitNow,
         canConsumeResetCredit: canConsumeSessionResetCredit,
         guest: usageLimitRecoveryGuest,
-        keepsNoWait: keepsNoUsageLimitWait,
+        keepsNoWait: scopedUsageLimitRecovery,
         recoveryCredits: usageLimitRecoveryCredits,
         runtimeWorking: sessionStatus.state === 'thinking',
         hasActivityAfterRuntimeIssue: sessionRuntimeStatusSource.hasActivityAfterRuntimeIssue,
@@ -2484,7 +2490,7 @@ export function useSessionComposerController({
         usageLimitRecoveryCredits,
         usageLimitRecoverySettings,
         usageLimitRecoveryGuest,
-        keepsNoUsageLimitWait,
+        scopedUsageLimitRecovery,
         usageLimitRecoveryState,
     ]);
     const usageLimitRecoveryResetAtMs = usageLimitRecoveryPresentation?.banner.resetAtMs ?? null;

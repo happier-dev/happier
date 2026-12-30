@@ -91,12 +91,13 @@ function unavailable(code: string, message: string): CurrentAccountMachineTarget
 }
 
 /** False too where this Account can't see the computer (any more). */
-export async function isAnotherPersonsMachine({ credentials, machineId, signal }: Readonly<{
-  credentials: StoredCredentials; machineId: string; signal?: AbortSignal;
+export async function isAnotherPersonsMachine({ credentials, machineId, signal, sessionStart }: Readonly<{
+  credentials: StoredCredentials; machineId: string; signal?: AbortSignal; sessionStart?: AccessibleMachineAccessV1['sessionStart'];
 }>): Promise<boolean> {
   const [machine] = await listCurrentAccountMachines({ token: credentials.token, credentials, machineIds: [machineId],
     projection: 'hostFacts', ...(signal ? { signal } : {}) });
-  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token);
+  return !!machine?.access && machine.access.custodian.accountId !== readAccountIdFromToken(credentials.token)
+    && (sessionStart === undefined || machine.access.sessionStart === sessionStart);
 }
 
 type CurrentAccountReadHeaders = (request: Readonly<{ method: string; path: string; body?: unknown }>) => Promise<Record<string, string>>;

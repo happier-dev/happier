@@ -2162,6 +2162,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         }
     }
     let sealed: ExternalActionRequestEnvelopeV2 | ReturnType<typeof ExternalActionRequestEnvelopeV1Schema.parse>;
+    if (foreignSessionSpawn && foreignGuest && restrictedStartValues) {
+        requesterSettings ??= await readExternalActionRequesterSettingsSnapshot(account, params.signal)
+            .then(({ raw }) => settingsParse(raw)).catch(() => undefined);
+        if (requesterSettings?.usageLimitRecoverySettingsV1.mode === 'auto_wait') {
+            restrictedStartValues = { ...restrictedStartValues, automaticUsageLimitWait: true };
+        }
+    }
     if (retainedRoot && !retainedSessionKey) sealed = retainedRoot.envelope;
     else if (resent && material && !retainedSessionKey) sealed = resent.envelope;
     else if (material) {

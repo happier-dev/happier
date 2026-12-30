@@ -12,7 +12,9 @@ import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pen
 import { readSessionOwnerMetadataView, SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { resolveExecutorActionsSettingsV1 } from '@/sync/domains/settings/actionsSettings';
+import { areAccountSettingsJsonValuesEqual } from '@/sync/domains/settings/accountSettingsStructuralEquality';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { loadAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { getStorage } from '@/sync/domains/state/storage';
 import { isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { readBoundApprovalProfile } from '@/sync/engine/settings/approvalProfileCatalog';
@@ -23,24 +25,38 @@ import { sessionRpcWithServerAccountScope } from '@/sync/runtime/orchestration/s
 /** The Off and Ask choices this device last brought to each computer. */
 const broughtChoices = new Map<string, string>();
 /** The Sessions this device is telling now, or as soon as they run. */
-const telling = new Map<string, (lifetime: ServerAccountScopeLifetime) => void>();
+const telling = new Map<string, (lifetime: ServerAccountScopeLifetime, publication?: SavedChoicePublication) => void>();
 
-/** An own Session on a computer that can't read this person's record and Settings. A Plain one can. */
-export function readSessionElsewhere(scope: ServerAccountScope, sessionId: string) {
+function readSessionChoiceTarget(scope: ServerAccountScope, sessionId: string) {
     const state = getStorage().getState();
     const session = selectHomeQualifiedSession(state, sessionId, scope.serverId, getActiveServerId());
-    if (!session || session.encryptionMode !== 'e2ee' || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
+    if (!session || !isSessionAccessOwner(session.access, session.accessLevel)) return null;
     const metadata = readSessionOwnerMetadataView(session);
     const machineId = metadata?.machineId;
-    if (!machineId || !isMachineStartedByWaitingInput(resolveServerScopedMachine(state, scope.serverId, machineId))) return null;
+    if (!machineId) return null;
+    const machine = resolveServerScopedMachine(state, scope.serverId, machineId);
+    if (!isMachineStartedByWaitingInput(machine)) return null;
+    const guest = machine?.access?.custodian.accountId !== scope.accountId;
     const ownerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
-    return { machineId, active: session.active, mode: resolvePermissionIntentFromSessionMetadata(metadata), approvalProfileId: metadata?.approvalProfileId,
+    return { machineId, guest, active: session.active, encrypted: session.encryptionMode === 'e2ee',
+        mode: resolvePermissionIntentFromSessionMetadata(metadata), approvalProfileId: metadata?.approvalProfileId,
         scopedInstallation: ownerMetadata?.sessionId === sessionId ? ownerMetadata.scopedInstallation : undefined };
+}
+
+/** An own encrypted Session on a computer that can't read this person's record and Settings. */
+export function readSessionElsewhere(scope: ServerAccountScope, sessionId: string) {
+    const target = readSessionChoiceTarget(scope, sessionId);
+    return target?.encrypted ? target : null;
 }
 
 export function readRunningElsewhere(scope: ServerAccountScope, sessionId: string) {
     const session = readSessionElsewhere(scope, sessionId);
     return session?.active ? session : null;
+}
+
+function readRunningChoiceTarget(scope: ServerAccountScope, sessionId: string) {
+    const target = readSessionChoiceTarget(scope, sessionId);
+    return target?.active && (target.encrypted || target.guest) ? target : null;
 }
 
 export function readScopedRunningSessionInstallation(scope: ServerAccountScope, sessionId: string, machineId: string) {
@@ -49,13 +65,19 @@ export function readScopedRunningSessionInstallation(scope: ServerAccountScope, 
         ? running.scopedInstallation : null;
 }
 
+function projectSavedChoices(raw: unknown, version: number | null) {
+    const settings = settingsParse(raw);
+    return { version, actionChoices: projectRequesterActionChoicesV1(resolveExecutorActionsSettingsV1(settings), version ?? 0),
+        automaticUsageLimitWait: settings.usageLimitRecoverySettingsV1.mode === 'auto_wait' };
+}
+
 /** As the Home saved them: a change that isn't saved yet doesn't count. */
 async function readSavedChoices({ scope }: ServerAccountScopeLifetime) {
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
         if (account.accountId !== scope.accountId) return null;
         const { raw, version } = await account.readRawSettingsSnapshot();
-        return projectRequesterActionChoicesV1(resolveExecutorActionsSettingsV1(settingsParse(raw)), version);
+        return { ...projectSavedChoices(raw, version), version };
     } finally { account.dispose(); }
 }
 
@@ -83,14 +105,25 @@ export async function tellSessionApprovalProfileElsewhere(account: LazyActionAcc
     return await tellApprovalProfile(account, sessionId, id, running, signal).catch(() => false);
 }
 
-async function tell(lifetime: ServerAccountScopeLifetime, sessionId: string, { machineId, mode }: NonNullable<ReturnType<typeof readRunningElsewhere>>) {
-    const choices = await readSavedChoices(lifetime).catch(() => null);
+type SavedChoicePublication = Readonly<{
+    settings: NonNullable<Awaited<ReturnType<typeof readSavedChoices>>>;
+    bringActions: boolean;
+    bringQuotaWait: boolean;
+}>;
+
+async function tell(lifetime: ServerAccountScopeLifetime, sessionId: string,
+    { machineId, mode, guest, encrypted }: NonNullable<ReturnType<typeof readRunningChoiceTarget>>, publication?: SavedChoicePublication) {
+    const settings = publication?.settings ?? await readSavedChoices(lifetime).catch(() => null);
+    const bringActions = encrypted && publication?.bringActions !== false;
+    const choices = bringActions ? settings?.actionChoices : undefined;
+    const automaticUsageLimitWait = guest && publication?.bringQuotaWait !== false ? settings?.automaticUsageLimitWait : undefined;
     const computer = `${serverAccountScopeKeySuffix(lifetime.scope)}:${machineId}`;
     const saved = choices && JSON.stringify(choices.settings);
     const payload: SessionPersonChoicesV1 = { v: 1, sessionId,
-        ...(mode ? { permissionMode: { mode: mode.intent, updatedAt: mode.updatedAt } } : {}),
-        ...(choices && broughtChoices.get(computer) !== saved ? { actionChoices: choices } : {}) };
-    if (!payload.permissionMode && !payload.actionChoices) return;
+        ...(mode && bringActions ? { permissionMode: { mode: mode.intent, updatedAt: mode.updatedAt } } : {}),
+        ...(choices && broughtChoices.get(computer) !== saved ? { actionChoices: choices } : {}),
+        ...(automaticUsageLimitWait === undefined ? {} : { automaticUsageLimitWait }) };
+    if (!payload.permissionMode && !payload.actionChoices && automaticUsageLimitWait === undefined) return;
     const brought = await sendChoices(lifetime, payload);
     if (saved && payload.actionChoices && brought) broughtChoices.set(computer, saved);
 }
@@ -110,36 +143,58 @@ async function tellSavedApprovalProfile(lifetime: ServerAccountScopeLifetime, se
  * to be asked about. This device tells their Session there, or does it once the Session runs. When that computer
  * can't be reached, the person's next message there tries again.
  */
-export function tellSessionElsewhere(lifetime: ServerAccountScopeLifetime, sessionId: string): void {
+export function tellSessionElsewhere(lifetime: ServerAccountScopeLifetime, sessionId: string, publication?: SavedChoicePublication): void {
     const key = `${serverAccountScopeKeySuffix(lifetime.scope)}:${sessionId}`;
     const already = telling.get(key);
-    if (already) { already(lifetime); return; }
-    let current = lifetime;
+    if (already) { already(lifetime, publication); return; }
+    let current = { lifetime, publication };
     let busy = false;
     let changed = false;
     const check = () => {
-        const running = busy ? null : readRunningElsewhere(current.scope, sessionId);
+        const running = busy ? null : readRunningChoiceTarget(current.lifetime.scope, sessionId);
         if (!running) return;
         busy = true;
         changed = false;
-        void tell(current, sessionId, running).catch(() => undefined).then(() => { busy = false; if (changed) check(); else end(); });
+        void tell(current.lifetime, sessionId, running, current.publication).catch(() => undefined).then(() => { busy = false; if (changed) check(); else end(); });
     };
     const unsubscribe = getStorage().subscribe(check, { sessions: [sessionId] });
     const end = () => { unsubscribe(); telling.delete(key); };
-    telling.set(key, next => { current = next; changed = true; check(); });
+    telling.set(key, (next, settings) => {
+        const pending = changed ? current.publication : undefined;
+        current = { lifetime: next, publication: settings && pending ? { ...settings,
+            bringActions: settings.bringActions || pending.bringActions,
+            bringQuotaWait: settings.bringQuotaWait || pending.bringQuotaWait,
+        } : settings };
+        changed = true;
+        check();
+    });
     check();
 }
 
-/** After the Home saved this person's Settings, one running Session on each such computer brings the Off and Ask choices there. */
+/** After Home saves a choice, Actions follow once per computer and quota wait follows each scoped guest Session. */
 export function observeActionChoicesElsewhere(lifetime: ServerAccountScopeLifetime): () => void {
     const { scope } = lifetime;
+    const accepted = loadAccountSettings(scope, { accepted: true });
+    let lastSaved = projectSavedChoices(accepted.settings, accepted.version);
     const stopSettings = getStorage().subscribe(() => {
-        const byComputer = new Map<string, string>();
-        for (const sessionId of Object.keys(getStorage().getState().sessions)) {
-            const running = readRunningElsewhere(scope, sessionId);
-            if (running && !byComputer.has(running.machineId)) byComputer.set(running.machineId, sessionId);
-        }
-        for (const sessionId of byComputer.values()) tellSessionElsewhere(lifetime, sessionId);
+        const runningSessions = Object.keys(getStorage().getState().sessions).flatMap(sessionId => {
+            const running = readRunningChoiceTarget(scope, sessionId);
+            return running ? [{ sessionId, ...running }] : [];
+        });
+        if (!runningSessions.length) return;
+        void readSavedChoices(lifetime).then(settings => {
+            if (!settings || !lifetime.isCurrent() || (lastSaved.version !== null && settings.version <= lastSaved.version)) return;
+            const actionsChanged = !areAccountSettingsJsonValuesEqual(settings.actionChoices.settings, lastSaved.actionChoices.settings);
+            const quotaWaitChanged = settings.automaticUsageLimitWait !== lastSaved.automaticUsageLimitWait;
+            lastSaved = settings;
+            const computers = new Set<string>();
+            for (const { sessionId, machineId, guest, encrypted } of runningSessions) {
+                const bringActions = encrypted && actionsChanged && !computers.has(machineId);
+                const bringQuotaWait = guest && quotaWaitChanged;
+                if (bringActions) computers.add(machineId);
+                if (bringActions || bringQuotaWait) tellSessionElsewhere(lifetime, sessionId, { settings, bringActions, bringQuotaWait });
+            }
+        }).catch(() => undefined);
     }, { settingsVersion: true });
     const stopEdits = subscribeHomeAccountChange(event => {
         for (const sessionId of Object.keys(getStorage().getState().sessions)) {

@@ -9,6 +9,7 @@ import { logger } from '@/ui/logger';
 
 import { continueConnectedServiceRecoveryForScope, GENERIC_CONTINUATION_RESUME_PROMPT, type ConnectedServiceContinuationInterruption } from './continuationResumePrompt';
 import { createContinuationLocalId } from './continuationLocalId';
+import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { sendSessionContinuationMessage } from './sendSessionContinuationMessage';
 import type { ConnectedServiceRuntimeAuthFailureKind } from '../runtimeAuth/types';
 
@@ -28,6 +29,7 @@ export type ConnectedServiceContinuationOutcome =
 type ConnectedServiceContinuationMessageDispatcherDeps = Readonly<{
   credentials: StoredCredentials;
   sendMessage?: typeof sendSessionContinuationMessage;
+  scopedRequester?: ScopedSessionRequester;
   /** Outside the daemon, the Session's own Machine transport. */
   machineAdmissionTransport?: CliActionMachineAdmissionTransport;
 }>;
@@ -62,6 +64,7 @@ export function createConnectedServiceContinuationMessageDispatcher(
     }>): Promise<Readonly<{ suppressed: boolean; localId: string; admittedLocalId?: string }>> {
       const sent = await sendMessage({
         credentials: deps.credentials,
+        ...(deps.scopedRequester ? { scopedRequester: deps.scopedRequester } : {}),
         idOrPrefix: input.sessionId,
         message: input.prompt,
         localId: input.localId,

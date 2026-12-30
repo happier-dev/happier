@@ -282,7 +282,8 @@ it.each([
         if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
           ...createAccountEncryptionCurrentnessFixture({ mode: 'e2ee', settingsVersion: 0,
             contentKeyFingerprint: createLegacyAccountEncryptionCurrentnessFixture({ secret }).contentKeyFingerprint }), accountScopedWriteV2At: 1 } };
-        if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0, content: null } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { version: 0,
+          content: plainAccount ? { t: 'plain', v: { usageLimitRecoverySettingsV1: { v: 1, mode: 'auto_wait' } } } : null } };
         if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'absent' } };
         if (pathname === '/v1/machines') return { status: 200, data: [machineRow] };
         if (pathname === '/v1/machines/machine') return { status: 200, data: { machine: { ...machineRow, storageMode: 'plain',
@@ -367,7 +368,10 @@ it.each([
       gets: vi.mocked(axios.get).mock.calls.map(([url]) => url), posts: vi.mocked(axios.post).mock.calls.map(([url]) => url),
     })).toEqual([expect.objectContaining({ startsWithoutSignIn: true, ...(!plainAccount ? { sessionActionOrigin: origin } : {}) })]);
     expect(launches, JSON.stringify(outcome)).toEqual([expect.objectContaining({ permissionMode: 'read-only' })]);
-    if (plainAccount) return;
+    if (plainAccount) {
+      expect(broughtValues).toEqual([expect.objectContaining({ automaticUsageLimitWait: true })]);
+      return;
+    }
     expect(received).toEqual([expect.objectContaining({ invocation: expect.objectContaining({
       caller: { kind: 'host' }, surface: 'cli', authority: 'account_automation',
       callerPermissionMode, ...(!('omittedMode' in row) ? { workspaceWrites: 'deny' } : {}),

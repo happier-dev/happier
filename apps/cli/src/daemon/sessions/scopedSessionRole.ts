@@ -46,6 +46,6 @@ export async function keepScopedSessionRole(tracked: TrackedSession, change: Non
     },
   });
   if (!role) return false;
-  tracked.scopedSessionRequester = { ...scopedSessionRequester, role };
+  tracked.scopedSessionRequester = { ...tracked.scopedSessionRequester ?? scopedSessionRequester, role };
   return true;
 }

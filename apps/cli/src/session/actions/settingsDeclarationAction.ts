@@ -51,7 +51,7 @@ import type { getActiveAccountSettingsSnapshot } from '@/settings/accountSetting
 import type { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { readProviderSettingsForCli } from '@/providers/settings/read';
 import type { createCliAutomationSettingsDeclarationAction } from './automationSettingsAction';
-import { readPortableAccountSettingBindingV1, machineDirectConnectionStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
+import { readPortableAccountSettingBindingV1, machineDirectConnectionStorage, autoWaitStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSchema,
   readMachineTerminalHostSetting, buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
@@ -149,8 +149,8 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
   readMachineAgentProjection?: (machineId: string, context: ActionExecutorContext) => Promise<PluginProjectionV2 | null>;
   /** Saves the person's schedules on other computers again, whose sealed start holds their Action choices. */
   renewKeptWorkflowStarts?: () => Promise<Readonly<{ keepsEarlierChoice: boolean }>>;
-  /** Tells the person's running Sessions on other computers their Action choices. */
-  tellActionChoicesElsewhere?: () => Promise<void>;
+  /** Brings the person's saved choices to their running encrypted Sessions on other computers. */
+  tellActionChoicesElsewhere?: (choice?: 'quotaWait') => Promise<void>;
 }>): SettingsDeclarationActionOwner {
   const readMachineAgentProjection = params.readMachineAgentProjection;
   const renewAfterChoice = async ({ authority }: ActionExecutorContext) => {
@@ -561,6 +561,9 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
           const reversed = await executeCliSettingMutationReversal({ declaration, requested, resetExpected,
             credentials, serverId: params.serverId, signal: context.signal, isCredentialCurrent: params.isCredentialCurrent,
             prepareMutation, readValue });
+          if (!('ok' in reversed) && portableBinding === autoWaitStorage && context.authority === 'present_user') {
+            void params.tellActionChoicesElsewhere?.('quotaWait');
+          }
           if (actionId !== 'settings.reset' || 'ok' in reversed) return reversed;
           const { settingsVersion: _settingsVersion, ...response } = reversed;
           return response;
@@ -572,6 +575,7 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
             prepareMutation, signal: context.signal });
         if (result.status !== 'applied' && result.status !== 'unchanged' && result.status !== 'satisfied') return { ...refuse(`account_settings_${result.status}`), details: result };
         if (storage.key === 'actionsSettingsV1') await renewAfterChoice(context);
+        if (portableBinding === autoWaitStorage && context.authority === 'present_user') void params.tellActionChoicesElsewhere?.('quotaWait');
         return { anchor: declaration.anchor, value: value.value,
           ...(requested.expectedSettingsVersion === undefined ? {} : { settingsVersion: result.version }) };
       } catch (error) {

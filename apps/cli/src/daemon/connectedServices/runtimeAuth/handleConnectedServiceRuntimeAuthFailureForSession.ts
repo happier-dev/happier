@@ -14,6 +14,7 @@ import {
 } from '../accountGroups/switching/ConnectedServiceAuthGroupSwitchCoordinator';
 import { handleConnectedServiceRuntimeAuthFailure, applyConnectedServiceRuntimeAuthFailureSourceBinding, prepareConnectedServiceRuntimeCredentialRecovery } from './handleConnectedServiceRuntimeAuthFailure';
 import type { ConnectedServiceRuntimeFailureClassification } from './types';
+import { readScopedSessionAutomaticUsageLimitWait } from '../../sessionEncryption/requesterSessionAccountContextCustody';
 import { decideConnectedServiceRecovery, isCredentialOwnedLimitScope, readConnectedServiceAccountRecoveryRefusal } from './ConnectedServiceRecoveryPolicy';
 import type {
   ConnectedServiceCredentialRefreshResult,
@@ -160,6 +161,7 @@ export type RuntimeAuthFailureSourceAuthorization =
   | Readonly<{ status: 'not_applicable'; reason: 'no_connected_service_binding' }>
   | Readonly<{
       status: 'authorized';
+      scopedQuotaWait?: true;
       tracked: TrackedSession | null;
       inactive: InactiveRuntimeAuthSession | null;
       /** Exact live binding, when source authorization had to re-read the runtime. */
@@ -258,9 +260,9 @@ function settleScopedRuntimeAuthFailure(
   tracked: TrackedSession,
   classification: ConnectedServiceRuntimeFailureClassification | null,
   nowMs: () => number,
-): ScopedRuntimeAuthFailure {
-  if (tracked.stopRequestedAtMs !== undefined || !classification || classification.groupId !== null
-    || (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed')) {
+  requestedSwitch?: true,
+): RuntimeAuthFailureSourceAuthorization {
+  if (tracked.stopRequestedAtMs !== undefined || !classification || classification.groupId !== null) {
     return { status: 'not_classified' };
   }
   const { serviceId, profileId, expectedCredentialRevision } = classification;
@@ -271,6 +273,13 @@ function settleScopedRuntimeAuthFailure(
     && expectedCredentialRevision === lent.content.credentialRevision;
   const matchesAccess = access && profileId === access.profileId
     && (expectedCredentialRevision == null || expectedCredentialRevision === access.credentialRevision);
+  if (classification.kind === 'usage_limit' && classification.quotaScope === 'account' && !requestedSwitch
+    && !classification.rejectedInput && !classification.providerAccessWithdrawn && expectedCredentialRevision != null
+    && (matchesLent || matchesAccess) && (!matchesAccess || access.expiresAtMs > nowMs())
+    && readScopedSessionAutomaticUsageLimitWait(tracked) === true) {
+    return { status: 'authorized', tracked, inactive: null, scopedQuotaWait: true };
+  }
+  if (classification.kind !== 'auth_expired' && classification.kind !== 'refresh_failed') return { status: 'not_classified' };
   const reason = classification.providerAccessWithdrawn === true && (lent ? matchesLent : matchesAccess)
     ? 'provider_access_withdrawn'
     : matchesAccess && (!lent || matchesLent) && access.expiresAtMs <= nowMs() ? 'access_only_expired' : null;
@@ -300,7 +309,7 @@ export async function authorizeConnectedServiceRuntimeAuthFailureSource(input: R
   const tracked = findTrackedSession(input.getChildren(), input.sessionId);
   if (tracked?.scopedSessionRequester) {
     if (!input.requestedSwitch) await input.onScopedFailure?.(tracked, input.classification);
-    return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now);
+    return settleScopedRuntimeAuthFailure(tracked, input.classification, input.nowMs ?? Date.now, input.requestedSwitch);
   }
   const authorize = (resolvers: OrdinaryRuntimeAuthSourceResolvers) =>
     authorizeOrdinaryRuntimeAuthFailureSource({ ...input, ...resolvers }, tracked);

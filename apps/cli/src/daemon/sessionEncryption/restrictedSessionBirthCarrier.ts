@@ -58,7 +58,8 @@ export function readPlainWorkflowStepGrants(authorization: ExternalActionExecuti
 
 export function readAdmittedSessionStartValues(authorization: ExternalActionExecutionAuthorizationV1): RestrictedSessionStartValuesV1 | undefined {
   const { startProvider } = authorization.binding;
-  return startProvider ? { provider: startProvider } : admittedStarts.get(authorization)?.startValues;
+  const start = admittedStarts.get(authorization)?.startValues;
+  return startProvider ? { ...start, provider: startProvider } : start;
 }
 
 /** The same admitted start, handed on under another authorization object. */

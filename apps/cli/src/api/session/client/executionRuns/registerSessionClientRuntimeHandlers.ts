@@ -23,6 +23,7 @@ import { callMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { readLatestUsageLimitFailureIssue } from '@/session/usageLimitRecoveryControls/readLatestUsageLimitFailureIssue';
 import { projectUsageLimitRecoveryMachineFailure } from '@/session/usageLimitRecoveryControls/sessionUsageLimitRecoveryOperationResult';
+import { controlDaemonScopedRuntimeAuthUsageLimitWait } from '@/daemon/controlClient';
 import { createExecutionBudgetRegistry } from '@/daemon/executionBudget/createExecutionBudgetRegistry';
 import type { StoredCredentials } from '@/persistence';
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -1392,6 +1393,7 @@ export function registerSessionClientRuntimeHandlers(
             if (!rawSession) throw new Error('usage_limit_recovery_session_unavailable');
             return readLatestUsageLimitFailureIssue(rawSession);
         },
+        controlScopedRuntimeAuthUsageLimitWait: (request, signal) => controlDaemonScopedRuntimeAuthUsageLimitWait(request, { signal }),
         checkRuntimeAuthUsageLimitRecovery: async (request) => await callOwnDaemonForUsageLimit(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW, {
             sessionId: request.sessionId,
             ...(request.resumePromptMode !== undefined ? { resumePromptMode: request.resumePromptMode } : {}),

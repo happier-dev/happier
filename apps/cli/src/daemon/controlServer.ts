@@ -170,7 +170,7 @@ import { RestartSessionRunnerRequestV2Schema, RestartSessionRunnerConfirmedBackg
 import { SessionRunnerStatusGetRequestV1Schema, SessionRunnerRuntimeStateV1Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV1';
 import { SessionRunnerRuntimeStatusV2Schema } from '@happier-dev/protocol/sessions/control/sessionRunnerRuntimeV2';
 import { SessionCreationTerminalSpawnErrorDetailSchema, SpawnSessionErrorCodeSchema } from '@happier-dev/protocol/spawnSession';
-import { SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { projectSessionSharedUsageLimitWaitV1, SessionUsageLimitRecoveryResumePromptModeV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SshTunnelEnsureRequestSchema, SshTunnelProbeRequestSchema, SshTunnelReleaseRequestSchema, SshTunnelStopRequestSchema } from '@happier-dev/protocol/ssh/tunnels';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { createUnavailableRuntimeActionExecutor } from '@happier-dev/protocol/actions/executor/dispatch';
@@ -243,7 +243,7 @@ import {
   ForegroundAgentRuntimeSessionOptionsResponseV1Schema,
 } from './agentRuntime/foregroundAdmissionContract';
 import type { SimulatorPreviewRoutes } from './devices/simulator/previewRoutes.types';
-import { findTrackedSessionByHappySessionId, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { findTrackedSessionByHappySessionId, startsOnlyByItsPerson, type RequesterSessionAccountContextCustody } from './sessionEncryption/requesterSessionAccountContextCustody';
 import {
   ConnectedServiceRuntimeAuthFailureKindSchema,
   type ConnectedServiceRuntimeFailureClassification,
@@ -323,6 +323,8 @@ import {
   type RuntimeAuthFailureSourceAuthorization,
 } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailureForSession';
 import { buildRuntimeAuthRecoveryScheduledResult } from './connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryProjection';
+import { buildRuntimeAuthUsageLimitRecoveryProjection } from './connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
+import { checkRuntimeAuthUsageLimitRecovery } from './connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
 import { isRecord } from './connectedServices/quotas/quotaNormalization';
 import type { DaemonPluginChangeService } from '@/plugins/daemon/changeService';
 import {
@@ -767,11 +769,12 @@ type RuntimeAuthFailureReportIntake = (body: Readonly<{
   requestedSwitch?: true;
   usageLimitContinuation?: true;
   inputLocalId?: string;
-  /** A failed turn whose model a pool pays for. The runner can't name the refused account; the daemon can. */
+  /** Correlates request-auth custody or a Team broker refusal to the failed turn. */
   modelSourceFailure?: Readonly<{ runtimeIssueFingerprint: string; turnId?: string }>;
 }>) => Promise<
   | Readonly<{ ok: true; result: unknown; resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
-      recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }> }>
+      recoveryReceipt?: Readonly<{ reportId: string; attemptId: string }>;
+      scopedWait?: Readonly<{ inputLocalId: string; failureOccurredAt?: number }>; }>
   | Readonly<{ ok: false; errorCode: 'connected_service_runtime_auth_invalid_classification'
       | 'connected_service_runtime_auth_handler_unavailable' | 'connected_service_runtime_auth_recovery_intake_failed' }>
 >;
@@ -1109,20 +1112,20 @@ export function createDaemonControlApp({
   const runtimeAuthReportClaimTtlMs = 24 * 60 * 60_000;
   const runtimeAuthReportClaimMaxSettledEntries = 256;
   const claimRuntimeAuthReport = async <T>(input: Readonly<{
-    reportId?: string;
+    key?: string;
     execute: () => Promise<T>;
     retainSettled?: (result: T) => boolean;
     onResult?: (result: T) => void;
   }>): Promise<T> => {
-    const reportId = typeof input.reportId === 'string' ? input.reportId.trim() : '';
-    if (!reportId) return await input.execute();
+    const key = input.key;
+    if (!key) return await input.execute();
     const nowMs = Date.now();
     for (const [key, claim] of runtimeAuthReportClaims) {
       if (claim.settled && nowMs - claim.claimedAtMs > runtimeAuthReportClaimTtlMs) {
         runtimeAuthReportClaims.delete(key);
       }
     }
-    const existing = runtimeAuthReportClaims.get(reportId);
+    const existing = runtimeAuthReportClaims.get(key);
     if (existing) {
       const joined = await existing.result as T;
       input.onResult?.(joined);
@@ -1140,16 +1143,16 @@ export function createDaemonControlApp({
       }
     }
     const result = input.execute();
-    runtimeAuthReportClaims.set(reportId, { claimedAtMs: nowMs, result, settled: false });
+    runtimeAuthReportClaims.set(key, { claimedAtMs: nowMs, result, settled: false });
     void result.then((settled) => {
-      if (input.retainSettled?.(settled) === false && runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.delete(reportId);
-      } else if (runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.set(reportId, { claimedAtMs: nowMs, result, settled: true });
+      if (input.retainSettled?.(settled) === false && runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.delete(key);
+      } else if (runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.set(key, { claimedAtMs: nowMs, result, settled: true });
       }
     }).catch(() => {
-      if (runtimeAuthReportClaims.get(reportId)?.result === result) {
-        runtimeAuthReportClaims.delete(reportId);
+      if (runtimeAuthReportClaims.get(key)?.result === result) {
+        runtimeAuthReportClaims.delete(key);
       }
     });
     const settled = await result;
@@ -2617,6 +2620,7 @@ export function createDaemonControlApp({
   const intakeRuntimeAuthFailureReport: RuntimeAuthFailureReportIntake = async (body) => {
     let finish: ((result: RuntimeAuthInputContinuation) => void) | undefined;
     let recoveryAttemptId: string | null = null;
+    let scopedQuotaWait = false;
     const execute: () => ReturnType<RuntimeAuthFailureReportIntake> = async () => {
     if (!handleConnectedServiceRuntimeAuthFailure) {
 
@@ -2628,17 +2632,36 @@ export function createDaemonControlApp({
     const startedAtMs = Date.now();
     const sessionId = body.sessionId;
     const switchesThisTurn = body.switchesThisTurn ?? 0;
+    // A replacement daemon reattaches to the admitted input. Only new waits read the guest's choice.
+    const reportedInputId = body.classification?.rejectedInput?.localId ?? body.inputLocalId;
+    if (reportedInputId && body.reportId && !body.requestedSwitch
+      && runtimeAuthRecoveryScheduler?.readInputContinuation
+      && startsOnlyByItsPerson(findTrackedSessionByHappySessionId(getChildren(), sessionId))) {
+      const failureOccurredAt = body.classification?.rejectedInput?.occurredAt
+        ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? body.classification?.runtimeIssueFingerprint);
+      const admitted = runtimeAuthRecoveryScheduler.readAdmittedQuotaReport?.({
+        sessionId, reportId: body.reportId, inputLocalId: reportedInputId, failureOccurredAt,
+      });
+      if (admitted) {
+        const waiting = admitted.status === 'waiting' || admitted.status === 'checking';
+        return {
+          ok: true as const,
+          result: waiting ? buildRuntimeAuthRecoveryScheduledResult({ classification: admitted.classification, recovery: admitted }) : null,
+          recoveryReceipt: { reportId: body.reportId, attemptId: admitted.attemptId },
+          scopedWait: { inputLocalId: reportedInputId, failureOccurredAt },
+        };
+      }
+    }
     const reported = body.modelSourceFailure && completeModelSourceRuntimeAuthFailure
       ? await completeModelSourceRuntimeAuthFailure({ sessionId, ...body.modelSourceFailure, classification: body.classification })
       : body.classification ?? (body.modelSourceFailure ? null : undefined);
     let classification = sanitizeConnectedServiceRuntimeFailureClassification(reported);
     const rejectedInput = classification?.rejectedInput;
     const inputLocalId = rejectedInput?.localId ?? body.inputLocalId;
+    const failureOccurredAt = rejectedInput?.occurredAt
+      ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? classification?.runtimeIssueFingerprint);
     if (inputLocalId && !body.requestedSwitch) {
-      finish = runtimeAuthRecoveryScheduler?.trackInputFailureReport?.({
-        sessionId, inputLocalId,
-        failureOccurredAt: rejectedInput?.occurredAt ?? readRuntimeAuthUsageLimitFailureAtMs(body.modelSourceFailure?.runtimeIssueFingerprint ?? classification?.runtimeIssueFingerprint),
-      });
+      finish = runtimeAuthRecoveryScheduler?.trackInputFailureReport?.({ sessionId, inputLocalId, failureOccurredAt });
     }
     if (reported === null) {
       return { ok: true as const, result: { status: 'not_applicable' as const, reason: 'no_connected_service_binding' as const } };
@@ -2688,10 +2711,14 @@ export function createDaemonControlApp({
       || sourceAuthorization?.status === 'account_left') {
       return { ok: true as const, result: sourceAuthorization };
     }
+    scopedQuotaWait = sourceAuthorization?.status === 'authorized' && sourceAuthorization.scopedQuotaWait === true;
+    if (scopedQuotaWait && (!inputLocalId || !body.reportId || !runtimeAuthRecoveryScheduler?.readInputContinuation)) {
+      return { ok: true as const, result: { status: 'not_classified' as const } };
+    }
     classification = applyAuthorizedRuntimeAuthFailureSourceBinding(classification, sourceAuthorization);
     let resumePromptMode: SessionUsageLimitRecoveryResumePromptModeV1;
     try {
-      resumePromptMode = await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
+      resumePromptMode = scopedQuotaWait ? 'standard' : await (resolveConnectedServiceRuntimeAuthResumePromptMode?.({
         sessionId,
         classification,
         ...(body.resumePromptMode ? { explicit: body.resumePromptMode } : {}),
@@ -2795,7 +2822,7 @@ export function createDaemonControlApp({
       return buildAcceptedResponse(buildRuntimeAuthRecoveryScheduledResult({ classification, recovery: intake.recovery }));
     }
     try {
-      const result = await handleConnectedServiceRuntimeAuthFailure({
+      const result = scopedQuotaWait ? { status: 'not_group_selection' as const } : await handleConnectedServiceRuntimeAuthFailure({
         sessionId,
         switchesThisTurn,
         interruptedOriginId: recoveryAttemptId ?? buildRuntimeAuthRecoveryKey(recoveryKey),
@@ -2838,7 +2865,7 @@ export function createDaemonControlApp({
           });
         }
       }
-      await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
+      const settled = await runtimeAuthRecoveryScheduler?.settleResultByKey?.({
         ...recoveryKey,
         ...(recoveryAttemptId ? { expectedAttemptId: recoveryAttemptId } : {}),
         result,
@@ -2851,6 +2878,12 @@ export function createDaemonControlApp({
           error: readSafeDaemonControlErrorDiagnostic(error),
         });
       });
+      if (scopedQuotaWait && inputLocalId && settled?.status === 'waiting') {
+        return {
+          ...buildAcceptedResponse(buildRuntimeAuthRecoveryScheduledResult({ classification, recovery: settled })),
+          scopedWait: { inputLocalId, failureOccurredAt },
+        };
+      }
       if (isLocallyCompleteWithoutProof(result)) {
         await runtimeAuthRecoveryScheduler?.markAwaitingProviderOutcomeProofByKey?.({
           ...recoveryKey,
@@ -2914,12 +2947,15 @@ export function createDaemonControlApp({
     }
     };
     return await claimRuntimeAuthReport({
-      reportId: body.reportId,
+      key: body.reportId?.trim() ? JSON.stringify([
+        body.sessionId, body.reportId, body.classification?.rejectedInput?.localId ?? body.inputLocalId,
+        body.modelSourceFailure?.runtimeIssueFingerprint ?? body.classification?.runtimeIssueFingerprint, body.requestedSwitch,
+      ]) : undefined,
       retainSettled: result => result.ok === true,
       execute: async () => {
         try {
           let outcome = await execute();
-          if (outcome.ok && recoveryAttemptId && commitRuntimeAuthUsageLimitWait) {
+          if (outcome.ok && recoveryAttemptId && !scopedQuotaWait && commitRuntimeAuthUsageLimitWait) {
             const waiting = runtimeAuthRecoveryScheduler?.readForSession(body.sessionId).find(intent =>
               intent.attemptId === recoveryAttemptId && intent.classification.kind === 'usage_limit'
               && (intent.status === 'waiting' || intent.status === 'checking'));
@@ -3005,9 +3041,32 @@ export function createDaemonControlApp({
     preHandler: requireAuth,
   }, async (request, reply) => {
     const result = await intakeRuntimeAuthFailureReport(request.body);
-    if (!result.ok) reply.code(result.errorCode === 'connected_service_runtime_auth_invalid_classification'
-      ? 400 : result.errorCode === 'connected_service_runtime_auth_handler_unavailable' ? 501 : 503);
-    return result;
+    if (!result.ok) {
+      reply.code(result.errorCode === 'connected_service_runtime_auth_invalid_classification'
+        ? 400 : result.errorCode === 'connected_service_runtime_auth_handler_unavailable' ? 501 : 503);
+      return result;
+    }
+    const { scopedWait, ...accepted } = result;
+    if (!scopedWait || !runtimeAuthRecoveryScheduler?.readInputContinuation
+      || !request.headers.accept?.split(',').some(value => value.trim() === 'application/x-ndjson')) return accepted;
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    reply.hijack();
+    reply.raw.writeHead(200, { 'content-type': 'application/x-ndjson' });
+    const intent = runtimeAuthRecoveryScheduler.readForSession(request.body.sessionId)
+      .find(candidate => candidate.attemptId === accepted.recoveryReceipt?.attemptId);
+    const scopedWaitPresentation = intent && (intent.status === 'waiting' || intent.status === 'checking')
+      ? projectSessionSharedUsageLimitWaitV1({ sessionUsageLimitRecoveryV1: buildRuntimeAuthUsageLimitRecoveryProjection(intent) })
+      : null;
+    reply.raw.write(`${JSON.stringify({ ...accepted, scopedWaitPresentation })}\n`);
+    try {
+      const ended = await runtimeAuthRecoveryScheduler.readInputContinuation({
+        sessionId: request.body.sessionId, ...scopedWait, signal: lifetime.signal, waitingKnown: true,
+      });
+      reply.raw.end(`${JSON.stringify({ ok: true, result: ended, recoveryReceipt: accepted.recoveryReceipt, scopedWaitPresentation: null })}\n`);
+    } catch (error) {
+      if (!lifetime.signal.aborted) reply.raw.destroy(error instanceof Error ? error : undefined);
+    } finally { lifetime.dispose(); }
+    return reply;
   });
 
   typed.post('/connected-service-turn-lifecycle', {
@@ -3056,6 +3115,37 @@ export function createDaemonControlApp({
       ...(request.body.activeTurnId !== undefined
         ? { activeTurnId: request.body.activeTurnId }
         : {}),
+    });
+    return { ok: true as const, result };
+  });
+
+  typed.post('/connected-service-usage-limit/scoped-wait-control', {
+    schema: {
+      body: z.object({
+        operation: z.enum(['check', 'cancel']),
+        sessionId: z.string().check(z.minLength(1)),
+        attemptId: z.string().check(z.trim(), z.minLength(1)),
+        resumePromptMode: z.optional(SessionUsageLimitRecoveryResumePromptModeV1Schema),
+      }),
+      response: { 200: z.object({ ok: z.literal(true), result: z.unknown() }), 401: authSchema401 },
+    },
+    preHandler: requireAuth,
+  }, async request => {
+    const { sessionId, attemptId, operation, resumePromptMode } = request.body;
+    const scheduler = runtimeAuthRecoveryScheduler;
+    const inactive = { ok: false, errorCode: 'session_usage_limit_recovery_control_inactive' };
+    const tracked = findTrackedSessionByHappySessionId(getChildren(), sessionId);
+    const intent = scheduler?.readForSession(sessionId).find(candidate => candidate.attemptId === attemptId);
+    if (!scheduler || !startsOnlyByItsPerson(tracked) || !intent?.inputContinuations?.length
+      || intent.classification.kind !== 'usage_limit' || intent.classification.quotaScope !== 'account' || intent.groupId !== null) {
+      return { ok: true as const, result: inactive };
+    }
+    if (operation === 'cancel') {
+      const cancelled = await scheduler.cancelExact({ sessionId, attemptId });
+      return { ok: true as const, result: cancelled.length ? { ok: true, status: 'cancelled' } : inactive };
+    }
+    const result = await checkRuntimeAuthUsageLimitRecovery({
+      scheduler, sessionId, attemptId, resumePromptMode, reportResumeWhenInputAdmitted: true,
     });
     return { ok: true as const, result };
   });

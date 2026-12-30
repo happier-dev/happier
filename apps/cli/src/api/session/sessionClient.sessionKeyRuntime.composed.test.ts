@@ -274,6 +274,36 @@ describe('ApiSessionClient Agent state for a restricted Session process', () => 
         expect(getAccountEncryptionCurrentness).not.toHaveBeenCalled();
     });
 
+    it.each(cases)('shares and clears the admitted wait under the Session key for $name', async guest => {
+        fetchSessionByIdCompatMock.mockResolvedValue(guest.raw({ metadataVersion: 4, agentStateVersion: 2 }));
+        const { client, tuplePatches } = createGuestClient(guest, [
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 5 }, agentState: { version: 2 } },
+            { success: true, metadataLayoutVersion: 1, sharedMetadata: { version: 6 }, agentState: { version: 2 } },
+        ]);
+        const attemptId = 'guest-attempt';
+        const wait = { status: 'waiting' as const, runtimeAuthRecoveryAttemptId: attemptId, issueFingerprint: 'guest-issue',
+            armedAtMs: 2, resetAtMs: 30, nextCheckAtMs: 30, attemptCount: 0 };
+
+        await client.publishScopedUsageLimitWait(wait, attemptId);
+        const [armed] = tuplePatches();
+        if (armed?.mode !== 'owner') throw new Error('expected a Session-key tuple patch');
+        expect(guest.openAgentState(armed.sharedMetadata.ciphertext ?? '')).toEqual({ ...SHARED, usageLimitWaitV1: wait });
+        expect(armed.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(armed).not.toHaveProperty('usageLimitWaitV1');
+        expect(client.getMetadataSnapshot()).toMatchObject({ usageLimitWaitV1: wait });
+
+        fetchSessionByIdCompatMock.mockResolvedValue({ ...guest.raw({ metadataVersion: 5, agentStateVersion: 2 }),
+            metadata: armed.sharedMetadata.ciphertext });
+        await client.publishScopedUsageLimitWait(null, attemptId);
+        const [, cleared] = tuplePatches();
+        if (cleared?.mode !== 'owner') throw new Error('expected a Session-key tuple patch');
+        expect(guest.openAgentState(cleared.sharedMetadata.ciphertext ?? '')).toEqual(SHARED);
+        expect(cleared.ownerMetadata).toEqual(guest.ownerEnvelope);
+        expect(cleared).not.toHaveProperty('usageLimitWaitV1');
+        expect(client.getMetadataSnapshot()).not.toHaveProperty('usageLimitWaitV1');
+        expect(readStoredCredentialsMock).not.toHaveBeenCalled();
+    });
+
     it('ends a long first message at a whole word', async () => {
         const guest = cases[0]!;
         fetchSessionByIdCompatMock.mockResolvedValue(untitled(guest, { metadataVersion: 4, agentStateVersion: 2 }));

@@ -21,7 +21,7 @@ import { SessionInputCancelExactTurnRequestV1Schema, SessionInputCancelExactTurn
 import type { SessionUsageLimitRecoveryResumePromptModeV1, SessionConnectedServiceAuthApplyGenerationRequestV1, SessionConnectedServiceAuthReadRuntimeIdentityRequestV1, ComposerContentHandleV1, SessionPendingMessageComposerAdmissionAcceptedRequestV1 } from '@happier-dev/protocol';
 import { readDisplayableSessionWorkStateV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateV1';
 import { matchesSessionGoalRevisionV1, readSessionWorkStatePrimaryGoalV1, SESSION_GOAL_REVISION_CONFLICT } from '@happier-dev/protocol/sessions/work/state/sessionWorkStatePrimary';
-import { readSessionUsageLimitWaitFromMetadata } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { isPendingUsageLimitRecoveryStatus, readSessionUsageLimitWaitFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { SessionMediaMessageMetaV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMediaV1';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { NativeSubagentControlRequestV1Schema } from '@happier-dev/protocol/sessions/subagents';
@@ -32,6 +32,8 @@ import type { SessionCloudTranscriptObservationResultV1 } from '@happier-dev/pro
 import type { Metadata } from '@/api/types';
 import type { SessionInputAdmissionSettlement } from '@/api/session/client/transcript/sessionClientTranscriptApi';
 import type { RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { ScopedRuntimeAuthUsageLimitWaitControlRequest } from '@/daemon/controlClient';
+import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import type { ComposerAttachmentDispatchResolver } from '@/agent/runtime/runPermissionModePromptLoop';
 import type { StructuredInputCatalogReaders, StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -276,9 +278,18 @@ export function registerSessionControlHandlers(
     isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
     checkRuntimeAuthUsageLimitRecovery?: CheckRuntimeAuthUsageLimitRecovery | null;
     forwardUsageLimitWaitToDaemon?: ForwardUsageLimitWaitToDaemon | null;
+    controlScopedRuntimeAuthUsageLimitWait?: (request: ScopedRuntimeAuthUsageLimitWaitControlRequest, signal?: AbortSignal) => Promise<unknown>;
     readCurrentUsageLimitRecoveryIssue?: ReadCurrentUsageLimitRecoveryIssue | null;
   }>,
 ): void {
+  const controlScopedWait = opts.controlScopedRuntimeAuthUsageLimitWait;
+  const readScopedWait = () => {
+    const metadata = opts.getSessionMetadata?.();
+    if (!metadata || Reflect.has(metadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY)) return null;
+    const wait = readSessionUsageLimitWaitFromMetadata(metadata);
+    const attemptId = wait?.runtimeAuthRecoveryAttemptId;
+    return wait && attemptId && isPendingUsageLimitRecoveryStatus(wait.status) ? { wait, attemptId } : null;
+  };
   /** A person this Session is shared with can't always reach its computer, so the Session passes a daemon-kept wait on. */
   const settleUsageLimitWait = async (operation: 'enable' | 'cancel', result: unknown, request: Parameters<ForwardUsageLimitWaitToDaemon>[1]) => {
     const own = normalizeUsageLimitRecoveryOperationResult(result, { sessionId: request.sessionId });
@@ -716,7 +727,7 @@ export function registerSessionControlHandlers(
     return await settleUsageLimitWait('enable', await opts.sessionRuntimeControls.enableUsageLimitWaitResume(request), request);
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL, async (raw: unknown, context) => {
     const parsed = SessionUsageLimitWaitResumeCancelRequestV1Schema.safeParse(raw);
     if (!parsed.success || (opts.sessionId && parsed.data.sessionId !== opts.sessionId)) {
       return buildUsageLimitRecoveryOperationError({
@@ -735,6 +746,15 @@ export function registerSessionControlHandlers(
         errorCode: 'usage_limit_recovery_attempt_identity_required',
         status: 'unsupported',
       });
+    }
+    const scoped = controlScopedWait && readScopedWait();
+    if (controlScopedWait && scoped) {
+      if (request.issueFingerprint !== undefined && !hasSameUsageLimitRecoveryIdentity(scoped.wait, request)) {
+        return buildUsageLimitRecoveryOperationError({ errorCode: 'session_usage_limit_recovery_control_inactive', status: 'inactive' });
+      }
+      return normalizeUsageLimitRecoveryOperationResult(await controlScopedWait({
+        operation: 'cancel', sessionId: request.sessionId, attemptId: scoped.attemptId,
+      }, context?.signal), { sessionId: request.sessionId });
     }
     const currentWait = request.issueFingerprint === undefined
       ? readSessionUsageLimitWaitFromMetadata(opts.getSessionMetadata?.())
@@ -757,9 +777,9 @@ export function registerSessionControlHandlers(
     return await settleUsageLimitWait('cancel', await opts.sessionRuntimeControls.cancelUsageLimitWaitResume(request), request);
   });
 
-  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown) => {
+  rpc.registerHandler(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW, async (raw: unknown, context) => {
     const parsed = SessionUsageLimitCheckNowRequestV1Schema.safeParse(raw);
-    if (!parsed.success) {
+    if (!parsed.success || (opts.sessionId && parsed.data.sessionId !== opts.sessionId)) {
       return buildUsageLimitRecoveryOperationError({
         errorCode: 'invalid_parameters',
         status: 'malformed_response',
@@ -776,6 +796,13 @@ export function registerSessionControlHandlers(
         unsupported(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW),
         { sessionId: parsed.data.sessionId },
       );
+    }
+    const scoped = controlScopedWait && readScopedWait();
+    if (controlScopedWait && scoped) {
+      const { sessionId, resumePromptMode } = parsed.data;
+      return normalizeUsageLimitRecoveryOperationResult(await controlScopedWait({
+        operation: 'check', sessionId, attemptId: scoped.attemptId, resumePromptMode,
+      }, context?.signal), { sessionId });
     }
     const daemonResult = await routeRuntimeAuthUsageLimitRecoveryCheckNow({
       sessionId: parsed.data.sessionId,

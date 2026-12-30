@@ -1298,11 +1298,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const messageActionDeps = createCliMessageActionDeps(params, { assertProjectRequesterCurrent, callSessionActionRpc, callSessionRpcForTransport, dispatchSessionLifecycleHookEvent, projectAccountAdmission, readServerFeaturesSnapshot, reopenRunForTerminalMessage, resolveServerRequestHeaders, resolveTransportForSession, resumeInactiveSessionTransport, withProjectHome });
   const settingsDeps = createCliSettingsActionDeps(params, { callMachineAction,
     renewKeptWorkflowStarts: async () => (await import('@/daemon/workflows/renewKeptWorkflowAccounts')).renewKeptWorkflowStarts(params),
-    tellActionChoicesElsewhere: async () => {
+    tellActionChoicesElsewhere: async choice => {
       const { credentials, serverHttpBaseUrl } = params;
       if (!credentials) return;
       const { tellActionChoicesElsewhere } = await import('@/session/services/tellSessionsElsewhere');
-      const tell = () => tellActionChoicesElsewhere({ credentials });
+      const tell = () => tellActionChoicesElsewhere({ credentials }, choice);
       await (serverHttpBaseUrl ? runWithServerHttpBaseUrl(serverHttpBaseUrl, tell) : tell());
     } });
   const machineDeps = createCliMachineActionDeps(params, { callMachineAction, isMachineActionServerScopeCurrent, resolveServerRequestHeaders });

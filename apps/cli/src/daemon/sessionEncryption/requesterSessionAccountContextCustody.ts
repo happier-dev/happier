@@ -1,4 +1,5 @@
 import { startsWithoutRequesterAccountKeyV1 } from '@happier-dev/protocol/sessions/creation/enrolledWorkflowRunStepV1';
+import { DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1 } from '@happier-dev/protocol/account/settings/accountSettings';
 import { isDeepStrictEqual } from 'node:util';
 
 import { PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -10,6 +11,7 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isCustodianMachineAdmission } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { TrackedSession } from '../types';
+import { keepScopedSessionRespawnChoices } from '../sessionRegistry';
 
 import {
   assertRequesterSessionAccountContextCurrent,
@@ -106,6 +108,26 @@ export function keepsAccountContentClosed(tracked: TrackedSession | null | undef
   const scoped = tracked?.scopedSessionRequester;
   return startsOnlyByItsPerson(tracked) && (scoped?.attribution.accountId !== custodianAccountId
     || scoped?.start !== undefined && startsWithoutRequesterAccountKeyV1(scoped.start.binding));
+}
+
+export function readScopedSessionAutomaticUsageLimitWait(
+  tracked: Pick<TrackedSession, 'scopedSessionRequester'>,
+): boolean | undefined {
+  const requester = tracked.scopedSessionRequester;
+  const binding = requester?.start?.binding;
+  if (!binding || binding.accountId === binding.custodianAccountId) return undefined;
+  return requester?.startValues?.automaticUsageLimitWait ?? (DEFAULT_USAGE_LIMIT_RECOVERY_SETTINGS_V1.mode === 'auto_wait');
+}
+
+export async function keepScopedSessionAutomaticUsageLimitWait(tracked: TrackedSession, enabled: boolean): Promise<boolean> {
+  const before = readScopedSessionAutomaticUsageLimitWait(tracked);
+  if (before === undefined || before === enabled) return true;
+  const { happySessionId } = tracked;
+  if (!happySessionId || !await keepScopedSessionRespawnChoices(tracked.trackingKey, happySessionId, { automaticUsageLimitWait: enabled })) return false;
+  const requester = tracked.scopedSessionRequester;
+  if (!requester) return false;
+  tracked.scopedSessionRequester = { ...requester, startValues: { ...requester.startValues, automaticUsageLimitWait: enabled } };
+  return true;
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */

@@ -437,6 +437,24 @@ async function normalizeDaemonRuntimeAuthRefreshResponse(
   return parsed.data;
 }
 
+export type ScopedRuntimeAuthUsageLimitWaitControlRequest = Readonly<{
+  operation: 'check' | 'cancel';
+  sessionId: string;
+  attemptId: string;
+  resumePromptMode?: SessionUsageLimitRecoveryResumePromptModeV1;
+}>;
+
+export async function controlDaemonScopedRuntimeAuthUsageLimitWait(
+  request: ScopedRuntimeAuthUsageLimitWaitControlRequest,
+  options: DaemonControlRequestOptions = {},
+): Promise<unknown> {
+  const response = await daemonPost('/connected-service-usage-limit/scoped-wait-control', request, {
+    timeoutMs: null, includeFailureDiagnostics: true, ...options,
+  });
+  if (response?.ok === true) return response.result;
+  return { ok: false, errorCode: response?.errorCode ?? 'session_usage_limit_recovery_control_target_machine_unavailable' };
+}
+
 export async function notifyDaemonConnectedServiceRuntimeAuthFailure(
   body: Readonly<{
     reportId: string;

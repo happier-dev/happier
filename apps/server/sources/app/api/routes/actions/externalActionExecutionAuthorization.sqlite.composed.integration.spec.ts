@@ -6739,6 +6739,79 @@ describe("external Action execution authorization", () => {
                     await db.session.update({ where: { id: sessionId }, data: { archivedAt: null, runtimeMachineTarget: placedAt.runtimeMachineTarget! } });
                 }
 
+                if (custodianMode === 'plain' && installedSignInKind === 'terminal') {
+                    const { deriveRestrictedSessionContinuationLocalId } = await import('@happier-dev/protocol/sessions/pending/pendingLocalId');
+                    const { SessionPendingEnqueueByMachineResponseV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionPendingMachineAdmissionV1');
+                    const { selectPendingProviderInvocation } = await import('@/app/session/pending/selectPendingProviderInvocation');
+                    await db.machine.update({ where: { id: machineId }, data: { operationProtocolCapabilities: {
+                        requesterExecutionIsolation: { protocolVersions: [1] }, sessionInputAdmission: { protocolVersions: [1, 2] },
+                    } } });
+                    const sealInput = async (text: string) => encodeBase64(await sealSessionDataKeyBundleV0({
+                        role: 'user', content: { type: 'text', text },
+                    }, dataKey));
+                    const queue = async (localId: string, text: string) => {
+                        const queued = await app.inject({ method: 'POST', url: `/v2/sessions/${sessionId}/pending`,
+                            headers: { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${bearer}` },
+                            payload: { localId, targetMachineId: machineId, messageRole: 'user', ciphertext: await sealInput(text),
+                                requestedAction: { v: 1, kind: 'enqueue' } } });
+                        expect(queued.statusCode, queued.body).toBe(200);
+                    };
+                    const originalLocalId = crypto.randomUUID();
+                    await queue(originalLocalId, 'Interrupted input');
+                    const original = await db.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId: originalLocalId } } });
+                    const turnId = crypto.randomUUID();
+                    const ended = BigInt(Date.now());
+                    // This boundary receives the persisted provider failure and its accepted transcript input.
+                    await db.session.update({ where: { id: sessionId }, data: { latestTurnId: turnId,
+                        latestTurnStatus: 'failed', runtimeActivityState: 'idle' } });
+                    await db.sessionTurn.create({ data: { sessionId, turnId, status: 'failed', startedAt: ended - 1n, updatedAt: ended,
+                        terminalAt: ended, lastRuntimeIssueJson: JSON.stringify({ v: 1, scope: 'primary_session', status: 'failed',
+                            source: 'usage_limit', code: 'usage_limit', agentId: 'codex', occurredAt: Number(ended),
+                            usageLimit: { v: 1, quotaScope: 'account', recoverability: 'wait', resetAtMs: Number(ended), retryAfterMs: null } }) } });
+                    expect(original.inputAdmissionReceipt).toBeTruthy();
+                    await db.sessionMessage.create({ data: { sessionId, localId: originalLocalId, seq: 1, messageRole: 'user',
+                        content: original.content, inputAdmissionReceipt: original.inputAdmissionReceipt!,
+                        acceptedTurnId: turnId, acceptedTurnKind: 'newTurn' } });
+                    const waitingLocalId = crypto.randomUUID();
+                    await queue(waitingLocalId, 'Waiting input');
+
+                    const event = SESSION_PENDING_ENQUEUE_BY_MACHINE_EVENT_V1;
+                    const socket = createAuthenticatedFakeSocket({ nsp: { server: createSocketRoomDiscoveryHarness(async () => []) },
+                        data: { clientType: 'machine-scoped', machineId, verifiedMachineInstallationId: installationId } });
+                    machineUpdateHandler(fixture.account.id, socket as unknown as Socket, {
+                        operationSocketBatchLimits: { ok: true, limits: { maxItems: 200, maxSerializedBytes: 524_288 } },
+                    });
+                    const localId = deriveRestrictedSessionContinuationLocalId(sessionId, originalLocalId, turnId);
+                    const params = { v: 1, sessionId, targetMachineId: machineId, localId,
+                        content: { t: 'encrypted', c: await sealInput('Interrupted input') }, requestedAction: { v: 1, kind: 'enqueue' },
+                        recovery: { kind: 'resume', turnId, originalLocalId } };
+                    const enqueueContinuation = async (signed = authorization) => {
+                        const effect = { target: { kind: 'session' as const, sessionId }, effectActionId: 'session.message.send', installationId };
+                        const machineSignature = signExternalActionMachineRpcRequestV1({ ...effect, authorizationToken: signed.token,
+                            requesterAccountContext: signed.requesterAccountContext, requestId: signed.binding.requestId, event, method: event,
+                            params, privateKey: fixture.keyPair.secretKey });
+                        let response: unknown;
+                        await getSocketHandler(socket, event)({ ...params, externalAction: { v: 1, authorization: signed, ...effect, machineSignature } },
+                            (value: unknown) => { response = value; });
+                        return SessionPendingEnqueueByMachineResponseV1Schema.parse(response).result;
+                    };
+                    expect(await enqueueContinuation(otherStart)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+                    expect(await enqueueContinuation(othersStart)).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+                    await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: {
+                        homeId, accountId: requester.accountId, sessionId, machineId, installationId: crypto.randomUUID(),
+                    } } });
+                    expect(await enqueueContinuation()).toMatchObject({ status: 'rejected', code: 'session_input_unauthorized' });
+                    await db.session.update({ where: { id: sessionId }, data: { runtimeMachineTarget: placedAt.runtimeMachineTarget! } });
+
+                    expect(await enqueueContinuation()).toEqual({ status: 'accepted', localId });
+                    expect(await enqueueContinuation()).toEqual({ status: 'alreadyAccepted', localId });
+                    const rows = await db.sessionPendingMessage.findMany({ where: { sessionId }, orderBy: { position: 'asc' } });
+                    expect(rows.map(row => row.localId)).toEqual([waitingLocalId, localId]);
+                    expect(selectPendingProviderInvocation({ rows, foregroundState: 'ready',
+                        deliveryTiming: 'after_foreground_ready', readRuntimeActivity: () => 'idle', explicitActionsOnly: 'waiting_for_quota_reset' }))
+                        .toMatchObject({ localId });
+                }
+
                 // What the Home answers there is enough for the computer's own code to start the Provider with the key that came along.
                 if (accessClass === 'restricted') {
                     for (const scope of ['team', 'personal'] as const) {

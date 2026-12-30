@@ -15,6 +15,7 @@ import type { SessionTurnsProjectionV1, SessionTurnV1 } from '@happier-dev/proto
 import { narrowWorkAuthority } from '@/agent/runtime/bridges/executionRun/takeExecutionRunInput';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { listPendingQueueV2DeliveryStatusesFromServer } from '@/api/session/pendingQueueV2Transport';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -236,13 +237,14 @@ async function queuedInputWaitsForHelpers(params: SendParams, timing: SessionPen
 }
 
 /** Resolves the Home authority for the running installation's retained Start. */
-export async function readRestrictedQuotaContinuationAuthority({ sessionId, token }: Readonly<{
+export async function readRestrictedQuotaContinuationAuthority({ sessionId, token, scopedRequester }: Readonly<{
   sessionId: string;
   token: string;
+  scopedRequester?: ScopedSessionRequester;
 }>) {
   const { readScopedSessionRequester } = await import('@/daemon/sessionRegistry');
   const { readScopedSessionHomeAuthority } = await import('@/daemon/spawn/scopedSessionHomeCalls');
-  const requester = await readScopedSessionRequester(sessionId);
+  const requester = scopedRequester ?? await readScopedSessionRequester(sessionId);
   const binding = requester?.start?.binding;
   const home = { token, serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl() };
   const signed = requester && await readScopedSessionHomeAuthority(home, requester);
@@ -251,13 +253,14 @@ export async function readRestrictedQuotaContinuationAuthority({ sessionId, toke
 }
 
 /** Uses the running installation's exact Session key for quota recovery. */
-export async function openRestrictedQuotaContinuationSession({ sessionId, token, signal }: Readonly<{
+export async function openRestrictedQuotaContinuationSession({ sessionId, token, signal, scopedRequester }: Readonly<{
   sessionId: string;
   token: string;
   signal?: AbortSignal;
+  scopedRequester?: ScopedSessionRequester;
 }>) {
   const { openRestrictedDaemonSession } = await import('@/daemon/spawn/resolveRestrictedDaemonSessionAttach');
-  const { binding, signed, home, sessionKeyDigest } = await readRestrictedQuotaContinuationAuthority({ sessionId, token });
+  const { binding, signed, home, sessionKeyDigest } = await readRestrictedQuotaContinuationAuthority({ sessionId, token, scopedRequester });
   const session = await openRestrictedDaemonSession({
     sessionId, binding, authority: signed.authority, token, sessionKeyDigest, signal,
   });
@@ -267,10 +270,11 @@ export async function openRestrictedQuotaContinuationSession({ sessionId, token,
 
 async function sendRestrictedQuotaContinuation(
   params: SendParams,
+  scopedRequester: ScopedSessionRequester | undefined,
   beforeAdmission?: (localId: string) => Promise<boolean>,
 ): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, credentials: { token }, signal, canAdmitPendingInput } = params;
-  const { session, binding, signed, home } = await openRestrictedQuotaContinuationSession({ sessionId, token, signal });
+  const { session, binding, signed, home } = await openRestrictedQuotaContinuationSession({ sessionId, token, signal, scopedRequester });
   try {
     const crypto = resolveSessionTransportContextFromMaterial(session);
     if (!crypto.ok) throw new Error('continued_turn_session_unavailable');
@@ -324,22 +328,23 @@ async function sendRestrictedQuotaContinuation(
  * It runs in no higher permission mode than the stopped input did for its sender.
  */
 export async function sendSessionContinuationMessage({
-  pendingQueueDeliveryTiming, continueBeforeQueuedInput, beforeContinuationAdmission, onContinuationSuppressed, ...params
+  pendingQueueDeliveryTiming, continueBeforeQueuedInput, beforeContinuationAdmission, onContinuationSuppressed, scopedRequester, ...params
 }: SendParams & Readonly<{
   localId: string;
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
   continueBeforeQueuedInput?: true;
+  scopedRequester?: ScopedSessionRequester;
   beforeContinuationAdmission?: (localId: string) => Promise<boolean>;
   onContinuationSuppressed?: () => Promise<void>;
 }>): ReturnType<typeof sendSessionMessage> {
   const { idOrPrefix: sessionId, localId, credentials } = params;
-  const scoped = readRestrictedMachineCredentialScope(credentials.token) !== undefined;
+  const scoped = scopedRequester !== undefined || readRestrictedMachineCredentialScope(credentials.token) !== undefined;
   if (params.pendingAdmissionMode === 'queued_user_input_only') {
     // The signed machine scope does not admit queue-only starts. Leave the existing input queued.
     return scoped ? { ok: true, sessionId, localId, waited: false, suppressed: true } : await startQueuedInput(params);
   }
   if (continueBeforeQueuedInput && scoped) {
-    const sent = await sendRestrictedQuotaContinuation(params, beforeContinuationAdmission);
+    const sent = await sendRestrictedQuotaContinuation(params, scopedRequester, beforeContinuationAdmission);
     if (sent.ok && sent.suppressed) await onContinuationSuppressed?.();
     return sent;
   }

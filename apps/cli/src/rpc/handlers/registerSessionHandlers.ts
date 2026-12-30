@@ -139,6 +139,7 @@ export function registerSessionHandlers(
         isUsageLimitRecoveryEnabled?: (() => Promise<boolean> | boolean) | null;
         checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery | null;
         forwardUsageLimitWaitToDaemon?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ForwardUsageLimitWaitToDaemon | null;
+        controlScopedRuntimeAuthUsageLimitWait?: Parameters<typeof registerSessionControlHandlers>[1]['controlScopedRuntimeAuthUsageLimitWait'];
         readCurrentUsageLimitRecoveryIssue?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').ReadCurrentUsageLimitRecoveryIssue | null;
         enqueueSessionUserMessage?: ((request: {
             callerInputAuthorization?: import('@happier-dev/protocol').ExternalActionExecutionAuthorizationV1;
@@ -336,6 +337,7 @@ export function registerSessionHandlers(
         isUsageLimitRecoveryEnabled: opts?.isUsageLimitRecoveryEnabled ?? null,
         checkRuntimeAuthUsageLimitRecovery: opts?.checkRuntimeAuthUsageLimitRecovery ?? null,
         forwardUsageLimitWaitToDaemon: opts?.forwardUsageLimitWaitToDaemon ?? null,
+        controlScopedRuntimeAuthUsageLimitWait: opts?.controlScopedRuntimeAuthUsageLimitWait,
         readCurrentUsageLimitRecoveryIssue: opts?.readCurrentUsageLimitRecoveryIssue ?? null,
         sessionRuntimeControls: opts?.sessionRuntimeControls ?? null,
         waitForSessionRuntimeControls: opts?.waitForSessionRuntimeControls,

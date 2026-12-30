@@ -723,6 +723,8 @@ export type Metadata = Readonly<Partial<RuntimeDescriptorMetadataCarrier>> & Rea
   sessionCreationCorrespondenceV1?: import('@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1').SessionCreationCorrespondenceV1,
   /** Informational creation origin; never execution authority. */
   placementOrigin?: import('@happier-dev/protocol').MachinePoolSelectionOriginV1,
+  /** Shared presentation of the Session's admitted usage-limit wait. */
+  usageLimitWaitV1?: import('@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery').SessionSharedUsageLimitWaitV1,
   /** Durable connected-service generation reconciliation state; parsed fail-closed by its owner. */
   connectedServicePendingAuthGroupGenerationsV1?: unknown,
   locallyConsumedUserMessageSeqsV1?: number[],

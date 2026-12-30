@@ -9,7 +9,7 @@ import { applySessionLifecycleExit, writeSessionOwnerRuntimeFacts, type PublishS
 import type { SessionBrokerApplicationFailureEvidence } from '@/providers/broker/sessionBrokerApplicationEvidence';
 import { isContinuationLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { isSessionRuntimeIssueSignInFailure, readSessionRuntimeIssueNativeAuthAgentId, runtimeFailureDiagnosticLocalId } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
+import { buildRuntimeAuthRecoveryAttemptTransitionLocalId, buildRuntimeAuthSignInReportId } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { projectActionFailureCauseV1, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_TURN_CANCEL_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -958,8 +958,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         : null;
       const brokeredPool = Object.values(savedBindings?.bindingsByServiceId ?? {}).some(binding =>
         binding.source === 'connected' && binding.selection === 'group');
+      const failedAccount = issue.usageLimit?.connectedService;
+      const reportsScopedAccountLimit = params.scopedRequester === true && issue.source === 'usage_limit'
+        && issue.usageLimit?.quotaScope === 'account' && failedAccount?.groupId === null && failedAccount.profileId !== null;
       // A foreground report can identify the service before the daemon attributes its Account.
-      const holdForFailureReport = brokeredPool || (parsed
+      const holdForFailureReport = reportsScopedAccountLimit || brokeredPool || (parsed
         ? parsed.kind === 'usage_limit'
           && (parsed.profileId !== null || parsed.groupId !== null || params.opts.startedBy === 'terminal')
           && parsed.connectedServiceRecovery !== 'unavailable'
@@ -1036,8 +1039,23 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
             createReportId: () => buildRuntimeAuthSignInReportId(runtimeFailureDiagnosticLocalId(event.turnId)),
           } : {}),
           ...(inputLocalId && classification.kind === 'usage_limit' ? { inputLocalId } : {}),
+          ...(release && params.scopedRequester && classification.kind === 'usage_limit' && classification.groupId === null ? {
+            onScopedWaitPresentation: (wait, attemptId) => {
+              void params.session.publishScopedUsageLimitWait(wait, attemptId).catch(() => {
+                logger.warn('[connected-services] Could not publish the account wait state');
+              });
+            },
+            onScopedWaitScheduled: (event, attemptId) => {
+              const id = buildRuntimeAuthRecoveryAttemptTransitionLocalId({ attemptId, transition: 'scheduled' });
+              void params.session.enqueueSessionEventCommitted(event, id).catch(() => {
+                logger.warn('[connected-services] Could not publish the scheduled account wait');
+              });
+            },
+          } : {}),
           ...(usageLimitContinuation ? { usageLimitContinuation: true } : {}),
         });
+        if (isRecord(report.result) && report.result.kind === 'ended'
+          && report.result.reason === 'provider_access_withdrawn') endAfterCurrentTurn();
         const deferredRestart = report.ok === true
           ? readRuntimeAuthRecoveryDeferredRestartReason(report.result)
           : null;

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { buildUsageLimitIssueFingerprint, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
+import { buildUsageLimitIssueFingerprint, ConnectedServiceCredentialRevisionV1Schema, ExternalActionExecutionAuthorizationBindingV1Schema, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol';
 import { createDaemonControlApp } from './controlServer';
 import { RuntimeAuthRecoveryScheduler } from './connectedServices/runtimeAuth/RuntimeAuthRecoveryScheduler';
 import { handleConnectedServiceRuntimeAuthFailure } from './connectedServices/runtimeAuth/handleConnectedServiceRuntimeAuthFailure';
@@ -17,8 +17,219 @@ import { createRuntimeAuthRecoverySchedulerForDaemon } from './connectedServices
 import { createConnectedServiceContinuationMessageDispatcher } from './connectedServices/continuation/createConnectedServiceContinuationMessageDispatcher';
 import { resolveConnectedServiceContinuationOriginId } from './connectedServices/continuation/switchRecovery';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
+import type { TrackedSession } from './types';
+import { daemonPost } from './controlHttp';
+import { controlDaemonScopedRuntimeAuthUsageLimitWait } from './controlClient';
+import { keepScopedSessionAutomaticUsageLimitWait } from './sessionEncryption/requesterSessionAccountContextCustody';
+import { writeSessionMarker } from './sessionRegistry';
+import { reportConnectedServiceRuntimeAuthFailureToDaemon } from './connectedServices/runtimeAuth/reportConnectedServiceRuntimeAuthFailureToDaemon';
+import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { readSessionUsageLimitWaitFromMetadata, type SessionSharedUsageLimitWaitV1 } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { registerSessionControlHandlers } from '@/rpc/handlers/sessionControls';
+import type { Metadata } from '@/api/types';
+import type { RpcHandler } from '@/api/rpc/types';
 
 describe('registered runtime-auth failure recovery', () => {
+  it.each([
+    ['restricted', 'continue', 'e2ee'], ['full', 'continue', 'e2ee'], ['full', 'session_stopped', 'e2ee'],
+    ['full', 'provider_access_withdrawn', 'e2ee'], ['full', 'ask', 'e2ee'], ['full', 'pool', 'e2ee'],
+    ['full', 'wrong_account', 'e2ee'], ['full', 'restart', 'e2ee'], ['restricted', 'continue', 'plain'],
+    ['full', 'check_and_resume', 'e2ee'], ['restricted', 'cancel_wait', 'e2ee'],
+  ] as const)('holds a %s guest’s own lent account input through failure intake (%s, %s guest on another Account’s computer)', async (access, outcome, accountMode) => {
+    const failureOccurredAt = 10_000;
+    let nowMs = failureOccurredAt;
+    const resetAtMs = nowMs + 60_000;
+    const sessionId = `${access}-guest`;
+    const serviceId = 'happier.agent.codex/openai-codex';
+    const credentialRevision = ConnectedServiceCredentialRevisionV1Schema.parse('csr_abcdefghijklmnopqrstuv');
+    const inputLocalId = 'original';
+    const tracked: TrackedSession = {
+      trackingKey: legacyPidSessionTrackingKey(112), pid: 112, startedBy: 'daemon', happySessionId: sessionId,
+      scopedSessionRequester: {
+        attribution: { accountId: 'guest', serverId: 'home', machineId: `${access}-machine`, installationId: 'installation' },
+        homeServerIdentityId: 'home',
+        start: { v: 1, token: 'signed-launch', binding: ExternalActionExecutionAuthorizationBindingV1Schema.parse({
+          serverIdentityId: 'home', accountId: 'guest', authentication: { kind: 'account', tokenEpoch: 1 },
+          accountEncryptionMode: accountMode, machineId: `${access}-machine`, installationId: 'installation', custodianAccountId: 'owner',
+          actionId: 'session.spawn_new', requestId: 'start', requestEnvelopeDigest: 'a'.repeat(43),
+          target: { kind: 'machine', machineId: `${access}-machine` },
+          restrictedTarget: true,
+          ...(accountMode === 'e2ee' ? { restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [] } : {}),
+        }) },
+        startValues: accountMode === 'plain' || outcome === 'ask' ? {} : { automaticUsageLimitWait: true },
+      },
+      sessionGrantConnectedAccountAccess: new Map([[serviceId, {
+        profileId: 'guest-account', credentialRevision, expiresAtMs: resetAtMs + 60_000,
+      }]]),
+    };
+    if (accountMode === 'plain') {
+      // A plain scoped start has no sealed preferences. Deliver the guest's opt-in through daemon custody.
+      await withConfiguredDaemonTestHome({ prefix: 'happier-plain-guest-quota-' }, async ({ homeDir }) => {
+        await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: tracked.pid, happySessionId: sessionId,
+          scopedSessionRequester: tracked.scopedSessionRequester, respawn: { version: 1, directory: homeDir } });
+        expect(await keepScopedSessionAutomaticUsageLimitWait(tracked, true)).toBe(true);
+      });
+    }
+    const recover = (input: Readonly<{ sessionId: string; classification: ConnectedServiceRuntimeFailureClassification }>) =>
+      handleConnectedServiceRuntimeAuthFailureForSession({ ...input, getChildren: () => [tracked], switchesThisTurn: 0,
+        nowMs: () => nowMs, switchCoordinator: null });
+    const admittedLocalId = 'interrupted-input-continuation';
+    const activeServerDir = await createTempDir('happier-guest-quota-');
+    const startScheduler = (): RuntimeAuthRecoveryScheduler => createRuntimeAuthRecoverySchedulerForDaemon({
+      activeServerDir, nowMs: () => nowMs, jitterMs: () => 0, recover,
+      continueAfterUsageLimitReset: async intent => {
+        expect(intent.profileId).toBe('guest-account');
+        if (nowMs < resetAtMs) return { status: 'not_ready' };
+        // Pending admission is a transport boundary here. The Home test
+        // exercises placement, authorization, idempotency, and priority.
+        expect(await scheduler.recordInputContinuation({ sessionId, attemptId: intent.attemptId!, localId: admittedLocalId })).toBe(true);
+        return { status: 'continuation_enqueued', credentialRevision };
+      },
+    });
+    let scheduler = startScheduler();
+    const completeModelSourceRuntimeAuthFailure = vi.fn(async (input: { classification?: ConnectedServiceRuntimeFailureClassification }) => input.classification ?? null);
+    const startApp = () => createDaemonControlApp({
+      getChildren: () => [tracked], machineId: `${access}-machine`, controlToken: 'token',
+      stopSession: async () => ({ status: 'not_found' }),
+      spawnSession: async () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'unused' }),
+      requestShutdown: () => {}, onHappySessionWebhook: () => {},
+      authorizeConnectedServiceRuntimeAuthFailure: input => authorizeConnectedServiceRuntimeAuthFailureSource({
+        ...input, getChildren: () => [tracked], nowMs: () => nowMs,
+        withOrdinarySourceResolvers: async () => { throw new Error('The installed Account was selected'); },
+      }),
+      handleConnectedServiceRuntimeAuthFailure: recover,
+      completeModelSourceRuntimeAuthFailure,
+      runtimeAuthRecoveryScheduler: scheduler,
+      commitRuntimeAuthUsageLimitWait: async () => { throw new Error('Home cannot hold this guest’s queue'); },
+    });
+    let app = startApp();
+    const controller = new AbortController();
+    const progress: unknown[] = [];
+    let metadata: Metadata = {
+      path: '/repo', host: 'guest-host', homeDir: '/home/guest', happyHomeDir: '/home/guest/.happier',
+      happyLibDir: '/home/guest/.happier/lib', happyToolsDir: '/home/guest/.happier/tools',
+    };
+    let released = false;
+    const daemonTarget = () => {
+      const address = app.server.address();
+      if (!address || typeof address === 'string') throw new Error('Missing daemon control address');
+      return { pid: process.pid, httpPort: address.port, controlToken: 'token' };
+    };
+    const issueFingerprint = buildUsageLimitIssueFingerprint({
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', agentId: 'codex', occurredAt: failureOccurredAt, source: 'usage_limit',
+    });
+    const runReport = async (localId: string, reportId: string) => {
+      if (!app.server.listening) await app.listen({ host: '127.0.0.1', port: 0 });
+      return reportConnectedServiceRuntimeAuthFailureToDaemon({
+        sessionId, inputLocalId: localId, signal: controller.signal,
+        createReportId: () => reportId,
+        ...(outcome === 'restart' ? { modelSourceFailure: { runtimeIssueFingerprint: issueFingerprint, turnId: 'failed-turn' } } : {}),
+        notify: (body, options) => daemonPost('/connected-service-runtime-auth/failure', body, {
+          ...options, target: daemonTarget(),
+        }),
+        onScopedWaitScheduled: (event, attemptId) => { progress.push({ event, attemptId }); },
+        onScopedWaitPresentation: (wait: SessionSharedUsageLimitWaitV1 | null) => {
+          if (wait) metadata = { ...metadata, usageLimitWaitV1: wait };
+          else delete metadata.usageLimitWaitV1;
+        },
+        classification: { kind: 'usage_limit', quotaScope: 'account', serviceId,
+          profileId: outcome === 'wrong_account' ? 'installed-account' : 'guest-account',
+          runtimeIssueFingerprint: issueFingerprint,
+          expectedCredentialRevision: credentialRevision, groupId: outcome === 'pool' ? 'guest-pool' : null,
+          resetsAtMs: resetAtMs, planType: null, rateLimits: null, source: 'structured_provider_error',
+        },
+      }).then(result => { released = true; return result; });
+    };
+    try {
+      const reportId = `runtime-auth-report:${access}-guest`;
+      const report = runReport(inputLocalId, reportId);
+      if (outcome === 'ask' || outcome === 'pool' || outcome === 'wrong_account') {
+        await expect(report).resolves.toMatchObject({ ok: true, result: { status: 'not_classified' } });
+        expect(progress).toEqual([]);
+        expect(scheduler.readForSession(sessionId)).toEqual([]);
+        return;
+      }
+      await vi.waitFor(() => expect(progress).toEqual([{
+        event: expect.objectContaining({ status: 'retry_scheduled', nextRetryAtMs: resetAtMs, profileId: 'guest-account' }),
+        attemptId: `runtime-auth-attempt:${access}-guest`,
+      }]));
+      expect(released).toBe(false);
+      expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({
+        status: 'waiting', nextRetryAtMs: resetAtMs, profileId: 'guest-account',
+      })]);
+      if (outcome === 'check_and_resume' || outcome === 'cancel_wait') {
+        const wait = readSessionUsageLimitWaitFromMetadata(metadata);
+        expect(wait).toMatchObject({ status: 'waiting', nextCheckAtMs: resetAtMs,
+          runtimeAuthRecoveryAttemptId: `runtime-auth-attempt:${access}-guest` });
+        expect(metadata).not.toHaveProperty('sessionUsageLimitRecoveryV1');
+        const handlers = new Map<string, RpcHandler>();
+        registerSessionControlHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, {
+          sessionId, getSessionMetadata: () => metadata, isUsageLimitRecoveryEnabled: () => true,
+          controlScopedRuntimeAuthUsageLimitWait: request => controlDaemonScopedRuntimeAuthUsageLimitWait(request, { target: daemonTarget() }),
+        });
+        if (outcome === 'cancel_wait') {
+          const cancel = handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL)!;
+          const cancelledAttempt = { sessionId, issueFingerprint: wait!.issueFingerprint, armedAtMs: wait!.armedAtMs,
+            runtimeAuthRecoveryAttemptId: wait!.runtimeAuthRecoveryAttemptId };
+          await expect(cancel({ ...cancelledAttempt, runtimeAuthRecoveryAttemptId: 'earlier-attempt' }))
+            .resolves.toMatchObject({ ok: false });
+          expect(released).toBe(false);
+          await expect(cancel(cancelledAttempt)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+          await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'ended', reason: 'usage_limit_recovery_cancelled' } });
+        } else {
+          const check = handlers.get(SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW)!;
+          await expect(check({ sessionId: 'someone-else' })).resolves.toMatchObject({ ok: false });
+          await expect(check({ sessionId })).resolves.toMatchObject({ ok: true, status: 'waiting' });
+          expect(released).toBe(false);
+          nowMs = resetAtMs;
+          await expect(check({ sessionId, resumePromptMode: 'off' })).resolves.toMatchObject({ ok: true, status: 'resumed' });
+          await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });
+        }
+        expect(readSessionUsageLimitWaitFromMetadata(metadata)).toBeNull();
+      } else if (outcome === 'restart') {
+        const requester = tracked.scopedSessionRequester!;
+        tracked.scopedSessionRequester = { ...requester, startValues: { ...requester.startValues, automaticUsageLimitWait: false } };
+        scheduler.dispose();
+        await expect(report).resolves.toMatchObject({ handled: false, report: { error: expect.any(String) } });
+        await app.close();
+        scheduler = startScheduler();
+        app = startApp();
+        expect(scheduler.readForSession(sessionId)).toEqual([expect.objectContaining({ status: 'waiting' })]);
+        nowMs++;
+        released = false;
+        progress.length = 0;
+        await expect(runReport('different-input', reportId)).resolves.toMatchObject({
+          ok: true, result: { status: 'not_classified' },
+        });
+        expect(progress).toEqual([]);
+        released = false;
+        completeModelSourceRuntimeAuthFailure.mockClear();
+        const repeatedFailure = runReport(inputLocalId, reportId);
+        await vi.waitFor(() => expect(progress).toEqual([
+          { event: expect.objectContaining({ status: 'retry_scheduled', nextRetryAtMs: resetAtMs }), attemptId: `runtime-auth-attempt:${access}-guest` },
+        ]));
+        expect(released).toBe(false);
+        nowMs = resetAtMs;
+        await scheduler.wake({ sessionId, reason: 'manual' });
+        await expect(repeatedFailure).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });
+        expect(completeModelSourceRuntimeAuthFailure).not.toHaveBeenCalled();
+      } else if (outcome === 'continue') {
+        nowMs = resetAtMs;
+        await scheduler.wake({ sessionId, reason: 'manual' });
+        await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'continued', localId: admittedLocalId } });
+      } else {
+        await scheduler.cancel({ sessionId, reason: outcome });
+        await expect(report).resolves.toMatchObject({ ok: true, result: { kind: 'ended', reason: outcome } });
+      }
+    } finally {
+      controller.abort();
+      scheduler.dispose();
+      await app.close();
+      await removeTempDir(activeServerDir);
+    }
+  });
+
   it('settles the question when a model-source report has no connected-service binding', async () => {
     const source = {};
     const recover = async () => ({ status: 'noop' as const });

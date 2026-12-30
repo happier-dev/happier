@@ -198,6 +198,7 @@ export const SessionOwnerRuntimeFactsSchema = z.strictObject({
   /** The Off and Ask choices the person's own App or terminal sent; the daemon keeps them for all their Sessions here. */
   actionChoices: z.optional(asHostProtocolZod(RequesterActionChoicesV1Schema)),
   approvalProfile: z.optional(z.nullable(asHostProtocolZod(SessionApprovalProfilePolicyV1Schema))),
+  automaticUsageLimitWait: z.optional(z.boolean()),
 });
 
 /** The work state is the merge input itself, so a runner hands over its readonly publication unchanged. */

@@ -9,6 +9,7 @@ import type { StoredCredentials } from '@/persistence';
 import { fetchSessionByIdCompat, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { readRestrictedMachineCredentialScope } from '@/auth/restrictedMachineCredentialScope';
+import type { ScopedSessionRequester } from '@/daemon/spawn/scopedSessionLaunch';
 import { readSessionPresentationContentFromMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { tryReadSessionMetadataRecord } from '../sessionAuthSwitch/persistedState';
 import type { RuntimeAuthRecoveryIntent, RuntimeAuthRecoveryScheduler } from '../runtimeAuth/RuntimeAuthRecoveryScheduler';
@@ -36,6 +37,7 @@ export type UsageLimitContinuationResult = Readonly<{
 export async function continueSingleAccountUsageLimitReset(input: Readonly<{
   intent: RuntimeAuthRecoveryIntent;
   probeRequired: boolean;
+  scopedRequester?: ScopedSessionRequester;
   requestedResumePromptMode?: SessionUsageLimitRecoveryV1['resumePromptMode'];
   credentials: StoredCredentials;
   machineId: string;
@@ -58,8 +60,9 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
     return input.scheduler.isCurrentUsageLimitContinuation(intent) && (input.isBindingCurrent?.() ?? true);
   };
   if (!(await isCurrent())) return { status: 'recovery_superseded' };
-  const scoped = readRestrictedMachineCredentialScope(credentials.token) !== undefined;
-  const { rawSession, metadata } = await readSingleAccountUsageLimitResetSession({ credentials, sessionId: intent.sessionId, scoped });
+  const { rawSession, metadata } = await readSingleAccountUsageLimitResetSession({
+    credentials, sessionId: intent.sessionId, scopedRequester: input.scopedRequester, signal: input.signal,
+  });
   const recovery = buildRuntimeAuthUsageLimitRecoveryProjection(intent);
   if (!rawSession || !metadata || metadata.machineId !== input.machineId || !recovery) return { status: 'recovery_superseded' };
   const attemptId = intent.attemptId;
@@ -75,6 +78,7 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
     classification: intent.classification, readAccount: input.readAccount, readActiveBinding: input.readActiveBinding,
     continuation: {
       credentials,
+      scopedRequester: input.scopedRequester,
       sessionId: intent.sessionId,
       rawSession,
       metadata,
@@ -97,12 +101,15 @@ export async function continueSingleAccountUsageLimitReset(input: Readonly<{
 async function readSingleAccountUsageLimitResetSession(input: Readonly<{
   credentials: StoredCredentials;
   sessionId: string;
-  scoped: boolean;
+  scopedRequester?: ScopedSessionRequester;
+  signal?: AbortSignal;
 }>) {
   const { credentials, sessionId } = input;
   const { token } = credentials;
-  if (input.scoped) {
-    const { session } = await openRestrictedQuotaContinuationSession({ sessionId, token });
+  if (input.scopedRequester || readRestrictedMachineCredentialScope(token)) {
+    const { session } = await openRestrictedQuotaContinuationSession({
+      sessionId, token, scopedRequester: input.scopedRequester, signal: input.signal,
+    });
     try {
       return { rawSession: session.rawSession, metadata: readSessionPresentationContentFromMaterial(session).metadata };
     } finally {
@@ -209,6 +216,7 @@ async function readResetReadiness(input: Readonly<{
 
 export async function continueSessionAfterUsageLimitReset(input: Readonly<{
   credentials: StoredCredentials;
+  scopedRequester?: ScopedSessionRequester;
   sessionId: string;
   rawSession: RawSessionRecord;
   metadata: Record<string, unknown>;
@@ -280,6 +288,7 @@ export async function continueSessionAfterUsageLimitReset(input: Readonly<{
     ?? (currentParsed.success && currentParsed.data.resumePromptMode === 'off' ? 'off'
       : await input.resolveResumePromptMode?.() ?? recovery.resumePromptMode);
   const dispatcher = createConnectedServiceContinuationMessageDispatcher({ credentials: input.credentials,
+    ...(input.scopedRequester ? { scopedRequester: input.scopedRequester } : {}),
     ...(input.machineAdmissionTransport ? { machineAdmissionTransport: input.machineAdmissionTransport } : {}) });
   const enqueued = await dispatcher.enqueueInterruptedOriginContinuation({
     sessionId: input.sessionId,

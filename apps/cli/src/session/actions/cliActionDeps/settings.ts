@@ -11,7 +11,7 @@ export function createCliSettingsActionDeps(
   { callMachineAction, renewKeptWorkflowStarts, tellActionChoicesElsewhere }: Readonly<{
     callMachineAction: CliMachineActionCall;
     renewKeptWorkflowStarts?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['renewKeptWorkflowStarts'];
-    tellActionChoicesElsewhere?: () => Promise<void>;
+    tellActionChoicesElsewhere?: Parameters<typeof import('../settingsDeclarationAction').createCliSettingsDeclarationAction>[0]['tellActionChoicesElsewhere'];
   }>,
 ): Pick<ActionExecutorDeps, 'settingsDeclarationAction' | 'settingsDeclarationWriteRefusal'> {
   const serverId = params.serverId ?? configuration.activeServerId;

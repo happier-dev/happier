@@ -19,7 +19,9 @@ export async function continueSessionGrantUsageLimitReset<
 }>) {
   const { intent, home, reloadController, signal, ...continuation } = input;
   const { profileId } = intent;
-  if (!profileId) return { status: 'recovery_superseded' as const };
+  const { readScopedSessionRequester } = await import('../../sessionRegistry');
+  const requester = continuation.scopedRequester ?? await readScopedSessionRequester(intent.sessionId);
+  if (!profileId || !requester) return { status: 'recovery_superseded' as const };
   const connectedSelection = readRestrictedSpawnConnectedServiceSelectionV1({
     connectedServices: { v: 2, bindingsByServiceId: {
       [intent.serviceId]: { source: 'connected', selection: 'profile', profileId },
@@ -30,9 +32,6 @@ export async function continueSessionGrantUsageLimitReset<
   // The account check consumes the same signed grant whose revision the dispatcher just qualified.
   let selectedGrant: RestrictedDaemonSessionConnectedServiceGrant | undefined;
   const readAccount = async () => {
-    const { readScopedSessionRequester } = await import('../../sessionRegistry');
-    const requester = await readScopedSessionRequester(intent.sessionId);
-    if (!requester) return null;
     const signed = await readScopedSessionGrants({ ...home, token: continuation.credentials.token },
       intent.sessionId, requester, { connectedSelection }, signal);
     const refusal = createScopedConnectedAccountGrantRefusal(signed);
@@ -60,5 +59,5 @@ export async function continueSessionGrantUsageLimitReset<
       return isQuotaSignInRefused(error) ? 'reconnect_required' : 'unavailable';
     }
   };
-  return await continueSingleAccountUsageLimitReset({ ...continuation, intent, readAccount, checkAccount, signal });
+  return await continueSingleAccountUsageLimitReset({ ...continuation, intent, scopedRequester: requester, readAccount, checkAccount, signal });
 }

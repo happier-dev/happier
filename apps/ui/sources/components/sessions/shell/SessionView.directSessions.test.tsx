@@ -63,7 +63,7 @@ import { SessionModelTransitionRequestV1Schema, SessionModelTransitionResultV1Sc
 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { SessionTeamCredentialBindingMetadataPatchV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
+import { buildUsageLimitIssueFingerprint, SessionSharedUsageLimitWaitV1Schema } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
 import { buildCodexAgentRuntimeDescriptorV1 } from '@happier-dev/plugins-codex/protocol/runtimeDescriptorV1';
 import { TeamCredentialResourceCatalogEntryV1Schema, type TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { matchesTeamCredentialProviderApplicationV1 } from '@happier-dev/protocol/teams/credentials/providerModelCatalogV1';
@@ -131,7 +131,7 @@ function requireTransitionInput(request: AgentTransitionRequest) {
   return request.input;
 }
 let inputPermissionCapability: 'supported' | 'unknown' = 'supported';
-let usageLimitBoundaryStatus: 'ready' | 'resumed' | 'switch_applied' | 'switch_observed' | 'cancelled' | 'not_found' | null = null;
+let usageLimitBoundaryStatus: 'waiting' | 'ready' | 'resumed' | 'switch_applied' | 'switch_observed' | 'cancelled' | 'not_found' | null = null;
 let connectedAccountProjection: ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse> | null = null;
 let pendingProjectionReceipt: ReturnType<typeof createDeferred<ReturnType<typeof DaemonContributionRegistryProjectionDescribeResponseSchema.parse>>> | null = null;
 let modelProbeReply: ((params: Record<string, unknown> | undefined) => Promise<unknown>) | undefined;
@@ -176,8 +176,8 @@ const sessionUsageLimitWaitResumeEnableSpy = vi.hoisted(() =>
   >(async (sessionId: string, _request?: unknown, _opts?: unknown) => ({ ok: true, status: 'waiting', sessionId })),
 );
 const sessionUsageLimitWaitResumeCancelSpy = vi.hoisted(() =>
-  vi.fn<(_sessionId: string, _request?: unknown, _opts?: unknown) => Promise<SessionUsageLimitRecoveryOperationResultV1>>(
-    async (sessionId: string, _request?: unknown, _opts?: unknown) => ({ ok: true, status: 'cancelled', sessionId }),
+  vi.fn<(...args: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitWaitResumeCancel>) => Promise<SessionUsageLimitRecoveryOperationResultV1>>(
+    async sessionId => ({ ok: true, status: 'cancelled', sessionId }),
   ),
 );
 const sessionUsageLimitCheckNowSpy = vi.hoisted(() =>
@@ -629,8 +629,8 @@ vi.mock('@/sync/ops', async (importOriginal) => {
 vi.mock('@/sync/ops/sessionUsageLimitRecovery', () => ({
   sessionUsageLimitWaitResumeEnable: (sessionId: string, request?: unknown, opts?: unknown) =>
     sessionUsageLimitWaitResumeEnableSpy(sessionId, request, opts),
-  sessionUsageLimitWaitResumeCancel: (sessionId: string, opts?: unknown) =>
-    sessionUsageLimitWaitResumeCancelSpy(sessionId, opts),
+  sessionUsageLimitWaitResumeCancel: (...args: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitWaitResumeCancel>) =>
+    sessionUsageLimitWaitResumeCancelSpy(...args),
   sessionUsageLimitCheckNow: (sessionId: string, opts?: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitCheckNow>[1]) =>
     sessionUsageLimitCheckNowSpy(sessionId, opts),
   sessionUsageLimitSwitchAccountNow: (sessionId: string, opts?: Parameters<typeof import('@/sync/ops/sessionUsageLimitRecovery').sessionUsageLimitSwitchAccountNow>[1]) =>
@@ -848,6 +848,8 @@ installDisconnectedServerSocketBoundary((socket: Socket, serverUrl) => {
         result = usageLimitBoundaryStatus === 'cancelled' || usageLimitBoundaryStatus === 'not_found'
           ? { ok: false, status: usageLimitBoundaryStatus, errorCode: usageLimitBoundaryStatus === 'cancelled' ? 'session_rpc_cancelled' : 'usage_limit_issue_unavailable', sessionId: 's1' }
           : { ok: true, status: usageLimitBoundaryStatus, sessionId: 's1' };
+      } else if (usageLimitBoundaryStatus === 'waiting' && method === SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL) {
+        result = { ok: true, status: 'cancelled', sessionId: 's1' };
       } else if (pendingRestartReceipt && (method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART
         || method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_V2
         || method === RPC_METHODS.DAEMON_SESSION_RUNNER_RESTART_CONFIRMED_BACKGROUND)) {
@@ -3873,6 +3875,72 @@ describe('SessionView (direct sessions)', () => {
     expect(screen.findByTestId('session-usageLimit-recovery')).toBeNull();
   });
 
+  it('only offers actionable usage-limit wait controls on a borrowed computer', async () => {
+    installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true,
+      usageLimitRecovery: { active: ['checkNow'] } } } });
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask', resumePromptMode: 'off' };
+    const machine = createPlainSharedMachineRowFixture({ id: 'machine-1', custodianAccountId: 'other-machine-custodian', role: 'use' });
+    if (!machine.access) throw new Error('Expected machine access');
+    storageState.machines[machine.id] = createMachineFixture({
+      id: machine.id, activeAt: Date.now(), installationId: machine.installationId, isShared: true,
+      access: { ...machine.access, effectiveAccessClass: 'restricted', sessionStart: 'scoped' },
+    });
+    const resetAtMs = Date.now() + 60_000;
+    const issue = {
+      v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'codex',
+      usageLimit: { v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait',
+        connectedService: { serviceId: 'happier.agent.codex/openai-codex', profileId: 'lent', groupId: null } },
+    } satisfies SessionRuntimeIssueV1;
+    const { directSessionV1: _direct, ...metadata } = storageState.sessions.s1.metadata;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1, active: true, accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+      metadataLayoutVersion: 1, ownerMetadataView: metadata, metadata, lastRuntimeIssue: issue,
+    };
+    const route = { routeServerId: 'server-route-1' };
+    const screen = await renderSessionViewAndSettle(route);
+    const action = (name: string) => screen.findByTestId(`session-usageLimit-recovery-${name}`);
+    const expectNoWaitControls = () => {
+      expect(screen.findByTestId('session-usageLimit-recovery')).toBeTruthy();
+      for (const name of ['enable', 'remember', 'forget', 'checkNow', 'resumeNow', 'cancel']) expect(action(name)).toBeNull();
+    };
+    expectNoWaitControls();
+
+    const wait = SessionSharedUsageLimitWaitV1Schema.parse({
+      status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(issue), armedAtMs: 7,
+      runtimeAuthRecoveryAttemptId: 'guest-wait', resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0,
+    });
+    storageState.sessions.s1 = { ...storageState.sessions.s1,
+      metadataVersion: storageState.sessions.s1.metadataVersion + 1, metadata: { ...metadata, usageLimitWaitV1: wait } };
+    await updateSessionViewAndSettle(screen, route);
+
+    expect(action('cancel')).toBeTruthy();
+    expect(action('checkNow')).toBeTruthy();
+    const operations = await vi.importActual<typeof import('@/sync/ops/sessionUsageLimitRecovery')>('@/sync/ops/sessionUsageLimitRecovery');
+    sessionUsageLimitCheckNowSpy.mockImplementationOnce(async (...args) => {
+      const result = await operations.sessionUsageLimitCheckNow(...args);
+      return result.ok ? result : { ...result, error: result.errorCode };
+    });
+    sessionUsageLimitWaitResumeCancelSpy.mockImplementationOnce(operations.sessionUsageLimitWaitResumeCancel);
+    usageLimitBoundaryStatus = 'waiting';
+    await pressTestInstanceAsync(action('checkNow'));
+    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      targetId: 's1', method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_CHECK_NOW,
+    }));
+    await pressTestInstanceAsync(action('cancel'));
+    expect(externalRpcRequests).toContainEqual(expect.objectContaining({
+      targetId: 's1', method: SESSION_RPC_METHODS.SESSION_USAGE_LIMIT_WAIT_RESUME_CANCEL,
+      payload: expect.objectContaining({ sessionId: 's1', issueFingerprint: wait.issueFingerprint,
+        armedAtMs: wait.armedAtMs, runtimeAuthRecoveryAttemptId: wait.runtimeAuthRecoveryAttemptId }),
+    }));
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+
+    storageState.sessions.s1 = { ...storageState.sessions.s1,
+      metadataVersion: storageState.sessions.s1.metadataVersion + 1, metadata };
+    await updateSessionViewAndSettle(screen, route);
+    expectNoWaitControls();
+  });
+
   it.each([
     ['ready', 'session.usageLimitRecovery.status.resumeReady'],
     ['resumed', 'session.usageLimitRecovery.status.waiting'],
@@ -4200,7 +4268,7 @@ describe('SessionView (direct sessions)', () => {
     await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-cancel'));
     await settleDirectSessionView();
     expect(sessionUsageLimitWaitResumeCancelSpy).toHaveBeenCalledWith('s1', expect.objectContaining({
-      issueFingerprint, armedAtMs: 7, runtimeAuthRecoveryAttemptId: 'attempt-1' }));
+      issueFingerprint, armedAtMs: 7, runtimeAuthRecoveryAttemptId: 'attempt-1' }), expect.anything());
   });
 
   it('shows a user-facing check-now error instead of raw recovery-control codes', async () => {

@@ -204,6 +204,11 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     usageLimitContinuation?: boolean;
     inputLocalId?: string;
   }>): Promise<RuntimeAuthRecoveryScheduleResult>;
+  readAdmittedQuotaReport?: (input: InputFailureAddress & Readonly<{
+    sessionId: string;
+    reportId: string;
+  }>) => (RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>) | undefined;
+  readInputContinuation?: (input: InputContinuationQuery) => Promise<RuntimeAuthInputContinuation>;
   trackInputFailureReport?: (input: InputFailureAddress & Readonly<{ sessionId: string }>) =>
     (result: RuntimeAuthInputContinuation) => void;
   enqueueHandlerFailure(input: Readonly<{
@@ -228,8 +233,8 @@ export type RuntimeAuthRecoverySchedulerLike = Readonly<{
     sessionId: string,
     classification: ConnectedServiceRuntimeFailureClassification,
   ) => ConnectedServiceRuntimeFailureClassification;
-  wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom' }>): Promise<Readonly<{ status: string }>>;
-  cancel(input: Readonly<{ sessionId: string }>): Promise<RuntimeAuthRecoveryIntent | null>;
+  wake(input: Readonly<{ sessionId: string; reason: 'timer' | 'manual' | 'resume'; attemptId?: string; resumePromptMode?: 'standard' | 'off' | 'custom'; waitAgain?: boolean }>): Promise<Readonly<{ status: string }>>;
+  cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null>;
   cancelExact(input: RuntimeAuthRecoveryStopAddress): Promise<ReadonlyArray<RuntimeAuthRecoveryIntent>>;
   cancelByKey(input: RuntimeAuthRecoveryKeyParts): Promise<RuntimeAuthRecoveryIntent | null>;
   markSucceededByKey(
@@ -1779,6 +1784,21 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
         (intent.inputContinuations?.length ?? 0) > (latest?.inputContinuations?.length ?? 0) ? intent : latest, undefined);
   }
 
+  readAdmittedQuotaReport(input: InputFailureAddress & Readonly<{ sessionId: string; reportId: string }>):
+    (RuntimeAuthRecoveryIntent & Readonly<{ attemptId: string }>) | undefined {
+    const attemptId = buildRuntimeAuthRecoveryAttemptId(input.reportId);
+    if (!attemptId) return undefined;
+    const inputKey = inputFailureKey(input);
+    const intent = this.#readSessionSnapshot([input.sessionId])(input.sessionId).find(candidate =>
+      candidate.attemptId === attemptId
+      && candidate.classification.kind === 'usage_limit' && candidate.classification.quotaScope === 'account'
+      && candidate.groupId === null
+      && candidate.lastSettledTransition !== undefined && candidate.lastSettledTransition !== 'working'
+      && candidate.inputContinuations?.some(entry => entry.inputKey === inputKey),
+    );
+    return intent && { ...intent, attemptId };
+  }
+
   async readInputContinuation({ sessionId, inputLocalId, failureOccurredAt, signal: callerSignal, waitingKnown, issue }: InputContinuationQuery): Promise<RuntimeAuthInputContinuation> {
     const signal = AbortSignal.any([callerSignal, this.#lifetime.signal]);
     signal.throwIfAborted();
@@ -2288,7 +2308,7 @@ export class RuntimeAuthRecoveryScheduler implements RuntimeAuthRecoverySchedule
     return result;
   }
 
-  async cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' }>): Promise<RuntimeAuthRecoveryIntent | null> {
+  async cancel(input: Readonly<{ sessionId: string; reason?: 'session_stopped' | 'provider_access_withdrawn' }>): Promise<RuntimeAuthRecoveryIntent | null> {
     const cancelKey = (sessionId: string) => this.#scheduler.cancel({
       sessionId,
       selectIntent: current => current && input.reason ? { ...current, terminalReason: input.reason } : current,

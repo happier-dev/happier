@@ -195,6 +195,7 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
   agentStartWorkDepth: z.optional(SessionWorkDepthV1Schema),
   launchProfile: z.optional(RestrictedStartLaunchProfileV1Schema),
   approvalProfile: z.optional(SessionApprovalProfilePolicyV1Schema),
+  automaticUsageLimitWait: z.optional(z.boolean()),
   provider: z.optional(SelectedProviderConnectionWithoutCredentialsV1Schema),
   /** The tool servers this start would use. */
   mcp: z.optional(RestrictedStartToolServersV1Schema),

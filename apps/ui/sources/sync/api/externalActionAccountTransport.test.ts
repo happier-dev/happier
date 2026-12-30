@@ -1660,6 +1660,7 @@ describe('captured Account Action response decoding', () => {
         const unopenedModel = caller === 'Team model whose key can\'t be opened';
         const withoutCustodianSignature = caller === 'caller, Full access without a custodian signature';
         const approved = caller === 'approval, Restricted access' || caller === 'approval, Full access';
+        const automaticUsageLimitWait = caller === 'composer' || caller === 'composer, Full access';
         const fullAccess = caller === 'composer, Full access' || caller === 'approval, Full access' || withoutCustodianSignature;
         const composer = caller === 'composer' || caller === 'composer, Full access' || approved;
         const teamModel = caller === 'Team model' || caller === 'Team model, unfinished Account upgrade' || unopenedModel ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
@@ -1830,6 +1831,8 @@ describe('captured Account Action response decoding', () => {
             });
             if (approved && !fullAccess) expect(opened.invocation?.presentUserConfirmation).toBeUndefined();
             if (project) expect(opened.startValues?.project).toBe(true);
+            expect(opened.startValues?.automaticUsageLimitWait).toBe(automaticUsageLimitWait ? true : undefined);
+            expect(JSON.stringify(opened)).not.toContain('Private quota resume instruction');
             sessionDataKey = decodeBase64(opened.restrictedSessionBirth.sessionDataKey);
             if (moves) {
                 // The Session keeps its id and its key, and the computer learns how to write the Agent's recap.
@@ -1996,7 +1999,9 @@ describe('captured Account Action response decoding', () => {
                 c: sealAccountScopedBlobCiphertext({ kind: 'account_settings', randomBytes: getRandomBytes,
                     writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 1 }),
                     material: { type: 'contentRoot', contentRoot: deriveAccountContentRootV2(requesterSecret) },
-                    payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
+                    payload: { memoryUseInNewBots: false, ...(ownAccount ? { scmGitIdentity: ownGitName } : {}),
+                        ...(automaticUsageLimitWait ? { usageLimitRecoverySettingsV1: { mode: 'auto_wait',
+                            resumePromptMode: 'custom', customResumePrompt: 'Private quota resume instruction' } } : {}), actionsSettingsV1: { v: 1, actions: { 'session.archive': { disabledSurfaces: ['agent'] },
                         'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } }) } } });
             // This person changed their reviewer. The Home of the other rows doesn't answer for Roles, which the start says.
             if (ownAccount) await answerChangedReviewer(requesterSecret);

@@ -4518,6 +4518,23 @@ export class ApiSessionClient extends EventEmitter {
             ? this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)) : this.updateMetadata(update));
     }
 
+    /** The guest runner publishes its admitted wait using the Session's shared metadata. */
+    async publishScopedUsageLimitWait(wait: NonNullable<Metadata['usageLimitWaitV1']> | null, attemptId: string): Promise<void> {
+        const update = (metadata: Metadata): Metadata => {
+            const previous = metadata.usageLimitWaitV1;
+            if (wait) {
+                if ((previous && previous.armedAtMs > wait.armedAtMs) || isDeepStrictEqual(previous, wait)) return metadata;
+                return { ...metadata, usageLimitWaitV1: wait };
+            }
+            if (previous?.runtimeAuthRecoveryAttemptId !== attemptId) return metadata;
+            const next = { ...metadata };
+            delete next.usageLimitWaitV1;
+            return next;
+        };
+        await (this.canWriteOwnerMetadata()
+            ? this.updateMetadata(update) : this.metadataLock.inLock(() => this.updateSharedMetadataLocked(update)));
+    }
+
     /** Project only the observed model into the exact Session's shared metadata. */
     async publishObservedModelPresentation(agentId: string, modelId: string): Promise<void> {
         if (this.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1
@@ -6005,8 +6022,12 @@ export class ApiSessionClient extends EventEmitter {
      * What the Session's person saved in their record and Settings, which this computer can't read, from their own App or
      * terminal. The Session and its daemon follow the selected profile for this run. False: not all of it arrived.
      */
-    private async followPersonChoices({ permissionMode, actionChoices, approvalProfile }: SessionPersonChoicesV1): Promise<boolean> {
+    private async followPersonChoices({ permissionMode, actionChoices, approvalProfile, automaticUsageLimitWait }: SessionPersonChoicesV1): Promise<boolean> {
         if (this.hasOwnerMetadataAuthority()) return approvalProfile === undefined;
+        if (automaticUsageLimitWait !== undefined && this.isSessionKeyRuntime()) {
+            if (!this.ownerRuntimeFactsPublisher) return false;
+            await this.ownerRuntimeFactsPublisher({ automaticUsageLimitWait });
+        }
         const before = this.metadata?.permissionModeUpdatedAt;
         if (permissionMode) {
             await this.metadataLock.inLock(async () => {

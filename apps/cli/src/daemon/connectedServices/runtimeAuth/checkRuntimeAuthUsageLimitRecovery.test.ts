@@ -46,14 +46,21 @@ describe('checkRuntimeAuthUsageLimitRecovery', () => {
   it.each([['still used up', 'not_ready', 'waiting'], ['free again', 'continuation_enqueued', 'resumed_awaiting_proof']] as const)(
     'asks the account before its reset, after a token refresh too: %s', async (_name, answer, settled) => {
       const sessionId = 'manual-account-session';
-      const scheduler = new RuntimeAuthRecoveryScheduler({
+      const scheduler: RuntimeAuthRecoveryScheduler = new RuntimeAuthRecoveryScheduler({
         nowMs: () => 1_000,
         // The failure's own handler compares the credential revision, which every refresh changes.
         recover: async () => ({ status: 'recovery_superseded', reason: 'source_tuple_mismatch' }),
-        continueAfterUsageLimitReset: async (_intent, { probeRequired }) => ({ status: probeRequired ? answer : 'recovery_superseded' }),
+        continueAfterUsageLimitReset: async (intent, { probeRequired }) => {
+          if (!probeRequired) return { status: 'recovery_superseded' };
+          if (answer === 'continuation_enqueued') {
+            expect(await scheduler.recordInputContinuation({ sessionId, attemptId: intent.attemptId!, localId: 'continuation' })).toBe(true);
+          }
+          return { status: answer };
+        },
       });
       try {
-        const attempt = await scheduler.beginClassifiedFailure({ reportId: 'manual-account-report', sessionId, switchesThisTurn: 0,
+        const attempt = await scheduler.beginClassifiedFailure({
+          reportId: 'manual-account-report', sessionId, switchesThisTurn: 0, inputLocalId: 'interrupted-input',
           classification: { kind: 'usage_limit', limitCategory: 'usage_limit', serviceId: 'happier.agent.claude/claude-subscription',
             profileId: 'work', groupId: null, resetsAtMs: 5_000, retryAfterMs: null, quotaScope: 'account', providerLimitId: 'five_hour',
             action: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
