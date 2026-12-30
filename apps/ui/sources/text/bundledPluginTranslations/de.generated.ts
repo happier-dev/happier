@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "Der Run des Agenten endete vor dem Abschluss, daher kann diese Aufgabe wieder übernommen werden. Nichts, was er schon erledigt hat, geht verloren.",
   "plugins.triage.tasks.released.title": "Freigegeben",
   "plugins.triage.tasks.reorder": "Aufgabe verschieben",
+  "plugins.triage.tasks.reportBack": "An {discussion} zurückmelden",
+  "plugins.triage.tasks.reportBackToADiscussion": "An die Diskussion zurückmelden",
   "plugins.triage.tasks.review.addedAtSave": "Ergebnis beim Speichern als Aufgabe eingetragen",
   "plugins.triage.tasks.review.findings.one": "{count} Befund · Entscheidungen bleiben im Review",
   "plugins.triage.tasks.review.findings.other": "{count} Befunde · Entscheidungen bleiben im Review",

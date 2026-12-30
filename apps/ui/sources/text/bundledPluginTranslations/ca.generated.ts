@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "El Run de l’agent ha acabat abans d’hora, així que aquesta tasca es pot tornar a agafar. No es perd res del que ja ha fet.",
   "plugins.triage.tasks.released.title": "Alliberada",
   "plugins.triage.tasks.reorder": "Mou la tasca",
+  "plugins.triage.tasks.reportBack": "Informa de nou a {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Informa de nou a la discussió",
   "plugins.triage.tasks.review.addedAtSave": "Resultat afegit en desar-ho com a tasca",
   "plugins.triage.tasks.review.findings.one": "{count} troballa · les decisions es prenen a la revisió",
   "plugins.triage.tasks.review.findings.other": "{count} troballes · les decisions es prenen a la revisió",

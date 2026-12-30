@@ -11922,6 +11922,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "Запуск агента завершился раньше времени, поэтому эту задачу можно взять снова. Ничего из уже сделанного не потеряно.",
   "plugins.triage.tasks.released.title": "Освобождена",
   "plugins.triage.tasks.reorder": "Переместить задачу",
+  "plugins.triage.tasks.reportBack": "Сообщить результат в «{discussion}»",
+  "plugins.triage.tasks.reportBackToADiscussion": "Сообщить результат в обсуждении",
   "plugins.triage.tasks.review.addedAtSave": "Результат добавлен при сохранении как задачи",
   "plugins.triage.tasks.review.findings.one": "{count} замечание · решения принимаются в проверке",
   "plugins.triage.tasks.review.findings.other": "{count} замечаний · решения принимаются в проверке",

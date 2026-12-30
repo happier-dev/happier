@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "Le Run de l’agent s’est arrêté avant la fin : cette tâche peut être reprise. Rien de ce qu’il a déjà fait n’est perdu.",
   "plugins.triage.tasks.released.title": "Libérée",
   "plugins.triage.tasks.reorder": "Déplacer la tâche",
+  "plugins.triage.tasks.reportBack": "Rendre compte dans {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Rendre compte dans la discussion",
   "plugins.triage.tasks.review.addedAtSave": "Résultat ajouté lors de l’enregistrement comme tâche",
   "plugins.triage.tasks.review.findings.one": "{count} constat · les décisions restent dans la revue",
   "plugins.triage.tasks.review.findings.other": "{count} constats · les décisions restent dans la revue",

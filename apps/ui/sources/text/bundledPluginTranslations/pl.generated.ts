@@ -11922,6 +11922,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "Run agenta zakończył się przed ukończeniem, więc to zadanie można przejąć ponownie. Nic z tego, co już zrobił, nie przepada.",
   "plugins.triage.tasks.released.title": "Zwolnione",
   "plugins.triage.tasks.reorder": "Przenieś zadanie",
+  "plugins.triage.tasks.reportBack": "Zgłoś wynik w {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Zgłoś wynik w dyskusji",
   "plugins.triage.tasks.review.addedAtSave": "Wynik dodano przy zapisie jako zadanie",
   "plugins.triage.tasks.review.findings.one": "{count} ustalenie · decyzje pozostają w przeglądzie",
   "plugins.triage.tasks.review.findings.other": "{count} ustaleń · decyzje pozostają w przeglądzie",

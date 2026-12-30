@@ -11920,6 +11920,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.released.runEnded": "O Run do agente terminou antes de concluir, então esta tarefa pode ser assumida de novo. Nada do que ele já fez se perde.",
   "plugins.triage.tasks.released.title": "Liberada",
   "plugins.triage.tasks.reorder": "Mover tarefa",
+  "plugins.triage.tasks.reportBack": "Comunicar o resultado em {discussion}",
+  "plugins.triage.tasks.reportBackToADiscussion": "Comunicar o resultado na discussão",
   "plugins.triage.tasks.review.addedAtSave": "Resultado adicionado ao guardar como tarefa",
   "plugins.triage.tasks.review.findings.one": "{count} observação · as decisões ficam na revisão",
   "plugins.triage.tasks.review.findings.other": "{count} observações · as decisões ficam na revisão",
