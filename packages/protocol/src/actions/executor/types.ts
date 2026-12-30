@@ -3652,7 +3652,7 @@ export type ActionExecutorDeps = Readonly<{
   >;
   sessionList?: (args: Readonly<{
     context: ActionExecutorContext;
-    project?: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1;
+    project?: import('../../workspaces/workspaceRefV1.js').QualifiedProjectKeyV1 | 'current';
     query?: SessionListQueryV1;
     view?: SessionListViewV1;
     limit?: number;

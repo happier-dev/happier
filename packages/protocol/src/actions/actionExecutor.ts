@@ -4103,7 +4103,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const originationPreferenceFailure = resolveActionOriginationPreferenceFailureV1(actionId, ctx);
     if (originationPreferenceFailure) return originationPreferenceFailure;
 
-    const listAccessFailure = resolveActionSessionListAccessFailure(actionId, ctx);
+    const listAccessFailure = resolveActionSessionListAccessFailure(actionId, ctx, input);
     if (listAccessFailure) return listAccessFailure;
 
     const spec = getActionSpec(actionId);

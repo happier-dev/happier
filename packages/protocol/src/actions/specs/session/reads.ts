@@ -1,5 +1,6 @@
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
+import { decodeCurrentProjectSessionListCursorV1 } from '../../../sessions/listing/cursor.js';
 import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
 import { LegacySessionReadIncludeMetaSchema, SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetVoiceInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
@@ -8,7 +9,7 @@ import { ActionSessionAddressV1Schema } from '../../sessionAddressV1.js';
 import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { actionInputRefinementMessage } from '../../executor/actionInputValidation.js';
 import { z } from '../../../zodRuntimePolicy.js';
-import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
+import { SessionListCursorV1Schema, SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
 import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionResultV1Schema, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
 import { type ConversationTurnOriginV1 } from '../../../messages/structured/conversationTurnOriginV1.js';
@@ -162,9 +163,17 @@ export const SessionSkillCatalogListOutputSchema = lazyZodSchema(() => z.looseOb
  * admitted input through this owner instead of casting an untyped record into the listing
  * dependency's `SessionListQueryV1` parameter.
  */
+export const SessionListActionQueryV1Schema = lazyZodSchema(() => {
+  const cursor = z.optional(z.union([
+    SessionListCursorV1Schema,
+    z.string().check(z.refine((value) => decodeCurrentProjectSessionListCursorV1(value) !== null)),
+  ]));
+  return z.safeExtend(SessionListQueryV1Schema, { cursor, attentionCursor: cursor });
+});
+
 export const SessionListActionInputV1Schema = lazyZodSchema(() => z.strictObject({
-  project: z.optional(QualifiedProjectKeyV1Schema),
-  query: z.optional(z.lazy(() => SessionListQueryV1Schema)),
+  project: z.optional(z.union([QualifiedProjectKeyV1Schema, z.literal('current')])),
+  query: z.optional(SessionListActionQueryV1Schema),
   underSessionId: z.optional(z.string().check(z.trim(), z.minLength(1))),
   view: z.optional(SessionListViewV1Schema),
   limit: z.optional(z.number().check(z.int(), z.minimum(1), z.maximum(200))),

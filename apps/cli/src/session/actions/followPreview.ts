@@ -26,7 +26,7 @@ export function createSessionFollowPreview(params: Readonly<{
   credentials: StoredCredentials;
   isCredentialCurrent?: () => boolean | Promise<boolean>;
   resolveServerFeaturesSnapshot?: CliActionDepsParams['resolveServerFeaturesSnapshot'];
-  readWorkspaceRefs?: (input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => Promise<readonly WorkspaceRefV1[]>;
+  readWorkspaceRefs?: (input: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0], 'context' | 'signal'>) => Promise<readonly WorkspaceRefV1[]>;
   read: SessionListReader;
 }>): NonNullable<ActionExecutorDeps['sessionFollowPreview']> {
   async function preview(

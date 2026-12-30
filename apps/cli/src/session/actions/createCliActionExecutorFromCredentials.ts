@@ -2964,7 +2964,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return await executor.observeRecordedApprovalExecution({ ...args, signal });
       },
       prepare: async (...args) => {
-        const listAccessFailure = resolveActionSessionListAccessFailure(args[0], args[2]);
+        const listAccessFailure = resolveActionSessionListAccessFailure(args[0], args[2], args[1]);
         if (listAccessFailure) return { kind: 'settled' as const, result: listAccessFailure };
         const selection = args[0] === 'approval.request.decide'
           ? await readApprovalReplayCredentials(args[2]?.runtimeAccountId) : null;
@@ -3046,7 +3046,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return await executor.prepare(actionId, prepared.preparedSessionInput ?? input, context, options);
       },
       execute: async (...args) => withApprovalActionTrace(args[0], () => timeApprovalPhase<ActionExecuteResult>('approval.execute', async () => {
-        const listAccessFailure = resolveActionSessionListAccessFailure(args[0], args[2]);
+        const listAccessFailure = resolveActionSessionListAccessFailure(args[0], args[2], args[1]);
         if (listAccessFailure) return listAccessFailure;
         const [actionId, input, rawContext] = args;
         if (rawContext?.signal?.aborted || invocationSignal?.aborted) return actionFailure('cancelled');

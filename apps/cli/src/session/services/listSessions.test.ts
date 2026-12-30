@@ -21,16 +21,18 @@ import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotFor
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
   accountSettingsParse,
+  createActionExecutor,
   SessionAwarenessListResultV1Schema,
   encodeV2SessionListCursorV1,
   parseSessionListQueryActionResultV1,
   type SessionListQueryV1,
 } from '@happier-dev/protocol';
 
-const { bootstrapAccountSettingsContext, fetchAccountEncryptionCurrentness, fetchSessionById, fetchSessionsPage, fetchSessionsQueryPage } = vi.hoisted(() => ({
+const { bootstrapAccountSettingsContext, fetchAccountEncryptionCurrentness, fetchSessionById, fetchSessionRecordsBatch, fetchSessionsPage, fetchSessionsQueryPage } = vi.hoisted(() => ({
   bootstrapAccountSettingsContext: vi.fn(),
   fetchAccountEncryptionCurrentness: vi.fn(),
   fetchSessionById: vi.fn(),
+  fetchSessionRecordsBatch: vi.fn(),
   fetchSessionsPage: vi.fn(),
   fetchSessionsQueryPage: vi.fn(),
 }));
@@ -53,6 +55,7 @@ vi.mock('@/api/client/accountEncryptionCurrentness', async (importActual) => ({
 vi.mock('@/session/transport/http/sessionsHttp', async (importActual) => ({
   ...await importActual<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById,
+  fetchSessionRecordsBatch,
   fetchSessionsPage,
   fetchSessionsQueryPage,
 }));
@@ -104,6 +107,7 @@ describe('listSessions', () => {
       updatedAt: 1,
     });
     fetchSessionById.mockReset();
+    fetchSessionRecordsBatch.mockReset();
     fetchSessionsPage.mockReset();
     fetchSessionsQueryPage.mockReset();
   });
@@ -279,6 +283,51 @@ describe('listSessions', () => {
       expect(assignments?.has(sessionIds.at(-1)!)).toBe(false);
       expect(assignments?.size).toBe(SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS);
     } finally { get.mockRestore(); }
+  });
+
+  it('lists peers across accepted checkouts and pins the selection on the continuation', async () => {
+    const caller = createSessionRecordFixture({ id: 'caller', projectKey: 'checkout-a' });
+    const first = createSessionRecordFixture({ id: 'peer-a', projectKey: 'project' });
+    const second = createSessionRecordFixture({ id: 'peer-b', projectKey: 'checkout-b' });
+    const elsewhere = createSessionRecordFixture({ id: 'elsewhere', projectKey: 'other' });
+    const unknown = createSessionRecordFixture({ id: 'locked', metadata: 'unreadable-ciphertext' });
+    const cursor = encodeV2SessionListCursorV1('peer-a');
+    fetchSessionRecordsBatch.mockResolvedValueOnce(new Map([[caller.id, caller]]));
+    fetchSessionsPage.mockResolvedValueOnce({ sessions: [caller, first, unknown, elsewhere], nextCursor: cursor, hasNext: true });
+    fetchSessionsPage.mockResolvedValueOnce({ sessions: [second, elsewhere], nextCursor: null, hasNext: false });
+    const { listSessions } = await import('./listSessions');
+    const input = { credentials, accountSettings: null, includeSystem: true, resumableOnly: false,
+      currentProject: { serverId: 'home-a', sessionId: caller.id },
+      workspaceRefs: ['checkout-a', 'checkout-b'].map((id) => ({ id, serverId: 'home-a', projectKey: 'project',
+        machineId: id, rootPath: `/repos/${id}`, createdAtMs: 1 })) };
+    const page = await listSessions(input);
+    expect(page).toMatchObject({ sessions: [{ id: first.id }], projectFilterUnavailableCount: 1, hasNext: true });
+    expect(page.nextCursor).toEqual(expect.any(String));
+    const next = await listSessions({ ...input, cursor: page.nextCursor! });
+    expect(next).toMatchObject({ sessions: [{ id: second.id }], project: { serverId: 'home-a', projectKey: 'project' }, hasNext: false });
+    expect(fetchSessionsPage.mock.calls[1]?.[0]).toMatchObject({ cursor });
+    await expect(listSessions({ ...input, cursor: page.nextCursor!,
+      currentProject: { ...input.currentProject, sessionId: 'another-caller' } }))
+      .rejects.toMatchObject({ code: 'invalid_parameters' });
+    expect(fetchSessionRecordsBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns typed Project refusals through the Action before listing any peer', async () => {
+    const row = createSessionRecordFixture({ id: 'caller', metadata: 'unreadable-ciphertext' });
+    const { createSessionListActionDeps } = await import('../actions/sessionListActionDependency');
+    const executor = createActionExecutor(createSessionListActionDeps({ credentials, serverId: 'home-a',
+      readWorkspaceRefs: async () => [] }));
+    const context = { surface: 'agent', serverId: 'home-a', defaultSessionId: row.id,
+      actionCaller: { kind: 'session', sessionId: row.id, starterDepth: 0, turnDepth: 0 } } as const;
+    const list = (cursor?: string) => executor.execute('session.list', { project: 'current', ...(cursor ? { cursor } : {}) }, context);
+    fetchSessionRecordsBatch.mockResolvedValueOnce(new Map([[row.id, { ...row, projectKeyNone: true }]]));
+    await expect(list()).resolves.toMatchObject({ ok: false, errorCode: 'session_list_project_missing' });
+    fetchSessionRecordsBatch.mockResolvedValueOnce(new Map([[row.id, row]]));
+    await expect(list()).resolves.toMatchObject({ ok: false, errorCode: 'session_list_project_unresolved' });
+    fetchSessionRecordsBatch.mockResolvedValueOnce(new Map());
+    await expect(list()).resolves.toMatchObject({ ok: false, errorCode: 'session_unavailable' });
+    await expect(list(encodeV2SessionListCursorV1('peer'))).resolves.toMatchObject({ ok: false, errorCode: 'invalid_parameters' });
+    expect(fetchSessionsPage).not.toHaveBeenCalled();
   });
 
   it.each(['summary', 'awareness'] as const)('narrows Project %s from real opened owner metadata, not recipient or path guesses', async view => {

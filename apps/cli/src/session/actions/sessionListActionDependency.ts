@@ -12,7 +12,7 @@ import type { fetchSessionById, fetchSessionRuntimeManagedSubtreeQueryPage } fro
 import type { buildCliSessionRowModel } from '@/cli/output/session/buildCliSessionRowModel';
 import type { summarizeSessionRecord } from '@/cli/output/session/sessionSummary';
 import type { SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
-import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import type { CliActionDepsParams } from './cliActionDeps/types';
 import { createSessionFollowPreview } from './followPreview';
 import type { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -208,7 +208,7 @@ export function createRestrictedCurrentSessionListActionDependency(params: Reado
 
 /** One CLI/daemon adapter from the shared Action contract to Session listing. */
 export function createSessionListActionDeps(params: Readonly<{
-  readWorkspaceRefs?: (input: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]) => Promise<readonly WorkspaceRefV1[]>;
+  readWorkspaceRefs?: (input: Readonly<{ project?: QualifiedProjectKeyV1; context: Parameters<NonNullable<ActionExecutorDeps['sessionList']>>[0]['context']; signal?: AbortSignal }>) => Promise<readonly WorkspaceRefV1[]>;
   credentials: StoredCredentials;
   happyHomeDir?: string;
   includeResumeStatus?: boolean;
@@ -241,13 +241,20 @@ export function createSessionListActionDeps(params: Readonly<{
   exactRead?: Parameters<NonNullable<ActionExecutorDeps['sessionRead']>>[0]) => {
     const normalizedActiveOnly = activeOnly === true;
     const normalizedArchivedOnly = archivedOnly === true;
-    const [{ resolveExternalActionServerRequestHeaders }, { readRequesterAccountActionContext }, { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId }] = await Promise.all([import("@/api/externalActionExecutionAuthorization"), import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/server/serverProfiles")]);
+    const [{ resolveExternalActionServerRequestHeaders }, { readRequesterAccountActionContext, readRequesterAccountActionTransportContext }, { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId }] = await Promise.all([import("@/api/externalActionExecutionAuthorization"), import("@/daemon/sessionEncryption/requesterAccountActionContext"), import("@/server/serverProfiles")]);
     if ((requestedServerId && !await isServerProfileHomeIdentity(serverId, requestedServerId))
       || (context?.serverId && !await isServerProfileHomeIdentity(serverId, context.serverId))) {
       return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
     }
-    if (project && !await isServerProfileHomeIdentity(serverId, project.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
-    const qualifiedProject = project ? { ...project, serverId: await resolveServerProfileHomeIdentityId(serverId) ?? serverId } : undefined;
+    const namedProject = project === 'current' ? undefined : project;
+    if (namedProject && !await isServerProfileHomeIdentity(serverId, namedProject.serverId)) return { ok: false, errorCode: 'server_scope_mismatch', error: 'server_scope_mismatch' };
+    const projectHome = project ? await resolveServerProfileHomeIdentityId(serverId) ?? serverId : undefined;
+    const qualifiedProject = namedProject && projectHome ? { ...namedProject, serverId: projectHome } : undefined;
+    const currentProject = project === 'current' && projectHome && context.actionCaller?.kind === 'session'
+      ? { serverId: projectHome, sessionId: context.actionCaller.sessionId } : undefined;
+    if (project === 'current' && (!currentProject || !params.readWorkspaceRefs)) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+    }
     if (normalizedActiveOnly && normalizedArchivedOnly) {
       return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
     }
@@ -297,9 +304,13 @@ export function createSessionListActionDeps(params: Readonly<{
       && params.resolveAccountSettings
       ? params.resolveAccountSettings()
       : undefined;
-    const requester = filterCandidates ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization) : null;
+    const requester = filterCandidates ? readRequesterAccountActionContext(context.externalActionExecutionAuthorization)
+      : currentProject ? readRequesterAccountActionTransportContext(context.externalActionExecutionAuthorization) : null;
     if (filterCandidates && context.externalActionExecutionAuthorization && (!requester || !await requester.isCurrent())) {
       return { ok: false as const, errorCode: 'follow_rule_account_scope_unavailable', error: 'follow_rule_account_scope_unavailable' };
+    }
+    if (currentProject && context.externalActionExecutionAuthorization && !requester) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
     }
     const run = async () => {
       if (exactRead) {
@@ -312,7 +323,8 @@ export function createSessionListActionDeps(params: Readonly<{
       }
       const { listSessions } = await import("@/session/services/listSessions");
       return await listSessions({
-      ...(qualifiedProject ? { project: qualifiedProject, workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
+      ...(qualifiedProject || currentProject ? { project: qualifiedProject, currentProject,
+        workspaceRefs: await params.readWorkspaceRefs?.({ context, project: qualifiedProject, signal }) } : {}),
       ...(filterCandidates ? { filterCandidates, workspaceRefs, accountSettings: params.resolveAccountSettings?.() ?? null } : {}),
       credentials: requester?.credentials ?? params.credentials,
       happyHomeDir: params.happyHomeDir,
@@ -374,6 +386,9 @@ export function createSessionListActionDeps(params: Readonly<{
       const { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } =
         await import('@/daemon/sessionEncryption/requesterAccountActionProjection');
       if (!readProvenLimitedApiToken(authorization)) return read(input);
+      if (input.project === 'current') {
+        return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+      }
       const exactSessionMaterial = readRequesterApiTokenExactSessionMaterial(authorization, target.sessionId);
       if (!exactSessionMaterial) {
         return { ok: false, errorCode: 'encryption_material_unavailable', error: 'encryption_material_unavailable' };

@@ -6740,6 +6740,14 @@ function isSessionListHttpPurpose(verified: VerifiedExternalActionExecutionReque
     if (targetLimited && preview) return false;
     if (snapshotBatch) return !preview || verified.binding.sessionActionOrigin === undefined;
     const url = new URL(proof.path, 'http://home.invalid');
+    if (!preview && !targetLimited && verified.binding.sessionActionOrigin && proof.method.toUpperCase() === 'POST'
+        && proof.path === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) {
+        const rows = ProjectAccountRowListRequestV1Schema.safeParse(proof.body);
+        return rows.success && rows.data.serverId === verified.binding.serverIdentityId
+            && rows.data.kinds?.length === 1 && rows.data.kinds[0] === 'workspace-ref'
+            && rows.data.includeAuthoringSession === undefined
+            && (proof.routeInput === undefined || sameManagedInput(proof.routeInput, rows.data));
+    }
     if (proof.method.toUpperCase() === 'POST') return url.pathname === '/v2/sessions/query' && url.search === ''
         && SessionListQueryV1Schema.safeParse(proof.body).success;
     if (proof.method.toUpperCase() !== 'GET' || proof.body !== undefined) return false;

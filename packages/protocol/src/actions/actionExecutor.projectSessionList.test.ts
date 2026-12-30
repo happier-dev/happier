@@ -1,9 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { SessionListActionInputV1Schema } from './actionSpecs.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
+import { searchActionDiscoveryDefinitionsForSurface } from './actionCatalog.js';
+import { SESSION_LIST_ACTION_ID_V1 } from './actionIds.js';
 
 const project = { serverId: 'home-a', projectKey: 'anchor' };
 describe('session.list Project selection', () => {
+    it('finds the existing list Action when an agent asks about peers', () => {
+        const results = searchActionDiscoveryDefinitionsForSurface({ surface: 'agent',
+            query: 'is somebody already working on this here?', limit: 1 });
+        expect(results.map(result => result.id)).toEqual([SESSION_LIST_ACTION_ID_V1]);
+    });
+    it('uses the attested calling Session for current Project discovery', async () => {
+        const executor = createActionExecutor({ sessionList: async args => args.project === 'current'
+            ? { sessions: [], nextCursor: null, hasNext: false, project }
+            : { sessions: [{ id: 'outside-project' }], nextCursor: null, hasNext: false } });
+        const context = { surface: 'agent', serverId: 'home-a', defaultSessionId: 'caller',
+            actionCaller: { kind: 'session', sessionId: 'caller', starterDepth: 0, turnDepth: 0 } } as const;
+        expect(await executor.execute('session.list', { project: 'current' }, context))
+            .toMatchObject({ ok: true, result: { project, sessions: [] } });
+        expect(await executor.execute('session.list', { project: 'current' }, { ...context, actionCaller: undefined }))
+            .toMatchObject({ ok: false, errorCode: 'session_list_project_caller_required' });
+        expect(await executor.execute('session.list', { project: 'current' }, { ...context, sessionListAccess: 'current_session' }))
+            .toMatchObject({ ok: false, errorCode: 'session_list_project_filter_unsupported' });
+    });
     it('admits a qualified Project on the existing Action and rejects an unqualified identity', () => {
         expect(SessionListActionInputV1Schema.safeParse({ project }).success).toBe(true);
         expect(SessionListActionInputV1Schema.safeParse({ project: { projectKey: 'anchor' } }).success).toBe(false);

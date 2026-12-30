@@ -162,7 +162,7 @@ function projectMountedSessionSummary(
 
 export async function listSessionsForVoiceTool(params: Readonly<{
   context?: Pick<ActionExecutorContext, 'sessionListAccess'>;
-  project?: QualifiedProjectKeyV1;
+  project?: QualifiedProjectKeyV1 | 'current';
   limit?: number;
   cursor?: string | null;
   includeLastMessagePreview?: boolean;
@@ -171,6 +171,9 @@ export async function listSessionsForVoiceTool(params: Readonly<{
   serverId?: string | null;
   signal?: AbortSignal;
 }>) {
+  if (params.project === 'current') {
+    return { ok: false as const, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+  }
   if (params.serverId || params.view === 'awareness' || params.query || params.project) {
     const serverId = params.serverId ?? params.project?.serverId ?? getActiveServerSnapshot().serverId;
     const failure = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });

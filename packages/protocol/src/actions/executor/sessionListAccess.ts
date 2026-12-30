@@ -1,7 +1,7 @@
 import { EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1, EXECUTION_RUN_START_ACTION_ID_V1, isAgentCurrentSessionPermissionActionIdV1, isWorkflowReviewSessionScopeAction, SESSION_OPEN_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import type { ActionSpec } from '../specs/definition.js';
 import { isSessionStateFieldActionId } from '../sessionStateFieldActions.js';
-import { readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
+import { isUnapprovedWorkForAnotherPersonV1, readAccountChangeRefusalV1 } from '../actionRequestAttributionV1.js';
 import { normalizeSessionTargetV1, type SessionTargetV1 } from '../sessionTargetV1.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionContextualDefaults } from '../contextualDefaults.js';
@@ -189,8 +189,18 @@ export function resolveVoiceConversationListSessionScopeFailure(
 export function resolveActionSessionListAccessFailure(
   actionId: ActionId,
   context: ActionExecutorContext | undefined,
+  input?: unknown,
 ): ActionExecuteFailure | null {
   if (actionId !== 'session.list') return null;
+  if (readRecord(input).project === 'current') {
+    if (context?.sessionListAccess !== undefined || context && isUnapprovedWorkForAnotherPersonV1(context)) {
+      return { ok: false, errorCode: 'session_list_project_filter_unsupported', error: 'session_list_project_filter_unsupported' };
+    }
+    if (context?.actionCaller?.kind !== 'session' || !context.actionCaller.sessionId.trim()) {
+      return { ok: false, errorCode: 'session_list_project_caller_required', error: 'session_list_project_caller_required' };
+    }
+    return null;
+  }
   if (!isAutonomousSessionListSurface(context?.surface)) return null;
   if (hasMountedUiPluginOrigin(context)) return null;
   // A connected assistant, or an MCP client that uses this computer's own sign-in, lists for its Account.
