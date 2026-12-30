@@ -19448,7 +19448,12 @@ const ru: typeof en = {
         list: 'Список',
         board: 'Доска',
         map: 'Карта',
-        expandMap: 'Открыть карту рядом с сессией',
+        expand: 'Открыть на всю ширину',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `из ${total} агентов завершили работу`,
+        working: ({ count }: { count: string }) => `Работают: ${count}`,
+        label: 'Всё вместе',
     },
     comingUp: {
         automations: "Автоматизации",

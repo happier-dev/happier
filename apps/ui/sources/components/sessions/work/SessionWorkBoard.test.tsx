@@ -1,9 +1,12 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
 import { NO_SESSION_AGENT_ACTIVITY_ATTENTION, type AgentActivityEntry } from '@/sync/domains/session/agentActivity';
+
+import type { SessionWorkSources } from './sessionWorkSources';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -40,6 +43,34 @@ describe('SessionWorkBoard', () => {
         await screen.update(<SessionWorkBoard projection={projection} layout="columns" onOpenItem={onOpenItem} />);
         expect(text()).toContain('workStatus.pieces.done');
         expect(text()).not.toContain('workStatus.pieces.can_start');
+        await screen.unmount();
+    }, 180_000);
+
+    it('opens over the page with every agent in one picture, and takes the narrow form beside an open chat', async () => {
+        const { SessionWorkMapDetailsView } = await import('./SessionWorkMapDetailsView');
+        const { SessionWorkSourcesProvider } = await import('./sessionWorkSources');
+        const { projectWork } = await import('./workProjection');
+        const entries = [agent('live', 'running'), agent('asks', 'waiting'), agent('broke', 'failed'),
+            ...['a', 'b', 'c', 'd'].map(id => agent(id, 'succeeded'))];
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: entries, describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const sources = { sessionId: 'lead', serverId: 'home', projection, agentActivity: { subagents: [] } } as unknown as SessionWorkSources;
+        const screen = await renderScreen(<SessionWorkSourcesProvider value={sources}>
+            <SessionWorkMapDetailsView sessionId="lead" serverId="home" scopeId="scope" />
+        </SessionWorkSourcesProvider>);
+        const resize = (width: number) => act(async () => {
+            screen.findHostByTestId('session-work-wide-width')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width, height: 0 } } });
+        });
+        await resize(900);
+        const overview = screen.getTextContent(screen.findHostByTestId('session-work-overview')!);
+        // Four of seven are done; the one that failed is not among them.
+        expect(overview).toContain('4');
+        expect(screen.findHostByTestId('session-work-board:column:waiting')).not.toBeNull();
+        await resize(360);
+        expect(screen.findHostByTestId('session-work-board:column:waiting')).toBeNull();
+        expect(screen.findHostByTestId('session-work-board:column:needs_you')).not.toBeNull();
         await screen.unmount();
     }, 180_000);
 });

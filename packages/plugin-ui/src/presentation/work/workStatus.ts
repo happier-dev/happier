@@ -113,7 +113,7 @@ export function softenHappierWorkColor(color: string, alpha: number, ground = 't
   const hex = /^#([0-9a-fA-F]{6})$/u.exec(color.trim());
   if (!hex) return null;
   const value = parseInt(hex[1]!, 16);
-  return `rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, ${alpha})`;
+  return layOver(`rgba(${(value >> 16) & 0xff}, ${(value >> 8) & 0xff}, ${value & 0xff}, ${alpha})`, ground);
 }
 
 /** A translucent tint laid over an opaque fill, as the one opaque colour it shows; unparseable input keeps the tint. */

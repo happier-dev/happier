@@ -89,7 +89,12 @@ export const en = {
         list: 'List',
         board: 'Board',
         map: 'Map',
-        expandMap: 'Open the map beside the session',
+        expand: 'Open over the whole width',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `of ${total} agents are done`,
+        working: ({ count }: { count: string }) => `${count} working`,
+        label: 'All of it',
     },
     questions: {
         send: ({ count }: { count: number }) => count === 0 ? 'Send' : `Send ${count} now`,

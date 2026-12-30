@@ -19291,7 +19291,12 @@ const zhHans: typeof en = {
         list: '列表',
         board: '看板',
         map: '地图',
-        expandMap: '在会话旁打开地图',
+        expand: '以整个宽度打开',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `/ ${total} 个代理已完成`,
+        working: ({ count }: { count: string }) => `${count} 个正在工作`,
+        label: '全部',
     },
     comingUp: {
         automations: "自动化",

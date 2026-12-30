@@ -19305,7 +19305,12 @@ const es: typeof en = {
         list: 'Lista',
         board: 'Tablero',
         map: 'Mapa',
-        expandMap: 'Abrir el mapa junto a la sesión',
+        expand: 'Abrir a todo el ancho',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `de ${total} agentes han terminado`,
+        working: ({ count }: { count: string }) => `${count} trabajando`,
+        label: 'Todo en conjunto',
     },
     comingUp: {
         automations: "Automatizaciones",

@@ -19312,7 +19312,12 @@ const zhHant: typeof en = {
         list: '清單',
         board: '看板',
         map: '地圖',
-        expandMap: '在工作階段旁開啟地圖',
+        expand: '以整個寬度打開',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `/ ${total} 個代理已完成`,
+        working: ({ count }: { count: string }) => `${count} 個正在工作`,
+        label: '全部',
     },
     comingUp: {
         automations: "自動化",

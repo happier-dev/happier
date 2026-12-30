@@ -1058,6 +1058,7 @@ describe('phone Work List → Map', () => {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
         });
         try {
+            await screen.pressByTestIdAsync('session-work-wide-view:map');
             expect(screen.findHostByTestId('session-work-map-details-node-session:mapped-child')).not.toBeNull();
             // The lead goes by its Crew row's name, as it does in the list.
             expect(screen.getTextContent()).toContain('Release crew');
@@ -1100,7 +1101,7 @@ describe('phone Work List → Map', () => {
     it.each(['phone', 'desktop'] as const)('applies author intents to the mounted Work view on %s, retains disclosure across view switches, and retires on unmount', async device => {
         deviceDimensions.width = device === 'phone' ? 390 : 1400;
         const connection = await restoreServerAccountForTest({
-            serverUrl: 'https://work-presentation.test', serverIdentityId: 'srv_work_presentation', accountId: 'account',
+            serverUrl: `https://work-presentation-${device}.test`, serverIdentityId: `srv_work_presentation_${device}`, accountId: 'account',
             request: async url => {
                 const path = new URL(String(url)).pathname;
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
@@ -1133,6 +1134,9 @@ describe('phone Work List → Map', () => {
             const scroll = screen.findHostByTestId('session-work-scroll');
             // This Session has no Goal editor, including when Work is opened directly on a phone.
             expect(screen.getTextContent()).not.toContain('session.workState.goal.title');
+            // Seven at work open with their Board; what this Session was last shown as stays its own.
+            expect(screen.findByTestId('session-work-board-scope')).not.toBeNull();
+            await screen.pressByTestIdAsync('session-work-view:list');
             expect(screen.findByTestId('session-work-state-recent-more')).not.toBeNull();
             expect(await apply(workIntents.recent)).toEqual({ status: 'applied' });
             expect(screen.findByTestId('session-work-state-recent-more')).toBeNull();
@@ -1152,7 +1156,7 @@ describe('phone Work List → Map', () => {
             expect(await apply(workIntents.expand)).toEqual({ status: device === 'phone' ? 'unavailable' : 'applied' });
             if (device === 'desktop') {
                 expect(pane?.scopeState?.details?.tabs.some(tab => tab.key === 'sessionWorkMap:lead')).toBe(true);
-                // Expansion lends the Map to Details without changing the sidebar's local preference.
+                // Expansion lends the Map to Details; the sidebar shows its List meanwhile.
                 expect(screen.findByTestId('session-work-map-node-session:mapped-child')).toBeNull();
                 expect(await apply(workIntents.list)).toEqual({ status: 'unchanged' });
                 await act(async () => { pane!.closeDetails(); });
@@ -1164,7 +1168,9 @@ describe('phone Work List → Map', () => {
                 expect(await apply(workIntents.expand)).toEqual({ status: 'applied' });
                 expect(screen.findByTestId('session-work-map-node-session:mapped-child')).toBeNull();
                 await act(async () => { pane!.closeDetailsTab('sessionWorkMap:lead'); });
-                expect(await apply(workIntents.list)).toEqual({ status: 'unchanged' });
+                // The Session keeps one choice for both places: the Map that was open wide stays the pane's view.
+                expect(screen.findHostByTestId('session-work-map-node-session:mapped-child')).not.toBeNull();
+                expect(await apply(workIntents.list)).toEqual({ status: 'applied' });
                 expect(screen.findByTestId('session-work-map-node-session:mapped-child')).toBeNull();
 
                 // Selecting another Details tab unmounts the expanded Map and restores the prior Map.
@@ -1471,6 +1477,7 @@ describe('Work pane after a child was archived', () => {
             wrapper: ({ children }) => <InjectedAuthProvider credentials={connection.credentials}>{children}</InjectedAuthProvider>,
         });
         try {
+            await screen.pressByTestIdAsync('session-work-wide-view:map');
             expect(screen.findHostByTestId('session-work-map-details-node-session:mapped-child')).not.toBeNull();
             expect(isSessionListRowVisible(child.id, serverId, 'session')).toBe(true);
             await screen.update(work(false));

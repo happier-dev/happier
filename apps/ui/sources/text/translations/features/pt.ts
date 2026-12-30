@@ -19400,7 +19400,12 @@ const pt: typeof en = {
         list: 'Lista',
         board: 'Quadro',
         map: 'Mapa',
-        expandMap: 'Abrir o mapa ao lado da sessão',
+        expand: 'Abrir em toda a largura',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `de ${total} agentes terminaram`,
+        working: ({ count }: { count: string }) => `${count} a trabalhar`,
+        label: 'O conjunto',
     },
     comingUp: {
         automations: "Automações",

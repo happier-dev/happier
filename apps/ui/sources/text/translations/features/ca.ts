@@ -19406,7 +19406,12 @@ const ca: typeof en = {
         list: 'Llista',
         board: 'Tauler',
         map: 'Mapa',
-        expandMap: 'Obre el mapa al costat de la sessió',
+        expand: 'Obre a tota l’amplada',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `de ${total} agents han acabat`,
+        working: ({ count }: { count: string }) => `${count} treballant`,
+        label: 'Tot plegat',
     },
     comingUp: {
         automations: "Automatitzacions",

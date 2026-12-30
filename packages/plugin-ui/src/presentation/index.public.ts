@@ -1541,6 +1541,13 @@ export {
   type PieceGroupInput,
 } from './work/pieces/pieceGroup.js';
 export {
+  PiecePicture,
+  PiecePictureMini,
+  type PiecePictureGroup,
+  type PiecePictureProps,
+  type PiecePictureWords,
+} from './work/pieces/PiecePicture.js';
+export {
   HAPPIER_WORK_PANE_METRICS,
   HAPPIER_WORK_TEXT,
   resolveHappierWorkTextStep,

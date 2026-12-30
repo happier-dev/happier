@@ -19351,7 +19351,12 @@ const ja: typeof en = {
         list: 'リスト',
         board: 'ボード',
         map: 'マップ',
-        expandMap: 'セッションの横にマップを開く',
+        expand: '全幅で開く',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `/ ${total} エージェントが完了`,
+        working: ({ count }: { count: string }) => `${count} 件が作業中`,
+        label: '全体',
     },
     comingUp: {
         automations: "オートメーション",

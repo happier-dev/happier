@@ -19443,7 +19443,12 @@ const fr: typeof en = {
         list: 'Liste',
         board: 'Tableau',
         map: 'Carte',
-        expandMap: 'Ouvrir la carte à côté de la session',
+        expand: 'Ouvrir sur toute la largeur',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `sur ${total} agents ont terminé`,
+        working: ({ count }: { count: string }) => `${count} au travail`,
+        label: 'L’ensemble',
     },
     comingUp: {
         automations: "Automatisations",

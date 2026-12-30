@@ -6,6 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useShallow } from 'zustand/react/shallow';
 import { readSessionCrewRowTitleV1, readSessionRolesV1, type SessionCrewRowV1, type SessionCrewSourceV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 
+import { usePaneMainColumn } from '@/components/appShell/panes/mainColumn/usePaneMainColumn';
 import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeaderSlot';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -84,7 +85,9 @@ import { useSessionWorkMap } from './useSessionWorkMap';
 import { showPutUnderSessionModal } from './PutUnderSessionModal';
 import { SessionCrewRowSheet } from './SessionCrewRowSheet';
 import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkOverview, WORK_OVERVIEW_MIN } from './SessionWorkOverview';
 import { SessionWorkMapView } from './SessionWorkMapView';
+import { useWorkViewPreference, type WorkViewKind } from './workViewPreference';
 import { useSessionWorkMenuActions } from './sessionWorkMenuActions';
 import { useSessionLineage } from './sessionLineage';
 import { createSessionWorkMapDetailsTab, isSessionWorkMapDetailsResource } from './SessionWorkMapDetailsView';
@@ -110,7 +113,7 @@ import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import {
     groupWorkByState, resolveWorkMachineNotices, resolveWorkReadPresentation, resolveWorkTitleTailStarts,
-    type WorkItem, type WorkStateGroups,
+    type WorkItem, type WorkProjection, type WorkStateGroups,
 } from './workProjection';
 
 /**
@@ -161,7 +164,7 @@ const stylesheet = StyleSheet.create(() => ({
         flexDirection: 'row',
         gap: 8,
     },
-    // The pane header's own action rhythm (PaneHeader `actions`): List | Map · ⤢ · + sit as tightly as
+    // The pane header's own action rhythm (PaneHeader `actions`): ⤢ · + sit as tightly as
     // its icon buttons so the live line ("2 sessions") keeps its room at the sidebar's narrowest width;
     // the line truncates before any control is dropped (lab `convo-W7`).
     viewTabs: {
@@ -293,8 +296,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [lifetime?.scope, openLauncherDetails, resolvePluginTranslation, session]);
     const onLaunchTeammate = hasSessionTeammateLauncher(session, lifetime?.scope ?? null) ? launchTeammate : null;
 
-    // The views show the same work, with the selected view held while the pane lives.
-    const [preferredView, setView] = React.useState<'list' | 'board' | 'map'>('list');
+    // List | Board | Map are views of the same work; the choice stays for this Session on this device. Before
+    // one is made a larger job starts with its Board, where a long list no longer says at a glance where things stand.
+    const [preferredView, setView] = useWorkViewPreference(lifetime?.scope ?? null, props.sessionId,
+        projection && countWork(projection) >= WORK_OVERVIEW_MIN ? 'board' : 'list');
     const pane = useAppPaneScope(props.scopeId, selectSessionWorkDetailsStructure);
     const details = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView({ ...pane.scopeState, tabState: EMPTY_DETAILS_TAB_STATE }) : undefined),
@@ -317,6 +322,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [props.sessionId, router, sessionServerId]);
     // Rows that carry live content (a working run's mini-map) mount it only while on screen here.
     const workViewport = useWorkScrollViewport(scrollRef);
+    // The Board mounts only the cards near the window of this same scroller.
     const nearViewport = React.useMemo(() => createScrollViewNearViewportTracker(scrollRef, false), []);
     // Unsent starts lead the list until their first Send (the Start row): the tabs open beside the
     // Session, and the text kept on the Session's draft when no tab shows it (a phone, a closed tab).
@@ -414,25 +420,39 @@ export const SessionWorkView = React.memo((props: Readonly<{
     const controlsAvailable = presented && stepRunId === null && !nothingYet;
     const closeDetailsTab = pane.closeDetailsTab;
     const openDetailsTab = pane.openDetailsTab;
-    const selectWorkView = React.useCallback((next: 'list' | 'board' | 'map'): CurrentSessionPresentationIntentResultV1 => {
+    const selectWorkView = React.useCallback((next: WorkViewKind): CurrentSessionPresentationIntentResultV1 => {
         if (!controlsAvailable) return { status: 'unavailable' };
         if (next === view) return { status: 'unchanged' };
         if (next !== 'list' && expandedMapTab) closeDetailsTab(expandedMapTab.key);
         setView(next);
         return { status: 'applied' };
-    }, [closeDetailsTab, controlsAvailable, expandedMapTab, view]);
-    const openMapInDetails = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
+    }, [closeDetailsTab, controlsAvailable, expandedMapTab, setView, view]);
+    const mainColumn = usePaneMainColumn();
+    const openWide = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!controlsAvailable || !canExpandMap) return { status: 'unavailable' };
         openDetailsTab(createSessionWorkMapDetailsTab({ sessionId: props.sessionId }), { intent: 'pinned' });
+        // The work takes the chat's place, and gives it back when its tab closes (also after a reload in between).
+        if (mainColumn?.canHide) mainColumn.setHidden(true);
         return { status: 'applied' };
-    }, [canExpandMap, controlsAvailable, openDetailsTab, props.sessionId]);
-    // The view switch remains with the pane while its work scrolls.
+    }, [canExpandMap, controlsAvailable, mainColumn, openDetailsTab, props.sessionId]);
+    const wideOpen = Boolean(expandedMapTab);
+    const wasWideOpen = React.useRef(wideOpen);
+    React.useEffect(() => {
+        if (wasWideOpen.current && !wideOpen && mainColumn?.hidden) mainColumn.setHidden(false);
+        wasWideOpen.current = wideOpen;
+    }, [mainColumn, wideOpen]);
+    const openMapInDetails = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
+        const result = openWide();
+        if (result.status === 'applied') setView('map');
+        return result;
+    }, [openWide, setView]);
+    // One rule for every width: the switch exists only while there is live work to show; an invitation or
+    // archived-only Session has nothing to switch.
+    const phone = deviceType === 'phone';
     const viewTabs = (
         <SegmentedTabBar
             testIDPrefix="session-work-view"
             accessibilityLabel={t('sessionWork.view.a11y')}
-            // The pane header's List | Map is the regular control (lab `convo-W2`), not the compact one:
-            // its 10 px labels read smaller than every other word in the pane.
             segmentSizing="equal"
             tabs={[
                 { id: 'list' as const, label: t('sessionWork.view.list') },
@@ -612,9 +632,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     testID="session-work-expand-map"
                     iconName="arrows-out"
                     variant="plain"
-                    accessibilityLabel={t('sessionWork.view.expandMap')}
-                    tooltip={t('sessionWork.view.expandMap')}
-                    onPress={openMapInDetails}
+                    accessibilityLabel={t('sessionWork.view.expand')}
+                    tooltip={t('sessionWork.view.expand')}
+                    onPress={openWide}
                 />
             ) : null}
             <View collapsable={false}>
@@ -628,7 +648,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
                 />
             </View>
         </View>
-    ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openMapInDetails, openTriggers, stepRunId, styles.headerActions]);
+    ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openTriggers, openWide, stepRunId, styles.headerActions]);
     usePaneHeaderSlotContent(React.useMemo(
         () => ({ line: headerLine, action: headerAction, menuActions }),
         [headerAction, headerLine, menuActions],
@@ -779,6 +799,8 @@ export const SessionWorkView = React.memo((props: Readonly<{
                     }}
                 />
             ) : null}
+            {/* The views stand on their own line above the work, and stay there while it scrolls: beside the title there is
+                no room for four of them and what is going on. */}
             {stepRunId || nothingYet ? null : <View style={[styles.viewTabs, { maxWidth: columnMaxWidth }]}>{viewTabs}</View>}
             <PluginUiScrollActivityProvider tracker={nearViewport}>
             <WorkViewportContext.Provider value={workViewport.viewport}>
@@ -902,9 +924,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
                             )}
                         </View>
                         </HappierSurfaceStateFit.Provider>
-                    ) : showsBoard && projection ? (
-                        <SessionWorkBoard projection={projection} layout="stacked" onOpenItem={pressItem} />
-                    ) : view === 'map' && workMap && projection ? (
+                    ) : showsBoard && projection ? (<>
+                        <SessionWorkOverview projection={projection} size="pane" onOpenItem={pressItem} />
+                        <SessionWorkBoard projection={projection} layout={phone ? 'tabs' : 'stacked'} onOpenItem={pressItem} />
+                    </>) : view === 'map' && workMap && projection ? (
                         <SessionWorkMapView map={workMap} projection={projection} showFacts={false} testIDPrefix="session-work-map" onOpenItem={openItem} canOpenItem={canOpenItem} />
                     ) : stateGroups ? (
                         WORK_STATE_SECTIONS.map((section) => (
@@ -955,6 +978,9 @@ export const SessionWorkView = React.memo((props: Readonly<{
         </View>
     );
 });
+
+const countWork = (projection: WorkProjection) =>
+    projection.sessions.length + projection.workflows.length + projection.backgroundRuns.length + projection.agents.length;
 
 const INVITE_ASKS = ['review', 'plan', 'delegate'] as const;
 

@@ -1,0 +1,74 @@
+import { expect, it } from 'vitest';
+import {
+  layoutPiecePicture,
+  layoutPiecePictureMini,
+  layoutPiecePictureOpen,
+  layoutPiecePictureRows,
+  type PiecePictureLayout,
+  type PiecePictureMark,
+} from './piecePictureLayout.js';
+
+function expectPlaced(layout: PiecePictureLayout, marks: readonly PiecePictureMark[]) {
+  expect(layout.boxes.map(box => box.key).sort()).toEqual(marks.map(mark => mark.key).sort());
+  for (const box of layout.boxes) {
+    expect(box.size).toBeGreaterThan(0);
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.size).toBeLessThanOrEqual(layout.width + 0.000001);
+  }
+}
+
+it.each([140, 250])('places every one of %i pieces once in wide, narrow and opened views', size => {
+  const marks: PiecePictureMark[] = Array.from({ length: size }, (_, index) => ({
+    key: String(index), state: 'can_start', step: Math.floor(index / 2),
+  }));
+  const groups = Array.from({ length: 5 }, (_, index) => ({
+    key: String(index),
+    marks: marks.filter((_, position) => position % 5 === index),
+  }));
+  expectPlaced(layoutPiecePicture(groups, 920), marks);
+  const opened = layoutPiecePicture(groups, 920, '2');
+  expectPlaced(opened, marks);
+  // This width has room for the original mark size and its 1.5px outline.
+  expect(Math.min(...opened.boxes.map(box => box.size))).toBeGreaterThanOrEqual(2);
+  expectPlaced(layoutPiecePictureRows(groups, 360), marks);
+  expectPlaced(layoutPiecePictureOpen(groups[2]!, 360), groups[2]!.marks);
+});
+
+it('orders steps from left to right, keeps the empty phase between its neighbours, and gives finished work the ground', () => {
+  const groups = [
+    { key: 'first', marks: [
+      { key: 'later', state: 'waiting', step: 3 },
+      { key: 'waiting', state: 'waiting', step: 1 },
+      { key: 'done', state: 'done', step: 1 },
+    ] },
+    { key: 'empty', marks: [] },
+    { key: 'last', marks: [{ key: 'other', state: 'can_start', step: 0 }] },
+  ] satisfies Array<{ key: string; marks: PiecePictureMark[] }>;
+  const layout = layoutPiecePicture(groups, 450);
+  const [first, empty, last] = layout.spans;
+  expect(first!.x + first!.width).toBeLessThan(empty!.x);
+  expect(empty!.width).toBeGreaterThan(0);
+  expect(empty!.x + empty!.width).toBeLessThan(last!.x);
+  const [done, waiting, later] = ['done', 'waiting', 'later'].map(key => layout.boxes.find(box => box.key === key)!);
+  expect(done!.x).toBe(waiting!.x);
+  expect(done!.x).toBeLessThan(later!.x);
+  expect(done!.y + done!.size).toBeCloseTo(layout.height);
+  expect(waiting!.y).toBeLessThan(done!.y);
+
+  const opened = layoutPiecePicture(groups, 450, 'first');
+  expect(opened.boxes.find(box => box.key === 'done')!.size).toBeGreaterThan(done!.size);
+  expectPlaced(opened, groups.flatMap(group => group.marks));
+});
+
+it('keeps the miniature dimensions and mark size stable when the same pieces change state', () => {
+  const marks: PiecePictureMark[] = [
+    { key: 'a', state: 'waiting', step: 0 },
+    { key: 'b', state: 'can_start', step: 0 },
+    { key: 'c', state: 'working', step: 1 },
+  ];
+  const before = layoutPiecePictureMini(marks);
+  const after = layoutPiecePictureMini(marks.map(mark => ({ ...mark, state: 'done' })));
+  expect(after.width).toBe(before.width);
+  expect(after.height).toBe(before.height);
+  expect(after.boxes.map(box => box.size)).toEqual(before.boxes.map(box => box.size));
+});

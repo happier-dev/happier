@@ -19409,7 +19409,12 @@ const de: typeof en = {
         list: 'Liste',
         board: 'Board',
         map: 'Karte',
-        expandMap: 'Karte neben der Session öffnen',
+        expand: 'Über die ganze Breite öffnen',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `von ${total} Agenten sind fertig`,
+        working: ({ count }: { count: string }) => `${count} arbeiten`,
+        label: 'Das Ganze',
     },
     comingUp: {
         automations: "Automatisierungen",

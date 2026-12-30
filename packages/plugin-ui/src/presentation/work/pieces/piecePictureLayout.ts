@@ -1,0 +1,169 @@
+import type { PieceGroup } from './pieceGroup.js';
+
+/** One piece as the picture draws it: never an agent, always one Task, item or named part. */
+export type PiecePictureMark = Readonly<{
+  key: string;
+  /** `unread`: outside this job, and nobody here can read its state. `new` and `gone`: what a proposed change adds or drops. */
+  state: PieceGroup | 'unread' | 'new' | 'gone';
+  /** Its step inside its group: pieces that can be done side by side share one. */
+  step: number;
+  /** Not a part of the job, only waited for: drawn round. */
+  outside?: boolean;
+}>;
+
+export type PiecePictureBox = Readonly<{ key: string; x: number; y: number; size: number; mark: PiecePictureMark }>;
+export type PiecePictureSpan = Readonly<{ key: string; x: number; width: number; y: number; height: number }>;
+export type PiecePictureLayout = Readonly<{
+  width: number;
+  height: number;
+  boxes: readonly PiecePictureBox[];
+  /** The ground each group stands on (its row where the picture is narrow). */
+  spans: readonly PiecePictureSpan[];
+}>;
+
+const GAP = 3;
+const GROUP_GAP = 22;
+const MARK_MIN = 2;
+const MARK_MAX = 24;
+const COLUMN_MAX = 9;
+/** An empty or tiny group still has room for its name. */
+const GROUP_COLUMNS_MIN = 3;
+const ROW_GAP = 2.5;
+const ROW_MARK_MAX = 11.5;
+const ROW_MARK_MIN = 7;
+const ROW_LINES = 3;
+export const PIECE_PICTURE_ROW_LABEL_PX = 112;
+export const PIECE_PICTURE_ROW_PADDING_PX = 7;
+export const PIECE_PICTURE_ROW_MIN_PX = 54;
+const OPEN_COLUMNS = 10;
+const OPEN_GAP = 5;
+/** Beside a group's name. */
+const MINI_MARK = 4;
+const MINI_GAP = 1.5;
+const OPEN_MARK_MAX = 34;
+/** An opened group's marks beside the others'. */
+const OPEN_WEIGHT = 2;
+
+type Group = Readonly<{ key: string; marks: readonly PiecePictureMark[] }>;
+
+/** A column fills from the ground: what is finished, then what moves, then what asks or can begin, and what waits on top. */
+const GROUND: Readonly<Record<PiecePictureMark['state'], number>> = {
+  done: 0, canceled: 1, ready_for_review: 2, working: 3, stopped: 4, needs_you: 5, can_start: 6, waiting: 7, unread: 8, new: 9, gone: 10,
+};
+
+/** Columns in the order the pieces can be done; a step too high for one column is folded into several. */
+export function stackPieceColumns(marks: readonly PiecePictureMark[], max = COLUMN_MAX): PiecePictureMark[][] {
+  const steps = new Map<number, PiecePictureMark[]>();
+  for (const mark of marks) {
+    const step = steps.get(mark.step);
+    if (step === undefined) steps.set(mark.step, [mark]);
+    else step.push(mark);
+  }
+  return [...steps].sort(([left], [right]) => left - right).flatMap(([, step]) => {
+    const pieces = [...step].sort((left, right) => GROUND[left.state] - GROUND[right.state]);
+    const columns = Math.ceil(pieces.length / max);
+    return Array.from({ length: columns }, (_, column) => pieces.filter((_piece, index) => index % columns === column));
+  });
+}
+
+/** Small, beside a group's name: the same columns with a mark's size and gap fixed. It is read as a shape, never pressed. */
+export function layoutPiecePictureMini(marks: readonly PiecePictureMark[]): Omit<PiecePictureLayout, 'spans'> {
+  const columns = stackPieceColumns(marks);
+  const step = MINI_MARK + MINI_GAP;
+  const height = Math.max(1, ...columns.map(column => column.length)) * step - MINI_GAP;
+  return { width: Math.max(1, columns.length) * step - MINI_GAP, height, boxes: columns.flatMap((column, at) => column.map((mark, row) => ({
+    key: mark.key, x: at * step, y: height - row * step - MINI_MARK, size: MINI_MARK, mark,
+  }))) };
+}
+
+/** Wide: every group stands on its own ground, side by side, columns growing upwards. */
+export function layoutPiecePicture(groups: readonly Group[], width: number, openKey?: string): PiecePictureLayout {
+  const columns = groups.map(group => stackPieceColumns(group.marks));
+  const weight = (index: number) => groups[index]!.key === openKey ? OPEN_WEIGHT : 1;
+  const units = columns.map((group, index) => Math.max(group.length, GROUP_COLUMNS_MIN) * weight(index));
+  const groupGap = Math.min(GROUP_GAP, width / Math.max(1, groups.length));
+  const available = width - groupGap * Math.max(0, groups.length - 1);
+  // The opened group grows out of the others' room; without one every mark has the same size.
+  const largest = openKey === undefined ? MARK_MAX : OPEN_MARK_MAX;
+  const unit = Math.min((largest + GAP) / (openKey === undefined ? 1 : OPEN_WEIGHT), available / Math.max(1, units.reduce((sum, count) => sum + count, 0)));
+  const pitches = groups.map((_group, index) => unit * weight(index));
+  // Give up the gap first so dense columns keep room for the mark's outline.
+  const gaps = pitches.map(pitch => Math.min(GAP, Math.max(0, pitch - MARK_MIN)));
+  const sizes = pitches.map((pitch, index) => pitch - gaps[index]!);
+  const height = Math.max(1, ...columns.map((group, index) => Math.max(1, ...group.map(column => column.length)) * pitches[index]! - gaps[index]!));
+  const boxes: PiecePictureBox[] = [];
+  const spans: PiecePictureSpan[] = [];
+  let x = 0;
+  columns.forEach((group, index) => {
+    const spanWidth = unit * units[index]!;
+    const size = sizes[index]!;
+    spans.push({ key: groups[index]!.key, x, width: spanWidth, y: 0, height });
+    group.forEach((column, at) => column.forEach((mark, row) => boxes.push({
+      key: mark.key, x: x + at * pitches[index]!, y: height - size - row * pitches[index]!, size, mark,
+    })));
+    x += spanWidth + groupGap;
+  });
+  return { width, height, boxes, spans };
+}
+
+/** Narrow: one row per group, its name at the left; full columns from the left, what waits longest at the end. */
+export function layoutPiecePictureRows(groups: readonly Group[], width: number): PiecePictureLayout {
+  const room = Math.max(1, width - PIECE_PICTURE_ROW_LABEL_PX);
+  const largest = Math.max(1, ...groups.map(group => group.marks.length));
+  const fit = room / Math.ceil(largest / ROW_LINES) - ROW_GAP;
+  const size = Math.max(ROW_MARK_MIN, Math.min(ROW_MARK_MAX, fit));
+  const lines = Math.max(ROW_LINES, Math.ceil(largest / Math.max(1, Math.floor((room + ROW_GAP) / (size + ROW_GAP)))));
+  const boxes: PiecePictureBox[] = [];
+  const spans: PiecePictureSpan[] = [];
+  let y = 0;
+  for (const group of groups) {
+    const ordered = stackPieceColumns(group.marks).flat();
+    const used = Math.min(lines, Math.max(ROW_LINES, Math.ceil(ordered.length / Math.max(1, Math.floor((room + ROW_GAP) / (size + ROW_GAP))))));
+    const drawn = used * (size + ROW_GAP) - ROW_GAP;
+    const height = Math.max(PIECE_PICTURE_ROW_MIN_PX, drawn + PIECE_PICTURE_ROW_PADDING_PX * 2);
+    const top = y + (height - drawn) / 2;
+    spans.push({ key: group.key, x: 0, width, y, height });
+    ordered.forEach((mark, index) => boxes.push({
+      key: mark.key, x: PIECE_PICTURE_ROW_LABEL_PX + Math.floor(index / used) * (size + ROW_GAP),
+      y: top + (index % used) * (size + ROW_GAP), size, mark,
+    }));
+    y += height;
+  }
+  return { width, height: y, boxes, spans };
+}
+
+/** Narrow, one group opened: the same marks, big enough for a finger. */
+export function layoutPiecePictureOpen(group: Group, width: number): PiecePictureLayout {
+  const size = Math.min(OPEN_MARK_MAX, (width - OPEN_GAP * (OPEN_COLUMNS - 1)) / OPEN_COLUMNS);
+  const ordered = stackPieceColumns(group.marks).flat();
+  const boxes = ordered.map((mark, index) => ({
+    key: mark.key, mark, size,
+    x: (index % OPEN_COLUMNS) * (size + OPEN_GAP), y: Math.floor(index / OPEN_COLUMNS) * (size + OPEN_GAP),
+  }));
+  const height = Math.max(1, Math.ceil(ordered.length / OPEN_COLUMNS)) * (size + OPEN_GAP) - OPEN_GAP;
+  return { width, height, boxes, spans: [{ key: group.key, x: 0, width, y: 0, height }] };
+}
+
+/** The mark an arrow key reaches: the nearest one in that direction, a straight line before a slanted one. */
+export function movePiecePictureFocus(boxes: readonly PiecePictureBox[], from: PiecePictureBox, key: string): PiecePictureBox | null {
+  if (key === 'Home') return boxes[0] ?? null;
+  if (key === 'End') return boxes[boxes.length - 1] ?? null;
+  const [dx, dy] = key === 'ArrowRight' ? [1, 0] : key === 'ArrowLeft' ? [-1, 0] : key === 'ArrowDown' ? [0, 1]
+    : key === 'ArrowUp' ? [0, -1] : [0, 0];
+  if (dx === 0 && dy === 0) return null;
+  let best: PiecePictureBox | null = null;
+  let distance = Infinity;
+  for (const box of boxes) {
+    const along = (box.x - from.x) * dx + (box.y - from.y) * dy;
+    if (along <= 0.5) continue;
+    const next = along + 3 * (Math.abs((box.x - from.x) * dy) + Math.abs((box.y - from.y) * dx));
+    if (next < distance) { best = box; distance = next; }
+  }
+  return best;
+}
+
+/** The mark under a point; the gap around a mark belongs to it, so a finger or a slow mouse never falls between two. */
+export function findPiecePictureBox(boxes: readonly PiecePictureBox[], x: number, y: number): PiecePictureBox | undefined {
+  const reach = GAP / 2 + 0.5;
+  return boxes.find(box => x >= box.x - reach && x < box.x + box.size + reach && y >= box.y - reach && y < box.y + box.size + reach);
+}

@@ -19438,7 +19438,12 @@ const pl: typeof en = {
         list: 'Lista',
         board: 'Tablica',
         map: 'Mapa',
-        expandMap: 'Otwórz mapę obok sesji',
+        expand: 'Otwórz na całą szerokość',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `z ${total} agentów skończyło`,
+        working: ({ count }: { count: string }) => `Pracuje: ${count}`,
+        label: 'Całość',
     },
     comingUp: {
         automations: "Automatyzacje",

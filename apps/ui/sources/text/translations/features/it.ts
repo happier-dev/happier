@@ -19415,7 +19415,12 @@ const it: typeof en = {
         list: 'Elenco',
         board: 'Bacheca',
         map: 'Mappa',
-        expandMap: 'Apri la mappa accanto alla sessione',
+        expand: 'Apri a tutta larghezza',
+    },
+    overview: {
+        ofAgents: ({ total }: { total: string }) => `di ${total} agenti hanno finito`,
+        working: ({ count }: { count: string }) => `${count} al lavoro`,
+        label: 'L’insieme',
     },
     comingUp: {
         automations: "Automazioni",

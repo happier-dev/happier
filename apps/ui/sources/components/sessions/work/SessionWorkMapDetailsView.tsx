@@ -1,21 +1,27 @@
 import * as React from 'react';
-import { ScrollView, View } from 'react-native';
+import { ScrollView, View, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import type { DetailsTab } from '@/components/appShell/panes/model/appPaneReducer';
 import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
+import { usePageScroller } from '@/components/ui/lists/pageScroller';
+import { useSessionViewerSourceAccountLifetime } from '@/components/sessions/viewer/SessionViewerSourceAccountScope';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import { useSessionWorkSources } from './sessionWorkSources';
 import { SessionWorkMapView } from './SessionWorkMapView';
+import { SessionWorkBoard } from './SessionWorkBoard';
+import { SessionWorkOverview } from './SessionWorkOverview';
 import { useSessionWorkMap } from './useSessionWorkMap';
+import { useWorkViewPreference } from './workViewPreference';
 import { useWorkReportContentDemand } from './useWorkReportContentDemand';
 
 export const SESSION_WORK_MAP_DETAILS_TAB_KIND = 'sessionWorkMap';
 
-/** The Work map, expanded into the Details pane (⤢, lab `session-B`). One tab per lead Session. */
+/** Work over the whole width (⤢): the Board or Map beside the pane's List. One tab per lead Session. */
 export function createSessionWorkMapDetailsTab(params: Readonly<{ sessionId: string }>): DetailsTab {
     return {
         key: `${SESSION_WORK_MAP_DETAILS_TAB_KIND}:${params.sessionId}`,
@@ -32,9 +38,13 @@ export function isSessionWorkMapDetailsResource(value: unknown): value is Readon
     return candidate.kind === SESSION_WORK_MAP_DETAILS_TAB_KIND && typeof candidate.sessionId === 'string';
 }
 
+/** Room for two of the Board's columns beside each other, with the start of a third. */
+const WIDE_WORK_MIN = 640;
+
 const stylesheet = StyleSheet.create(() => ({
     scroll: { flex: 1, minHeight: 0 },
-    content: { padding: 16 },
+    content: { paddingHorizontal: 16, paddingBottom: 16, gap: 16 },
+    tabs: { alignSelf: 'flex-start' },
 }));
 
 export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
@@ -48,6 +58,10 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
     const projection = sources && sources.sessionId === props.sessionId ? sources.projection : null;
     const presented = useLayoutPresentationActive();
     useWorkReportContentDemand(projection?.sessions, props.serverId, presented);
+    const [preferred, setView] = useWorkViewPreference(useSessionViewerSourceAccountLifetime()?.scope ?? null, props.sessionId, 'board');
+    const view = preferred === 'map' ? 'map' : 'board';
+    const scrollRef = React.useRef<ScrollView>(null);
+    const page = usePageScroller({ presentation: 'page', style: styles.scroll, scrollRef });
     const { map, openItem, canOpenItem } = useSessionWorkMap({
         sessionId: props.sessionId,
         serverId: props.serverId,
@@ -56,17 +70,41 @@ export const SessionWorkMapDetailsView = React.memo((props: Readonly<{
         agentActivity: sources?.agentActivity,
         session,
         projection,
+        active: view === 'map',
     });
-    if (!map || !projection) {
+    // Beside an open chat this tab is as narrow as the pane, and its views take the pane's form.
+    const [width, setWidth] = React.useState(0);
+    const wide = width >= WIDE_WORK_MIN;
+    const onWidth = React.useCallback((event: LayoutChangeEvent) => setWidth(Math.round(event.nativeEvent.layout.width)), []);
+    if (!projection || (view === 'map' && !map)) {
         return (
             <View style={styles.content}>
                 <SurfaceStateCard testID="session-work-map-unavailable" kind="empty" title={t('sessionWork.empty.title')} />
             </View>
         );
     }
-    return (
-        <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
-            <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
-        </ScrollView>
+    return page.provide(
+        <ScrollView ref={scrollRef} style={page.style} contentContainerStyle={styles.content} {...page.handlers}>
+            <View style={styles.tabs}>
+                <SegmentedTabBar
+                    testIDPrefix="session-work-wide-view"
+                    accessibilityLabel={t('sessionWork.view.a11y')}
+                    segmentSizing="content"
+                    tabs={[
+                        { id: 'board' as const, label: t('sessionWork.view.board') },
+                        { id: 'map' as const, label: t('sessionWork.view.map') },
+                    ]}
+                    activeTabId={view}
+                    onSelectTab={setView}
+                />
+            </View>
+            <View testID="session-work-wide-width" onLayout={onWidth} />
+            {width === 0 && view !== 'map' ? null : view === 'board' ? <>
+                <SessionWorkOverview projection={projection} size={wide ? 'page' : 'pane'} onOpenItem={openItem} />
+                <SessionWorkBoard projection={projection} layout={wide ? 'columns' : 'stacked'} onOpenItem={openItem} />
+            </>
+                : map ? <SessionWorkMapView map={map} projection={projection} showFacts testIDPrefix="session-work-map-details" onOpenItem={openItem} canOpenItem={canOpenItem} />
+                : null}
+        </ScrollView>,
     );
 });
