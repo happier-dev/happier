@@ -79,6 +79,7 @@ import {
 import {
     readArtifactForCallerInTx,
     readArtifactRecipientCensusInTx,
+    readVersionAccountEncryptionMigrationRecipientsInTx,
     readArtifactRecipientPublicationsInTx,
     readArtifactHintPublicationsInTx,
     resolveArtifactAudiencesInTx,
@@ -583,6 +584,10 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         return { status: "migration_incomplete" };
     }
 
+    const versionRecipients = protectedE2ee
+        ? await readVersionAccountEncryptionMigrationRecipientsInTx(params.tx, params.accountId,
+            rows.filter(row => row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1).map(row => row.id))
+        : undefined;
     const prepared = new Map<string, Readonly<{
         header: Uint8Array;
         body: Uint8Array;
@@ -720,11 +725,20 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             }
             const classification = artifactClassificationFromRelations({ pluginUiArtifact: row.pluginUiArtifact,
                 packageAssetRelease: row.packageAssetRelease }, params.accountId);
-            const census = classification.kind === 'ordinary'
-                ? await readArtifactRecipientCensusInTx(params.tx, { actorAccountId: params.accountId, artifactId: row.id })
-                : null;
-            if (census?.ok === false || !await validateResourceAccountEncryptionMigrationKeysInTx(params.tx, {
-                ownerAccountId: params.accountId, toMode: params.toMode, targetRecipient, recipients: census?.value.recipients ?? [],
+            let recipients: Parameters<typeof validateResourceAccountEncryptionMigrationKeysInTx>[1]['recipients'] = [];
+            if (classification.kind === 'ordinary') {
+                if (row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
+                    const versionAudience = versionRecipients?.get(row.id);
+                    if (!versionAudience) return { status: 'migration_incomplete' };
+                    recipients = versionAudience;
+                } else {
+                    const census = await readArtifactRecipientCensusInTx(params.tx, { actorAccountId: params.accountId, artifactId: row.id });
+                    if (!census.ok) return { status: 'migration_incomplete' };
+                    recipients = census.value.recipients;
+                }
+            }
+            if (!await validateResourceAccountEncryptionMigrationKeysInTx(params.tx, {
+                ownerAccountId: params.accountId, toMode: params.toMode, targetRecipient, recipients,
                 recipientKeyEnvelopes: [{ recipientAccountId: params.accountId, encryptedDataKey: item.dataEncryptionKey,
                     recipientContentPublicKeyFingerprint: targetRecipient.bindingFingerprint }, ...item.recipientKeyEnvelopes],
             }) || (provenanceDataEncryptionKey !== null && item.recipientKeyEnvelopes.some(envelope => !envelope.encryptedProvenanceDataKey))) {
@@ -958,7 +972,8 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
         await clearCommentKeysOfConvertedArtifactsInTx(params.tx, [item.artifactId]);
         const notifiedRecipients = new Set<string>();
         if (params.toMode === "e2ee") {
-            const facts = protectedE2ee && item.recipientKeyEnvelopes.length > 0
+            const versionAudience = versionRecipients?.get(item.artifactId);
+            const facts = !versionAudience && protectedE2ee && item.recipientKeyEnvelopes.length > 0
                 ? await artifactGrantStorageAdapter.readAccessFactsInTx(params.tx, item.artifactId)
                 : undefined;
             if (facts === null || (facts && facts.ownerAccountId !== params.accountId)) {
@@ -966,7 +981,8 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             }
             const committed = await applyArtifactRecipientKeyEnvelopesInTx(params.tx, {
                 artifactId: item.artifactId, recipientKeyEnvelopes: item.recipientKeyEnvelopes,
-            }, facts ? { ...facts, encryptionMode: 'e2ee' } : undefined);
+            }, facts ? { ...facts, encryptionMode: 'e2ee' } : undefined,
+            versionAudience && new Set(versionAudience.map(recipient => recipient.recipientAccountId)));
             if (protectedE2ee && committed.appliedRecipientAccountIds.length !== item.recipientKeyEnvelopes.length) {
                 throw new ArtifactAccountEncryptionMigrationConflictError();
             }

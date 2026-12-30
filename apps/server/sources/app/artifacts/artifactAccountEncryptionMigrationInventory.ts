@@ -1,5 +1,6 @@
 import { decodeArtifactKindV1, PLUGIN_UI_ARTIFACT_ARCHIVE_KIND_V1, resolveArtifactDataKeyPurposeV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import type { Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { qualifyPluginArtifactAccountEncryptionMigrationInTx } from '@/app/plugins/availability/operations';
@@ -18,6 +19,7 @@ import {
     artifactStoredProvenanceMatchesAccountMode, openArtifactDesignBuildManifest, openArtifactDesignBuildDecisions,
 } from './artifactStoredContent';
 import * as privacyKit from 'privacy-kit';
+import { readVersionAccountEncryptionMigrationRecipientsInTx } from './artifactAccessService';
 import { addArtifactDesignBuildBlobIds } from './artifactDesignBuildReferences';
 
 const releasedEncryptedArtifactWhere = {
@@ -63,11 +65,22 @@ export async function readArtifactAccountEncryptionMigrationInventoryInTx(params
     const census = await readArtifactAccountEncryptionMigrationRowsInTx(params.tx, params.accountId,
         { afterId: params.afterId, take: params.limit + 1 }, params.released ? releasedEncryptedArtifactWhere : undefined);
     const page = census.slice(0, params.limit);
+    const versionRecipients = contentMode === 'plain'
+        ? await readVersionAccountEncryptionMigrationRecipientsInTx(params.tx, params.accountId,
+            page.filter(row => row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1).map(row => row.id))
+        : undefined;
     const items: ArtifactAccountEncryptionMigrationInventoryV1['items'] = [];
     for (const row of page) {
         const item = await projectArtifactAccountEncryptionMigrationRowInTx(params.tx, params.accountId, contentMode, row);
-        if (item) items.push(item);
-        else if (!params.released) return null;
+        if (!item) {
+            if (!params.released) return null;
+            continue;
+        }
+        if (versionRecipients && item.ownership.kind === 'ordinary' && row.kind === DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1) {
+            const migrationRecipients = versionRecipients.get(row.id);
+            if (!migrationRecipients) return null;
+            items.push({ ...item, kindHint: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, migrationRecipients });
+        } else items.push(item);
     }
     const shares = contentMode === 'plain' && !params.afterId
         ? await withProjectSharesInTx(params.tx, params.accountId, await readArtifactSharesInTx(params.tx, params.accountId)) : null;

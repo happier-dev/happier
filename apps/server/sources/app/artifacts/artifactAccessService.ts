@@ -336,12 +336,16 @@ export async function resolveArtifactAudienceInTx(tx: Tx, artifactId: string): P
 }
 
 /** Project recipient audiences as a set without repeating admission for each requested person. */
-export async function resolveArtifactAudiencesInTx(tx: Tx, artifactIds: readonly string[]): Promise<ReadonlyMap<string, readonly string[]>> {
+export async function resolveArtifactAudiencesInTx(
+    tx: Tx, artifactIds: readonly string[], versionOwnerAccountId?: string,
+): Promise<ReadonlyMap<string, readonly string[]>> {
     const ids = [...new Set(artifactIds)];
+    const scope = versionOwnerAccountId === undefined ? artifactVisibleWhere : {
+        ...artifactVisibleWhere, accountId: versionOwnerAccountId, ownerTeamId: null, kind: DEPLOYMENT_VERSION_ARTIFACT_STORED_KIND_V1,
+    };
     const rows: StoredArtifactAccessFacts[] = [];
-    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 0 })) {
-        rows.push(...await tx.artifact.findMany({ where: { id: { in: [...chunk] }, ...artifactVisibleWhere },
-            select: artifactAccessFactsSelect() }));
+    for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: versionOwnerAccountId === undefined ? 0 : 2 })) {
+        rows.push(...await tx.artifact.findMany({ where: { id: { in: [...chunk] }, ...scope }, select: artifactAccessFactsSelect() }));
     }
     return new Map((await withArtifactAccessFactsInTx(tx, rows)).map(row => [row.id,
         resolveArtifactOwnerAudienceFromFacts(row)] as const));
@@ -2440,6 +2444,18 @@ export async function removeArtifactAccessGrantInTx(tx: Tx, input: ArtifactAcces
     }
     const snapshot = await readArtifactGrantMutationSnapshotInTx(tx, admission, input, null);
     return { ok: true, value: { ...snapshot, changed: deleted.count > 0 } };
+}
+
+/** Plain-to-E2EE conversion of Versions stored under this Account. Use the same Project audience that prepares keys for the Version. */
+export async function readVersionAccountEncryptionMigrationRecipientsInTx(tx: Tx, accountId: string, versionArtifactIds: readonly string[]) {
+    const audiences = await resolveArtifactAudiencesInTx(tx, versionArtifactIds, accountId);
+    if (audiences.size === 0) return new Map<string, ReturnType<typeof projectResourceRecipientCensusRow>[]>();
+    const accounts = await readArtifactCensusAccountsInTx(tx, [...audiences.values()].flat());
+    const recipients = new Map(accounts.map(account => [account.account.id, projectResourceRecipientCensusRow({
+        ...account, access: { ownerAccountId: accountId, level: 'owner', encryptionMode: 'plain' }, ownerDataEncryptionKey: null,
+    })] as const));
+    return new Map([...audiences].map(([artifactId, audience]) => [artifactId,
+        [...new Set(audience)].sort().flatMap(recipientId => recipients.get(recipientId) ?? [])] as const));
 }
 
 /** Current audience plus verified binding and envelope state for a key-holding host. */

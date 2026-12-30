@@ -14,6 +14,7 @@ import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourc
 import { makeSignedAccountResourceRecipient, saveAccountResourceRecipientTestHome } from '@/dev/testkit/harness/accountResourceRecipient';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { describe, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { HappyError } from '@/utils/errors/errors';
 import { createHash, randomBytes } from 'node:crypto';
 import { ed25519, x25519 } from '@noble/curves/ed25519';
@@ -83,6 +84,7 @@ import {
 import { decodeAccountStoredJsonContent, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
 import {
     buildAccountEncryptionMigrationStorageDirectives as buildStorageDirectivesFromSource,
+    type AccountEncryptionMigrationArtifactRow,
 } from './buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationArtifactInventory } from './fetchAccountEncryptionMigrationArtifactInventory';
 
@@ -1044,6 +1046,43 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const key = await encryption.decryptEncryptionKey(item.dataEncryptionKey, { dataKeyPurpose: 'review' });
         if (!key) throw new Error('Missing Review key');
         await expect(new ArtifactEncryption(key).decryptHeaderRaw(item.header)).resolves.toMatchObject(header);
+    });
+
+    it('rewraps a deployment Version from the migration inventory when ordinary access is unavailable', async () => {
+        const ownerSecret = new Uint8Array(32).fill(7);
+        const peerSecret = new Uint8Array(32).fill(23);
+        const homeId = 'srv_version_conversion_test';
+        const owner = await makeSignedAccountResourceRecipient({ homeId, accountId: 'account-a', recoverySecret: ownerSecret });
+        const peer = await makeSignedAccountResourceRecipient({ homeId, accountId: 'project-owner', recoverySecret: peerSecret });
+        if (!owner || !peer) throw new Error('Missing Account recipients');
+        const serverId = await saveAccountResourceRecipientTestHome(homeId);
+        const row = {
+            id: 'foreign-project-version', ownership: { kind: 'ordinary' as const }, publicAudience: 'none' as const,
+            kindHint: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1,
+            header: encodePlainArtifactStoredContent({ kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: 'Private Version' }),
+            body: encodePlainArtifactStoredContent({ body: 'Private content' }), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, revisions: [],
+            migrationRecipients: [{ recipientAccountId: 'project-owner', contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+                ...peer.projection, contentPublicKeyFingerprint: peer.verified.bindingFingerprint,
+                encryptedDataKey: null, recipientContentPublicKeyFingerprint: null }],
+        } satisfies AccountEncryptionMigrationArtifactRow;
+        const targetEncryption = await Encryption.create(ownerSecret);
+        const inputs = emptyTransitionInventories;
+        const build = (artifact: AccountEncryptionMigrationArtifactRow) => buildAccountEncryptionMigrationStorageDirectives({
+            ...inputs, machines: [], todos: [], sessions: [], artifacts: [artifact],
+            sessionSourceCredentials: tokenOnlyCredentials, sessionTargetCredentials: legacyCredentials,
+            fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption,
+            scope: { ...inputs.scope, scope: { ...inputs.scope.scope, serverId } },
+            targetAccountRecipient: owner.verified,
+            readArtifactRecipients: async () => { throw new Error('Ordinary Version census returned 404'); },
+        });
+        const { migrationRecipients: _migrationRecipients, ...incomplete } = row;
+        await expect(build(incomplete)).rejects.toThrow('inventory content is inconsistent');
+
+        const result = await build(row);
+        expect(result.artifacts).toMatchObject({ action: 'migrate', items: [{ artifactId: row.id,
+            recipientKeyEnvelopes: [{ recipientAccountId: 'project-owner',
+                recipientContentPublicKeyFingerprint: peer.verified.bindingFingerprint }] }] });
     });
 
     it('wraps the replacement Artifact key for current recipients and emits no envelopes for a plain target', async () => {

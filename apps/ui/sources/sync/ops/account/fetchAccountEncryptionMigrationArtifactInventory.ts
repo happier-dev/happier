@@ -1,4 +1,5 @@
 import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { isPlainArtifactDataKeyMarker, isPlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import type { ItemSharesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -6,6 +7,12 @@ import { accountEncryptionMigrationResponseError } from '@/sync/api/account/apiA
 import type { ServerFetch } from '@/sync/http/client';
 import { assertAccountEncryptionMigrationScopeCurrent, type AccountEncryptionMigrationScope } from '@/sync/domains/settings/scope/accountSettingsScope';
 import type { AccountEncryptionMigrationArtifactRow } from './buildAccountEncryptionMigrationStorageDirectives';
+
+export function readPlainVersionMigrationRecipients(row: AccountEncryptionMigrationArtifactRow) {
+    if (row.ownership.kind !== 'ordinary' || row.kindHint !== DEPLOYMENT_VERSION_ARTIFACT_KIND_V1) return undefined;
+    if (row.migrationRecipients === undefined) throw new Error('Account Artifact migration inventory content is inconsistent');
+    return row.migrationRecipients;
+}
 
 /** Complete owner inventory, including release-qualified archives excluded from ordinary APIs. */
 export async function fetchAccountEncryptionMigrationArtifactInventory(params: Readonly<{
@@ -53,6 +60,7 @@ export async function fetchAccountEncryptionMigrationArtifactInventory(params: R
                 || (!plain && privateMetadata.length > 0 && !row.provenanceDataEncryptionKey)) {
                 throw new Error('Account Artifact migration inventory content is inconsistent');
             }
+            if (plain) readPlainVersionMigrationRecipients(row);
             ids.add(row.id);
             rows.push(row);
         }

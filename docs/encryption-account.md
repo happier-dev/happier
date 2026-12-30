@@ -2866,6 +2866,12 @@ versions even at the configured retention count. An ordinary save or trim
 applies the existing retention policy. The mode-switch App producer and Home
 schema ship together so the request includes the former head’s provenance when
 present. The converted Artifact head keeps its last edit time.
+In 0.3 development, the Account holding a Deployment Version converts its
+stored content even after the author loses deploy access or the Environment is
+deleted. When switching to E2EE, the App requests the Version's current
+recipient bindings from the existing migration inventory. The Home uses the
+Version publication's Project audience to validate the replacement envelopes.
+Ordinary reads and recipient census keep their deploy access rules.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again

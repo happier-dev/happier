@@ -57,7 +57,7 @@ import { createMachinePresetCollectionClient } from '@/sync/ops/machines/machine
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { buildAccountEncryptionPluginDataDirectives } from '@/sync/ops/account/buildAccountEncryptionPluginDataDirectives';
 import { readTaskSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionTodosDirective';
-import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
+import { AccountEncryptionMachineKeyUnavailableError, buildAccountEncryptionMigrationStorageDirectives, readArtifactMigrationRecipients } from '@/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { fetchAccountEncryptionMigrationSessionInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationSessionInventory';
 import { fetchAccountEncryptionMigrationArtifactInventory } from '@/sync/ops/account/fetchAccountEncryptionMigrationArtifactInventory';
 import { fetchAccountEncryptionMigrationDiscussionInventory, readDiscussionSharesOfInventory } from '@/sync/ops/account/buildAccountEncryptionDiscussionsDirective';
@@ -448,6 +448,14 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const expectedAudience = nextMode === 'e2ee' ? homeAudience : null;
         const readArtifactRecipients = createArtifactAccessApi(credentials, { request: homeRequest }).readRecipients;
         const artifactCensuses = new Map<string, Awaited<ReturnType<typeof readArtifactRecipients>>>();
+        const readArtifactCensusForMigration = async (artifactId: string) => {
+            const cached = artifactCensuses.get(artifactId);
+            if (cached) return cached;
+            const census = await readArtifactRecipients(artifactId);
+            requireCurrentScope();
+            artifactCensuses.set(artifactId, census);
+            return census;
+        };
         let ownedMachines: ReturnType<typeof fetchLiveOwnedMachineRows> | undefined;
         const readOwnedMachines = () => ownedMachines ??= fetchLiveOwnedMachineRows({
             credentials, daemonStateScope: 'full', request: homeRequest, fresh: true, accountId,
@@ -525,14 +533,13 @@ export async function convertAccountEncryptionMode(params: Readonly<{
         const sharingInventory = nextMode === 'e2ee' && !reviewPreparedRequest ? await readSharingInventory() : undefined;
         let reviewedAudience: ItemShareAudienceV1 | undefined;
         if (sharingInventory) {
+            const artifactRecipientLists = [];
             for (const row of sharingInventory.artifactRows) {
-                if (row.ownership.kind !== 'ordinary') continue;
-                const census = await readArtifactRecipients(row.id);
+                artifactRecipientLists.push(await readArtifactMigrationRecipients(row, migrationScope, currentness.mode, readArtifactCensusForMigration));
                 requireCurrentScope();
-                artifactCensuses.set(row.id, census);
             }
             reviewedAudience = collectEncryptionAudience(accountId, sharingInventory.shareRecords, [
-                ...Array.from(artifactCensuses.values(), row => row.recipients),
+                ...artifactRecipientLists,
                 ...sharingInventory.todoRows.map(row => row.resource?.recipients),
                 ...sharingInventory.discussionsInventory.items.map(row => 'recipients' in row ? row.recipients.recipients : undefined),
                 ...sharingInventory.pluginDataInventory.collections.map(row => row.resource?.recipients),
@@ -929,7 +936,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                     requireCurrentScope();
                     return staged;
                 },
-                readArtifactRecipients: async artifactId => artifactCensuses.get(artifactId) ?? readArtifactRecipients(artifactId),
+                readArtifactRecipients: readArtifactCensusForMigration,
                 ...(sourceEncryption ? { openStepSessionOwnerMetadata: row => readStepSessionOwnerFactsForPlain({
                     scope: homeScope, credentials, encryption: sourceEncryption, request: homeRequest,
                     check: requireCurrentScope, signal: params.signal, sessionId: row.id, row,

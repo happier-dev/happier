@@ -83,6 +83,8 @@ import {
     type AccountEncryptionMigrationPrivateLabelCandidate,
 } from './buildAccountEncryptionPrivateLabelsDirective';
 import type { ResourceAccessRecipientCensusV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
+import type { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { readPlainVersionMigrationRecipients } from './fetchAccountEncryptionMigrationArtifactInventory';
 import type { AccountEncryptionMigrateManagedMachinePresetsDirectiveV1,
     ManagedMachinePresetAccountEncryptionMigrationInventoryV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { buildAccountEncryptionManagedMachinePresetsDirective } from './buildAccountEncryptionManagedMachinePresetsDirective';
@@ -120,6 +122,8 @@ export type AccountEncryptionMigrationArtifactRow = Readonly<{
     designBuilds?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['designBuilds'];
     ownership: ArtifactAccountEncryptionMigrationOwnershipV1;
     publicAudience: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['publicAudience'];
+    kindHint?: typeof DEPLOYMENT_VERSION_ARTIFACT_KIND_V1;
+    migrationRecipients?: readonly ResourceRecipientCensusRowV1[];
     dataKeyPurpose?: ArtifactAccountEncryptionMigrationInventoryV1['items'][number]['dataKeyPurpose'];
     header: string;
     headerVersion: number;
@@ -631,19 +635,12 @@ export async function buildArtifactDirective(params: Readonly<{
         const sealOwnerKey = async (dataKey: Uint8Array, purpose: typeof dataKeyPurpose | 'artifact-provenance') =>
             (await sealAccountRecipientDataKey({ dataKey, purpose,
                 randomBytes: getRandomBytes, recipient: { kind: 'other', recipient: currentRecipient } })).encryptedDataKey;
-        if (ownership.kind === 'ordinary' && !params.readRecipients) throw new Error('Artifact migration recipient census is unavailable');
-        const census = ownership.kind === 'ordinary' ? await params.readRecipients!(row.id) : null;
+        const recipients = await readArtifactMigrationRecipients(row, params.scope, params.fromMode, params.readRecipients);
         assertAccountEncryptionMigrationScopeCurrent(params.scope);
-        if (census && (census.artifactId !== row.id || census.ownerAccountId !== params.scope.scope.accountId
-            || census.access !== 'owner' || census.encryptionMode !== params.fromMode
-            || (census.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER) !== row.dataEncryptionKey)) {
-            throw new Error('Artifact migration recipient census changed');
-        }
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
         params.withArtifactDataKey?.(row.id, dataKey);
         const provenanceDataKey = opened.provenance !== undefined || revisions.some(revision => revision.provenance !== undefined)
             ? ArtifactEncryption.generateDataEncryptionKey() : null;
-        const recipients = census?.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) ?? [];
         const artifactEncryption = new ArtifactEncryption(dataKey);
         const item = {
             artifactId: row.id,
@@ -868,6 +865,30 @@ async function buildSessionDirective(params: Readonly<{
     } finally {
         history.dispose();
     }
+}
+
+/** Plain Deployment Versions carry their Project audience in the migration inventory. */
+export async function readArtifactMigrationRecipients(
+    row: AccountEncryptionMigrationArtifactRow,
+    scope: AccountEncryptionMigrationScope,
+    fromMode: 'plain' | 'e2ee',
+    readCensus?: (artifactId: string) => Promise<ArtifactAccessRecipientCensusResponseV1>,
+): Promise<readonly ResourceRecipientCensusRowV1[]> {
+    if (row.ownership.kind !== 'ordinary') return [];
+    const accountId = scope.scope.accountId;
+    const versionRecipients = fromMode === 'plain' ? readPlainVersionMigrationRecipients(row) : undefined;
+    if (versionRecipients !== undefined) {
+        return versionRecipients.filter(recipient => recipient.recipientAccountId !== accountId);
+    }
+    if (!readCensus) throw new Error('Artifact migration recipient census is unavailable');
+    const census = await readCensus(row.id);
+    assertAccountEncryptionMigrationScopeCurrent(scope);
+    if (census.artifactId !== row.id || census.ownerAccountId !== accountId
+        || census.access !== 'owner' || census.encryptionMode !== fromMode
+        || (census.dataEncryptionKey ?? ARTIFACT_PLAIN_DATA_KEY_MARKER) !== row.dataEncryptionKey) {
+        throw new Error('Artifact migration recipient census changed');
+    }
+    return census.recipients.filter(recipient => recipient.recipientAccountId !== accountId);
 }
 
 export async function buildAccountEncryptionMigrationStorageDirectives(

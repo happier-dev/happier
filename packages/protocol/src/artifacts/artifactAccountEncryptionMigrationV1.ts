@@ -8,7 +8,9 @@ import { StoredJsonContentEnvelopeSchema } from '../storage/storedJsonContentEnv
 import { ReviewVerdictContentV1Schema } from '../reviews/reviewHumanV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { AutomationStoredContentEnvelopeV1Schema } from '../automations/automationStoredContentEnvelopeV1.js';
+import { ResourceRecipientCensusRowV1Schema } from '../teams/resourceGrantAccessV1.js';
 import { ItemSharesV1Schema } from '../teams/itemShareRecordV1.js';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from './deploymentArtifactKindsV1.js';
 import { AutomationTriggerIdSchema, AutomationTriggerRevisionSchema } from '../automations/automationTriggerIdentity.js';
 
 /** Workflow-keyed Action definitions follow the Artifact, regardless of author. */
@@ -75,6 +77,9 @@ export type ArtifactAccountEncryptionMigrationOwnershipV1 = z.infer<typeof Artif
 export const ArtifactAccountEncryptionMigrationRowV1Schema = z.strictObject({
   id: z.string().check(z.minLength(1)), ownership: ArtifactAccountEncryptionMigrationOwnershipV1Schema,
   publicAudience: z.enum(['retained', 'none']),
+  /** The stored kind of a Plain Deployment Version, including after an encryption switch. */
+  kindHint: z.optional(z.literal(DEPLOYMENT_VERSION_ARTIFACT_KIND_V1)),
+  migrationRecipients: z.optional(z.array(ResourceRecipientCensusRowV1Schema)),
   dataKeyPurpose: z.optional(z.enum(['artifact', 'account-notice', 'review', 'plugin-archive'])),
   header: z.string().check(z.minLength(1)), headerVersion: z.number().check(z.int(), z.nonnegative()),
   body: z.string().check(z.minLength(1)), bodyVersion: z.number().check(z.int(), z.nonnegative()), dataEncryptionKey: z.string().check(z.minLength(1)),

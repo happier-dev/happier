@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { fetchAccountEncryptionMigrationArtifactInventory } from './fetchAccountEncryptionMigrationArtifactInventory';
 
@@ -20,6 +21,18 @@ describe('Account transition Artifact inventory', () => {
             return Response.json(page(items, remaining.length > items.length ? items.at(-1)!.id : null));
         });
         expect(await fetchAccountEncryptionMigrationArtifactInventory({ credentials, request, scope, encryptionMode: 'plain' })).toEqual(rows);
+    });
+
+    it('requires migration recipients for a Plain Deployment Version, including an empty audience', async () => {
+        const version = { ...row(1), kindHint: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1 };
+        const incomplete = { credentials, scope, encryptionMode: 'plain' as const,
+            request: async () => Response.json(page([row(0), version], null)) };
+        await expect(fetchAccountEncryptionMigrationArtifactInventory(incomplete)).rejects.toThrow('inventory content is inconsistent');
+
+        const complete = { ...version, migrationRecipients: [] };
+        await expect(fetchAccountEncryptionMigrationArtifactInventory({
+            ...incomplete, request: async () => Response.json(page([row(0), complete], null)),
+        })).resolves.toEqual([row(0), complete]);
     });
 
     it('hands over what the Account shares from the page that carries it', async () => {
