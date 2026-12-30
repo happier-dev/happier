@@ -4921,6 +4921,13 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             declinedByYou: ({ name }) => `你拒绝了提案 · ${name} 未变更`,
             declined: ({ name }) => `提案已被拒绝 · ${name} 未变更`,
         },
+        designBuild: {
+            design: '设计',
+            built: ({ n }) => `成品 ${n}`,
+            noPictureYet: '还没有图片',
+            notLookedAt: '尚未查看',
+            compare: ({ n }) => `比较设计与成品 ${n}`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "zh-Hans">;
 
 return { artifactsBrowserTranslations };

@@ -19,6 +19,10 @@ import { OFFICE_ACTION_REFS, OfficeEditResultSchema } from '@happier-dev/plugins
 
 const officeEditActionId = formatQualifiedPluginActionId(OFFICE_ACTION_REFS.edit);
 
+import { readDesignBuildActionResultReference } from './designBuildActionResultModel';
+
+export { readDesignBuildActionResultReference };
+
 /** Result placement belongs to the transcript, shared by grouping and both tool chromes.
  * Card-producing calls keep their place while an approval supplies the eventual result. */
 export function readTranscriptToolResultCardKind(tool: ToolCall) {
@@ -34,6 +38,7 @@ export function readTranscriptToolResultCardKind(tool: ToolCall) {
     if (actionId && isMemoryWriteActionV1(actionId)) return 'memory-mutation';
     if (isDesignProposalCall(tool, actionId)) return 'design-proposal';
     if (readHappierActionExecuteActionId(tool.name, tool.input, isDesignPanelStartActionId)) return 'design-panel';
+    if (readDesignBuildActionResultReference(tool)) return 'design-build';
     if (isTranscriptWorkflowDefinitionWrite(tool)) return 'workflow-definition';
     if (isTranscriptDeploySuggestionCheckCall(tool)) return 'deploy-suggestion';
     if (readTranscriptOfficeEditReference(tool)) return 'office-edit';

@@ -34,25 +34,27 @@ export function setBuildFollowup(current: BuildDecisionBasis, update: DesignBuil
     return { ...record, repairs: remove ? others : [...others, update] };
 }
 
-function viewIdentity(view: View) {
+export function viewIdentity(view: View) {
     return [view.frameId, view.viewportId, view.modeId];
 }
 
 type SelectedObservation = Readonly<{ observation: Observation; view: View }>;
 
-function observationsByPlaceAndCondition(manifest: BuildDecisionBasis['manifest'], requireContinuity = false) {
+export function buildObservationContinuityKey(view: View, observation: Observation): string | null {
+    const { continuity, place } = observation;
+    const condition = continuity ? ['named', continuity.placeId, continuity.conditionId]
+        : place ? ['drawn', place.x, place.y, place.width, place.height, observation.text.normalize('NFC').trim()] : null;
+    return condition ? JSON.stringify([...viewIdentity(view), ...condition]) : null;
+}
+
+export function observationsByPlaceAndCondition(manifest: BuildDecisionBasis['manifest'], requireContinuity = false) {
     const views = new Map(manifest.views.map(view => [view.id, view]));
     const results = new Map<string, SelectedObservation | null>();
     for (const observation of manifest.observations ?? []) {
         const view = views.get(observation.viewId);
-        if (!view) continue;
-        const { continuity, place } = observation;
-        if (requireContinuity && !continuity) continue;
-        const condition = continuity ? ['named', continuity.placeId, continuity.conditionId]
-            : place ? ['drawn', place.x, place.y, place.width, place.height, observation.text.normalize('NFC').trim()] : null;
-        if (!condition) continue;
-        const key = JSON.stringify([...viewIdentity(view), ...condition]);
-        results.set(key, results.has(key) ? null : { observation, view });
+        if (!view || (requireContinuity && !observation.continuity)) continue;
+        const key = buildObservationContinuityKey(view, observation);
+        if (key !== null) results.set(key, results.has(key) ? null : { observation, view });
     }
     return results;
 }

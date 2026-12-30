@@ -55,6 +55,15 @@ describe('HappierPictureComparison', () => {
     await view.unmount();
   });
 
+  it('stands small in a card with both names and nothing to press, and says why a picture is missing', async () => {
+    const view = await mountThroughReactNativeWeb(<HappierPictureComparison {...props} view="small"
+      after={{ label: 'No picture yet', size: props.before.size, placeholder: <span>Not looked at</span> }} />);
+    expect(view.container.textContent).toBe('DesignNot looked atNo picture yet');
+    expect(view.container.querySelectorAll('img')).toHaveLength(1);
+    expect(view.container.querySelector('[role=slider], button, [role=button], [tabindex="0"]')).toBeNull();
+    await view.unmount();
+  });
+
   it('shows exactly the closer look on the page, and all of a page in the middle of a wider frame', () => {
     const look = pictureComparisonWindow(844 / 390, 0.8, { x: 0, y: 330 / 390, width: 1 });
     expect([look.y * 390, look.height * 390]).toEqual([330, 487.5]);

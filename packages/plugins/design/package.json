@@ -16,6 +16,16 @@
       "types": "./dist/actions/designActionIds.d.ts",
       "default": "./dist/actions/designActionIds.js"
     },
+    "./build-result": {
+      "happier-source": "./src/artifacts/designBuildPairModel.ts",
+      "types": "./dist/artifacts/designBuildPairModel.d.ts",
+      "default": "./dist/artifacts/designBuildPairModel.js"
+    },
+    "./build-pair": {
+      "happier-source": "./src/ui/built/designBuiltPairPicture.ts",
+      "types": "./dist/ui/built/designBuiltPairPicture.d.ts",
+      "default": "./dist/ui/built/designBuiltPairPicture.js"
+    },
     "./render-actions": {
       "happier-source": "./src/actions/designRenderActions.ts",
       "types": "./dist/actions/designRenderActions.d.ts",

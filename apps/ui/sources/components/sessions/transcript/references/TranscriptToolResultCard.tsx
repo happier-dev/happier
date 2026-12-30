@@ -27,6 +27,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 
 const McpAppToolResult = React.lazy(() => import('./McpAppToolResult'));
 const DesignProposalActionResultReference = React.lazy(() => import('./DesignProposalActionResultReference'));
+const DesignBuildActionResultReference = React.lazy(() => import('./DesignBuildActionResultReference'));
 const OfficeEditActionResultReference = React.lazy(() => import('./OfficeEditActionResultReference'));
 
 /** A tool's result is a reply block, outside both its own disclosure and tool groups. */
@@ -82,6 +83,9 @@ function TranscriptActionResultCard(props: React.ComponentProps<typeof Transcrip
         </React.Suspense>;
         case 'design-proposal': return <React.Suspense fallback={null}>
             <DesignProposalActionResultReference tool={props.tool} contentDemand={contentDemand} />
+        </React.Suspense>;
+        case 'design-build': return <React.Suspense fallback={null}>
+            <DesignBuildActionResultReference tool={props.tool} contentDemand={contentDemand} />
         </React.Suspense>;
         case 'design-panel': return <DesignPanelActionResultReference tool={props.tool} sessionId={props.sessionId} serverId={props.serverId} />;
         case 'automation-draft': return <AutomationDraftActionResultReference tool={props.tool} serverId={props.serverId} />;

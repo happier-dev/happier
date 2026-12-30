@@ -14,7 +14,8 @@ import {
   type PictureComparisonExtent, type PictureComparisonLook, type PictureComparisonWindow,
 } from './pictureComparisonFrame.js';
 
-export type HappierPictureComparisonView = 'side' | 'slider' | 'before' | 'after';
+/** `small`: both beside each other in a card that opens them, with their names below and nothing to press. */
+export type HappierPictureComparisonView = 'side' | 'slider' | 'before' | 'after' | 'small';
 
 export type HappierPictureComparisonSide = Readonly<{
   /** What the picture is, and the name assistive technology reads: “Design”, “Built 3”, “Before”. */
@@ -89,6 +90,7 @@ const SLIDER_MIN_WIDTH = 230;
 /** Both captions on one line, also over a narrower picture. */
 const CAPTIONS_WIDTH = 300;
 const RADIUS = 12;
+const SMALL_RADIUS = 10;
 const KNOB = 30;
 const MARK = 24;
 const STEP = 5;
@@ -118,6 +120,17 @@ export function HappierPictureComparison(props: HappierPictureComparisonProps) {
     ? { position: 'sticky', top: -8, zIndex: 6, paddingTop: 8, marginTop: -8, backgroundColor: props.captionBackdrop } as unknown as ViewStyle : undefined;
   const marks = <Marks {...afterFrame} marks={props.marks} selectedId={props.selectedMarkId} after={after.size} quiet={props.marksQuiet} onPress={props.onMarkPress} />;
 
+  if (view === 'small') return (
+    <View testID={props.testID} style={{ width: '100%', flexDirection: 'row', gap: 8, pointerEvents: 'none' }}>
+      {([[before, beforeFrame], [after, afterFrame]] as const).map(([side, frame], index) => <View key={index} style={{ flex: 1, minWidth: 0 }}>
+        <View style={{ width: '100%', aspectRatio: shape, borderRadius: SMALL_RADIUS, overflow: 'hidden', backgroundColor: colors.inset, boxShadow: `0 0 0 1px ${colors.edge}` }}>
+          <Picture side={side} {...frame} travel={undefined} />
+        </View>
+        <View style={{ paddingTop: 7, paddingBottom: 1, paddingHorizontal: 4 }}>{side.caption !== undefined ? side.caption
+          : <MetaText numberOfLines={1} medium style={{ color: colors.secondaryText }}>{side.label}</MetaText>}</View>
+      </View>)}
+    </View>
+  );
   if (view === 'slider') return (
     <View testID={props.testID} style={{ width: '100%', maxWidth: props.maxHeight === undefined ? undefined : Math.max(SLIDER_MIN_WIDTH, props.maxHeight * natural), marginHorizontal: 'auto' }}>
       <View style={[{ width: '100%', minWidth: CAPTIONS_WIDTH, alignSelf: 'center', flexDirection: 'row', justifyContent: 'space-between', gap: 12, paddingBottom: 8 }, stay]}>
@@ -161,10 +174,10 @@ function prefersReducedMotion() {
 }
 
 /** A drawn page (Design's editor) has its own type and no Happier theme around it. */
-function MetaText({ style, strong, ...props }: Readonly<{ style: HappierPortableStyle; strong?: boolean; numberOfLines?: number; children: ReactNode }>) {
+function MetaText({ style, strong, medium, ...props }: Readonly<{ style: HappierPortableStyle; strong?: boolean; medium?: boolean; numberOfLines?: number; children: ReactNode }>) {
   const themed = useOptionalHappierUiTheme() !== null;
-  return themed ? <HappierText {...props} variant="meta" emphasis={strong ? 'semiBold' : undefined} style={style} />
-    : <HappierText {...props} style={{ ...PLAIN_META, ...(strong ? { fontWeight: '600' } : {}), ...style }} />;
+  return themed ? <HappierText {...props} variant="meta" emphasis={strong ? 'semiBold' : medium ? 'medium' : undefined} style={style} />
+    : <HappierText {...props} style={{ ...PLAIN_META, ...(strong ? { fontWeight: '600' } : medium ? { fontWeight: '500' } : {}), ...style }} />;
 }
 
 const { fontSize, lineHeight } = resolveHappierTypeScale('meta', Platform.OS);

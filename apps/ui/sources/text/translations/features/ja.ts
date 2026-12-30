@@ -4976,6 +4976,13 @@ const artifactsBrowserTranslations = { ja: {
             declinedByYou: ({ name }) => `提案を却下しました · ${name} は変わっていません`,
             declined: ({ name }) => `提案は却下されました · ${name} は変わっていません`,
         },
+        designBuild: {
+            design: 'デザイン',
+            built: ({ n }) => `実装 ${n}`,
+            noPictureYet: 'まだ画像がありません',
+            notLookedAt: '未確認',
+            compare: ({ n }) => `デザインと 実装 ${n} を比べる`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "ja">;
 
 return { artifactsBrowserTranslations };

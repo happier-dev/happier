@@ -5030,6 +5030,13 @@ const artifactsBrowserTranslations = { pl: {
             declinedByYou: ({ name }) => `Odrzucono propozycję · ${name} bez zmian`,
             declined: ({ name }) => `Odrzucono propozycję · ${name} bez zmian`,
         },
+        designBuild: {
+            design: 'Projekt',
+            built: ({ n }) => `Wykonanie ${n}`,
+            noPictureYet: 'Jeszcze bez zdjęcia',
+            notLookedAt: 'Nieobejrzane',
+            compare: ({ n }) => `Porównaj projekt i Wykonanie ${n}`,
+        },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "pl">;
 
 return { artifactsBrowserTranslations };

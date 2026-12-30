@@ -2,24 +2,18 @@ import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import type { ToolCall } from '@happier-dev/session-core/messages';
-import { DESIGN_PLUGIN_ID, DESIGN_STUDIO_ID, DesignProposalCreateResultSchema, resolveDesignStudioArtifactPath } from '@happier-dev/plugins-design';
-import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { projectPluginUiOpenSurfaceFailureCauseV1 } from '@happier-dev/protocol/plugins/ui';
+import { DesignProposalCreateResultSchema } from '@happier-dev/plugins-design';
 
-import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { SurfaceCard } from '@/components/ui/cards/SurfaceCard';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { Text } from '@/components/ui/text/Text';
-import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
-import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { useCanvasEditProposalOutcome, type CanvasEditProposalOutcome } from '@/sync/ops/discussions/useCanvasEditProposalOutcome';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useOptionalSessionTranscriptSource } from '../source/SessionTranscriptSourceContext';
 import { readTranscriptDesignProposalOutputs } from './transcriptToolResultCardModel';
+import { useDesignStudioOpener } from './useDesignStudioOpener';
 
 /** The saved proposal a call produced. A refusal or a request still waiting for approval is not one. */
 function readProposal(tool: ToolCall) {
@@ -56,26 +50,10 @@ function describeOutcome(outcome: CanvasEditProposalOutcome, { name, count }: Pi
 /** Reads what became of the proposal and where Review goes; the row itself only presents. */
 function DesignProposalRow({ proposal, contentDemand }: Readonly<{ proposal: Proposal; contentDemand: boolean }>) {
     const source = useOptionalSessionTranscriptSource();
-    const openSurface = usePluginSurfaceDestinationNavigationBinding()?.openSurface;
     const { outcome, viewerAccountId } = useCanvasEditProposalOutcome(proposal.ref, { enabled: source?.kind === 'app', demand: contentDemand });
-    const [refusal, setRefusal] = React.useState<string | null>(null);
-    const subPath = resolveDesignStudioArtifactPath(DESIGN_WORK_ARTIFACT_KIND_V1, proposal.artifactId);
-    // Design pages open on the active Home only. A proposal from another Home stays readable here and is reviewed
-    // from the design on its own Home.
-    const activeHome = useActiveServerAccountScopeLifetime();
-    const onActiveHome = activeHome !== null
-        && areServerProfileIdentifiersEquivalent(proposal.ref.discussion.serverId, activeHome.scope.serverId);
-    const review = source?.kind === 'app' && openSurface && subPath && onActiveHome ? () => {
-        setRefusal(null);
-        // The page owner opens the design on this proposal, or says why it can't. Naming the Home the press was made
-        // on lets it refuse once that Home is no longer the active one.
-        fireAndForget(Promise.resolve(openSurface({ destination: { pluginId: DESIGN_PLUGIN_ID, localId: DESIGN_STUDIO_ID },
-            subPath, input: { proposal: proposal.ref, ...(proposal.round ? { round: proposal.round } : {}) } }, activeHome.scope)).then((opened) => {
-            if (!opened.ok) setRefusal(resolveActionExecutionFailureMessage({ ok: false, errorCode: opened.code,
-                failureCause: projectPluginUiOpenSurfaceFailureCauseV1(opened.reason) },
-            t('pluginSurfaces.openRefusal.plugin_surface_open_unavailable')));
-        }), { tag: 'transcript.design-proposal.review' });
-    } : undefined;
+    // A proposal from another Home stays readable here and is reviewed from the design on its own Home.
+    const { open, refusal } = useDesignStudioOpener({ serverId: proposal.ref.discussion.serverId, artifactId: proposal.artifactId }, 'transcript.design-proposal.review');
+    const review = open && (() => open({ proposal: proposal.ref, ...(proposal.round ? { round: proposal.round } : {}) }));
     return <DesignProposalRowView proposal={proposal} outcome={outcome} viewerAccountId={viewerAccountId} onReview={review} refusal={refusal} />;
 }
 

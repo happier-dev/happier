@@ -445,6 +445,14 @@ export type ArtifactsBrowserTranslations = Readonly<{
         declinedByYou: (params: Readonly<{ name: string }>) => string;
         declined: (params: Readonly<{ name: string }>) => string;
     }>;
+    /** What was built of a design, small in the chat that built it. */
+    designBuild: Readonly<{
+        design: string;
+        built: (params: Readonly<{ n: number }>) => string;
+        noPictureYet: string;
+        notLookedAt: string;
+        compare: (params: Readonly<{ n: number }>) => string;
+    }>;
 }>;
 
 
@@ -903,5 +911,12 @@ export const artifactsBrowserTranslationsEnglish = { en: {
             accepted: ({ count, n, name }) => `${count === 1 ? '1 change' : `${count} changes`} accepted · saved as revision ${n} of ${name}`,
             declinedByYou: ({ name }) => `You declined the proposal · ${name} is unchanged`,
             declined: ({ name }) => `Proposal declined · ${name} is unchanged`,
+        },
+        designBuild: {
+            design: 'Design',
+            built: ({ n }) => `Built ${n}`,
+            noPictureYet: 'No picture yet',
+            notLookedAt: 'Not looked at',
+            compare: ({ n }) => `Compare the design and Built ${n}`,
         },
     } } satisfies Pick<Record<'en' | 'fr' | 'de' | 'es' | 'it' | 'pt' | 'ca' | 'ru' | 'pl' | 'ja' | 'zh-Hans' | 'zh-Hant', ArtifactsBrowserTranslations>, "en">;

@@ -136,6 +136,19 @@ type CliBuilds = Readonly<{
 // The server runner resolves each workspace's source aliases at runtime.
 const load = async (path: string): Promise<object> => await import(path) as object;
 
+async function reopenSavedPair(
+    designArtifactRef: { kind: 'artifact'; serverId: string; artifactId: string },
+    number: number,
+    read: (number: number, projection: 'manifest') => Promise<JsonValue>,
+) {
+    const pair = await load('../../../../../packages/plugins/design/src/artifacts/designBuildPairModel.ts') as
+        typeof import('../../../../../packages/plugins/design/src/artifacts/designBuildPairModel.js');
+    return pair.loadDesignBuildPairModel({ designArtifactRef, number }, {
+        readBuild: input => read(input.number, input.projection),
+        async canOpenDesign() { throw new Error('Expected to open the two saved Build manifests'); },
+    });
+}
+
 it('saves and reopens a Build answer in an encrypted Account while Home sees ciphertext', async () => {
     const owner = await createEnrolledE2eeFixtureAccount();
     const artifactId = randomUUID();
@@ -165,21 +178,25 @@ it('saves and reopens a Build answer in an encrypted Account while Home sees cip
         header: seal(header), body: seal({ body: 'work' }),
         ...await artifactKeyFields('e2ee', owner.id, dataKey),
     })).toMatchObject({ ok: true });
-    const prepared = preparedView('Encrypted Build');
-    const blobs = await Promise.all(prepared.blobs.map(async blob => ({
-        blobId: blob.blobId, content: await binary.sealResourceBinaryContent({ mode: 'e2ee', dataKey }, decodeBase64(blob.content.v)),
-    })));
-    expect(await appendArtifactDesignBuild({
-        actorAccountId: owner.id, artifactId, requestId: prepared.requestId, blobs,
-        admitSourcesInTx: async () => ({ admittedSourceAudiences: [[{ kind: 'account', accountId: owner.id }]] }),
-        manifest: { t: 'encrypted', c: encodeBase64(seal({
-            v: 1, design: designArtifactRef, author: { accountId: owner.id, kind: 'person' },
-            selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
-            views: prepared.manifest.v.views.map(pictures => ({
-                ...pictures, id: 'view', frameId: 'heading', viewportId: 'phone', modeId: 'light',
-            })),
-        })) },
-    })).toEqual({ ok: true, number: 1 });
+    const append = async (title: string) => {
+        const prepared = preparedView(title);
+        const blobs = await Promise.all(prepared.blobs.map(async blob => ({
+            blobId: blob.blobId, content: await binary.sealResourceBinaryContent({ mode: 'e2ee', dataKey }, decodeBase64(blob.content.v)),
+        })));
+        return await appendArtifactDesignBuild({
+            actorAccountId: owner.id, artifactId, requestId: prepared.requestId, blobs,
+            admitSourcesInTx: async () => ({ admittedSourceAudiences: [[{ kind: 'account', accountId: owner.id }]] }),
+            manifest: { t: 'encrypted', c: encodeBase64(seal({
+                v: 1, design: designArtifactRef, author: { accountId: owner.id, kind: 'person' },
+                selection: { kind: 'revision', revision: { headerVersion: 1, bodyVersion: 1 } },
+                views: prepared.manifest.v.views.map(pictures => ({
+                    ...pictures, id: 'view', frameId: 'heading', viewportId: 'phone', modeId: 'light',
+                })),
+            })) },
+        });
+    };
+    expect(await append('Encrypted Build')).toEqual({ ok: true, number: 1 });
+    expect(await append('Next encrypted Build')).toEqual({ ok: true, number: 2 });
 
     const app = createAuthenticatedTestApp({ authentication: 'real' });
     try {
@@ -198,7 +215,7 @@ it('saves and reopens a Build answer in an encrypted Account while Home sees cip
                 cli.runWithServerHttpBaseUrl(origin, async () => actions.designBuildActions[id]!.run(
                     { designArtifactRef, number: 1, ...input }, context));
         };
-        const { builtAccept, builtRead } = ids.DESIGN_ACTION_IDS;
+        const { builtAccept, builtRead, builtDelete } = ids.DESIGN_ACTION_IDS;
         const failedLook = { kind: 'failedLook', at: 1, sessionId: 'look-session',
             title: 'Only this Account can read this answer', reason: 'The test connector was unavailable', viewIds: ['view'] };
         await expect(open()(builtAccept, { update: failedLook })).resolves.toMatchObject({ failedLook });
@@ -211,6 +228,11 @@ it('saves and reopens a Build answer in an encrypted Account while Home sees cip
         expect(response.statusCode).toBe(200);
         expect(response.json()).toMatchObject({ decisionSnapshot: { version: 1, decisions: { t: 'encrypted', c: expect.any(String) } } });
         expect(response.body).not.toContain(failedLook.title);
+
+        await expect(open()(builtDelete)).resolves.toEqual({ number: 1 });
+        const reopened = open();
+        await expect(reopenSavedPair(designArtifactRef, 2, (number, projection) => reopened(builtRead, { number, projection })))
+            .resolves.toMatchObject({ kind: 'ready', cards: [{ state: 'first', current: { number: 2, view: { id: 'view' } } }] });
     } finally { await app.close(); }
 });
 
@@ -371,6 +393,15 @@ it('opens, accepts and reopens decisions with the requesting Account, refusing v
         await expect(ownerDevice(builtDelete, 1)).resolves.toEqual({ number: 1 });
         await expect(editorDevice(builtAccept, 1, { observationId: 'first' })).rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
         await expect(secondAccount(builtRead, 1)).rejects.toMatchObject({ code: 'artifact_design_build_deleted' });
+
+        await expect(reopenSavedPair(designArtifactRef, 2, (number, projection) => secondAccount(builtRead, number, { projection })))
+            .resolves.toMatchObject({ kind: 'ready', cards: [{ state: 'first', current: { number: 2, view: { id: 'view' } } }] });
+        const outsider = await openDevice((await makeAccount()).id);
+        await expect(reopenSavedPair(designArtifactRef, 2, (number, projection) => outsider(builtRead, number, { projection })))
+            .resolves.toEqual({ kind: 'unavailable' });
+        await expect(ownerDevice(builtDelete, 2)).resolves.toEqual({ number: 2 });
+        await expect(reopenSavedPair(designArtifactRef, 2, (number, projection) => secondAccount(builtRead, number, { projection })))
+            .resolves.toEqual({ kind: 'unavailable' });
     } finally {
         concurrentWrites?.release();
         await app.close();
