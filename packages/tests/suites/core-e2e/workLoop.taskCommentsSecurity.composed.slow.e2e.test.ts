@@ -22,6 +22,7 @@ import { isExternalTaskDiscussionId } from '@happier-dev/protocol/discussions/re
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
+import { TodoItemV1Schema } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE, GITHUB_PLUGIN_ID } from '../../../plugins/scm-github/src/observations/githubProviderContracts';
 import { encodeGithubTriageConfiguration, GITHUB_TRIAGE_LOCAL_INSTANCE_KEY_V1 } from '../../../plugins/scm-github/src/triage/configuration';
 import { GITHUB_TRIAGE_CONTRIBUTION_LOCAL_ID_V1, GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1 } from '../../../plugins/scm-github/src/triage/contribution';
@@ -31,7 +32,7 @@ import { fetchAccountId } from '../../src/testkit/socialFriends';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
 import { createServerLightDatabaseClient } from '../../src/testkit/process/serverLightDatabase';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
+import { prepareTeamworkPeople, startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
 type Account = Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
@@ -47,12 +48,12 @@ async function act(account: Account, actionId: ActionId, input: unknown) {
   return result.result;
 }
 
-async function readHttp(account: Account, path: string) {
+async function readHttp(account: Account, path: string, expectedStatus = 200) {
   const response = await fetch(new URL(path, fixture.server.baseUrl), { headers: {
     Authorization: `Bearer ${account.credentials.token}`,
     ...buildAccountStoredContentCompatibilityHttpHeadersV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
   } });
-  expect(response.status).toBe(200);
+  expect(response.status).toBe(expectedStatus);
   const body: unknown = await response.json();
   return body;
 }
@@ -72,7 +73,7 @@ beforeAll(async () => {
     observeActionRequests: true,
     advertiseRequestObservationEndpoint: true,
     serverEnv: { DATABASE_URL: postgres.homeDatabaseUrl, HAPPIER_FEATURE_TEAMS__ENABLED: '1',
-      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1' },
+      HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1', HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' },
   });
   owner = await fixture.createAccount('task-owner');
   expect((await fixture.claimHomeOwner(owner)).result.status).toBe('claimed');
@@ -107,8 +108,8 @@ it('writes and reopens an ordinary encrypted Discussion through the signed Actio
   expect(read.messages).toContainEqual(expect.objectContaining({ content }));
 });
 
-async function createTask(title: string) {
-  const created = InternalTaskMutationOutputSchema.parse(await act(owner, 'tasks.internal.create', { fields: { title } }));
+async function createTask(title: string, account = owner) {
+  const created = InternalTaskMutationOutputSchema.parse(await act(account, 'tasks.internal.create', { fields: { title } }));
   if (created.status !== 'applied') throw new Error(`Task creation settled as ${created.status}`);
   const address = { taskId: created.todo.id, ownerAccountId: created.scope.accountId };
   return { address, scope: created.scope,
@@ -438,6 +439,69 @@ it('atomically deletes the anchored Discussion when its Happier Task is deleted'
   const database = await createServerLightDatabaseClient('postgres', databaseUrl);
   try {
     expect(await database.$queryRawUnsafe('SELECT id FROM "Discussion" WHERE id = $1', discussionId)).toEqual([]);
+  } finally {
+    await database.$disconnect();
+  }
+});
+
+it('keeps Pasqual’s own Session private while Sarah reopens his shared Task comment after reassignment', async () => {
+  const { sarah, pasqual, team } = await prepareTeamworkPeople(fixture, { homeOwner: owner });
+  expect(sarah.machine.target.machineId).not.toBe(pasqual.machine.target.machineId);
+  expect(await readHttp(sarah.account, '/v1/account/encryption')).toMatchObject({ mode: 'plain' });
+  expect(await readHttp(pasqual.account, '/v1/account/encryption')).toMatchObject({ mode: 'e2ee' });
+  expect(await act(sarah.account, 'teams.get', { v: 1, teamId: team.id })).toMatchObject({ viewerRole: 'owner' });
+  expect(await act(pasqual.account, 'teams.get', { v: 1, teamId: team.id })).toMatchObject({ viewerRole: 'member' });
+  await fixture.assertKnownGoodMachineControl(sarah.account, sarah.machine);
+
+  const task = await createTask('Check the quarterly chart', sarah.account);
+  expect(task.address.ownerAccountId).toBe(sarah.accountId);
+  expect(await act(sarah.account, 'tasks.internal.share', { scope: task.scope, ...task.address,
+    principal: { kind: 'account', accountId: pasqual.accountId }, accessLevel: 'edit' })).toMatchObject({ status: 'applied' });
+  expect(await act(sarah.account, 'tasks.internal.edit', { ...task.address,
+    fields: { owner: pasqual.accountId } })).toMatchObject({ status: 'applied' });
+  const assignedTask = InternalTaskReadOutputSchema.parse(await act(pasqual.account, 'tasks.internal.read', task.address));
+  if (assignedTask.status !== 'applied') throw new Error(`Assigned Task read settled as ${assignedTask.status}`);
+  expect(assignedTask.todo.owner).toBe(pasqual.accountId);
+  expect(assignedTask.todo.assignee).toBeUndefined();
+
+  const content = textContent('I checked the selected chart.');
+  const { sessionId } = await fixture.assertKnownGoodSessionControl(pasqual.account, pasqual.machine, {
+    prompt: 'Check the chart in my private Session.',
+  });
+  const result = await pasqual.account.executeAsPerson('discussion.post', {
+    anchorTask: task.anchorTask, content, localId: randomUUID(),
+  });
+  if (!result.ok) throw createActionExecuteFailureError(result);
+  const { message } = DiscussionPostResultV1Schema.parse(result.result);
+
+  expect(await act(sarah.account, 'tasks.internal.edit', { ...task.address,
+    fields: { owner: sarah.accountId } })).toMatchObject({ status: 'applied' });
+  for (const { account } of [sarah, pasqual]) {
+    const reopened = await account.executeAsPerson('discussion.read', { discussionId: message.discussionId });
+    if (!reopened.ok) throw createActionExecuteFailureError(reopened);
+    expect(DiscussionReadResultV1Schema.parse(reopened.result).messages).toContainEqual(
+      expect.objectContaining({ id: message.id, authorAccountId: pasqual.accountId, content }));
+    const resource = await readTaskResource(account, task.address);
+    expect(resource.encryptionMode).toBe('plain');
+    if (resource.content.t !== 'plain') throw new Error('Expected Sarah’s Task to have plain content');
+    const todo = TodoItemV1Schema.parse(resource.content.v);
+    expect(todo.owner).toBe(sarah.accountId);
+    expect(todo.assignee).toBeUndefined();
+    expect(todo.attemptBinding).toBeUndefined();
+    expect(todo.settledClaim).toBeUndefined();
+    expect(todo.runLink).toBeUndefined();
+    expect(Object.keys(todo.linkedSessions ?? {})).toEqual([]);
+  }
+
+  await readHttp(sarah.account, `/v2/sessions/${encodeURIComponent(sessionId)}`, 404);
+  const databaseUrl = fixture.server.databaseUrl;
+  if (!databaseUrl) throw new Error('Task comments fixture omitted its disposable PostgreSQL URL');
+  const database = await createServerLightDatabaseClient('postgres', databaseUrl);
+  try {
+    expect(await database.$queryRawUnsafe(
+      'SELECT "sourceSessionId" FROM "SessionFollowEdge" WHERE relation = $1 AND ("sourceSessionId" = $2 OR "destinationSessionId" = $2)',
+      'manager', sessionId,
+    )).toEqual([]);
   } finally {
     await database.$disconnect();
   }
