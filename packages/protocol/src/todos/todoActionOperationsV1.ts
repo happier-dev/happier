@@ -484,7 +484,12 @@ async function executeTaskAction(args: InternalTaskActionArgs, canRescan: boolea
         const { undoneOrder, completedOrder } = resolveTodoIndexForItemsV1(
           displayed.filter(todo => (todo.ownerAccountId ?? args.scope.accountId) === args.scope.accountId), index,
         );
-        return { status: 'ok' as const, scope: args.scope, todos: displayed, undoneOrder, completedOrder, labelCatalog,
+        // Whoever takes the first ready Task takes the one this person put first.
+        const place = new Map(undoneOrder.map((id, index) => [id, index]));
+        const placeOf = (todo: { id: string; ownerAccountId?: string }) =>
+          ((todo.ownerAccountId ?? args.scope.accountId) === args.scope.accountId ? place.get(todo.id) : undefined) ?? undoneOrder.length;
+        const ordered = [...displayed].sort((left, right) => placeOf(left) - placeOf(right));
+        return { status: 'ok' as const, scope: args.scope, todos: ordered, undoneOrder, completedOrder, labelCatalog,
           ...(descendantsOf && descendants ? { descendantsOf: { ...descendantsOf, complete: descendants.complete } } : {}),
           ...(unknownSpendingLimits.length ? { unknownSpendingLimits } : {}),
           ...(notReadyTasks.length ? { notReadyTasks } : {}) };

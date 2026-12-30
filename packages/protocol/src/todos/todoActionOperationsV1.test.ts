@@ -6,7 +6,7 @@ import type { ActionExecutorContext } from '../actions/executor/types.js';
 import type { ApprovalRequest } from '../approvals/approvalRequestV1.js';
 import { DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { createDeploymentReceiptHeaderV1 } from '../testing/deploymentHeaderFixturesV1.js';
-import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
+import { createTaskAcceptanceSelectionV1, executeInternalTaskAction, executeInternalTaskReorder, type AccountJsonKvCollectionPort } from './todoActionOperationsV1.js';
 import { TODO_LABEL_CATALOG_KEY_V1 } from './todoLabelColoursV1.js';
 import { TaskResourceMutateRequestV1Schema, TaskResourceSelectionV1Schema, type TaskResourceV1 } from './taskResourceV1.js';
 import { createTodoBlockerStateReaderV1, createTodoItemV1, TodoItemV1Schema } from './todoSessionLinkV1.js';
@@ -1368,6 +1368,26 @@ describe('Internal Task Action revisions', () => {
     expect((back as { todo: object }).todo).not.toHaveProperty('assignee');
     expect(await task.transition(task.current().version, 'completed', { kind: 'result', report: 'Late' })).toEqual({ status: 'refused', reason: 'task_claim_lost' });
     expect(await task.transition(task.current().version, 'started', { kind: 'take' }, { ...task.attempt, sessionId: 'another' })).toMatchObject({ status: 'applied', todo: { state: 'started', assignee: { sessionId: 'another' } } });
+  });
+
+  it('hands out ready Tasks in the order the person gave them', async () => {
+    const scope = { serverId: 'home', accountId: 'account' };
+    const rows = new Map<string, { value: unknown; version: number }>([
+      ...['first', 'second', 'third'].map((id): [string, { value: unknown; version: number }] => [`todo.${id}`, { version: 0, value: { id, title: id, done: false, createdAt: 1, updatedAt: 1 } }]),
+      ['todo.index', { version: 0, value: { undoneOrder: ['first', 'second', 'third'], completedOrder: [] } }],
+    ]);
+    const port: AccountJsonKvCollectionPort = {
+      read: async key => rows.get(key) ?? { value: null, version: -1 },
+      list: async prefix => [...rows].flatMap(([key, row]) => key.startsWith(prefix) ? [{ key, ...row }] : []),
+      mutate: async writes => {
+        for (const { key, value, version } of writes) rows.set(key, { value, version: version + 1 });
+        return { success: true as const, results: writes.map(({ key, version }) => ({ key, version: version + 1 })) };
+      },
+    };
+    const requireCurrent = () => {};
+    expect(await executeInternalTaskReorder({ scope, port, requireCurrent, input: { scope, sourceId: 'third', position: { anchorId: null, placement: 'before' } } })).toEqual({ status: 'applied' });
+    const list = await executeInternalTaskAction({ actionId: 'tasks.internal.list', input: { ready: true }, scope, port, requireCurrent, createId: () => 'unused' });
+    expect((list as { todos: readonly { id: string }[] }).todos.map(({ id }) => id)).toEqual(['third', 'first', 'second']);
   });
 
   it('records ordinary completion of a moved return without claiming a merge', async () => {
