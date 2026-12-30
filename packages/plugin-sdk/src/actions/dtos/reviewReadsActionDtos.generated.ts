@@ -26,6 +26,7 @@ export type ReviewReadsActionInputById = {
         sharedWithTeamId?: string | undefined;
         workflowRunId?: string | undefined;
         sourceSessionId?: string | undefined;
+        originRunId?: string | undefined;
         updated?: ActionDtoShape_1130a70707132d3e;
     };
     readonly "review.get": {
