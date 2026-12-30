@@ -336,8 +336,8 @@ describe('a test with visitors', () => {
         };
         const audience = { us: true, people: [], groups: [], share: 10 };
         const sheet = await open(createVisitorVersion({ audience }));
-        // The 10 who have it keep it; of the other 90 one in ten gets it.
-        expect(sheet.getTextContent()).toContain(t('visitorVersions.moreThanNow', { count: 9 }));
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.sameAsNow'));
+        expect(sheet.getTextContent()).toContain(t('visitorVersions.tryUsToo'));
         expect(sheet.findByTestId('visitor-start.who.open')).toBeNull();
         await sheet.pressByTestIdAsync('visitor-start.start');
         const [input] = start.mock.calls[0]!;
@@ -423,7 +423,7 @@ describe('a test with visitors', () => {
         const actions = createDeploymentVersionActions({ scope: { serverId: 'home', accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) }, 'project');
         const sheet = await renderScreen(<modal.module.ModalProvider><></></modal.module.ModalProvider>);
         await act(async () => { void openTestStart({ change, version: draft, actions, counted: false }); });
-        expect(sheet.getTextContent()).toContain('55 of 100');
+        expect(sheet.getTextContent()).toContain('50 of 100');
         await choose(sheet, 'visitor-start.rule', 'visitor-start.rule.group');
         await vi.waitFor(async () => {
             await act(async () => {});

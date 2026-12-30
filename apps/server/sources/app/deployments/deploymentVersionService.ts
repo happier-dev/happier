@@ -15,7 +15,7 @@ import {
 } from '@happier-dev/protocol';
 import type { z } from 'zod';
 import { bindDeploymentVersionComparisonV1, deploymentVersionCountedMeasureIdV1, deploymentVersionCountedMeasureUnitV1,
-    deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionTestRuleV1,
+    deploymentVersionStartAllocationRevisionV1, DeploymentVersionCountedResultsV1Schema, resolveDeploymentVersionContinuedShareV1, resolveDeploymentVersionTestRuleV1,
     deploymentVersionEnrollmentClosedV1, deploymentVersionOuterEndIsValidV1, deploymentVersionReadingReachedV1,
     DeploymentVersionHostedCountedPlanV1Schema as hostedCountedPlan,
     type DeploymentVersionCountedResultV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
@@ -185,7 +185,7 @@ function changeOrdinaryServing(
             : rules,
         test,
     };
-    if (restore && restoresAlone && running?.ruleId === restore.ruleId) {
+    if (restore && restoresAlone && (running?.ruleId === restore.ruleId || running?.continuedShareRuleId === restore.ruleId)) {
         const restored = stopDeploymentVersionTest(proposed, restore.nowMs);
         // A return to an absent rule ends the test and removes its serving reference.
         return deploymentVersionTargetsExistV1(restored) ? restored : { ...restored, test: null };
@@ -209,11 +209,13 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
             if (!ruleId || !deploymentVersionOuterEndIsValidV1(resultOnMs, endsAtMs) || (newVisitorsUntilMs !== null && newVisitorsUntilMs <= nowMs) ||
                 (resultOnMs !== null && resultOnMs <= nowMs) ||
                 (newVisitorsUntilMs !== null && resultOnMs !== null && resultOnMs < newVisitorsUntilMs)) return null;
+            const continuedShare = resolveDeploymentVersionContinuedShareV1(serving, ruleId, shares);
             return { ...serving, test: {
                 id: test?.id ?? randomUUID(), round: lastRound + 1,
                 allocationRevision: deploymentVersionStartAllocationRevisionV1(change.input.expectedRevision), ruleId, shares, startedAtMs: nowMs,
                 newVisitorsUntilMs, resultOnMs, state: 'running', endedAtMs: null, keptVersionId: null,
                 ...(endsAtMs === undefined ? {} : { endsAtMs }),
+                ...(continuedShare ? { continuedShareRuleId: continuedShare.id } : {}),
                 startOperandsDigest: startOperandsDigest(change.input),
                 ...(running ? { reweightedFromAllocationRevision: running.reweightedFromAllocationRevision ?? running.allocationRevision } : {}),
             } };
@@ -227,8 +229,11 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
             } };
         }
         case 'stop':
+            if (!activeDeploymentVersionTest(test)) return null;
+            return test?.continuedShareRuleId === undefined
+                ? turnOffDeploymentVersionServing(serving, nowMs, 'tested')
+                : stopDeploymentVersionTest(serving, nowMs);
         case 'turnOff':
-            if (change.kind === 'stop' && test?.state !== 'running' && test?.state !== 'finished') return null;
             return turnOffDeploymentVersionServing(serving, nowMs, 'tested');
         case 'keep':
             return keepDeploymentVersion(serving, change.input.versionId, nowMs);
@@ -238,8 +243,9 @@ function applyChange(change: Exclude<DeploymentVersionChange, { kind: 'save' | '
 function keepDeploymentVersion(serving: DeploymentVersionServingV1, versionId: string, nowMs: number): DeploymentVersionServingV1 | null {
     const test = serving.test;
     if ((test?.state !== 'running' && test?.state !== 'finished') || !test.shares.some(share => share.versionId === versionId)) return null;
-    const { enrollmentPaused: _previousPause, ...settled } = test;
-    return { ...serving, rules: serving.rules.map(rule => rule.id === test.ruleId ? { ...rule, versionId, off: false } : rule),
+    const { enrollmentPaused: _previousPause, continuedShareRuleId, ...settled } = test;
+    return { ...serving, rules: serving.rules.map(rule => rule.id === test.ruleId || rule.id === continuedShareRuleId
+        ? { ...rule, versionId, off: false } : rule),
         test: { ...settled, state: 'kept', endedAtMs: nowMs, keptVersionId: versionId } };
 }
 

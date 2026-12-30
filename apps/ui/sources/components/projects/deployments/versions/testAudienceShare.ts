@@ -9,12 +9,13 @@ export function widestRule(rules: readonly DeploymentVersionRuleV1[]): Deploymen
 }
 
 /** Everybody whom another rule than the tested one gives the new version: they see it anyway and aren't counted. */
-export function rulesBesideTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null): readonly DeploymentVersionRuleV1[] {
-    return rules.filter((rule) => rule.id !== ruleId && !rule.off && rule.versionId !== originalVersionId);
+export function rulesBesideTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, continuedShareRuleId: string | undefined): readonly DeploymentVersionRuleV1[] {
+    return rules.filter((rule) => rule.id !== ruleId && rule.id !== continuedShareRuleId && !rule.off && rule.versionId !== originalVersionId);
 }
 
 /** Of 100 visitors, those who get another version than the original while `newShare` of 100 of the tested rule's visitors do; null when the rule reaches people by name only. */
-export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number): number | null {
+export function shareDuringTest({ rules, originalVersionId }: Pick<DeploymentVersionServingV1, 'rules' | 'originalVersionId'>, ruleId: string | null, newShare: number, continuedShareRuleId: string | undefined): number | null {
+    if (continuedShareRuleId !== undefined) return newShare;
     const tested = rules.find((rule) => rule.id === ruleId) ?? null;
     if (tested && !isWide(tested)) return null;
     // As the Home decides: the first share is asked before the rule for everybody.

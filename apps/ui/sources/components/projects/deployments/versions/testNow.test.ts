@@ -31,10 +31,10 @@ describe('the rule a test runs on', () => {
     });
     it('adds the share outside the tested rule to those who get a new version', () => {
         const serving = { rules: [group, ten, everybody], originalVersionId: 'original' };
-        expect(shareDuringTest(serving, 'all', 50)).toBe(55);
-        expect(shareDuringTest(serving, 'ten', 50)).toBe(5);
-        expect(shareDuringTest(serving, 'trade', 50)).toBeNull();
-        expect(shareDuringTest({ ...serving, rules: [{ ...ten, off: true }, everybody] }, 'all', 50)).toBe(45);
+        expect(shareDuringTest(serving, 'all', 50, undefined)).toBe(55);
+        expect(shareDuringTest(serving, 'ten', 50, undefined)).toBe(5);
+        expect(shareDuringTest(serving, 'trade', 50, undefined)).toBeNull();
+        expect(shareDuringTest({ ...serving, rules: [{ ...ten, off: true }, everybody] }, 'all', 50, undefined)).toBe(45);
     });
 });
 

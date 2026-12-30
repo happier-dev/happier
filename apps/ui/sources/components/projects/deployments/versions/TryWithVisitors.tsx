@@ -46,12 +46,13 @@ export function tryTitle(plan: TestPlan | null): string {
 const timeWords = (weeks: number) => weeks === 2 ? t('visitorVersions.twoWeeks') : weeksWords(weeks).replace(String(weeks), countWord(weeks));
 
 /** From a flag: the two versions, who gets the new one while it runs, and when there is an answer. */
-export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, others, plan, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
+export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tried, few, share, ruleId, continuedShareRuleId, others, plan, dates, weeksWithHalf, disabled, onHalf }: Readonly<{
     version: DeploymentVersionView;
     tried: TriedFlag;
     few: boolean;
     share: number;
     ruleId: string | null;
+    continuedShareRuleId: string | undefined;
     others: readonly DeploymentVersionView[];
     plan: TestPlan | null;
     dates: TestDates | null;
@@ -61,8 +62,8 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
     onHalf: () => void;
 }>) {
     const { environmentName, production, serving } = version;
-    const then = shareDuringTest(serving, ruleId, share) ?? share;
-    const anyway = rulesBesideTest(serving, ruleId);
+    const then = shareDuringTest(serving, ruleId, share, continuedShareRuleId) ?? share;
+    const anyway = rulesBesideTest(serving, ruleId, continuedShareRuleId);
     const weeks = dates ? Math.round((dates.newVisitorsUntilMs - dates.startsAtMs) / (7 * TEST_DAY_MS)) : null;
     const sentence = few ? [t('visitorVersions.tryFew')] : !production ? [t('visitorVersions.tryTestOnly', { environment: environmentName })] : [
         t('visitorVersions.tryKeeps'),
@@ -86,7 +87,7 @@ export const TryWithVisitors = React.memo(function TryWithVisitors({ version, tr
                 {side(tried.changed, t('visitorVersions.newOne'), few ? t('visitorVersions.byName') : t('visitorVersions.ofHundred', { count: then }))}
             </View>
             {few ? <>{words}<View style={styles.middle}><RoundButton testID="visitor-start.half" size="small" display="secondary" title={t('visitorVersions.tryLetIn', { count: HALF })} disabled={disabled} onPress={onHalf} /></View></> : null}
-            <TestAudience version={version} ruleId={ruleId} newShare={few ? null : share} others={others} compared />
+            <TestAudience version={version} ruleId={ruleId} continuedShareRuleId={continuedShareRuleId} newShare={few ? null : share} others={others} compared />
             {few ? null : <View style={styles.answer}>
                 {words}
                 {production && weeksWithHalf !== null ? <View><TextLinkButton testID="visitor-start.half" size="body" tone="strong" label={t('visitorVersions.tryHalf', { time: timeWords(weeksWithHalf) })} disabled={disabled} onPress={onHalf} /></View> : null}

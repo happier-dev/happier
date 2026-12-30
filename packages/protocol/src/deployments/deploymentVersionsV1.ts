@@ -50,6 +50,7 @@ export const DeploymentVersionTestV1Schema = z.object({
     id: identifier, ruleId: identifier, shares, allocationRevision: revision, round: revision,
     startedAtMs: time, ...testTiming, state: z.enum(['running', 'stopped', 'kept', 'finished']),
     enrollmentPaused: z.literal(true).optional(),
+    continuedShareRuleId: identifier.optional(),
     startOperandsDigest: z.hash('sha256').optional(),
     reweightedFromAllocationRevision: revision.optional(),
     endedAtMs: time.nullable(), keptVersionId: identifier.nullable(),
@@ -76,6 +77,21 @@ export function resolveDeploymentVersionTestRuleV1(serving: Pick<DeploymentVersi
 ): Readonly<{ ruleId: string; baselineVersionId: string }> | null {
     const rule = ruleId === undefined ? serving.rules[0] : serving.rules.find(rule => rule.id === ruleId);
     return rule ? { ruleId: rule.id, baselineVersionId: ordinaryVersionForRule(serving, rule) } : null;
+}
+
+export function resolveDeploymentVersionContinuedShareV1(
+    serving: Pick<DeploymentVersionServingV1, 'originalVersionId' | 'rules'>,
+    ruleId: string,
+    testShares: readonly NonNullable<DeploymentVersionServingV1['test']>['shares'][number][],
+) {
+    const { originalVersionId, rules } = serving;
+    const baseline = rules.find(rule => rule.kind === 'everyone');
+    if (!baseline || baseline.id !== ruleId || ordinaryVersionForRule(serving, baseline) !== originalVersionId
+        || testShares.length !== 2 || !testShares.some(share => share.versionId === originalVersionId)) return undefined;
+    const [share, other] = rules.filter(rule => rule.kind === 'share');
+    if (share && !other && !share.off && share.versionId !== originalVersionId
+        && testShares.some(side => side.versionId === share.versionId)) return share;
+    return undefined;
 }
 
 export const DeploymentVersionPinV1Schema = z.object({
@@ -393,6 +409,10 @@ function draw(parts: readonly (string | number)[]): number {
     return ((hash ^ (hash >>> 16)) >>> 0) / 0x1_0000_0000 * 100;
 }
 
+function drawDeploymentVersionShare(key: string, ruleId: string, visitorId: string): number {
+    return draw([key, 'rule', ruleId, visitorId]);
+}
+
 export type DeploymentVersionDecisionAudienceV1 = DeploymentVersionAudienceFactsV1 & Readonly<{ team?: boolean }>;
 
 const rulePriority = { team: 0, person: 1, group: 2, share: 3, everyone: 4 } as const;
@@ -413,8 +433,10 @@ export function decideDeploymentVersionV1(
     audience?: DeploymentVersionDecisionAudienceV1,
 ) {
     const { key, revision: rowRevision, serving } = row;
-    const { test, originalVersionId } = serving;
+    const { test: storedTest, originalVersionId } = serving;
     const visitorId = !audience?.team && visitor.consent === 'allowed' ? visitor.visitorId : undefined;
+    const test = storedTest?.state === 'running' || storedTest?.state === 'finished' ? storedTest : undefined;
+    const continuedShareRuleId = visitorId === undefined ? undefined : test?.continuedShareRuleId;
     function selected(versionId: string, reason: DeploymentVersionDecisionReasonV1, groupName: string | null = null,
         assignment?: DeploymentVersionAssignmentV1, retainedPin?: DeploymentVersionPinV1) {
         const version = serving.versions.find(candidate => candidate.id === versionId);
@@ -426,6 +448,7 @@ export function decideDeploymentVersionV1(
     let rule: DeploymentVersionRuleV1 | undefined;
     let groupName: string | null = null;
     for (const candidate of serving.rules) {
+        if (candidate.id === continuedShareRuleId) continue;
         if (rule && rulePriority[rule.kind] <= rulePriority[candidate.kind]) continue;
         const group = candidate.kind === 'group'
             ? audience?.groups.find(item => candidate.groupIds.includes(item.id))
@@ -434,7 +457,7 @@ export function decideDeploymentVersionV1(
             : candidate.kind === 'person' ? audience?.personId && candidate.personIds.includes(audience.personId)
             : candidate.kind === 'group' ? group !== undefined
             : candidate.kind === 'share' ? candidate.percent === 100
-                || (visitorId !== undefined && draw([key, 'rule', candidate.id, visitorId]) < candidate.percent)
+                || (visitorId !== undefined && drawDeploymentVersionShare(key, candidate.id, visitorId) < candidate.percent)
             : true;
         if (!matches) continue;
         rule = candidate;
@@ -444,8 +467,7 @@ export function decideDeploymentVersionV1(
     if (!rule) return selected(originalVersionId, 'noRule');
     const ordinary = ordinaryVersionForRule(serving, rule);
     const reason = rule.off ? 'off' : rule.kind;
-    const tested = test?.ruleId === rule.id && (test.state === 'running' || test.state === 'finished');
-    if (!tested) return selected(ordinary, reason, groupName);
+    if (!test || test.ruleId !== rule.id) return selected(ordinary, reason, groupName);
     const readingReached = deploymentVersionReadingReachedV1(test, nowMs);
     const untilMs = test.endsAtMs ?? test.resultOnMs;
     if ((test.endsAtMs !== undefined && nowMs >= test.endsAtMs)
@@ -464,11 +486,18 @@ export function decideDeploymentVersionV1(
         return selected(versionId, 'test', groupName, undefined, { ...retained, untilMs });
     }
 
-    let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
-    const versionId = test.shares.find(share => {
-        bucket -= share.percent;
-        return bucket < 0;
-    })?.versionId;
+    let versionId: string | undefined;
+    if (continuedShareRuleId !== undefined) {
+        const challenger = test.shares.find(share => share.versionId !== originalVersionId);
+        const bucket = drawDeploymentVersionShare(key, continuedShareRuleId, visitorId);
+        versionId = challenger && bucket < challenger.percent ? challenger.versionId : originalVersionId;
+    } else {
+        let bucket = draw([key, 'test', test.id, test.allocationRevision, visitorId]);
+        versionId = test.shares.find(share => {
+            bucket -= share.percent;
+            return bucket < 0;
+        })?.versionId;
+    }
     if (!versionId) return selected(ordinary, reason, groupName);
     const pin = visitor.pins.find(pin => pin.testId === test.id && pin.visitorId === visitorId
         && pin.allocationRevision === test.allocationRevision && pin.versionId === versionId);

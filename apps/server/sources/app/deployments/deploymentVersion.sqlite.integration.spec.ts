@@ -2,11 +2,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     DEPLOYMENT_VERSION_ASK_ACTION_ID_V1, DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1,
-    DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
+    DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, DEPLOYMENT_VERSION_START_ACTION_ID_V1, DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
     DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, type DeploymentVersionWriteActionIdV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import {
-    DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
+    decideDeploymentVersionV1, DeploymentVersionAnswerV1Schema, DeploymentVersionListResultV1Schema,
+    type DeploymentVersionAnswerInputV1,
     DeploymentVersionServingV1Schema, DeploymentVersionWriteResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -51,6 +52,157 @@ describe('Deployment wording versions through the Home', () => {
             env: { HAPPIER_SERVER_IDENTITY_ID: serverId, AUTH_REQUIRED_LOGIN_PROVIDERS: '' } });
     }, 180_000);
     afterAll(async () => { if (sqlite) await sqlite.close(); });
+
+    it('counts an existing flag share in the test and restores the same visitors on Stop', async () => {
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+            const source = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
+                serverId, requestKey: randomUUID(), name: 'Checkout rollout', audience: [], repository,
+            }));
+            if (!source.ok) throw new Error('Expected a Project Source');
+            const scope = { projectSourceId: source.source.id, createdByAccountId: owner.id, protection: 'nonProduction',
+                purpose: 'standard', deployerMode: 'managers', contentHeaderVersion: 0, contentBodyVersion: 0 };
+            const environment = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-test-environment' } });
+            const other = await db.deploymentEnvironment.create({ data: { ...scope, id: 'flag-other-environment' } });
+            const token = await createAccountTokenForTests(owner.id, { kind: 'account', authority: 'present_user' });
+            const action = async (id: DeploymentVersionWriteActionIdV1 | typeof DEPLOYMENT_VERSION_LIST_ACTION_ID_V1, input: object) => {
+                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                const result = await app.inject({ method: 'POST', url: bound.path,
+                    headers: { authorization: `Bearer ${token}` }, payload: bound.body as object });
+                expect(result.statusCode, result.body).toBe(200);
+                return result.json();
+            };
+            const write = async (id: DeploymentVersionWriteActionIdV1, input: object, environmentId = environment.id) =>
+                DeploymentVersionWriteResultV1Schema.parse(await action(id, { environmentId, key, ...input })).revision;
+            const read = async (environmentId = environment.id) => {
+                const list = DeploymentVersionListResultV1Schema.parse(await action(DEPLOYMENT_VERSION_LIST_ACTION_ID_V1,
+                    { projectSourceId: source.source.id }));
+                const item = list.items.find(item => item.mayChange && item.environmentId === environmentId && item.key === key);
+                if (!item?.mayChange || !item.serving) throw new Error('Expected the published flag');
+                return { key, revision: item.revision, serving: item.serving };
+            };
+            const rules = [
+                { id: 'us', kind: 'team', versionId: 'side', off: false },
+                { id: 'person', kind: 'person', personIds: ['p1'], versionId: 'side', off: false },
+                { id: 'group', kind: 'group', groupIds: ['paid'], versionId: 'side', off: false },
+                { id: 'rollout', kind: 'share', percent: 10, versionId: 'new', off: false },
+                { id: 'rest', kind: 'everyone', versionId: 'original', off: false },
+            ];
+            const serving = {
+                originalVersionId: 'original', allowedOrigins: [], rules,
+                versions: ['original', 'new', 'side'].map(id => ({ id, value: { kind: 'text', text: id } })),
+            };
+            let revision = await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving });
+            await write(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { expectedRevision: null, serving }, other.id);
+            const visit = (visitorId: string) => ({ path: '/', consent: 'allowed' as const, visitorId, pins: [] });
+            const sample = Array.from({ length: 10_000 }, (_, i) => visit(`checkout-${i}`));
+            const now = Date.now();
+            const draw = (row: Awaited<ReturnType<typeof read>>) => sample.map(visitor => decideDeploymentVersionV1(row, visitor, now)!);
+            const newSide = (answers: ReturnType<typeof draw>) => answers.flatMap((answer, i) => answer.versionId === 'new' ? [i] : []);
+            const before = newSide(draw(await read()));
+            expect(before.length).toBeGreaterThan(900);
+            expect(before.length).toBeLessThan(1100);
+            const start = async (percent: number, ruleId = 'rest', extraShares: { versionId: string; percent: number }[] = []) => {
+                revision = await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: revision, ruleId,
+                    shares: [{ versionId: 'original', percent: 100 - percent - extraShares.reduce((sum, share) => sum + share.percent, 0) },
+                        { versionId: 'new', percent }, ...extraShares], newVisitorsUntilMs: null, resultOnMs: null });
+                return read();
+            };
+            const atTen = await start(10);
+            const tenAnswers = draw(atTen);
+            const ten = newSide(tenAnswers);
+            expect(ten.length, 'Start at 10% should preserve the size of the rollout').toBe(before.length);
+            expect(ten).toEqual(before);
+            expect(tenAnswers.filter(answer => answer.assignment?.versionId === 'new')).toHaveLength(ten.length);
+            expect(tenAnswers.filter(answer => answer.assignment?.versionId === 'original')).toHaveLength(10_000 - ten.length);
+
+            const enrolled = sample[ten[0]!]!;
+            const pin = tenAnswers[ten[0]!]!.assignment!;
+            const httpAnswer = async (visitor: DeploymentVersionAnswerInputV1, environmentId = environment.id) => {
+                const response = await app.inject({ method: 'POST',
+                    url: `/v1/deployments/environments/${environmentId}/versions/answer`, payload: visitor });
+                expect(response.statusCode, response.body).toBe(200);
+                return DeploymentVersionAnswerV1Schema.parse(response.json()).versions[0]!;
+            };
+            expect(await httpAnswer(enrolled)).toMatchObject({ versionId: 'new', assignment: pin });
+            expect(await httpAnswer(enrolled, other.id)).not.toHaveProperty('assignment');
+            for (const consent of ['unknown', 'refused'] as const) {
+                expect(await httpAnswer({ ...enrolled, consent })).toMatchObject({ versionId: 'original' });
+                expect(await httpAnswer({ ...enrolled, consent })).not.toHaveProperty('assignment');
+            }
+            for (const audience of [{ team: true, groups: [] }, { personId: 'p1', groups: [] }, { groups: [{ id: 'paid', name: 'Paid' }] }]) {
+                const answer = decideDeploymentVersionV1(atTen, enrolled, now, audience);
+                expect(answer?.versionId).toBe('side');
+                expect(answer?.assignment).toBeUndefined();
+            }
+
+            revision = await write(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, { expectedRevision: revision, enrollmentPaused: true });
+            const newcomerWhilePaused = await httpAnswer(enrolled);
+            expect(newcomerWhilePaused).toMatchObject({ versionId: 'original' });
+            expect(newcomerWhilePaused).not.toHaveProperty('assignment');
+            expect(await httpAnswer({ ...enrolled, pins: [pin] })).toMatchObject({ versionId: 'new' });
+            revision = await write(DEPLOYMENT_VERSION_PAUSE_ACTION_ID_V1, { expectedRevision: revision, enrollmentPaused: false });
+            expect(await httpAnswer(enrolled)).toMatchObject({ versionId: 'new' });
+
+            const fifty = newSide(draw(await start(50)));
+            const atFive = await start(5);
+            const five = newSide(draw(atFive));
+            expect(fifty.length).toBeGreaterThan(4800);
+            expect(fifty.length).toBeLessThan(5200);
+            const fiftySet = new Set(fifty);
+            expect(ten.every(index => fiftySet.has(index))).toBe(true);
+            const tenSet = new Set(ten);
+            expect(five.every(index => tenSet.has(index))).toBe(true);
+            expect(five.length).toBeGreaterThan(430);
+            expect(five.length).toBeLessThan(570);
+            const removed = ten.find(index => !five.includes(index))!;
+            expect(await httpAnswer({ ...sample[removed]!, pins: [tenAnswers[removed]!.assignment!] }))
+                .toMatchObject({ versionId: 'new', retainedPin: { versionId: 'new' } });
+            await write(DEPLOYMENT_VERSION_START_ACTION_ID_V1, { expectedRevision: 1, ruleId: 'rest',
+                shares: [{ versionId: 'original', percent: 95 }, { versionId: 'new', percent: 5 }],
+                newVisitorsUntilMs: null, resultOnMs: null }, other.id);
+            const otherAnswer = await httpAnswer({ ...sample[removed]!, pins: [tenAnswers[removed]!.assignment!] }, other.id);
+            expect(otherAnswer).toMatchObject({ versionId: 'original', assignment: { versionId: 'original' } });
+            expect(otherAnswer.assignment?.testId).not.toBe(pin.testId);
+            console.info(`10,000 draws: before=${before.length}, 10%=${ten.length}, 50%=${fifty.length}, 5%=${five.length}`);
+
+            const stop = async () => { revision = await write(DEPLOYMENT_VERSION_STOP_ACTION_ID_V1, { expectedRevision: revision }); };
+            await stop();
+            expect(newSide(draw(await read()))).toEqual(before);
+            expect(await httpAnswer({ ...enrolled, pins: [pin] })).not.toHaveProperty('assignment');
+            expect(await httpAnswer(sample[removed]!, other.id)).toEqual(otherAnswer);
+
+            const multiple = draw(await start(10, 'rest', [{ versionId: 'side', percent: 10 }]));
+            expect(multiple.filter(answer => answer.assignment)).toHaveLength(10_000 - before.length);
+            expect(multiple[before[0]!]!.assignment).toBeUndefined();
+            await stop();
+            // The ordinary Stop turns off the tested rule. Restore it before testing a different audience.
+            revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
+            const inside = draw(await start(50, 'rollout'));
+            const countedInside = inside.filter(answer => answer.assignment);
+            expect(countedInside).toHaveLength(before.length);
+            expect(countedInside.some(answer => answer.versionId === 'new')).toBe(true);
+            expect(countedInside.some(answer => answer.versionId === 'original')).toBe(true);
+            await stop();
+            revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
+            const grouped = await start(50, 'group');
+            expect(newSide(draw(grouped))).toEqual(before);
+            expect(decideDeploymentVersionV1(grouped, enrolled, now, { groups: [{ id: 'paid', name: 'Paid' }] }))
+                .toMatchObject({ assignment: { visitorId: enrolled.visitorId }, groupName: 'Paid' });
+            await stop();
+            revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
+            await start(10);
+            revision = await write(DEPLOYMENT_VERSION_TURN_OFF_ACTION_ID_V1, { expectedRevision: revision });
+            expect(newSide(draw(await read()))).toEqual([]);
+            expect(await httpAnswer({ ...enrolled, pins: [pin] })).toMatchObject({ versionId: 'original' });
+            expect(await httpAnswer({ ...enrolled, pins: [pin] })).not.toHaveProperty('assignment');
+
+            revision = await write(DEPLOYMENT_VERSION_SET_AUDIENCE_ACTION_ID_V1, { expectedRevision: revision, rules });
+            await start(10);
+            await write(DEPLOYMENT_VERSION_KEEP_ACTION_ID_V1, { expectedRevision: revision, versionId: 'original' });
+            expect(newSide(draw(await read()))).toEqual([]);
+        }, { authentication: 'real' });
+    });
 
     it('shows a Team member only the changes they can publish, then withdraws access when membership ends', async () => {
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {

@@ -56,7 +56,7 @@ export function turnOffDeploymentVersionServing(
     serving: DeploymentVersionServingV1, nowMs: number, scope: 'tested' | 'all',
 ): DeploymentVersionServingV1 {
     const active = activeDeploymentVersionTest(serving.test);
-    const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId
+    const rules = serving.rules.map(rule => scope === 'all' || !active || rule.id === active.ruleId || rule.id === active.continuedShareRuleId
         ? { ...rule, off: true } : rule);
     return stopDeploymentVersionTest({ ...serving, rules }, nowMs);
 }
@@ -64,7 +64,7 @@ export function turnOffDeploymentVersionServing(
 export function stopDeploymentVersionTest(serving: DeploymentVersionServingV1, nowMs: number): DeploymentVersionServingV1 {
     const active = activeDeploymentVersionTest(serving.test);
     if (!active) return serving;
-    const { enrollmentPaused: _previousPause, ...stopped } = active;
+    const { enrollmentPaused: _previousPause, continuedShareRuleId: _continuedShareRuleId, ...stopped } = active;
     return { ...serving, test: { ...stopped, state: 'stopped', endedAtMs: nowMs, keptVersionId: null } };
 }
 
