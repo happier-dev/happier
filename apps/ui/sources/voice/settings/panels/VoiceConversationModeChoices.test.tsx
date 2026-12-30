@@ -127,6 +127,7 @@ describe('HappierVoicePersonaField', () => {
       <HappierVoicePersonaField voice={voice} setVoice={setVoice} />,
     );
     try {
+      expect(screen.findHostByTestId('settings.voice.hosted.persona')?.props.accessibilityLabel).toContain('Clara');
       await screen.pressByTestIdAsync('settings.voice.hosted.persona.preview.selected');
       await vi.waitFor(() => expect(player.play).toHaveBeenCalledTimes(1));
       expect(screen.findByTestId('settings.voice.hosted.persona.preview.nora')).toBeNull();

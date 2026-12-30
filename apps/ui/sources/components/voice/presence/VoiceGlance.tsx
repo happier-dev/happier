@@ -245,7 +245,9 @@ const VoiceGlanceBody = React.memo(function VoiceGlanceBody(
     voice.canStop;
   // The caption is the call's own fact (what failed, or the state's one helpful line); delegated
   // work keeps its own line below so an agent's status never reads as the call's state.
-  const caption = resolveVoiceGlanceCaption(model, targetName);
+  const line = resolveVoiceGlanceCaption(model, targetName);
+  // A state whose one line is its own word ("Ending…") says it once.
+  const caption = line === voice.statusWord ? null : line;
   return (
     <View style={sheet ? styles.bodySheet : styles.body}>
       <View style={sheet ? styles.heroSheet : styles.hero}>
@@ -866,7 +868,8 @@ const stylesheet = StyleSheet.create((theme) => ({
   // The phone sheet stacks the stopped remedies at full width, where the thumb reaches.
   stoppedControlsSheet: { alignItems: 'stretch', gap: theme.space.s8 },
   cornerDismiss: { alignSelf: 'flex-start' },
-  endedOpen: { flexShrink: 1, minWidth: 0 },
+  // The way back stands apart from talking again (lab ST ended).
+  endedOpen: { flexShrink: 1, minWidth: 0, marginRight: 'auto' },
   endedQuiet: { flexShrink: 0 },
   startAgain: { color: theme.colors.text.secondary },
 }));

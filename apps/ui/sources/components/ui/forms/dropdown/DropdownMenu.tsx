@@ -191,8 +191,10 @@ export type DropdownMenuItemTriggerConfig = Readonly<{
     /**
      * Page field only: how the bordered value box presents the current choice — a leading mark, a
      * quieter second half, a quieter value, and the invalid border for a value that no longer resolves.
+     * `trailingRoomPx` keeps room before the caret for a control of its own (a voice's play button): the caller lays
+     * it over the box, because the field is itself one button and can't hold another.
      */
-    field?: Readonly<{ leading?: React.ReactNode; secondary?: string | null; quietValue?: boolean; invalid?: boolean }>;
+    field?: Readonly<{ leading?: React.ReactNode; secondary?: string | null; quietValue?: boolean; invalid?: boolean; trailingRoomPx?: number }>;
     /** Page field only: what an empty choice asks for when the row knows its noun ("Choose the session"). */
     placeholder?: string;
     /**
@@ -633,6 +635,7 @@ function DropdownMenuLevel({ levelLayout, focusOpeningChoice, ...props }: Dropdo
                             leading: cfg.field.leading,
                             secondary: cfg.field.secondary ?? null,
                             quietValue: cfg.field.quietValue === true,
+                            trailingRoomPx: cfg.field.trailingRoomPx,
                             secondaryColor: theme.colors.text.tertiary,
                             quietValueColor: theme.colors.text.secondary,
                         } : {}),

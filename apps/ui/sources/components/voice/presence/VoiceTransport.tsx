@@ -11,6 +11,7 @@ import { t } from '@/text';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { VoiceReadAloudStop, VoiceReadAloudStopPill, type VoiceReadAloud } from './VoiceReadAloud';
+import { isVoiceEndedByPerson } from './useVoicePresentedCall';
 
 /**
  * How large the transport is drawn, by the container that hosts it.
@@ -48,16 +49,15 @@ const GLANCE_WELL_SIZE = 26;
 /**
  * The transport rule (§4.1, VE-03), decided once for every size: Mute never ends and End never mutes.
  * An admitted recovery (Retry while reconnecting, Allow microphone, Set up) takes Mute's place and End
- * stays; an attempt that can no longer be ended offers its recovery and its dismissal.
+ * stays; a failed attempt that can no longer be ended offers its recovery and its dismissal. The person's
+ * own End offers no dismissal: its container leaves by itself (lab ST).
  * A call waiting on the person's Send carries it too, even at the compact sizes.
  */
 function resolveVoiceTransportControls(voice: VoiceAttemptControlProjection) {
     const recovery = voice.recoveryAvailable && voice.recoveryLabel ? voice.recoveryLabel : null;
     if (!voice.canStop) {
-        // Terminal failures and clean ends have separate canonical acknowledgements.
-        const dismiss = voice.canDismissFailedAttempt === true
-            ? voice.onDismissFailedAttempt
-            : voice.ended ? voice.onDismissEnded : undefined;
+        const dismiss = voice.canDismissFailedAttempt === true ? voice.onDismissFailedAttempt
+            : voice.ended && !isVoiceEndedByPerson(voice) ? voice.onDismissEnded : undefined;
         return { recovery, mute: false, send: false, end: false, dismiss };
     }
     return { recovery, mute: recovery === null, send: recovery === null && voice.awaitingSend === true, end: true, dismiss: undefined };
@@ -289,6 +289,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
         // It ends the reply and whatever Voice is doing in a shared window, so it is the one Stop.
         ? secondary('cancel-reply', t('common.stop'), 'stop', turn.onCancelTurn)
         : null;
+    // In the glance End stands at the row's far edge, apart from Mute (lab `.vo-ctl .grow`); the sheet shares its width.
     const end = !controls.end ? null : endWell ? (
         <IconButton
             testID={`${testID}-end`}
@@ -306,8 +307,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             testID={`${testID}-end`}
             display="destructive"
             size={button}
-            // Beside Mute at every width: a wide Companion never strands End at the far edge.
-            style={sheet ? control : undefined}
+            style={control}
             title={t('voicePresence.end')}
             accessibilityLabel={t('voiceAssistant.endVoice')}
             onPress={voice.onToggle}
@@ -337,7 +337,7 @@ const VoiceTransportLabelled = React.memo(function VoiceTransportLabelled(props:
             {send}
             {interrupt}
             {cancelReply}
-            {end}
+            {end && !sheet ? <View style={styles.endEdge}>{end}</View> : end}
             {dismiss}
         </View>
     );
@@ -357,6 +357,7 @@ const styles = StyleSheet.create((theme) => ({
         gap: theme.space.s6,
     },
     labelledSheet: { gap: theme.space.s8 },
+    endEdge: { marginLeft: 'auto' },
     // Lab `.vo-sheet .vo-cb`: on the sheet the row's controls share its full width.
     sheetControl: { flex: 1 },
 }));

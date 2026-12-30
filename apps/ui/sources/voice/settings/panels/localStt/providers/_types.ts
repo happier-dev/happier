@@ -26,5 +26,7 @@ export type LocalSttProviderSpec = {
   detail: string;
   /** The engine's own options; absent when the engine has none, so no empty options section renders. */
   Settings?: React.ComponentType<LocalSttProviderSettingsProps>;
+  /** `Settings` holds nothing but the recognition language, so it is empty under `hideLanguage`. */
+  settingsOnlyLanguage?: true;
   resolvePreferredExecution?: (requestedExecution: LocalNeuralExecution | null) => 'device' | 'daemon';
 };

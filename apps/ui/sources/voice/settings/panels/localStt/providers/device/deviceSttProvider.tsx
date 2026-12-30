@@ -25,5 +25,6 @@ export const deviceSttProviderSpec: LocalSttProviderSpec = {
   get subtitle() { return t('settingsVoice.local.deviceSttSubtitle'); },
   iconName: 'microphone',
   Settings: DeviceSttSettings,
+  settingsOnlyLanguage: true,
   get detail() { return t('settingsVoice.local.deviceSttDetail'); },
 };

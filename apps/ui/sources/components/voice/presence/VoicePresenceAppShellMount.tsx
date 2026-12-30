@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { Platform, StyleSheet, View, useWindowDimensions, type ViewStyle } from 'react-native';
 
+import Animated, { FadeOut } from 'react-native-reanimated';
+
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { resolvePetCompanionOverlayMetrics } from '@/components/pets/render/petCompanionDisplayMetrics';
 import { useSelectedPetPackage } from '@/components/pets/source/useSelectedPetPackage';
@@ -21,6 +23,7 @@ import {
 import { useVoiceTransportAvailability } from '@/components/voice/attempt/useVoiceTransportAvailability';
 import { readDocumentFocusReturnRef, type FocusReturnRef } from '@/keyboard/focusReturn';
 import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
@@ -41,6 +44,7 @@ import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRun
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
+import { useVoicePresentedCall, VOICE_PRESENCE_EXIT_MS } from './useVoicePresentedCall';
 import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { resolveVoiceOrbInteractionPadding } from './voicePresenceAnatomy';
@@ -76,11 +80,12 @@ export function VoicePresenceAppShellMount(): React.ReactElement | null {
 
 function VoiceFloatingPresenceRuntime(props: Readonly<{ container: 'island' | 'orb'; readAloud: VoiceReadAloud }>): React.ReactElement | null {
     // Idle starts honor the shared scope preference; a running attempt retains its admitted binding.
-    const voice = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
+    const attempt = useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_DEFAULT);
     const readAloud = props.readAloud;
     const phone = useDeviceType() === 'phone';
     // Keep glance intent when the Companion temporarily suppresses this float.
     const [glance, setGlance] = React.useState<Readonly<{ focusReturnRef: FocusReturnRef }> | null>(null);
+    const voice = useVoicePresentedCall(attempt, glance !== null);
     const orb = props.container === 'orb';
     // While the Companion's Voice section is on screen it is the call's one glance: the floating
     // presence steps back instead of resting over the Companion column (on a phone the Orb stays).
@@ -139,6 +144,7 @@ function VoiceDesktopPetFloatingPresence(props: VoiceVisibleFloatingPresenceProp
 /** Geometry readers exist only for a presented float. */
 function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & Readonly<{ petOffset: number }>): React.ReactElement {
     const { voice, readAloud, phone, open } = props;
+    const reduced = useReducedMotionPreference();
     const orb = props.container === 'orb';
     // An Island at rest is only the open glance's anchor: it takes no room from the page.
     const drawn = orb || presentsVoiceCallStatus(voice) || readAloud.phase !== 'idle';
@@ -198,7 +204,8 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
     // returns focus there when it closes.
     const glanceShown = open;
     return (
-        <View
+        <Animated.View
+            exiting={reduced ? undefined : FadeOut.duration(VOICE_PRESENCE_EXIT_MS)}
             pointerEvents="box-none"
             style={Platform.OS === 'web' ? styles.webRoot : styles.nativeRoot}
             testID="voice-presence-app-shell-root"
@@ -258,7 +265,7 @@ function VoiceFloatingPresenceLayout(props: VoiceVisibleFloatingPresenceProps & 
             </VoicePresenceFloat>
             {/* Pinned to the container's bottom edge: the glance stands where the container was. */}
             <VoiceGlancePopover open={glanceShown} anchorRef={anchorRef} focusReturnRef={props.focusReturnRef} placement="top" gap={-height} onRequestClose={close} />
-        </View>
+        </Animated.View>
     );
 }
 

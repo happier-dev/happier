@@ -32,7 +32,7 @@ const { registerVoiceAdapters } =
   await import('@/voice/session/voiceAdapterRegistry');
 const { createLocalConversationVoiceAdapter } =
   await import('@/voice/adapters/localConversation/localConversationAdapter');
-const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } =
+const { resetVoiceSessionStoreForTests, recordVoiceSessionEndReason, setVoiceSessionSnapshot } =
   await import('@/voice/session/voiceSessionStore');
 const { SessionCockpitChromeRegistryProvider } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
@@ -133,6 +133,34 @@ describe('the open glance and its container', () => {
       setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
     });
     expect(screen.findByTestId('voice-presence-app-shell-root')).toBeNull();
+  });
+
+  it('takes the Island away shortly after a clean End, and not while its Glance is open', async () => {
+    getStorage().setState(state => ({
+      settings: {
+        ...state.settings, experiments: true,
+        featureToggles: { ...state.settings.featureToggles, voice: true, 'voice.agent': true },
+        voice: voiceSettingsParse({ providerId: 'local_conversation' }),
+      },
+      localSettings: { ...state.localSettings, voicePresenceContainer: 'island' },
+    }));
+    screen = await renderScreen(<SessionCockpitChromeRegistryProvider><VoicePresenceAppShellMount /></SessionCockpitChromeRegistryProvider>);
+    const root = () => screen!.findByTestId('voice-presence-app-shell-root');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      await act(async () => { setVoiceGlanceOpen(true); });
+      await act(async () => {
+        recordVoiceSessionEndReason('local_conversation', 'voice-shell', { kind: 'stopped' });
+        setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false });
+      });
+      await act(async () => { vi.advanceTimersByTime(10_000); });
+      expect(root()).not.toBeNull();
+      await act(async () => { setVoiceGlanceOpen(false); });
+      await act(async () => { vi.advanceTimersByTime(1); });
+      expect(root()).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens the Orb Glance at rest and does not carry a closed one into the next call', async () => {

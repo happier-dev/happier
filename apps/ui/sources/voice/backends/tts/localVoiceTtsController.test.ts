@@ -247,14 +247,13 @@ describe('localVoiceTtsController', () => {
             }
         }
         const retained = buildVoicePresenceFixture('ended');
-        const dismiss = vi.fn();
         function PublicReadingPhase() {
             return React.createElement('PublicReadingPhase', { phase: useVoiceReadAloudPhase() });
         }
         function Presence() {
             return React.createElement(React.Fragment, null,
                 React.createElement(VoiceTopBarPresence, {
-                    voice: { ...retained, onDismissEnded: dismiss }, readAloud: useVoiceReadAloud(),
+                    voice: retained, readAloud: useVoiceReadAloud(),
                 }),
                 React.createElement(PluginUiPresentationHostProviderInternal, { host: publicVoiceHost },
                     React.createElement(VoicePresence, { target: { kind: 'default' } },
@@ -340,8 +339,6 @@ describe('localVoiceTtsController', () => {
             expect(messageActions.findByType('PublicReadingPhase').props.phase).toBe('idle');
             if (platform === 'web') await messageActions.update(app(messageContent));
             expect(messageActions.findAllHostsByTestId('transcript-read-aloud-highlight')).toHaveLength(0);
-            await messageActions.pressByTestIdAsync('voice-top-bar-transport-dismiss');
-            expect(dismiss).toHaveBeenCalledTimes(1);
             expoSpeechSpeak.mockImplementation((_text, options) => { options.onStart?.(); options.onDone?.(); });
             browserAudio.play.mockImplementation(async () => { queueMicrotask(() => browserAudio.onended?.()); });
             await messageActions.pressByTestIdAsync('transcript-message-readAloud:answer');

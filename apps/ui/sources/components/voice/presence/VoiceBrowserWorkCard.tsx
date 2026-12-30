@@ -98,6 +98,7 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
     const { review, phase, hold } = state;
     const asked = findAskedBrowserStep(state);
     const steps = (phase === 'working' || phase === 'cancelled') && hold !== 'taken' ? state.steps.slice(-SHOWN_STEPS) : [];
+    const deciding = phase === 'review' && review && hold !== 'taken';
     const lines = [
         ...(phase === 'review' && review?.changed ? [t('voicePresence.browserWork.changed')] : []),
         ...state.messages,
@@ -108,14 +109,17 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
         {/* The call's own status word above says that Voice needs the person; saying it here again adds nothing. */}
         {asked && hold !== 'taken' ? null : <View style={styles.head} testID={`${TESTID}-title`}>
             <Icon name={resolveMark(state)} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
-            <Text variant="label" style={styles.title}>{resolveVoiceBrowserWorkTitle(state)}</Text>
+            <Text variant="label" style={[styles.title, styles.fill]}>{resolveVoiceBrowserWorkTitle(state)}</Text>
+            {phase === 'working' && !hold && !asked ? <RoundButton size="small" display="inverted" testID={`${TESTID}-pause`}
+                title={t('voicePresence.browserWork.pause')} onPress={() => work.pause()} /> : null}
         </View>}
         {lines.map((line, index) => <Text key={index} variant="meta" style={styles.quiet} selectable>{line}</Text>)}
         {steps.length > 0 ? <View style={styles.steps}>
             {steps.map(step => <React.Fragment key={step.id}>
                 <View style={styles.head} testID={`${TESTID}-step-${step.status}`}>
-                    <Icon name={step.status === 'done' ? 'check' : step.status === 'failed' ? 'x-circle' : 'circle'} size={ICON_SIZE.sm}
-                        color={isOpen(step) ? theme.colors.text.primary : theme.colors.text.secondary} />
+                    <Icon name={step.status === 'done' ? 'check-circle' : step.status === 'failed' ? 'x-circle' : 'radio-button'} size={ICON_SIZE.sm}
+                        weight={step.status === 'done' ? 'fill' : undefined}
+                        color={isOpen(step) ? theme.colors.accent.blue : step.status === 'done' ? theme.colors.text.primary : theme.colors.text.secondary} />
                     <Text variant="meta" style={isOpen(step) ? styles.title : styles.stepText}>{describeVoiceBrowserStep(step)}</Text>
                 </View>
                 {step.approval ? <VoiceBrowserStepApproval approval={step.approval} /> : null}
@@ -125,11 +129,16 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
                 <Text variant="meta" style={styles.next}>{t('voicePresence.browserWork.next')}</Text>
             </View> : null}
         </View> : null}
-        {review ? <FactRows facts={describeReviewedForm(review.form)} testID={`${TESTID}-facts`} /> : null}
-        {phase === 'review' && review && hold !== 'taken' ? <ApprovalDecisionBar
+        {review ? <FactRows facts={describeReviewedForm(review.form)} values="beside" style={styles.facts} testID={`${TESTID}-facts`} /> : null}
+        {deciding ? <View style={styles.head}>
+            <Icon name="waveform" size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
+            <Text variant="meta" style={styles.stepText}>
+                {t(review.spoken && canApproveBySpeech ? 'voicePresence.needsYouHint.spoken' : 'voicePresence.needsYouHint.tap')}
+            </Text>
+        </View> : null}
+        {deciding ? <ApprovalDecisionBar
             testID={`${TESTID}-review`}
             size="small"
-            note={t(review.spoken && canApproveBySpeech ? 'voicePresence.needsYouHint.spoken' : 'voicePresence.needsYouHint.tap')}
             approve={{ label: t('common.send'), testID: `${TESTID}-send`, onPress: () => run(work.decide(review.id, 'approve', 'tap', review.form)) }}
             reject={{ label: t('common.edit'), testID: `${TESTID}-edit`, onPress: takeOver }}
             dismiss={{ label: t('common.cancel'), testID: `${TESTID}-cancel`, onPress: onStop }}
@@ -142,10 +151,9 @@ export function VoiceBrowserWorkView({ work, state, canApproveBySpeech, onStop, 
                 <RoundButton size="small" testID={`${TESTID}-continue`} title={t('common.continue')} onPress={() => run(work.resume())} />
                 <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
             </> : null}
-            {(phase === 'working' || phase === 'sending') && !hold ? <>
-                {phase === 'working' && !asked ? <RoundButton size="small" display="secondary" testID={`${TESTID}-pause`} title={t('voicePresence.browserWork.pause')} onPress={() => work.pause()} /> : null}
-                <RoundButton size="small" display="inverted" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
-            </> : null}
+            {(phase === 'working' || phase === 'sending') && !hold
+                ? <RoundButton size="small" display="secondary" testID={`${TESTID}-take`} title={t('browserPresence.takeControl')} onPress={takeOver} />
+                : null}
             {!stopBeside && (phase === 'working' || phase === 'sending')
                 ? <RoundButton size="small" display="inverted" testID={`${TESTID}-cancel`} title={t('common.stop')} onPress={onStop} /> : null}
             {!hold && (phase === 'refused' || phase === 'unconfirmed')
@@ -161,6 +169,9 @@ const styles = StyleSheet.create(theme => ({
     card: { gap: theme.space.s8 },
     head: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     title: { flexShrink: 1, color: theme.colors.text.primary },
+    fill: { flexGrow: 1 },
+    /** Under the title, not under its mark. */
+    facts: { paddingLeft: ICON_SIZE.sm + theme.space.s8 },
     quiet: { color: theme.colors.text.secondary },
     steps: { gap: theme.space.s6 },
     stepText: { flexShrink: 1, color: theme.colors.text.secondary },

@@ -777,21 +777,56 @@ describe('the ended conversation', () => {
     function ended(): VoiceAttemptControlProjection {
         return {
             ...projection('idle'),
-            ended: { sessionId: 'voice-1', adapterId: 'local_direct', startedAt: 1_000, endedAt: 253_000, reason: { kind: 'stopped' as const }, conversationSessionAddress: null, targetSessionAddress: null, transcriptMode: null, accountScope: null, conversationScope: null },
+            ended: { sessionId: 'voice-1', adapterId: 'local_direct', startedAt: Date.now() - 252_000, endedAt: Date.now(), reason: { kind: 'stopped' as const }, conversationSessionAddress: null, targetSessionAddress: null, transcriptMode: null, accountScope: null, conversationScope: null },
             statusWord: 'Voice ended',
             onDismissEnded: vi.fn(),
         };
     }
 
-    it('keeps the top bar pill after a clean End, with its length, a way to talk again and a way to put it away', async () => {
+    it('says a clean End with its length in the top bar, then leaves by itself', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        try {
+            screen = await renderScreen(<VoiceTopBarPresence voice={ended()} />);
+            expect(screen.getTextContent()).toContain('Voice ended');
+            expect(screen.findByTestId('voice-top-bar-transport-dismiss')).toBeNull();
+            await act(async () => { vi.advanceTimersByTime(2_900); });
+            expect(screen.findByTestId('voice-top-bar-rest')).toBeNull();
+            await act(async () => { vi.advanceTimersByTime(200); });
+            expect(screen.findByTestId('voice-top-bar-rest')).not.toBeNull();
+            expect(screen.getTextContent()).not.toContain('Voice ended');
+
+            const failed = projection('failed');
+            await screen.update(<VoiceTopBarPresence voice={failed} />);
+            await act(async () => { vi.advanceTimersByTime(60_000); });
+            screen.pressByTestId('voice-top-bar-transport-dismiss');
+            expect(failed.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('keeps a call the person did not end until they put it away', async () => {
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+        try {
+            const call = ended();
+            const lost: VoiceAttemptControlProjection = { ...call, ended: { ...call.ended!, reason: { kind: 'disconnected' } } };
+            screen = await renderScreen(<VoiceTopBarPresence voice={lost} />);
+            await act(async () => { vi.advanceTimersByTime(60_000); });
+            expect(screen.findByTestId('voice-top-bar-rest')).toBeNull();
+            screen.pressByTestId('voice-top-bar-transport-dismiss');
+            expect(lost.onDismissEnded).toHaveBeenCalledTimes(1);
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('talks again from the mark of the pill that just ended', async () => {
         const voice = ended();
         screen = await renderScreen(<VoiceTopBarPresence voice={voice} />);
 
         expect(screen.findByTestId('voice-top-bar-rest')).toBeNull();
         expect(screen.getTextContent()).toContain('Voice ended');
         expect(screen.getTextContent()).toContain('4:12');
-        screen.pressByTestId('voice-top-bar-transport-dismiss');
-        expect(voice.onDismissEnded).toHaveBeenCalledTimes(1);
         screen.pressByTestId('voice-top-bar-mark');
         expect(voice.onPrimaryAction).toHaveBeenCalledTimes(1);
     });
@@ -842,12 +877,12 @@ describe('the ended conversation', () => {
             expect(retained.onPrimaryAction).not.toHaveBeenCalled();
             await screen.update(render());
             expect(screen.findByTestId('voice-read-aloud-status')).toBeNull();
-            if (container !== 'orb') {
-                const prefix = container === 'top_bar' ? 'voice-top-bar' : 'voice-island';
+            const prefix = container === 'top_bar' ? 'voice-top-bar' : 'voice-island';
+            if (container !== 'orb' && !retained.ended) {
                 screen.pressByTestId(`${prefix}-transport-dismiss`);
-                expect(retained.ended ? retained.onDismissEnded : retained.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
+                expect(retained.onDismissFailedAttempt).toHaveBeenCalledTimes(1);
             } else {
-                screen.pressByTestId('voice-orb-body');
+                screen.pressByTestId(container === 'orb' ? 'voice-orb-body' : `${prefix}-mark`);
                 expect(retained.onPrimaryAction).toHaveBeenCalledTimes(1);
             }
             await screen.unmount();

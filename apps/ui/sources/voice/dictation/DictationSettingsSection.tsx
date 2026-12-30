@@ -416,7 +416,8 @@ export function DictationSettingsSection(props: Parameters<typeof useVoiceDictat
   // The chosen engine's own options open inside its row (lab v12); "Same as voice conversations" has none of its
   // own: its controls live on Voice conversations, so it stays one summary line.
   const renderSelectedEngineSettings = () => {
-    if (dictation.sttBinding !== 'explicit' || !providerSpec?.Settings) return null;
+    // Dictation draws the language itself, below: an engine with only that opens nothing in its row.
+    if (dictation.sttBinding !== 'explicit' || !providerSpec?.Settings || providerSpec.settingsOnlyLanguage) return null;
     const Settings = providerSpec.Settings;
     return (
       <FieldCardRowsContext.Provider value>

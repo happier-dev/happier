@@ -3,6 +3,7 @@ import * as React from 'react';
 import type { PropsWithChildren } from 'react';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { loadVitestModuleForNodeRequire } from '@/dev/vitestRnShim';
+import { flattenTestStyle } from '@/dev/testkit/harness/popoverHarness';
 import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 
 import { InjectedAuthProvider } from '@/auth/context/AuthContext';
@@ -122,13 +123,19 @@ describe('useVoiceDictation composed daemon readiness', () => {
             const composerRef = { kind: 'newSession', instanceId: 'dictation-preview' } as const;
             const changed = vi.fn();
             const screen = await renderScreen(React.createElement(SessionAuthoringComposer, {
-                composerRef, value: 'Existing draft', onChangeText: changed,
+                composerRef, value: 'Existing draft', onChangeText: changed, testID: 'dictated-field', paddingRight: 84,
             }));
             await act(async () => { await voiceDictationController.toggle({ controlId: composerRefV1Key(composerRef), transcriptionSessionId: null }); });
             await act(async () => {
                 recognition.listeners.get('result')?.({ isFinal: false, results: [{ transcript: 'SUMMARIZE' }] });
             });
             expect(screen.findHostByTestId('voice-dictation-partial')?.props.children).toBe('Summarize');
+            // The words stand under the draft and keep off the room its host reserves for the field's tools.
+            const words = screen.findHostByTestId('voice-dictation-partial')!;
+            expect(flattenTestStyle(words.props.style)).toMatchObject({ paddingRight: 84 });
+            let column = words.parent;
+            while (column && column.findAll(node => node.props.testID === 'dictated-field').length === 0) column = column.parent;
+            expect(flattenTestStyle(column?.props.style)).toMatchObject({ width: '100%' });
             expect(changed).not.toHaveBeenCalled();
             await act(async () => { await voiceDictationController.cancel(); });
             expect(screen.findHostByTestId('voice-dictation-partial')).toBeNull();

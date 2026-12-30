@@ -333,6 +333,18 @@ describe('VoiceGlance', () => {
         )).toBe(true);
     });
 
+    it('says "Ending" once', async () => {
+        const word = t('voiceAssistant.ending');
+        const voice = {
+            ...attempt(),
+            ...resolveVoiceAttemptControl({ surfaceState: 'ending', tone: 'pending', status: 'connected',
+                sessionId: 'voice-1', canStop: false, muted: false, capturing: false, startAdmitted: true, hasRecovery: false }),
+            statusWord: word, statusLabel: word,
+        };
+        screen = await renderScreen(<VoiceGlance model={surface(voice, { canBargeIn: false })} presentation="popover" />);
+        expect(screen.getTextContent().split(word)).toHaveLength(2);
+    });
+
     it.each(['connecting', 'permission_required', 'error'] as const)('does not show a running-call clock in the %s header', async (surfaceState) => {
         vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
         vi.setSystemTime(200_000);

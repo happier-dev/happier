@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
+import Animated, { FadeOut } from 'react-native-reanimated';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -14,6 +15,7 @@ import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { withShortcut } from '@/keyboard/withShortcut';
 import { t } from '@/text';
 import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { useHostActivelyFocused } from '@/utils/runtime/useHostActivelyViewed';
 import { createFrontDoorUiActionExecutor } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -28,10 +30,13 @@ import { presentsVoiceCallStatus } from './resolveVoicePresenceCaption';
 import { resolveVoicePresenceReadAloud } from './resolveVoicePresenceReadAloud';
 import { registerVoiceGlancePresentation, revealVoiceCompanionSection, useCloseVoiceGlanceWithCall } from './voiceCompanionSectionReveal';
 import { useVoicePresenceContainer } from './useVoicePresenceContainer';
+import { useVoicePresentedCall, VOICE_PRESENCE_EXIT_MS } from './useVoicePresentedCall';
 
 import { VoiceTopBarAnatomy, VOICE_TOP_BAR_PILL_HEIGHT as PILL_HEIGHT, VOICE_TOP_BAR_TARGET_MAX_WIDTH } from './voicePresenceAnatomy';
 const MARK_SIZE = 20;
 const executePresentationAction = createFrontDoorUiActionExecutor();
+/** The pill's own room in the title strip, so its frame shrinks with it. */
+const PILL_FRAME_STYLE = { maxWidth: '100%', minWidth: 0, flexShrink: 1 } as const;
 
 /**
  * The resting mic's hit area inside the 40 px title strip: sideways it keeps the strip's own reach, 6 px
@@ -57,7 +62,10 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     readAloud?: VoiceReadAloud;
     testID?: string;
 }>): React.ReactElement | null {
-    const { voice, readAloud } = props;
+    const { readAloud } = props;
+    const [open, setOpen] = React.useState(false);
+    const voice = useVoicePresentedCall(props.voice, open);
+    const reduced = useReducedMotionPreference();
     const testID = props.testID ?? 'voice-top-bar';
     const shortcutLabel = useKeyboardShortcutLabel('voice.toggle');
     const holdEnabled = useLocalSetting('voiceHoldToTalkEnabled');
@@ -70,7 +78,6 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
     const reading = resolveVoicePresenceReadAloud(voice, readAloud);
     // One Voice section for rest, call and reading: it stays open, with its words, when the mark grows into the pill.
     const anchorRef = React.useRef<View | null>(null);
-    const [open, setOpen] = React.useState(false);
     const available = voice.availability !== 'unavailable';
     React.useLayoutEffect(() => available ? registerVoiceGlancePresentation((expanded) => {
         if (!expanded || !revealVoiceCompanionSection()) setOpen(expanded);
@@ -122,15 +129,17 @@ export const VoiceTopBarPresence = React.memo(function VoiceTopBarPresence(props
         </>;
     }
     return <>
-        <VoiceTopBarPill
-            voice={voice}
-            readAloud={readAloud}
-            testID={testID}
-            anchorRef={anchorRef}
-            open={open}
-            beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
-            isActivelyFocused={isActivelyFocused}
-        />
+        <Animated.View exiting={reduced ? undefined : FadeOut.duration(VOICE_PRESENCE_EXIT_MS)} style={PILL_FRAME_STYLE}>
+            <VoiceTopBarPill
+                voice={voice}
+                readAloud={readAloud}
+                testID={testID}
+                anchorRef={anchorRef}
+                open={open}
+                beginHoldToTalk={holdEnabled && voice.canHoldToTalk ? voice.beginHoldToTalk : undefined}
+                isActivelyFocused={isActivelyFocused}
+            />
+        </Animated.View>
         {section}
     </>;
 });
@@ -193,7 +202,7 @@ const VoiceTopBarPill = React.memo(function VoiceTopBarPill(props: Readonly<{
                     ) : null}
                 </View>
             </HappierPressable>}
-            showDivider={(voice.canStop && !voice.recoveryAvailable) || (!voice.live && Boolean(voice.ended))}
+            showDivider={voice.canStop && !voice.recoveryAvailable}
             // While the glance is open it carries a failed attempt's remedies (Retry · Choose a machine · ×) beside
             // their reason, so the pill does not offer a second Retry and Dismiss under the same pointer.
             transport={open && !reading && (voice.recoveryAvailable || voice.canDismissFailedAttempt === true)

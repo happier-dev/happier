@@ -705,6 +705,8 @@ describe('DictationSettingsSection', () => {
     // needs setup; what it needs and the fix open in its row once chosen (lab v12).
     expect(tag('happier.voice.openai-compat/stt')).toBe(t('voice.readiness.short.needsSetup'));
     expect(tag('device')).toBe(t('settingsVoice.pages.pipeline.ready'));
+    // Ready, and with no option of its own: the chosen row keeps its height too.
+    expect(list.props.options.find((option: { id: string }) => option.id === 'device').detail).toBeUndefined();
     // Unchosen rows open nothing.
     expect(list.props.options.filter((option: { detail?: unknown }) => option.detail !== undefined).every(
       (option: { id: string }) => option.id === list.props.value)).toBe(true);

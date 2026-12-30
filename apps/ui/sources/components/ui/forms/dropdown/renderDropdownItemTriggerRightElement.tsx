@@ -46,6 +46,8 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
     secondaryAlign?: 'after' | 'end';
     /** Field only: colour of a quiet value. */
     quietValueColor?: string;
+    /** Field only: room kept free before the caret (see `DropdownMenuItemTrigger.field`). */
+    trailingRoomPx?: number;
     /** Field only: the value is not known yet. A quiet bar keeps its place instead of any text. */
     loading?: boolean;
     /** Field only: `row` when the field is stacked under its label, so it spans the row. */
@@ -82,7 +84,10 @@ export function renderDropdownItemTriggerRightElement(params: Readonly<{
             // The field's caret is the shared field box's, so every select on a sheet draws one chevron.
             <FieldCardHoverColors colors={params.field}>{(colors) => (
             <HappierFieldBoxTrigger colors={colors} leading={params.leading} boxRef={params.boxRef}
-                trailing={<HappierFieldBoxChevron open={params.open} color={params.chevronColor} />}
+                trailing={<>
+                    {params.trailingRoomPx ? <View style={{ width: params.trailingRoomPx }} /> : null}
+                    <HappierFieldBoxChevron open={params.open} color={params.chevronColor} />
+                </>}
                 {...(params.fieldSpan === undefined ? {} : { span: params.fieldSpan })}
                 {...(params.fieldDensity === undefined ? {} : { density: params.fieldDensity })}>
                 {params.loading ? (

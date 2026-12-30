@@ -1,6 +1,7 @@
 import type { ComposerRefV1 } from '@happier-dev/protocol/plugins/ui/composerRef';
 import { composerRefV1Key } from '@happier-dev/protocol/plugins/ui/composerRef';
 import * as React from 'react';
+import { Platform, View } from 'react-native';
 
 import {
     MultiTextInput,
@@ -79,6 +80,9 @@ function SessionAuthoringComposerDictationAccessory(props: Readonly<{
     return <>{props.render(dictation)}</>;
 }
 
+/** A host may lay the field in a row (the composer's card): the field takes that row's width as it does alone. */
+const FIELD_COLUMN_STYLE = { width: '100%', minWidth: 0, flexShrink: Platform.OS === 'web' ? 1 : 0 } as const;
+
 /**
  * The origin-neutral authoring text surface shared by live Session and Workflow
  * composers. It owns text selection plus Dictation's exact live-composer
@@ -131,16 +135,21 @@ const SessionAuthoringComposerSurface = React.forwardRef<
 
     return (
         <>
-            <MultiTextInput
-                {...inputProps}
-                ref={inputRef}
-                value={value}
-                onStateChange={handleStateChange}
-                onFocus={handleFocus}
-            />
-            {composerRef && presented && inputProps.editable !== false
-                ? <VoiceDictationTranscriptPreview controlId={composerRefV1Key(composerRef)} />
-                : null}
+            <View style={FIELD_COLUMN_STYLE}>
+                <MultiTextInput
+                    {...inputProps}
+                    ref={inputRef}
+                    value={value}
+                    onStateChange={handleStateChange}
+                    onFocus={handleFocus}
+                />
+                {/* The words being heard stand under the draft on its own text edges, clear of the field's tools. */}
+                {composerRef && presented && inputProps.editable !== false
+                    ? <VoiceDictationTranscriptPreview controlId={composerRefV1Key(composerRef)} style={[inputProps.textStyle, {
+                        paddingLeft: inputProps.paddingLeft, paddingRight: inputProps.paddingRight, paddingBottom: inputProps.paddingBottom,
+                    }]} />
+                    : null}
+            </View>
             {dictationEnabled && renderDictationAccessory
                 ? <SessionAuthoringComposerDictationAccessory composerRef={composerRef} presented={presented}
                     fieldLabel={inputProps.accessibilityLabel ?? inputProps.placeholder}
