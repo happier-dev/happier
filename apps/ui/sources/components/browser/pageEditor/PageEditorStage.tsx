@@ -3,6 +3,7 @@ import { Platform, Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { PrimaryCircleIconButton } from '@/components/ui/buttons/PrimaryCircleIconButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
@@ -13,7 +14,13 @@ import { Typography } from '@/constants/Typography';
 import { AgentMarkGlyph } from '@/components/sessions/runs/ExecutionRunAgentMark';
 import { ExpressionComposerControl } from '@/components/expressions/ExpressionComposerControl';
 import { AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX, AGENT_INPUT_QUIET_ICON_SIZE_PX, resolveAgentInputPanelStyle } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
+import { projectAgentInputAttachmentRowItems } from '@/components/sessions/agentInput/agentInputContracts';
+import { AgentInputAttachmentsRow } from '@/components/sessions/agentInput/components/AgentInputAttachmentsRow';
 import { insertTextAtSelection } from '@/components/sessions/agentInput/insertTextAtSelection';
+import { buildAttachmentMenuOptions } from '@/components/sessions/agentInput/sessionActions/createAttachmentActionChip';
+import { AGENT_INPUT_CHIP_ICON_SIZE_PX } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
+import { AttachmentFilePicker } from '@/components/sessions/attachments/AttachmentFilePicker';
+import { openAttachmentFilePickerFiles, openAttachmentFilePickerImages, takeAttachmentPhoto } from '@/components/sessions/attachments/attachmentFilePickerActions';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { isSamePart } from '@/sync/domains/browser/pageEdits/draft';
 import type { PageEditorPart, PageEditorPartStore, PageEditorRect, PageEditorRectStore } from '@/sync/domains/browser/pageEdits/types';
@@ -21,6 +28,7 @@ import { t } from '@/text';
 
 import { eventTries, partTitle, partWords, type PageEditorScreen } from './pageEditorScreen';
 import { PAGE_PART_INK } from './pagePartInk';
+import type { PageEditorSayFiles } from './usePageEditorSay';
 
 const LABEL_HEIGHT_PX = 22;
 const OUTLINE_GAP_PX = 4;
@@ -33,6 +41,8 @@ export type PageEditorSayControl = Readonly<{
     agentId: string | null;
     agentName: string;
     send: (text: string) => Promise<boolean>;
+    /** The files that go with the words; absent where this Home takes none. */
+    files: PageEditorSayFiles | null;
     stop: (() => void) | null;
     openSession: (() => void) | null;
 }>;
@@ -80,7 +90,7 @@ const PHONE_IDEAS = 2;
 function PageEditorIdeas({ screen, say, phone }: Readonly<{ screen: PageEditorScreen; say: PageEditorSayControl; phone: boolean }>) {
     const { editor, wish } = screen;
     const [sent, setSent] = React.useState(false);
-    if (sent || wish.trim() || editor.selectedPart || editor.agentTurn || editor.draft.entries.length > 0 || editor.activeVersionId === 'today') return null;
+    if (sent || wish.trim() || say.files?.attachments.length || editor.selectedPart || editor.agentTurn || editor.draft.entries.length > 0 || editor.activeVersionId === 'today') return null;
     return (
         <View testID="page-editor.ideas" style={[styles.ideas, phone ? styles.ideasPhone : null]}>
             {IDEAS.slice(0, phone ? PHONE_IDEAS : IDEAS.length).map(([label, words]) => (
@@ -152,6 +162,24 @@ function PageEditorAnswer({ screen, say, phone }: Readonly<{ screen: PageEditorS
     );
 }
 
+/** What can go with the words, from the ordinary composer's own rows. */
+function AttachMenu({ files, disabled }: Readonly<{ files: PageEditorSayFiles; disabled: boolean }>) {
+    const [open, setOpen] = React.useState(false);
+    const native = Platform.OS !== 'web';
+    const rows = buildAttachmentMenuOptions({
+        onPickImage: () => openAttachmentFilePickerImages(files.filePickerRef.current),
+        onPickFile: () => openAttachmentFilePickerFiles(files.filePickerRef.current),
+        ...(native ? { onTakePhoto: () => takeAttachmentPhoto(files.filePickerRef.current), onPasteImage: files.pasteImage } : {}),
+    });
+    return (
+        <DropdownMenu open={open} onOpenChange={setOpen} placement="top" matchTriggerWidth={false}
+            items={rows.map(({ id, label }) => ({ id, title: label, testID: `page-editor.composer.attach.${id}` }))}
+            onSelect={(id) => rows.find((row) => row.id === id)?.onSelect()}
+            trigger={({ toggle }) => <IconButton testID="page-editor.composer.attach" variant="plain" size={28} iconName="plus" iconSize={AGENT_INPUT_CHIP_ICON_SIZE_PX} disabled={disabled}
+                accessibilityLabel={t('agentInput.actionMenu.title')} tooltip={t('agentInput.actionMenu.title')} tooltipHidden={open} expanded={open} hasPopup="menu" onPress={toggle} />} />
+    );
+}
+
 function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEditorScreen; say: PageEditorSayControl; phone: boolean }>) {
     const { theme } = useUnistyles();
     const panel = React.useMemo(() => resolveAgentInputPanelStyle(theme), [theme]);
@@ -159,6 +187,10 @@ function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEdito
     const { editor, wish, setWish } = screen;
     const part = editor.selectedPart;
     const ready = wish.trim().length > 0 && !sending;
+    const { files } = say;
+    const attachments = files?.attachments;
+    // What is on its way can't be taken back out of the message.
+    const fileRows = React.useMemo(() => projectAgentInputAttachmentRowItems({ transferAttachments: sending ? attachments?.map(({ onRemove: _onRemove, ...file }) => file) : attachments }), [attachments, sending]);
     const field = React.useRef<MultiTextInputHandle>(null);
     const caret = React.useRef<TextInputState['selection'] | null>(null);
     const insert = (insertedText: string) => {
@@ -184,15 +216,18 @@ function PageEditorComposer({ screen, say, phone }: Readonly<{ screen: PageEdito
                     <IconButton testID="page-editor.composer.part-off" variant="plain" size={22} iconName="x" iconSize={12} accessibilityLabel={t('pageEditor.letGo')} onPress={editor.clearSelection} />
                 </View></View>
             ) : null}
-            <View style={styles.field}><View style={styles.grow}><MultiTextInput ref={field} onSelectionChange={(selection) => { caret.current = selection; }} testID="page-editor.composer.input" value={wish} onChangeText={setWish} onKeyPress={onKeyPress} editable={!sending} maxHeight={120} paddingTop={theme.space.s4} paddingBottom={theme.space.s4}
+            {fileRows.length > 0 ? <AgentInputAttachmentsRow items={fileRows} onRequestComposerFocus={() => field.current?.focus()} /> : null}
+            <View style={styles.field}><View style={styles.grow}><MultiTextInput ref={field} onSelectionChange={(selection) => { caret.current = selection; }} testID="page-editor.composer.input" value={wish} onChangeText={setWish} onKeyPress={onKeyPress} onFilesPasted={files ? (pasted) => { files.addWebFiles(pasted); } : undefined} editable={!sending} maxHeight={120} paddingTop={theme.space.s4} paddingBottom={theme.space.s4}
                 paddingLeft={theme.space.s6} paddingRight={theme.space.s6} textStyle={styles.input as never} placeholderTextColor={theme.colors.text.secondary}
                 placeholder={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} accessibilityLabel={t(part ? 'pageEditor.sayPart' : 'pageEditor.say')} /></View>
                 <ExpressionComposerControl size={AGENT_INPUT_QUIET_ICON_SIZE_PX} interactiveTargetEdgesPx={AGENT_INPUT_FIELD_ACCESSORY_EDGES_PX} onInsertText={insert} /></View>
-            <View style={styles.rail}>
+            <View style={[styles.rail, files ? styles.railWithMenu : null]}>
+                {files ? <AttachMenu files={files} disabled={sending} /> : null}
                 <AgentMarkGlyph agentId={say.agentId} size={16} />
                 <Text variant="body" style={styles.agent} numberOfLines={1}>{say.agentName}</Text>
                 <PrimaryCircleIconButton testID="page-editor.composer.send" active={ready} disabled={!ready} loading={sending} accessibilityLabel={t('pageEditor.send')} onPress={() => void send()}><Icon name="arrow-up" size={16} color={ready ? theme.colors.button.primary.tint : theme.colors.text.secondary} /></PrimaryCircleIconButton>
             </View>
+            {files ? <AttachmentFilePicker ref={files.filePickerRef} onAttachmentsPicked={files.addPicked} multiple /> : null}
         </View>
     );
 }
@@ -229,5 +264,6 @@ const styles = StyleSheet.create((theme) => ({
     grow: { flex: 1, minWidth: 0 },
     input: { ...Typography.variant('reading'), color: theme.colors.text.primary },
     rail: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8, minHeight: 32, paddingLeft: theme.space.s6 },
+    railWithMenu: { paddingLeft: 0, gap: theme.space.s12 },
     agent: { flex: 1, color: theme.colors.text.secondary },
 }));

@@ -1,3 +1,4 @@
+import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
@@ -16,13 +17,15 @@ export type PageEditorSessionBinding = Readonly<{
 }>;
 
 export class PageEditorSessionError extends Error {
-    constructor(readonly code: string) {
+    constructor(readonly code: string, readonly failure?: ActionExecuteFailure) {
         super(code);
     }
 }
 
 export type PageEditorSessionSubmission = Readonly<{ kind: 'sent'; sessionId: string }>
-    | Readonly<{ kind: 'blocked'; errorCode: string; sessionId?: string }>;
+    | Readonly<{ kind: 'blocked'; errorCode: string; sessionId?: string;
+        /** The sender's own refusal, where it says more than "not sent". */
+        failure?: ActionExecuteFailure }>;
 
 /** Hold the editor's exact Session across sends and read its pushed state on the same Home and Account. */
 export function createPageEditorSessionBinding(input: Readonly<{
@@ -109,7 +112,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
                     observeSession();
                     notify();
                 }
-                if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode);
+                if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode, result.failure);
                 return { sessionId: result.sessionId };
             });
             tail = submission.catch(() => {});

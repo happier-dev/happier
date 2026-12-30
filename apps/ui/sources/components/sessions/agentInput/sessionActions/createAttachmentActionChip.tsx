@@ -2,7 +2,7 @@ import * as React from 'react';
 import { Pressable, View, Platform } from 'react-native';
 
 import type { AgentInputExtraActionChip, AgentInputExtraActionChipRenderContext } from '@/components/sessions/agentInput/agentInputContracts';
-import type { SelectionListStep } from '@/components/ui/selectionList';
+import type { SelectionListOption, SelectionListStep } from '@/components/ui/selectionList';
 import { Text } from '@/components/ui/text/Text';
 import { normalizeNodeForView } from '@/components/ui/rendering/normalizeNodeForView';
 import { t } from '@/text';
@@ -30,54 +30,52 @@ const SCREEN_CAPTURE_LABELS = {
     'attach-recent-capture': 'screenCapture.window.attachRecent',
 } as const satisfies Record<ScreenCaptureAttachmentAction['id'], string>;
 
-function buildAttachmentRootStep(params: Readonly<{
+type AttachmentMenuParams = Readonly<{
     onPickFile?: () => void;
     onPickImage: () => void;
     onTakePhoto?: () => void;
     onPasteImage?: () => void;
     disabled?: boolean;
     imageInputDisabledReason?: string;
-    screenCapture: readonly ScreenCaptureAttachmentAction[];
-}>): SelectionListStep {
+}>;
+
+/** What can be attached, one row each, for every menu that offers it. */
+export function buildAttachmentMenuOptions(params: AttachmentMenuParams) {
+    const imageDisabled = { disabled: params.disabled || Boolean(params.imageInputDisabledReason), subtitle: params.imageInputDisabledReason };
+    return [
+        ...(params.onPasteImage ? [{
+            id: 'paste-image',
+            label: t('common.pasteImage'),
+            ...imageDisabled,
+            onSelect: () => { if (!params.imageInputDisabledReason) params.onPasteImage?.(); },
+        }] : []),
+        {
+            id: 'add-image',
+            label: t('common.addImage'),
+            ...imageDisabled,
+            onSelect: () => { if (!params.imageInputDisabledReason) params.onPickImage(); },
+        },
+        ...(params.onTakePhoto ? [{
+            id: 'take-photo',
+            label: t('common.takePhoto'),
+            ...imageDisabled,
+            onSelect: () => { if (!params.disabled && !params.imageInputDisabledReason) params.onTakePhoto?.(); },
+        }] : []),
+        ...(params.onPickFile ? [{
+            id: 'add-file',
+            label: t('common.addFile'),
+            disabled: params.disabled,
+            onSelect: () => params.onPickFile?.(),
+        }] : []),
+    ] satisfies readonly SelectionListOption[];
+}
+
+function buildAttachmentRootStep(params: AttachmentMenuParams & Readonly<{ screenCapture: readonly ScreenCaptureAttachmentAction[] }>): SelectionListStep {
     return {
         id: 'attachments-add-root',
         title: '',
         sections: [
-            {
-                kind: 'static',
-                id: 'attachments',
-                options: [
-                    ...(params.onPasteImage
-                        ? [{
-                            id: 'paste-image',
-                            label: t('common.pasteImage'),
-                            disabled: params.disabled || Boolean(params.imageInputDisabledReason),
-                            subtitle: params.imageInputDisabledReason,
-                            onSelect: () => { if (!params.imageInputDisabledReason) params.onPasteImage?.(); },
-                        }]
-                        : []),
-                    {
-                        id: 'add-image',
-                        label: t('common.addImage'),
-                        disabled: params.disabled || Boolean(params.imageInputDisabledReason),
-                        subtitle: params.imageInputDisabledReason,
-                        onSelect: () => { if (!params.imageInputDisabledReason) params.onPickImage(); },
-                    },
-                    ...(params.onTakePhoto ? [{
-                        id: 'take-photo',
-                        label: t('common.takePhoto'),
-                        disabled: params.disabled || Boolean(params.imageInputDisabledReason),
-                        subtitle: params.imageInputDisabledReason,
-                        onSelect: () => { if (!params.disabled && !params.imageInputDisabledReason) params.onTakePhoto?.(); },
-                    }] : []),
-                    ...(params.onPickFile ? [{
-                        id: 'add-file',
-                        label: t('common.addFile'),
-                        disabled: params.disabled,
-                        onSelect: () => params.onPickFile?.(),
-                    }] : []),
-                ],
-            },
+            { kind: 'static', id: 'attachments', options: buildAttachmentMenuOptions(params) },
             ...(params.screenCapture.length > 0 ? [{
                 kind: 'static' as const,
                 id: 'screen-capture',

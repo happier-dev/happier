@@ -10,6 +10,7 @@ import { useDeploymentChanges, useDeploymentVersionActions } from '@/components/
 import { useNavigateToSession } from '@/hooks/session/useNavigateToSession';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { Modal } from '@/modal';
+import { PageEditorSessionError } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorOperationResult, PageEditorPress } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { alertActionExecutionFailure } from '@/sync/ops/actions/alertActionExecutionFailure';
@@ -70,9 +71,9 @@ export function PageEditorMount({ title, compact, slot, handleRef, onEditingChan
     React.useImperativeHandle(handleRef, () => ({ start, press }), [press, start]);
     const report = useEventCallback(onEditingChange);
     // The host answers with a new object on every render, so only its parts say whether something changed.
-    const { editor, request, mode, agent, sessionAuthoring, opened } = active ?? {};
+    const { editor, request, mode, agent, files, sessionAuthoring, opened } = active ?? {};
     React.useLayoutEffect(() => { slot.set(active && screen && lifetime ? { editing: { active, screen, lifetime, title, compact }, pending: null } : pending ? { editing: null, pending } : null); },
-        [editor, request, mode, agent, sessionAuthoring, opened, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
+        [editor, request, mode, agent, files, sessionAuthoring, opened, compact, lifetime, pending?.kind, pending?.mode, screen, slot, title]);
     React.useLayoutEffect(() => { report(mode ?? null); }, [mode, report]);
     React.useLayoutEffect(() => () => { slot.set(null); report(null); }, [report, slot]);
     return null;
@@ -160,14 +161,19 @@ function OverPage({ active, screen, lifetime, compact }: Editing) {
 type Words = Pick<Editing, 'active' | 'screen' | 'lifetime'>;
 
 function useSay({ active, lifetime }: Words): PageEditorSayControl | null {
-    const { editor, mode, agent, stop } = active;
+    const { editor, mode, agent, files, stop } = active;
     const navigateToSession = useNavigateToSession();
     const sessionId = editor.agentTurn?.sessionId;
     if (mode !== 'change') return null;
     return {
         agentId: agent?.agentId ?? null, agentName: agent?.agentName ?? '',
+        files,
         send: async (text) => {
-            try { await editor.say(text); return true; } catch { void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody')); return false; }
+            try { await editor.say(text); return true; } catch (error) {
+                if (error instanceof PageEditorSessionError && error.failure) alertActionExecutionFailure(error.failure, { title: t('pageEditor.notSent') });
+                else void Modal.alert(t('pageEditor.notSent'), t('pageEditor.notSentBody'));
+                return false;
+            }
         },
         stop: stop && sessionId ? () => { void stop().catch(() => {}); } : null,
         openSession: sessionId ? () => void navigateToSession(sessionId, { serverId: lifetime.scope.serverId }) : null,

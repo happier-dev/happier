@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Pressable, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
+import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
 import { openPagePublish } from '@/components/browser/pageEditor/openPagePublish';
 import { PageEditorNotReady, PageEditorPolicy } from '@/components/browser/pageEditor/PageEditorNotice';
 import { PageEditorPanel } from '@/components/browser/pageEditor/PageEditorPanel';
@@ -110,7 +111,9 @@ export function PageEditorSpecimen({ state }: Readonly<{ state: PageEditorSpecim
         onPress: () => press(name), onHoverIn: () => measure(name, (rect) => stores.hover.set({ ...parts[name], rect })), onHoverOut: () => stores.hover.set(null),
         ref: (node: View | null) => { if (node) nodes.current[name] = node; },
     });
-    const say = counting ? null : { agentId: 'claude', agentName: 'Claude', send: async () => true, stop: () => {}, openSession: () => {} };
+    const staged = useAttachmentDraftManager({ enabled: true, maxFileBytes: 20_000_000 });
+    const files = { attachments: staged.agentInputAttachments, filePickerRef: staged.filePickerRef, addPicked: staged.addPickedAttachments, addWebFiles: staged.addWebFiles, pasteImage: staged.pasteClipboardImage };
+    const say = counting ? null : { agentId: 'claude', agentName: 'Claude', files, send: async () => true, stop: () => {}, openSession: () => {} };
     const counted = (pressed: PageEditorPart) => pressed.kind === 'button' ? { name: 'basket_added', perWeek: 382 } : null;
     const panel = (
         <PageEditorPanel screen={screen} phone={phone} serverId="home-little-kiln">

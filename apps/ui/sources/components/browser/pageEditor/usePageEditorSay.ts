@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo } from 'react';
+import { useEffect, useLayoutEffect, useMemo } from 'react';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_TURN_CANCEL_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { BrowserContextItemV1Schema } from '@happier-dev/protocol/browser/context/v1';
@@ -8,7 +8,11 @@ import {
 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 
+import type { AttachmentDraft } from '@/components/sessions/attachments/attachmentDraftModel';
+import { useAttachmentDraftManager } from '@/components/sessions/attachments/useAttachmentDraftManager';
+import { useAttachmentsUploadConfig } from '@/components/sessions/attachments/useAttachmentsUploadConfig';
 import type { HandleCreateSessionOptions } from '@/components/sessions/new/hooks/useCreateNewSession';
+import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { captureBrowserPageReference, captureBrowserSelectedElementReference, upsertContextItem } from '@/sync/domains/browser/context/actions';
 import { attachBrowserContextToComposer, createBrowserContextState } from '@/sync/domains/browser/context/state';
@@ -17,6 +21,8 @@ import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { createPageEditorSessionBinding, PageEditorSessionError, type PageEditorSessionSubmission } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorPart, PageEditorPartTarget } from '@/sync/domains/browser/pageEdits/types';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
+import { randomUUID } from '@/platform/randomUUID';
 import { buildBrowserContextMessageMetaOverrides } from '@/sync/domains/session/input/browserContext';
 
 export type PageEditorSayBrowserContext = Readonly<{
@@ -38,6 +44,8 @@ export type PageEditorNewSession = Readonly<{
     submit(input: Readonly<{
         text: string;
         structuredInput: RawIngressStructuredInputV1;
+        /** Only makes the Session: its first message needs it to exist, because its files go there first. */
+        withoutMessage?: true;
         signal: AbortSignal;
     }>): Promise<PageEditorSessionSubmission>;
 }>;
@@ -45,7 +53,7 @@ export type PageEditorNewSession = Readonly<{
 /** Keep the incumbent first-input settlement attached to this one page message. */
 export function submitPageEditorFirstMessage(
     submit: ((options: HandleCreateSessionOptions) => Promise<void>) | null,
-    { text, structuredInput, signal }: Parameters<PageEditorNewSession['submit']>[0],
+    { text, structuredInput, withoutMessage, signal }: Parameters<PageEditorNewSession['submit']>[0],
 ): Promise<PageEditorSessionSubmission> {
     const retired = { kind: 'blocked', errorCode: 'action_account_scope_changed' } as const;
     if (signal.aborted) return Promise.resolve(retired);
@@ -55,7 +63,8 @@ export function submitPageEditorFirstMessage(
         const release = () => signal.removeEventListener('abort', abort);
         signal.addEventListener('abort', abort, { once: true });
         void submit({
-            afterSend: 'open', inputTextOverride: text, initialInputStructuredInput: structuredInput,
+            afterSend: 'open',
+            ...(withoutMessage ? { initialMessage: 'skip' as const } : { inputTextOverride: text, initialInputStructuredInput: structuredInput }),
             onAfterCreatedSettled(settlement) {
                 release();
                 if (settlement.status === 'accepted' && settlement.sessionId) {
@@ -76,12 +85,21 @@ export function submitPageEditorFirstMessage(
 
 type SessionActionExecute = (id: ActionId, input: unknown, context: Readonly<{
     surface: 'ui'; authority: 'present_user'; serverId: string; expectedAccountId: string; defaultSessionId: string; signal: AbortSignal;
-}>) => Promise<ActionExecuteResult>;
+}>, withFiles?: SentFiles) => Promise<ActionExecuteResult>;
+
+type SentFiles = Readonly<{ drafts: readonly AttachmentDraft[]; config: AttachmentsUploadConfig }>;
+
+/** The files beside the words. They stay there until a message has taken them. */
+type StagedFiles = Readonly<{
+    prepare(): Promise<SentFiles>;
+    taken(drafts: readonly AttachmentDraft[]): void;
+}>;
 
 type SayOptions = Readonly<{
     lifetime: ServerAccountScopeLifetime;
     readBrowser: () => PageEditorSayBrowserContext | null;
     readNewSession: () => Pick<PageEditorNewSession, 'agent' | 'submit'> | null;
+    files?: StagedFiles;
     executeAction?: SessionActionExecute;
 }>;
 
@@ -149,8 +167,17 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
 }
 
 /** Use the same input attachment and admission owners as ordinary Session Send. */
-export function createPageEditorSay({ lifetime, readBrowser, readNewSession, executeAction }: SayOptions) {
-    const runAction: SessionActionExecute = executeAction ?? (async (id, input, context) => {
+export function createPageEditorSay({ lifetime, readBrowser, readNewSession, files, executeAction }: SayOptions) {
+    const runAction: SessionActionExecute = executeAction ?? (async (id, input, context, withFiles) => {
+        if (withFiles) {
+            const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
+            const sessionId = context.defaultSessionId;
+            return createSessionDraftMessageExecute({
+                sessionTarget: { ...lifetime.scope, sessionId }, sourceComposerRef: { kind: 'session', sessionId },
+                drafts: withFiles.drafts, config: withFiles.config, originalMessage: (input as { message: string }).message,
+                isCurrent: () => lifetime.isCurrent(), signal: context.signal,
+            })(id, input, context);
+        }
         const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
         return createFrontDoorActionExecute()(id, input, context);
     });
@@ -158,6 +185,8 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, exe
         surface: 'ui' as const, authority: 'present_user' as const, serverId: lifetime.scope.serverId,
         expectedAccountId: lifetime.scope.accountId, defaultSessionId: sessionId, signal,
     });
+    /** One message keeps its id until it is taken, so a try whose answer was lost doesn't arrive twice. */
+    let attempt: Readonly<{ message: string; localId: string }> | null = null;
     const session = createPageEditorSessionBinding({ lifetime, readPageAddress: () => readBrowser()?.view.currentUrl ?? null,
         readNavigationKey: () => {
             const view = readBrowser()?.view;
@@ -168,16 +197,28 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, exe
             if (!browser || browser.view.currentUrl !== pageAddress) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
             const captured = await buildPageContext(browser, part, signal);
             if (!captured.ok) return { kind: 'blocked', errorCode: captured.code };
-            if (!sessionId) {
-                return await readNewSession()?.submit({ text, structuredInput: captured.input, signal })
-                    ?? { kind: 'blocked', errorCode: 'session_authoring_unavailable' };
+            const staged = await files?.prepare();
+            const withFiles = staged && staged.drafts.length > 0 ? staged : undefined;
+            let target = sessionId;
+            if (!target) {
+                const made = await readNewSession()?.submit({ text, structuredInput: captured.input, signal, ...(withFiles ? { withoutMessage: true } : {}) })
+                    ?? { kind: 'blocked', errorCode: 'session_authoring_unavailable' } as const;
+                if (made.kind === 'blocked' || !withFiles) return made;
+                target = made.sessionId;
             }
-            const sent = await runAction(SESSION_MESSAGE_SEND_ACTION_ID_V1,
-                { sessionId, message: text, structuredInput: captured.input }, context(sessionId, signal));
-            if (!sent.ok) return { kind: 'blocked', errorCode: sent.errorCode };
+            if (withFiles) {
+                const message = JSON.stringify([text, part?.target ?? null, withFiles.drafts.map(({ id, sourceRevision }) => [id, sourceRevision])]);
+                if (attempt?.message !== message) attempt = { message, localId: randomUUID() };
+            }
+            // From here on the Session exists: a refusal keeps it, so the next try goes to the same one.
+            const sent = await runAction(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId: target, message: text,
+                ...(withFiles && attempt ? { localId: attempt.localId } : {}),
+                structuredInput: withFiles ? { ...captured.input, sessionAttachments: [] } : captured.input }, context(target, signal), withFiles);
+            if (!sent.ok) return { kind: 'blocked', errorCode: sent.errorCode, sessionId: target, ...(withFiles ? { failure: sent } : {}) };
             const admission = readSessionComposerMessageAdmission(sent.result);
-            if (admission.kind === 'unaccepted') return { kind: 'blocked', errorCode: admission.code };
-            return { kind: 'sent', sessionId };
+            if (admission.kind === 'unaccepted') return { kind: 'blocked', errorCode: admission.code, sessionId: target };
+            if (withFiles) { files?.taken(withFiles.drafts); attempt = null; }
+            return { kind: 'sent', sessionId: target };
         },
     });
     return { session, stop: async () => {
@@ -204,6 +245,16 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
     const owner = newSession?.lifetime === lifetime && newSession.draftIdentity === draftIdentity ? newSession : null;
     const readBrowser = useEventCallback(input.readBrowser);
     const readNewSession = useEventCallback(() => owner);
+    const config = useAttachmentsUploadConfig(lifetime?.scope);
+    // The page's Home takes the files, which isn't always the one in front.
+    const enabled = useFeatureEnabled('attachments.uploads', lifetime ? { scopeKind: 'spawn', serverId: lifetime.scope.serverId } : undefined);
+    const { filePickerRef, agentInputAttachments, addPickedAttachments, addWebFiles, pasteClipboardImage, clearDrafts, prepareDraftsForSubmit, removeSubmittedDrafts } =
+        useAttachmentDraftManager({ enabled, maxFileBytes: config.maxFileBytes });
+    const prepare = useEventCallback(async () => ({ drafts: await prepareDraftsForSubmit(), config }));
+    const taken = useEventCallback((drafts: readonly AttachmentDraft[]) => { removeSubmittedDrafts(drafts); });
+    useEffect(() => clearDrafts, [draftIdentity, clearDrafts]);
+    const files = useMemo(() => enabled ? { attachments: agentInputAttachments, filePickerRef, addPicked: addPickedAttachments, addWebFiles, pasteImage: pasteClipboardImage } : null,
+        [enabled, agentInputAttachments, filePickerRef, addPickedAttachments, addWebFiles, pasteClipboardImage]);
     const binding = useMemo(() => {
         if (!lifetime || draftIdentity === null) return null;
         let retirement = new AbortController();
@@ -218,7 +269,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
             },
         };
         return {
-            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession }),
+            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession, files: { prepare, taken } }),
             attach() {
                 if (retirement.signal.aborted) retirement = new AbortController();
                 const current = retirement;
@@ -230,7 +281,9 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser'> & Readon
                 };
             },
         };
-    }, [lifetime, draftIdentity, readBrowser, readNewSession]);
+    }, [lifetime, draftIdentity, readBrowser, readNewSession, prepare, taken]);
     useLayoutEffect(() => binding?.attach(), [binding]);
-    return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null };
+    return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null, files: binding ? files : null };
 }
+
+export type PageEditorSayFiles = NonNullable<ReturnType<typeof usePageEditorSay>['files']>;

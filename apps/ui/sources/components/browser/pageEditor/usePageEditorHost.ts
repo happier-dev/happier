@@ -25,7 +25,7 @@ import type { PageEditorNewSessionAuthoring } from './PageEditorNewSessionAuthor
 import { usePageEditor, type PageEditorBinding } from './usePageEditor';
 import { readPageEditorDraftState, type PageEditorRecordBinding } from './usePageEditorRecord';
 import { usePageEditorRecordSource } from './usePageEditorRecordSource';
-import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext } from './usePageEditorSay';
+import { usePageEditorSay, type PageEditorNewSession, type PageEditorSayAgent, type PageEditorSayBrowserContext, type PageEditorSayFiles } from './usePageEditorSay';
 
 type PageEditorHostView = PageEditorView['browser'] & Pick<BrowserControlViewState, 'browserSessionId' | 'viewId' | 'navigationGeneration'>;
 /** `look`: nothing is changed, the page only stands as different people get it. */
@@ -68,6 +68,7 @@ export type PageEditorHost = Readonly<{
         sessionAuthoring: ComponentProps<typeof PageEditorNewSessionAuthoring> | null;
         agent: PageEditorSayAgent | null;
         stop: (() => Promise<void>) | null;
+        files: PageEditorSayFiles | null;
         opened: PageEditorOperationResult | null;
     }> | null;
 }>;
@@ -400,6 +401,6 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
             : finishingOpen && active ? { mode: active.mode, kind: 'opening', openManaged, close } : null,
         onPagePress: presented && canReopen && !looking && (preview?.picker || diagnostics?.picker) ? press : undefined,
         active: presented ? { mode: active.mode, request: active.request, editor, close, counted, publishEvent, openPublishedOnlyUs,
-            sessionAuthoring, agent: say.agent, stop: say.stop, opened: initialResult } : null,
+            sessionAuthoring, agent: say.agent, stop: say.stop, files: say.files, opened: initialResult } : null,
     };
 }
