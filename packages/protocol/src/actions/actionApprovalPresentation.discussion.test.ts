@@ -185,8 +185,9 @@ it('says who a second opinion asks and who can read its source from then on, by 
   const source = { kind: 'session', message: { kind: 'session', session: session('answered'), messageId: 'answer' } };
   const selection = { kind: 'session', session: session('reviewer') };
   const broader = { ok: false, reason: 'destination_audience_broader' };
+  const selectedQuote = '```\n  alder,\n    birch,\n```';
   const { rows, unrepresentable } = describeApprovalActionFields({ actionId: 'discussion.second_opinion.start', actionArgs: {
-    source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }],
+    source, title: 'Second opinion', question: 'Is that right?', intent: 'ask', reviewers: [{ selection }], selectedQuote,
     participants: [{ kind: 'account', accountId: 'bob' }],
     retry: { creationLocalId: 'retry-create', quoteLocalId: 'retry-quote', questionLocalId: 'retry-question' },
     confirmedPreview: { source, sourceAudienceAccountIds: ['alice', 'dave'], sourceContentReady: true,
@@ -207,7 +208,8 @@ it('says who a second opinion asks and who can read its source from then on, by 
     ['newReaders', { kind: 'account', id: 'carol' }],
   ]);
   // Every id on the card names somebody; the retry identities and the check itself are not for reading.
-  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'reviewerSessions', 'participants', 'addedPeople', 'newReaders', 'title']);
+  expect(rows).toContainEqual(expect.objectContaining({ path: 'quote', value: selectedQuote }));
+  expect(rows.map(row => row.path)).toEqual(['question', 'sourceSession', 'quote', 'reviewerSessions', 'participants', 'addedPeople', 'newReaders', 'title']);
 });
 
 it('keeps the approved computer and folder beside each reviewer preset', () => {

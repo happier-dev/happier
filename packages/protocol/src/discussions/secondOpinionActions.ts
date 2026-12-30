@@ -34,6 +34,9 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   intent: z.enum(['preview', 'ask']),
   source: DiscussionSecondOpinionSourceV1Schema,
   title: DiscussionTitleV1Schema.shape.title,
+  /** Authored Session quote text. The committed source remains the anchor and determines disclosure. */
+  selectedQuote: z.optional(z.string().check(z.refine(value => value.trim().length > 0,
+    actionInputRefinementMessage('A selected quote must contain text')))),
   question: z.string().check(z.refine(value => value === value.normalize('NFC'), 'A question must contain normalized text')),
   reviewers: z.array(DiscussionSecondOpinionReviewerV1Schema),
   participants: z.optional(DiscussionInitialAccountParticipantsV1Schema),
@@ -43,7 +46,9 @@ export const DiscussionSecondOpinionStartInputV1Schema = lazyZodSchema(() => z.s
   confirmedPreview: z.optional(DiscussionSecondOpinionPreviewV1Schema),
   /** Ordinary Workflow execution placement for a multi-reviewer ask. */
   project: z.optional(WorkflowProjectTargetV1Schema),
-}).check(z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
+}).check(z.refine(value => value.selectedQuote === undefined || value.source.kind === 'session',
+  actionInputRefinementMessage('A selected quote requires a Session source', ['selectedQuote'])),
+  z.refine(value => value.intent === 'preview' && value.reviewers.length === 0 || value.question.trim().length > 0,
   actionInputRefinementMessage('A reviewer question must contain text', ['question'])), z.refine(value => value.intent !== 'ask' || value.reviewers.length > 0 || (value.participants?.length ?? 0) > 0,
   actionInputRefinementMessage('Ask requires at least one reviewer or person', ['reviewers'])), z.refine(value => value.intent !== 'ask' || value.confirmedPreview !== undefined,
   actionInputRefinementMessage('Ask requires the returned preview as confirmedPreview', ['confirmedPreview']))));

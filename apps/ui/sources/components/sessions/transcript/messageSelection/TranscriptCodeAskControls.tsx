@@ -107,10 +107,11 @@ function TranscriptCodeAskControlsContent(
         id: 'discuss', label: t('workflows.review.discuss'), icon: 'chats-circle' as const, onPress: () => {
           const passage = captured(selection);
           if (!passage) return;
+          const discussionText = passageSelection.discussionText;
           openDiscussion({
             source: { kind: 'session', message: passage.source },
-            sourceText: passage.quote,
-            selectionFormat: passageSelection.codeBlock ? 'code' : 'rendered',
+            sourceText: discussionText ?? passage.quote,
+            selectionFormat: discussionText === undefined ? (passageSelection.codeBlock ? 'code' : 'rendered') : 'markdown',
             intent: 'discuss',
             onNavigate: navigate,
           });

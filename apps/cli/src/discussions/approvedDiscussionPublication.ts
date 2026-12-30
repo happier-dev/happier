@@ -236,7 +236,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       if (!sourceHome || !await isServerProfileHomeIdentity(params.serverId, sourceHome)) return null;
       const quote = await readDiscussionSecondOpinionSourceV1(root.data.source, params.executeSourceAction, sourceContext);
       const expectedCreate = prepareAnchoredDiscussionCreateV1({ source: root.data.source, title: root.data.title, quote,
-        creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
+        selectedQuote: root.data.selectedQuote, creationLocalId: root.data.retry.creationLocalId, quoteLocalId: root.data.retry.quoteLocalId,
         participants: projectConfirmedSecondOpinionParticipantsV1(root.data) });
       if ('operation' in params.request) {
         actionId = 'discussion.create';

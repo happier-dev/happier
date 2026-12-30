@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { parseMarkdownBlock } from '@/components/markdown/parseMarkdownBlock';
 import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { resolveCommittedMessageRef } from '../messageActions/resolveCommittedMessageRef';
 import { readTranscriptPassageSelection, readNativeTranscriptPassageQuote, resolveTranscriptPassageSource } from './transcriptPassageSelection';
@@ -100,6 +101,40 @@ describe('committed transcript passage selection', () => {
             });
             expect(readTranscriptPassageSelection(selection, 'chat:session-1:', true)?.source).toBeUndefined();
             expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toBeNull();
+        } finally {
+            selection.removeAllRanges();
+            list.remove();
+        }
+    });
+
+    it('fences the selected code lines while leaving surrounding prose and raw Copy text intact', () => {
+        const source = resolveCommittedMessageRef({ message, sessionId: 'session-1', serverId: 'home-1' })!;
+        const list = document.createElement('div');
+        list.id = 'chat:session-1:list';
+        list.innerHTML = '<div><p>Before</p><div data-happier-code-block="true"><div data-surface="code-block" data-part="body"><pre>  alder\n    birch</pre></div></div><p>After</p></div>';
+        const body = list.firstElementChild as HTMLElement;
+        body.dataset.happierTranscriptPassage = JSON.stringify(source);
+        body.dataset.happierTranscriptDiscuss = 'true';
+        document.body.append(list);
+        const selection = document.getSelection()!;
+        try {
+            const before = body.firstElementChild!.firstChild!;
+            const code = body.querySelector('pre')!.firstChild!;
+            const after = body.lastElementChild!.firstChild!;
+            selection.setBaseAndExtent(before, 2, code, 16);
+            const quote = readTranscriptPassageSelection(selection, 'chat:session-1:');
+            expect(quote).toMatchObject({
+                text: selection.toString(),
+                discussionText: 'fore\n\n```\n  alder\n    birc\n```',
+            });
+            expect(parseMarkdownBlock(quote!.discussionText!)).toMatchObject([
+                { type: 'text' }, { type: 'code-block', content: '  alder\n    birc' },
+            ]);
+            selection.setBaseAndExtent(after, 3, code, 4);
+            expect(readTranscriptPassageSelection(selection, 'chat:session-1:')).toMatchObject({
+                text: selection.toString(),
+                discussionText: '```\nder\n    birch\n```\n\nAft',
+            });
         } finally {
             selection.removeAllRanges();
             list.remove();

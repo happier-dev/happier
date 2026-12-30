@@ -49,7 +49,7 @@ function presentDiscussionReply(input: unknown, context?: ApprovalPresentationCo
 
 /** The approval shows who is asked, who joins the Discussion, and who gains access to the source. */
 function presentSecondOpinion(input: unknown, context?: ApprovalPresentationContext) {
-  const { question, title, source, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
+  const { question, title, source, selectedQuote, reviewers, participants, confirmedPreview } = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].parse(input);
   if (context?.settlement) return { question };
   const sessions = reviewers.flatMap(({ selection }) => selection.kind === 'session' ? [selection.session.sessionId] : []);
   const started = reviewers.flatMap<unknown>(({ selection }) => {
@@ -61,8 +61,10 @@ function presentSecondOpinion(input: unknown, context?: ApprovalPresentationCont
   const addedPeople = confirmedPreview?.additionalDiscussionAccountIds ?? [];
   const newReaders = confirmedPreview ? [...new Set([...confirmedPreview.missingDiscussionSourceAccountIds,
     ...confirmedPreview.reviewers.flatMap(reviewer => reviewer.missingSourceAccountIds)])] : [];
+  const quote = selectedQuote ?? (source.kind === 'doc_passage' ? source.passage.quote : undefined);
   return { question, title,
-    ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId, quote: source.passage.quote }),
+    ...(source.kind === 'session' ? { sourceSession: source.message.session.sessionId } : { sourceDoc: source.passage.ref.artifactId }),
+    ...(quote !== undefined ? { quote } : {}),
     ...(sessions.length > 0 ? { reviewerSessions: sessions } : {}), ...(started.length > 0 ? { reviewers: started } : {}),
     ...(participants?.length ? { participants } : {}),
     ...(addedPeople.length > 0 ? { addedPeople: addedPeople.map(accountId => ({ kind: 'account' as const, accountId })) } : {}),

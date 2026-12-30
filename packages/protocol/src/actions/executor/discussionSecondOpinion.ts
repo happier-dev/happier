@@ -49,10 +49,10 @@ function projectDocPassageSource(passage: Extract<DiscussionSecondOpinionSourceV
 
 /** The ordinary create writer serves both Discuss and Second opinion; no second conversation store. */
 export function prepareAnchoredDiscussionCreateV1(input: Readonly<{
-  source: DiscussionSecondOpinionSourceV1; title: string; quote: string;
+  source: DiscussionSecondOpinionSourceV1; title: string; quote: string; selectedQuote?: string;
   creationLocalId: string; quoteLocalId: string; participants?: DiscussionCreateInputV1['participants'];
 }>): Omit<DiscussionCreateInputV1, 'attachmentSources'> {
-  const text = { v: 1 as const, parts: [{ t: 'text' as const, text: input.quote.normalize('NFC') }] };
+  const text = { v: 1 as const, parts: [{ t: 'text' as const, text: (input.selectedQuote ?? input.quote).normalize('NFC') }] };
   return DiscussionCreateInputV1Schema.parse({ title: input.title, creationLocalId: input.creationLocalId,
     ...(input.participants ? { participants: input.participants } : {}),
     anchor: input.source.kind === 'session' ? { kind: 'session', sessionId: input.source.message.session.sessionId,
@@ -212,7 +212,8 @@ export async function executeDiscussionSecondOpinionV1(input: unknown, deps: Act
     }
     stage = 'create';
     const created = await child('discussion.create', prepareAnchoredDiscussionCreateV1({ source: request.source,
-      title: request.title, quote, creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
+      title: request.title, quote, selectedQuote: request.selectedQuote,
+      creationLocalId: request.retry.creationLocalId, quoteLocalId: request.retry.quoteLocalId,
       participants: projectConfirmedSecondOpinionParticipantsV1(request) }), context);
     if (!created.ok) return pending(created);
     const resource = DiscussionCreateResultV1Schema.safeParse(created.result);

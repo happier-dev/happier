@@ -11,6 +11,7 @@ import {
 import type { AuthoredExecutableParticipantSelectionV1 } from '@happier-dev/protocol/discussions/executableParticipants';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
+import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { PagePinnedBar } from '@/components/ui/layout/PagePinnedBar';
@@ -80,7 +81,7 @@ type SheetProps = Readonly<{
   intent: DiscussionSecondOpinionIntent;
   /** The committed answer as the person read it; the quote leads the sheet before any preview. */
   sourceText: string;
-  selectionFormat?: 'code' | 'rendered';
+  selectionFormat?: 'code' | 'rendered' | 'markdown';
   onClose: () => void;
   /** Opens the Fresh opinions Run through the host's navigation owner. */
   onNavigate: (href: string) => void;
@@ -160,7 +161,9 @@ function BoundForm(
       scope: binding.scope,
       availability,
       source: props.source,
-      selectedQuote: props.selectionFormat ? { text: props.sourceText, format: props.selectionFormat } : undefined,
+      selectedQuote: props.selectionFormat
+        ? { text: props.sourceText, format: props.selectionFormat === 'code' ? 'code' : 'rendered' }
+        : undefined,
       draft: {
         title: discuss
           ? t(
@@ -387,6 +390,8 @@ function BoundForm(
       ) : null}
       {props.selectionFormat === 'code' ? (
         <CodeBlockView code={quoteText} showHeaderRow={false} scrollTestID="second-opinion.quote" />
+      ) : props.selectionFormat === 'markdown' ? (
+        <MarkdownView testID="second-opinion.quote" markdown={quoteText} />
       ) : <ReplyQuote
         testID="second-opinion.quote"
         kind="message"

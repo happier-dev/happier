@@ -49,6 +49,8 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
     draft: Draft;
     selectedQuote?: Readonly<{ text: string; format: 'code' | 'rendered' }>;
 }>) {
+    const selection = options.selectedQuote;
+    const selectedQuote = selection?.format === 'code' ? buildAskSelectionQuote(selection) : selection?.text;
     let availability = options.availability;
     const client = createDiscussionClient({ scope: options.scope, get availability() { return availability; } });
     let snapshot: DiscussionSecondOpinionSnapshot = {
@@ -153,18 +155,15 @@ export function createDiscussionSecondOpinionController(options: Readonly<{
             if (snapshot.working || !snapshot.preview || retainedDiscuss) return;
             const project = snapshot.draft.reviewers.length > 1 ? options.project ?? undefined : undefined;
             retainedAsk = DiscussionSecondOpinionStartInputV1Schema.parse({ ...snapshot.draft, source: snapshot.source, retry: snapshot.retry,
-                intent: 'ask', confirmedPreview: snapshot.preview.preview, ...(project ? { project } : {}) });
+                intent: 'ask', confirmedPreview: snapshot.preview.preview, ...(selectedQuote !== undefined ? { selectedQuote } : {}),
+                ...(project ? { project } : {}) });
             publish({ submitted: true });
             return runAsk(retainedAsk, options.signal);
         },
         async discuss(signal?: AbortSignal) {
             if (snapshot.working || !snapshot.preview || retainedAsk || snapshot.discussion || snapshot.draft.reviewers.length !== 0) return;
-            const selectedQuote = options.selectedQuote;
-            const quote = selectedQuote?.format === 'code'
-                ? buildAskSelectionQuote(selectedQuote)
-                : selectedQuote?.text ?? snapshot.preview.sourceText;
             const prepared = prepareAnchoredDiscussionCreateV1({ source: snapshot.source, title: snapshot.draft.title,
-                quote, creationLocalId: snapshot.retry.creationLocalId,
+                quote: snapshot.preview.sourceText, selectedQuote, creationLocalId: snapshot.retry.creationLocalId,
                 quoteLocalId: snapshot.retry.quoteLocalId, participants: snapshot.draft.participants });
             const { firstMessage, ...creation } = prepared;
             const question = snapshot.draft.question.trim();

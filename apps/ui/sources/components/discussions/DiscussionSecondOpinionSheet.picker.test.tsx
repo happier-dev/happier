@@ -85,7 +85,7 @@ function setSharing(serverId: string, enabled: boolean, workflowHomeId?: string)
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; selectedQuote?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
+  sourceText?: string; selectedQuote?: string; selectedQuoteFormat?: 'markdown'; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending'; machines?: Readonly<Record<string, 'on' | 'off' | 'role-off'>>; sharedWorkflow?: boolean; pageCover?: boolean } = {}) {
   await setUpBoundary(options.sharedWorkflow ? { secondaryServerIdentityId: workflowHomeId } : undefined);
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
@@ -137,7 +137,9 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
     setActive = updateActive;
     const pane = useAppPaneScope(sourcePaneScopeId);
     const open = useOpenDiscussionSecondOpinion(sourcePaneScopeId);
-    React.useEffect(() => { open({ source, sourceText, intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
+    React.useEffect(() => { open({ source, sourceText: options.selectedQuote ?? sourceText,
+      selectionFormat: options.selectedQuote === undefined ? undefined : options.selectedQuoteFormat ?? 'code',
+      intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
     const tab = pane.scopeState?.details.tabs.find(tab => tab.kind === 'secondOpinion'
       || (options.resultAndMarkers && tab.kind === 'discussion'));
     if (!tab) return null;
@@ -150,7 +152,7 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
   function NoPane() {
     const open = useOpenDiscussionSecondOpinion(sourcePaneScopeId);
     React.useEffect(() => { open({ source, sourceText: options.selectedQuote ?? sourceText,
-      selectionFormat: options.selectedQuote === undefined ? undefined : 'code',
+      selectionFormat: options.selectedQuote === undefined ? undefined : options.selectedQuoteFormat ?? 'code',
       intent: options.intent ?? 'second_opinion', onNavigate: () => {} }); }, [open]);
     return null;
   }
@@ -426,6 +428,21 @@ it('quotes the answer as the person read it, without its Markdown syntax', async
   await screen.unmount();
 });
 
+const mixedQuote = 'Selected prose.\n\n```\n  alder\n    birch\n```';
+
+it('renders mixed transcript quotes as prose and indented code in the start sheet', async () => {
+  const { screen } = await mount({ sheet: true, intent: 'discuss', selectedQuote: mixedQuote, selectedQuoteFormat: 'markdown' });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain('Selected prose.'));
+    const text = screen.getTextContent();
+    expect(text).not.toContain('```');
+    const code = screen.findHostByTestId('markdown-code-block-scroll');
+    for (const line of ['  alder', '    birch']) {
+      expect(code?.findAll(node => typeof node.type === 'string' && node.children.includes(line)).length).toBeGreaterThan(0);
+    }
+  } finally { await screen.unmount(); }
+});
+
 it('preserves selected code in the quote and anchors it to the committed answer', async () => {
   const selectedQuote = '  **alder**,\n    `birch`,';
   const { screen, serverId } = await mount({ sheet: true, intent: 'discuss', selectedQuote });
@@ -633,6 +650,38 @@ it.each(['approve', 'reject'] as const)('settles opinion Ask %s in place without
       expect(thread.messages).toHaveLength(0);
     }
     expect(boundary.http.artifacts(serverId).list()).toEqual([]);
+  } finally { approval.dispose(); await screen.unmount(); }
+});
+
+it('asks a reviewer about the selected lines after returning to the draft and approving the start', async () => {
+  const selectedQuote = '  **alder**,\n    `birch`,';
+  const sourceText = 'Unselected introduction.\n\n```\n' + selectedQuote + '\n```\n\nUnselected ending.';
+  const { screen, serverId, setActive } = await mount({ pane: true, intent: 'discuss', selectedQuote,
+    sourceText, resultAndMarkers: true, approvalReview: true });
+  const accountId = boundary.accountId(serverId);
+  const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId, loseCreate: false, loseFirstRejoin: false });
+  boundary.http.answer(serverId, 'POST /v1/discussions/committed-thread/participants/invite', { body: {
+    discussionId: 'committed-thread', ownerAccountId: accountId, access: 'owner', grants: [], changed: true,
+  } });
+  const approval = inPlaceApproval();
+  try {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
+    await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+    await act(async () => screen.changeTextByTestId('second-opinion.question', 'Please discuss these lines.'));
+    await act(async () => setActive(false));
+    await act(async () => setActive(true));
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    await boundary.http.requireUiApproval(serverId, 'discussion.second_opinion.start');
+    act(() => screen.pressByTestId('second-opinion.ask'));
+    const answer = await approval.review(screen);
+    expect(thread.messages).toHaveLength(0);
+    answer(true);
+    await waitForHomeGovernance(() => expect(thread.messages).toHaveLength(2));
+    expect(thread.stored()?.discussion.anchor).toMatchObject({ kind: 'session', sessionId: 'source-session', messageId: 'committed-answer' });
+    expect(thread.messages[0]?.content).toMatchObject({
+      t: 'plain', v: { parts: [{ t: 'text', text: '```\n' + selectedQuote + '\n```' }] },
+    });
+    expect(thread.messages[1]?.replyTarget).toEqual({ kind: 'message', messageId: thread.messages[0]?.id });
   } finally { approval.dispose(); await screen.unmount(); }
 });
 
@@ -1224,8 +1273,9 @@ it('uses newly available sharing on the same mounted sheet without losing questi
   await screen.unmount();
 });
 
-it('lets a retained Discuss draft preview, create and retry with the same identities after sharing changes', async () => {
-  const { screen, serverId, previewPath } = await mount({ sharingEnabled: false, intent: 'discuss' });
+it('retries a retained mixed quote with the same identities after sharing changes', async () => {
+  const { screen, serverId, previewPath } = await mount({ sharingEnabled: false, intent: 'discuss',
+    selectedQuote: mixedQuote, selectedQuoteFormat: 'markdown' });
   const thread = answerDiscussionThreadForTests(boundary.http, serverId, { accountId: boundary.accountId(serverId),
     loseCreate: true, loseFirstRejoin: false });
   await expectDiagnostic(screen, 'failed', 'unsupported_action');
@@ -1234,7 +1284,7 @@ it('lets a retained Discuss draft preview, create and retry with the same identi
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
   await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.failed')).not.toBeNull());
-  expect(thread.stored()?.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: 'The source answer.' }] } });
+  expect(thread.stored()?.firstMessage.content).toEqual({ t: 'plain', v: { v: 1, parts: [{ t: 'text', text: mixedQuote }] } });
   const creates = () => boundary.http.requestsFor('/v1/discussions').filter(request => request.input != null)
     .map(request => DiscussionCreateRequestV1Schema.parse(request.input));
   const original = creates()[0]!;
@@ -1244,8 +1294,7 @@ it('lets a retained Discuss draft preview, create and retry with the same identi
   await screen.pressByTestIdAsync('second-opinion.ask');
   await vi.waitFor(() => expect(sourcePane.scopeState?.details.tabs.map(tab => tab.kind)).toEqual(['discussion']));
   expect(creates()).toHaveLength(2);
-  expect(creates().every(request => request.creationLocalId === original.creationLocalId
-    && request.firstMessage.localId === original.firstMessage.localId)).toBe(true);
+  expect(creates()[1]).toMatchObject({ creationLocalId: original.creationLocalId, firstMessage: original.firstMessage });
   expect(thread.messages).toHaveLength(1);
   expect(sourcePane.scopeState?.details.tabs).toEqual([expect.objectContaining({
     resource: { kind: 'discussion', target: { kind: 'discussion', address: { serverId, sessionId: 'source-session' },

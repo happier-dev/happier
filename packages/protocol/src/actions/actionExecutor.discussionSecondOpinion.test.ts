@@ -16,7 +16,7 @@ import { ProfileRecordV1Schema } from '../profiles/profileRecordSchemaV1.js';
 import { SESSION_PRESET_BODY_VERSION } from '../profiles/v2/schema.js';
 import { modelParticipantLaunchesEqual, projectDiscussionModelParticipantLaunchV1, DiscussionModelParticipantLaunchV1Schema, type DiscussionModelParticipantLaunchV1 } from '../discussions/modelParticipantLaunch.js';
 import { SessionSpawnNewInputV2Schema } from '../sessions/creation/sessionSpawnNewInputV2.js';
-import { readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
+import { DiscussionSecondOpinionStartResultV1Schema, readDiscussionSecondOpinionModelChildV1 } from '../discussions/secondOpinionActions.js';
 import { ArtifactDocumentV1Schema } from '../artifacts/artifactActionsV1.js';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { resolveApprovalExecutor } from '../approvals/resolveApprovalExecutor.js';
@@ -451,6 +451,23 @@ describe('Second opinion canonical Action composition', () => {
     expect(f.posts[0]).toMatchObject({ localId: request.retry.questionLocalId, replyTarget: { kind: 'message', messageId: 'quote' },
       content: { parts: [{ t: 'mention', participant: { kind: 'session', sessionId: 'reviewer' } }, { t: 'text', text: ` ${request.question}` }] } });
   });
+
+  it.each([{ label: 'an empty', text: '' }, { label: 'a whitespace-only', text: '  \t\n' }])(
+    'rejects $label Session quote at admission before granting access', async ({ text }) => {
+      const f = fixture({ needsGrant: true });
+      const preview = await f.executor.execute('discussion.second_opinion.start', request, f.context);
+      if (!preview.ok) throw new Error(preview.errorCode);
+      const result = DiscussionSecondOpinionStartResultV1Schema.parse(preview.result);
+      if (result.status !== 'preview') throw new Error(`Unexpected preview status: ${result.status}`);
+      expect(await f.executor.execute('discussion.second_opinion.start',
+        { ...request, intent: 'ask', confirmedPreview: result.preview, selectedQuote: text }, f.context)).toMatchObject({
+        ok: false, errorCode: 'invalid_parameters',
+        details: { issues: [expect.objectContaining({ path: ['selectedQuote'] })] },
+      });
+      expect(f.events).not.toContain('session.access.grant.set');
+      expect(f.creates).toEqual([]);
+    },
+  );
 
   it('keeps the approved question visible in reopened review history when inviting fails before it can be posted', async () => {
     const f = fixture({ inviteRefused: true, publisherSessionId: 'source', deps: {
