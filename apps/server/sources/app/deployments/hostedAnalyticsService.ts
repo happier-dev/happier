@@ -180,7 +180,7 @@ async function observeSubmittedEventClaims(
         try {
             // Partition erasure has checked admitted writes. Actor erasure only confirms
             // rows it sees in its own scope, so a missing row never proves a refund.
-            const quiescent = erasure ? undefined : await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert));
+            const quiescent = erasure ? undefined : await clickhouse.quiescentInsertIds(batch.map(({ insert }) => insert), releaseFailed);
             const eligible = quiescent ? batch.filter(({ insert }) => quiescent.has(insert.queryId)) : batch;
             if (!eligible.length) return;
             const ids = eligible.flatMap(({ claims }) => claims.map(claim => claim.eventId));
@@ -200,8 +200,7 @@ async function observeSubmittedEventClaims(
             // A stored row could predate an expired submission that never reached the store.
             // Keep the delayed submitter's right to refund its own duplicate charge until terminal proof.
             const terminal = withStoredEvents.length
-                ? await clickhouse.quiescentInsertIds(withStoredEvents.map(({ insert }) => ({ queryId: insert.queryId })))
-                    .catch(() => { releaseFailed(); return undefined; })
+                ? await clickhouse.quiescentInsertIds(withStoredEvents.map(({ insert }) => ({ queryId: insert.queryId })), releaseFailed)
                 : undefined;
             for (const { insert, claims } of eligible) {
                 const reachedStore = terminal?.has(insert.queryId);
@@ -704,32 +703,45 @@ export function createHostedAnalyticsService(env: NodeJS.ProcessEnv, publishChan
             admission = await claimAndCharge(waiting);
         }
         if (admission.kind === 'limited') {
-            let retry = true;
+            let retryWithoutReduction = true;
             try {
                 const sawCandidate = await settleLimitedAnalyticsClaims(key, clickhouse, now, publishCommittedChange);
                 if (!sawCandidate) {
                     const bucket = await inReadSnapshot(tx => readHostedUsageBucketInTx(tx, key), { singleStatementRead: true });
-                    retry = bucket.reserved + bucket.settled + admission.delta <= admission.limit;
+                    retryWithoutReduction = bucket.reserved + bucket.settled + admission.delta <= admission.limit;
                 }
             } catch {
                 log({ module: 'hostedAnalytics', errorCode: 'hosted_analytics_usage_release_failed' });
             }
-            // A sender can store an overlapping ID and release its claim between the first lookup and admission.
-            // Recheck only after hitting the limit, before re-admitting the remaining candidates.
-            let stored: ReadonlySet<string>;
-            try {
-                stored = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
-            } catch {
-                return storeUnavailable;
-            }
-            if (stored.size) {
-                await cleanupStoredClaims(fresh.filter(claim => stored.has(claim.event.id)).map(claim => claim.key));
+            // An overlapping sender can store an event and release its claim between lookup and admission.
+            // Retry after removing duplicates, or once after settlement without a reduction.
+            while (admission.kind === 'limited') {
+                let stored: ReadonlySet<string>;
+                try {
+                    stored = await clickhouse.existingEventIds(partition, fresh.map(claim => claim.event.id));
+                } catch {
+                    return storeUnavailable;
+                }
+                const storedKeys = fresh.filter(claim => stored.has(claim.event.id)).map(claim => claim.key);
+                if (!storedKeys.length) {
+                    if (retryWithoutReduction) {
+                        retryWithoutReduction = false;
+                        admission = await claimAndCharge(waiting);
+                        continue;
+                    }
+                    // Record lost test evidence only when deciding the final refusal under the Environment lock.
+                    if (fresh.some(claim => claim.event.versionContext?.some(context => context.kind === 'test'))) {
+                        admission = await claimAndCharge(waiting, true);
+                    }
+                    break;
+                }
+                await cleanupStoredClaims(storedKeys);
                 fresh = fresh.filter(claim => !stored.has(claim.event.id));
                 if (!fresh.length) return { status: 200, body: { ok: true, accepted: 0 } };
-            }
-            // Decide the final refusal and mark lost test evidence while holding the same Environment lock.
-            if (retry || stored.size || fresh.some(claim => claim.event.versionContext?.some(context => context.kind === 'test'))) {
-                admission = await claimAndCharge(waiting, true);
+
+                // The next admission already sees any allowance released by the settlement above.
+                retryWithoutReduction = false;
+                admission = await claimAndCharge(waiting);
             }
             if (admission.kind === 'limited') return admission.response;
         }

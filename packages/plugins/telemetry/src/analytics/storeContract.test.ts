@@ -1250,7 +1250,9 @@ describe('ClickHouse HTTP transport', () => {
         };
         const store = createClickHouseAnalyticsStore({ url: 'http://example.test:8123', fetch });
 
-        await expect(store.quiescentInsertIds(inserts)).resolves.toEqual(
+        await expect(store.quiescentInsertIds(inserts, () => {
+            throw new Error('Unexpected quiescence lookup failure');
+        })).resolves.toEqual(
             new Set(inserts.slice(0, -1).map(({ queryId }) => queryId)),
         );
         if (count === 2) {

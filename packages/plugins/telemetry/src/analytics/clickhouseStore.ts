@@ -276,7 +276,7 @@ export function createClickHouseAnalyticsStore(options: {
     existingEventIds(partition: string, ids: readonly string[]): Promise<ReadonlySet<string>>;
     deleteActor(partition: string, actorId: string, prepare?: ActorErasurePreparation): Promise<{ deleted: number }>;
     ingest(partition: string, events: readonly AnalyticsEventV1[], queryId?: string, writeBefore?: number): Promise<{ accepted: number }>;
-    quiescentInsertIds(inserts: readonly InsertObservation[]): Promise<ReadonlySet<string>>;
+    quiescentInsertIds(inserts: readonly InsertObservation[], onLookupFailure: () => void): Promise<ReadonlySet<string>>;
     hasQuiescentInserts(inserts: readonly InsertObservation[], signal?: AbortSignal): Promise<boolean>;
     startReadDeadline(): AbortSignal;
 } {
@@ -499,7 +499,20 @@ export function createClickHouseAnalyticsStore(options: {
         return { accepted };
     }
 
-    async function pendingInserts(inserts: readonly InsertObservation[], signal?: AbortSignal) {
+    async function pendingInserts(
+        inserts: readonly InsertObservation[], signal?: AbortSignal, onLookupFailure?: () => void,
+    ) {
+        async function observe<Row>(sql: string, queryIds: string[]): Promise<Row[]> {
+            try {
+                return await lookup<Row>(sql, { queryIds }, signal);
+            } catch (error) {
+                if (!onLookupFailure) throw error;
+                // This slice yields no proof. Other successful lookups still settle their inserts.
+                onLookupFailure();
+                return [];
+            }
+        }
+
         const pending = new Map(inserts.filter(({ queryId, failure }) =>
             !(failure instanceof Error && 'finishedInsertQueryId' in failure && failure.finishedInsertQueryId === queryId),
         ).map(insert => [insert.queryId, insert.writeBefore]));
@@ -507,10 +520,10 @@ export function createClickHouseAnalyticsStore(options: {
         for (const queryIds of queryIdLookupSlices(boundedIds)) {
             // This sample is on the same single-node store as the insert. An expired query can
             // still own a block admitted earlier, so require both expiry and absence from the process list.
-            const [sample] = await lookup<{ observedAt: number; runningIds: string[] }>(
+            const [sample] = await observe<{ observedAt: number; runningIds: string[] }>(
                 `SELECT toUnixTimestamp(now()) AS observedAt, groupArray(query_id) AS runningIds
                 FROM system.processes WHERE query_id IN {queryIds:Array(String)}`,
-                { queryIds }, signal);
+                queryIds);
             if (sample && Number.isSafeInteger(sample.observedAt) && Array.isArray(sample.runningIds)
                 && sample.runningIds.every(id => typeof id === 'string')) {
                 const running = new Set(sample.runningIds);
@@ -523,11 +536,11 @@ export function createClickHouseAnalyticsStore(options: {
             }
         }
         for (const queryIds of queryIdLookupSlices(pending.keys())) {
-            const rows = await lookup<{ query_id: string }>(
+            const rows = await observe<{ query_id: string }>(
                 `SELECT DISTINCT query_id FROM system.query_log
                 WHERE query_id IN {queryIds:Array(String)} AND is_initial_query = 1
                 AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')`,
-                { queryIds }, signal);
+                queryIds);
             for (const row of rows) pending.delete(row.query_id);
         }
         return pending;
@@ -546,8 +559,8 @@ export function createClickHouseAnalyticsStore(options: {
         eventIdLookupParameter,
         existingEventIds: (partition, ids) => lookupEventIds('partition = {partition:String}', { partition }, ids),
         ingest,
-        async quiescentInsertIds(inserts) {
-            const pending = await pendingInserts(inserts);
+        async quiescentInsertIds(inserts, onLookupFailure) {
+            const pending = await pendingInserts(inserts, undefined, onLookupFailure);
             return new Set(inserts.map(({ queryId }) => queryId).filter(queryId => !pending.has(queryId)));
         },
         async hasQuiescentInserts(inserts, signal) {

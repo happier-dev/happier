@@ -148,6 +148,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
     let rejectInsertAfter: number | undefined;
     let insertExceptionCode: string;
     let quiescenceQueries: number;
+    let processLookups: string[][];
     let loseInsertResponse: boolean;
     let queryLogUnavailable: boolean;
     let failClear: boolean;
@@ -175,6 +176,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         rejectInsertAfter = undefined;
         insertExceptionCode = '469';
         quiescenceQueries = 0;
+        processLookups = [];
         loseInsertResponse = false;
         queryLogUnavailable = false;
         failClear = false;
@@ -282,6 +284,7 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             if (sql.includes('FROM system.processes')) {
                 quiescenceQueries++;
                 const queryIds = parseClickHouseStringArrayParam(input.searchParams.get('param_queryIds'));
+                processLookups.push(queryIds);
                 return new Response(JSON.stringify({
                     observedAt: clickhouseNowSeconds, runningIds: queryIds.filter(id => runningInsertIds.has(id)),
                 }));
@@ -2585,6 +2588,74 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         }
     });
 
+    it.each(['absent first', 'unknown first'] as const)(
+        'refunds a proven absent insert while another insert is unknown (%s)',
+        async order => {
+            await start();
+            const f = await fixture();
+            const send = (id: string) => ingest(f, { origin }, [{ id, name: 'purchase', actorId }]);
+            const claims = () => db.simpleCache.count({ where: {
+                key: { startsWith: hostedAnalyticsInFlightPrefix(hostedAnalyticsPartition(f.sourceId, f.environmentId)) },
+            } });
+            vi.useFakeTimers({ toFake: ['Date'] });
+            try {
+                vi.setSystemTime(new Date('2026-12-10T12:00:00Z'));
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                expect((await send('seed')).statusCode).toBe(200);
+
+                const eventIds = ['event-one', 'event-two'] as const;
+                const unknownEvent = order === 'absent first' ? eventIds[1] : eventIds[0];
+                const queryIds: string[] = [];
+                for (const id of eventIds) {
+                    const unknown = id === unknownEvent;
+                    failInsert = !unknown;
+                    loseInsertResponse = unknown;
+                    onInsertStored = unknown ? async () => {
+                        onReadExisting = async () => { throw new Error('connection lost during write verification'); };
+                    } : undefined;
+                    expect((await send(id)).statusCode).toBe(503);
+                    queryIds.push(lastInsertId);
+                    if (unknown) runningInsertIds.add(lastInsertId);
+                    onReadExisting = undefined;
+                }
+                expect(await claims()).toBe(2);
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+
+                failInsert = false;
+                loseInsertResponse = false;
+                onInsertStored = undefined;
+                vi.setSystemTime(new Date('2026-12-10T12:01:10Z'));
+                clickhouseNowSeconds = Math.floor(Date.now() / 1000);
+                queryLogUnavailable = true;
+                const replacement = await send('replacement');
+                expect(processLookups).toContainEqual(queryIds);
+                expect(replacement.statusCode, replacement.body).toBe(200);
+                expect(replacement.json()).toMatchObject({ ok: true, accepted: 1 });
+                expect(await claims()).toBe(1);
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+
+                const unknownQuery = queryIds[eventIds.indexOf(unknownEvent)]!;
+                runningInsertIds.delete(unknownQuery);
+                terminalInsertIds.add(unknownQuery);
+                queryLogUnavailable = false;
+                const refused = await send('extra');
+                expect(refused.statusCode, refused.body).toBe(429);
+                expect(refused.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3 });
+                expect(await claims()).toBe(0);
+                for (const id of ['seed', unknownEvent, 'replacement']) {
+                    const replay = await send(id);
+                    expect(replay.statusCode, replay.body).toBe(200);
+                    expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+                }
+                expect(await usage(f)).toMatchObject({ settled: 3 });
+                expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['seed', unknownEvent, 'replacement']);
+                expect([...rows.values()].map(row => row.id)).toEqual(['seed', unknownEvent, 'replacement']);
+            } finally {
+                vi.useRealTimers();
+            }
+        },
+    );
+
     it('keeps the last unit charged while a failed insert may still be running', async () => {
         await start();
         const f = await fixture();
@@ -2920,6 +2991,135 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
         const excess = await send('excess');
         expect(excess.statusCode, excess.body).toBe(429);
         expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it.each([false, true])('admits a delayed batch after an allowance refund and a late overlap (test evidence: %s)', async withEvidence => {
+        await start();
+        const f = await fixture();
+        const key = 'counted-overlap';
+        const readCountedPlan = async () => (await db.deploymentVersion.findUniqueOrThrow({
+            where: { environmentId_key: { environmentId: f.environmentId, key } },
+            select: { countedPlan: true },
+        })).countedPlan;
+        let versionContext: readonly {
+            kind: 'test'; testId: string; round: number; version: string; visitorId: string; allocationRevision: number;
+        }[] | undefined;
+        if (withEvidence) {
+            vi.stubEnv('HAPPIER_FEATURE_AUTOMATIONS__ENABLED', '1');
+            vi.stubEnv('HAPPIER_FEATURE_WORKFLOWS__ENABLED', '1');
+            await registerDeploymentRoutes(app);
+            const base = `/v1/deployments/environments/${f.environmentId}/versions`;
+            const write = (operation: string, input: object) => app.inject({ method: 'POST', url: `${base}/${operation}`,
+                headers: { authorization: `Bearer ${f.token}` }, payload: { serverId, environmentId: f.environmentId, key, ...input },
+            });
+            const saved = await write('save', { expectedRevision: null, serving: {
+                versions: [{ id: 'a', value: { kind: 'text', text: 'Original' } },
+                    { id: 'b', value: { kind: 'text', text: 'Alternative' } }],
+                originalVersionId: 'a', rules: [{ id: 'rollout', kind: 'everyone', versionId: 'a', off: true }],
+                allowedOrigins: [],
+            } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            const now = Date.now();
+            const started = await write('start', { expectedRevision: 1, ruleId: 'rollout',
+                shares: [{ versionId: 'a', percent: 50 }, { versionId: 'b', percent: 50 }],
+                newVisitorsUntilMs: now + 60_000, resultOnMs: now + 120_000,
+                counted: { kind: 'hosted', decision: 'manual', comparison: {
+                    versions: [{ version: 'a', share: 5000, needed: 50 }, { version: 'b', share: 5000, needed: 50 }],
+                    goal: { id: 'goal', kind: 'rate', unit: 'rate', direction: 'higher', windowMs: 60_000,
+                        step: { event: 'purchase' } },
+                    furtherGoals: [], limits: [],
+                } },
+            });
+            expect(started.statusCode, started.body).toBe(200);
+            const answer = await app.inject({ method: 'POST', url: `${base}/answer`,
+                payload: { path: '/', consent: 'allowed', visitorId: 'overlapping-visitor' },
+            });
+            expect(answer.statusCode, answer.body).toBe(200);
+            const { testId, versionId, visitorId, allocationRevision } = answer.json().versions[0].assignment;
+            versionContext = [{ kind: 'test', testId, round: started.json().round, version: versionId, visitorId, allocationRevision }];
+        }
+        const originalPlan = withEvidence ? await readCountedPlan() : undefined;
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({
+            id, name: 'purchase', actorId, versionContext,
+        })));
+
+        failInsert = true;
+        const lost = await ingest(f, { origin }, [{ id: 'absent', name: 'purchase', actorId }]);
+        expect(lost.statusCode, lost.body).toBe(503);
+        expect(rows.size).toBe(0);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+        failInsert = false;
+        terminalInsertIds.add(lastInsertId);
+
+        onReadExisting = async () => {
+            // Intake's first lookup sees nothing while the absent insert still holds one unit.
+            onReadExisting = async () => {
+                // Settlement verifies that the terminal insert wrote nothing.
+                onReadExisting = async () => {
+                    // The corrective lookup already took its empty snapshot.
+                    onReadExisting = undefined;
+                    expect(await usage(f)).toMatchObject({ reserved: 0, settled: 0 });
+                    const overlap = await send('x');
+                    expect(overlap.statusCode, overlap.body).toBe(200);
+                    expect(overlap.json()).toMatchObject({ ok: true, accepted: 1 });
+                    expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+                };
+            };
+        };
+
+        const delayed = await send('x', 'y', 'z');
+        const resultingPlan = withEvidence ? await readCountedPlan() : undefined;
+        expect({ status: delayed.statusCode, plan: resultingPlan }, delayed.body).toEqual({ status: 200, plan: originalPlan });
+        expect(delayed.json()).toMatchObject({ ok: true, accepted: 2 });
+        const replay = await send('x', 'y', 'z');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+        const excess = await send('extra');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', current: 3, limit: 3 });
+        if (withEvidence) expect(await readCountedPlan()).toMatchObject({ comparison: { gaps: [{ reason: 'monthly-allowance' }] } });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['x', 'y', 'z']);
+        expect(rows.size).toBe(3);
+        expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
+    });
+
+    it('admits the last distinct event when two overlapping sends complete during admission', async () => {
+        await start();
+        const f = await fixture();
+        const send = (...ids: string[]) => ingest(f, { origin }, ids.map(id => ({ id, name: 'purchase', actorId })));
+
+        onReadExisting = async () => {
+            // The first lookup has captured an empty result.
+            onReadExisting = undefined;
+            const first = await send('first');
+            expect(first.statusCode, first.body).toBe(200);
+            expect(first.json()).toMatchObject({ ok: true, accepted: 1 });
+            expect(await usage(f)).toMatchObject({ reserved: 0, settled: 1 });
+
+            // The corrective lookup sees the first event before the second send completes.
+            onReadExisting = async () => {
+                onReadExisting = undefined;
+                const second = await send('second');
+                expect(second.statusCode, second.body).toBe(200);
+                expect(second.json()).toMatchObject({ ok: true, accepted: 1 });
+                expect(await usage(f)).toMatchObject({ reserved: 0, settled: 2 });
+            };
+        };
+
+        const delayed = await send('first', 'second', 'last');
+        expect(delayed.statusCode, delayed.body).toBe(200);
+        expect(delayed.json()).toMatchObject({ ok: true, accepted: 1 });
+
+        const replay = await send('first', 'second', 'last');
+        expect(replay.statusCode, replay.body).toBe(200);
+        expect(replay.json()).toMatchObject({ ok: true, accepted: 0 });
+
+        const excess = await send('excess');
+        expect(excess.statusCode, excess.body).toBe(429);
+        expect(excess.json()).toMatchObject({ code: 'hosted_analytics_events_limit', limit: 3, current: 3 });
+        expect(writes.flatMap(batch => batch.map(row => row.id))).toEqual(['first', 'second', 'last']);
         expect(rows.size).toBe(3);
         expect(await usage(f)).toMatchObject({ reserved: 0, settled: 3 });
     });
