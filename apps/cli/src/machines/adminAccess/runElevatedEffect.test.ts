@@ -99,6 +99,7 @@ it.skipIf(process.platform !== 'linux')('provisions the first member home throug
             ? `${args.at(-1)}:x:${gid}:\n` : `${args.at(-1)}:x:${uid}:${gid}::${root}:/usr/sbin/nologin\n`, stderr: '' };
         if (executable === 'getfacl') return { code: 0,
             stdout: `user::rwx\ngroup::---\nother::---\n${traversable ? `user:${uid}:--x\nmask::--x\n` : ''}`, stderr: '' };
+        if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
         if (executable === 'setfacl') {
             expect((await lstat(memberParent)).isDirectory()).toBe(true);
             aclEffects.push(args.at(-1)!); traversable = true;
@@ -132,6 +133,7 @@ it.skipIf(process.platform !== 'linux')('returns a settled ACL repair when a lat
             return { code: 0, stdout: '', stderr: '' };
         }
         if (executable === 'getfacl') return { code: null, stdout: '', stderr: '', errorCode: 'ENOENT' };
+        if (executable === 'setfacl') return { code: 0, stdout: '', stderr: '' };
         throw new Error(`Unexpected native command ${executable}`);
     });
     const dependencies: MachineElevationDependencies = { installationId: 'installation', installedCli: '/managed/happier', spawn,
@@ -147,7 +149,7 @@ it.skipIf(process.platform !== 'linux')('returns a settled ACL repair when a lat
     expect(memberExists).toBe(false);
     await expect(runElevatedEffect({ machineId: 'machine-a', operationId: 'apply', effect: { kind: 'setupOperation', plans: [{ plan }] } }, dependencies))
         .resolves.toMatchObject({ outcome: 'not_applied', reasonCode: 'native_check_unavailable',
-            failure: { requiredFact: 'commandExecutable', stepId: 'plugin-code-ancestor-0',
+            failure: { requiredFact: 'commandExecutable', stepId: 'plugin-code-ancestor-0', missingPrograms: ['getfacl'],
                 remedy: 'Install the acl package on this Machine, then try again.' } });
     expect(memberExists).toBe(true);
 });

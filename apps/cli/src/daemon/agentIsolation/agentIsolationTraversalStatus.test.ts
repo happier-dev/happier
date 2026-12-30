@@ -21,6 +21,7 @@ it.skipIf(process.platform !== 'linux')('retains the exact masked native ancesto
             if (executable === 'getent') return { code: 0, stdout: 'happier-agent:x:996:988::/var/lib/happier-agent:/usr/sbin/nologin\n', stderr: '' };
             if (executable === 'getfacl') return { code: 0, stdout: ['user::rwx', ...(granted ? ['user:996:--x'] : []),
                 'group::---', `mask::${(await lstat(String(args.at(-1)))).mode & 0o010 ? '--x' : '---'}`, 'other::---'].join('\n'), stderr: '' };
+            if (executable === 'setfacl' && args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
             if (executable === 'setfacl') {
                 granted = true;
                 await chmod(String(args.at(-1)), 0o710);

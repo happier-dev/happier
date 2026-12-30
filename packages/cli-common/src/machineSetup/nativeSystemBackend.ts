@@ -2,6 +2,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { readFile } from 'node:fs/promises';
 import { MachineSetupEffectError, type MachineRecipeStepV1, type MachineSetupBackend, type MachineSetupStepObservationV1 } from './index.js';
 import type { MachineSetupNativeCommandResult } from './nativeBackend.js';
+import { isGitConfigProgramAvailable, isRunAsGlobalGitConfigCommand } from './nativeGitConfig.js';
 import { createNativePackageBackend } from './nativePackageBackend.js';
 import { applyNativeUpdateHold, observeNativeUpdateHold } from './nativeUpdateHolds.js';
 import { evaluateInputPredicate } from '@happier-dev/protocol/inputs';
@@ -323,6 +324,9 @@ export function createNativeSystemBackend(
             // Kernel verification is consumed by the composing native backend.
             const check = step.check;
             if ('kind' in check) return observation(step, 'unsupported', {}, 'required_fact_unavailable');
+            if (isRunAsGlobalGitConfigCommand(check) && !isGitConfigProgramAvailable()) return unavailable(step, {
+                requiredFact: 'commandExecutable', executable: 'git', missingPrograms: ['git'],
+            });
             const verifyTailscaleJoin = phase === 'verify' && step.executable === 'tailscale' && step.args[0] === 'up'
                 && check.executable === 'tailscale' && check.args.length === 2 && check.args[0] === 'status' && check.args[1] === '--json';
             const inspectCommand = async (readSignal?: AbortSignal) => {

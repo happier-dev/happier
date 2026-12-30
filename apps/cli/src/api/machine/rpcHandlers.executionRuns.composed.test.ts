@@ -141,7 +141,7 @@ async function prepareNativeIsolationBoundary(directory: string, cwd: string) {
     return { stdout: Buffer.from(frame.selectedMaterials.find(file => file.relativePath === 'files/challenge')!.contentBase64,
       'base64'), stderr: Buffer.alloc(0) };
   } };
-  const status = await observeAgentIsolationNativeReadiness({ installedCli: process.execPath, roots: [cwd], privateRoots: [], system });
+  const { status } = await observeAgentIsolationNativeReadiness({ installedCli: process.execPath, roots: [cwd], privateRoots: [], system });
   expect(status).toMatchObject({ kind: 'effective' });
   const policy = readMachineAgentIsolationPolicyV1({ agentIsolation: { enabled: true } });
   if (policy.status !== 'ready') throw new Error('Fixture isolation policy unavailable');

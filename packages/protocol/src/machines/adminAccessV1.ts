@@ -92,6 +92,8 @@ export type MachineFirewallRestorationV1 = z.infer<typeof MachineFirewallRestora
 const MachineElevationFailureKindV1Schema = lazyZodSchema(() => z.enum([
   'native_protocol_invalid', 'native_check_unavailable', 'native_check_unsupported', 'native_effect_failed',
 ]));
+const MachineElevationMissingProgramV1Schema = lazyZodSchema(() => z.enum(['getfacl', 'setfacl', 'git']));
+export type MachineElevationMissingProgramV1 = z.infer<typeof MachineElevationMissingProgramV1Schema>;
 export const MachineElevationFailureV1Schema = lazyZodSchema(() => z.strictObject({
   kind: MachineElevationFailureKindV1Schema,
   reason: z.optional(MachineSetupObservationReasonV1Schema),
@@ -99,6 +101,7 @@ export const MachineElevationFailureV1Schema = lazyZodSchema(() => z.strictObjec
   phase: z.optional(z.enum(['check', 'apply'])),
   requiredFact: z.optional(z.string().check(z.minLength(1))),
   remedy: z.optional(z.string().check(z.minLength(1))),
+  missingPrograms: z.optional(z.array(MachineElevationMissingProgramV1Schema).check(z.minLength(1))),
   nativeCommand: z.optional(z.strictObject({
     command: z.literal('apt-get'), phase: z.enum(['update', 'install']),
     exitCode: z.nullable(z.number().check(z.int())),

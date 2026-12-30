@@ -154,6 +154,7 @@ export function readMachineSetupObservationFailureV1(observation: MachineSetupSt
         ...(observation.reason ? { reason: observation.reason } : {}),
         requiredFact: typeof observation.facts.requiredFact === 'string' ? observation.facts.requiredFact : observation.stepId,
         ...(typeof observation.facts.remedy === 'string' ? { remedy: observation.facts.remedy } : {}),
+        ...(Array.isArray(observation.facts.missingPrograms) ? { missingPrograms: observation.facts.missingPrograms } : {}),
     });
     return failure.success ? failure.data : undefined;
 }
@@ -211,15 +212,20 @@ export function findMachineSetupBlockingObservationV1(plan: Pick<MachineSetupEff
     'steps' | 'nativeFacts' | 'checks' | 'checkFacts' | 'selectedCheckIds'>): MachineSetupStepObservationV1 | undefined {
     const selected = plan.selectedCheckIds === undefined ? undefined : new Set(plan.selectedCheckIds);
     const awaiting = stepsAwaitingEarlierEffects(plan);
-    return plan.nativeFacts.find((fact, index) => (fact.status === 'unsupported' || fact.status === 'unavailable')
-        && !awaiting.has(fact.stepId) && !canStartBeforeFail2banProbe(plan, plan.steps[index], fact))
-        ?? plan.checkFacts?.find((fact, index) => {
-            if (fact.status !== 'unsupported' && fact.status !== 'unavailable') return false;
-            const check = plan.checks?.[index];
-            if (plan.steps.length && check && (isMachineSetupPackageUnavailableV1(check, fact)
-                || isMachineSetupPackageManagerUnavailableV1(check, fact))) return false;
-            return fact.status === 'unavailable' || !plan.steps.length || selected === undefined || selected.has(fact.stepId);
-        });
+    const blocked = plan.nativeFacts.filter((fact, index) => (fact.status === 'unsupported' || fact.status === 'unavailable')
+        && !awaiting.has(fact.stepId) && !canStartBeforeFail2banProbe(plan, plan.steps[index], fact));
+    const first = blocked[0];
+    if (first) {
+        const missingPrograms = [...new Set(blocked.flatMap(fact => Array.isArray(fact.facts.missingPrograms) ? fact.facts.missingPrograms : []))];
+        return missingPrograms.length ? { ...first, facts: { ...first.facts, missingPrograms } } : first;
+    }
+    return plan.checkFacts?.find((fact, index) => {
+        if (fact.status !== 'unsupported' && fact.status !== 'unavailable') return false;
+        const check = plan.checks?.[index];
+        if (plan.steps.length && check && (isMachineSetupPackageUnavailableV1(check, fact)
+            || isMachineSetupPackageManagerUnavailableV1(check, fact))) return false;
+        return fact.status === 'unavailable' || !plan.steps.length || selected === undefined || selected.has(fact.stepId);
+    });
 }
 function observationLockKey(item: MachineRecipeStepV1 | MachineRecipeCheckV1): string | null {
     if ((item.kind === 'package' || item.kind === 'packageHold') && item.manager !== 'apt') {

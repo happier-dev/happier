@@ -2,7 +2,7 @@ import { tailscaleOs as tailscale } from './agentIsolationTailscaleOs.testkit';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { request as httpRequest } from 'node:http';
-import { appendFile, mkdir, mkdtemp, open, readdir, readFile, rename, symlink, writeFile, type FileHandle } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, open, readdir, readFile, rename, stat, symlink, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MachineAgentIsolationPreviewResultV1Schema, MachineAgentIsolationSetResultV1Schema, readMachineAgentIsolationPolicyV1,
   type MachineAgentIsolationStatusV1 } from '@happier-dev/protocol';
@@ -97,7 +97,7 @@ it.skipIf(process.platform !== 'linux')('cleans up a healthy root whose open ove
         new Promise<false>(resolve => setTimeout(() => resolve(false), 100)),
       ]);
       release.resolve();
-      await expect(result).resolves.toMatchObject({ kind: 'unavailable', code: 'workspace_not_ready' });
+      await expect(result).resolves.toMatchObject({ status: { kind: 'unavailable', code: 'workspace_not_ready' }, workspacePath: readOnly });
       expect.soft(settledBeforeRelease).toBe(false);
       expect.soft(descriptor.fd).toBe(-1);
       expect(await readdir(healthy)).toEqual([]);
@@ -130,13 +130,13 @@ it.skipIf(process.platform !== 'linux')('reports unresolved probe cleanup withou
         await mkdir(replacement);
         await writeFile(join(replacement, 'sentinel'), 'retained');
         if (cancel) controller.abort();
-        throw Object.assign(new Error('Native probe refused'), { code: 76 });
+        throw Object.assign(new Error('Native probe refused'), { code: 76, stdout: Buffer.from('0\n') });
       } };
       const result = observeAgentIsolationNativeReadiness({ installedCli: '/opt/happier/cli/current/happier',
         roots: [workspace], privateRoots: [], system, signal: controller.signal });
       if (cancel) await expect(result).rejects.toMatchObject({ name: 'AbortError' });
-      else await expect(result).resolves.toMatchObject({ kind: 'unavailable', code: 'workspace_not_ready',
-        probeFailure: { check: 'workspace', exitCode: 76 } });
+      else await expect(result).resolves.toMatchObject({ status: { kind: 'unavailable', code: 'workspace_not_ready',
+        probeFailure: { check: 'workspace', exitCode: 76 } }, workspacePath: workspace });
       expect(await readFile(join(replacement, 'sentinel'), 'utf8')).toBe('retained');
       expect(warning).toHaveBeenCalledWith(expect.any(String), {
         code: 'agent_isolation_probe_cleanup_failed', phase: 'workspace',
@@ -167,7 +167,7 @@ it.skipIf(process.platform !== 'linux').each([
     let enabled = false, metadataVersion = 1, current = true, probes = 0;
     const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
     let status: MachineAgentIsolationStatusV1 = { kind: 'disabled' };
-    let failProbe = false, revokeDuringProbe = false, wrongChallenge = false, skipAnonymous = false, plantedLink = false;
+    let failProbe = false, revokeDuringProbe = false, wrongChallenge = false, skipAnonymous = false, plantedLink = false, refuseCleanup = false;
     let missingNativeUser = false;
     let probeFailureCode = 72;
     const outside = join(directory, 'private-sentinel');
@@ -231,10 +231,14 @@ it.skipIf(process.platform !== 'linux').each([
           request.once('error', reject); request.end();
         });
         for (const path of frame.args.slice(11)) {
+          // The simulated RunAs account shares only the Workspace group.
+          const probeFile = await stat(join(path, 'daemon'));
+          if (!(probeFile.mode & 0o020)) throw Object.assign(new Error('Workspace probe is not group writable'), { code: 76 });
           await appendFile(join(path, 'daemon'), 'agent');
           if (plantedLink) await symlink(outside, join(path, 'agent'));
           else await writeFile(join(path, 'agent'), 'agent');
         }
+        if (refuseCleanup) await chmod(workspace, 0o555);
         // Replace sudo/native identity at the OS boundary, preserving the real
         // process capture: decoding arbitrary challenge bytes as UTF-8 must fail.
         const challenge = wrongChallenge ? Buffer.from('corrupted binary transport').toString('base64')
@@ -356,7 +360,10 @@ it.skipIf(process.platform !== 'linux').each([
     qualificationEnabled = true;
     // The existing recovery Preview can qualify previously unavailable setup;
     // initial setup qualifies after its actual elevated Apply instead.
-    await expect(apply()).resolves.toMatchObject({ kind: initiallyAvailable ? 'accepted' : 'unchanged', status: { kind: 'effective' } });
+    const previousUmask = process.umask(0o022);
+    try {
+      await expect(apply()).resolves.toMatchObject({ kind: initiallyAvailable ? 'accepted' : 'unchanged', status: { kind: 'effective' } });
+    } finally { process.umask(previousUmask); }
     expect(status).toEqual({ kind: 'effective', platform: 'linux', agentUser: 'happier-agent' });
     expect(probes).toBe(1);
     const admitted = await restrictedLaunch();
@@ -436,9 +443,23 @@ it.skipIf(process.platform !== 'linux').each([
     await expect(apply()).resolves.toMatchObject({ status: { kind: 'unavailable', code: 'mcp_socket_access_unavailable' } });
     skipAnonymous = false;
     plantedLink = true;
-    await expect(apply()).resolves.toMatchObject({ status: { kind: 'unavailable' } });
+    await expect(apply()).resolves.toMatchObject({ status: { kind: 'unavailable', code: 'workspace_not_ready' },
+      workspacePath: workspace });
+    expect(status).not.toHaveProperty('workspacePath');
     expect(await readFile(outside, 'utf8')).toBe('agent');
     plantedLink = false;
+    refuseCleanup = true;
+    const cleanupWarning = vi.spyOn(logger, 'warn');
+    try {
+      await expect(apply()).resolves.toMatchObject({ status: { kind: 'effective' } });
+      expect(cleanupWarning).toHaveBeenCalledWith(expect.any(String), {
+        code: 'agent_isolation_probe_cleanup_failed', phase: 'workspace',
+      });
+    } finally {
+      refuseCleanup = false;
+      cleanupWarning.mockRestore();
+      await chmod(workspace, 0o755);
+    }
     status = { kind: 'applying', phase: 'runtime_replacement' }; failProbe = true;
     await expect(apply()).resolves.toMatchObject({ status: { kind: 'unavailable', code: 'launch_probe_failed',
       probeFailure: { check: 'umask', exitCode: 72, identity: { username: 'happier-agent', uid: 999, gid: 988, home: nativeAccount.home, cwd: workspace } } } });
@@ -510,6 +531,6 @@ it.skipIf(process.platform !== 'linux')('probes native user and group identities
       },
     },
   });
-  expect(result).toEqual({ kind: 'unavailable', code: 'agent_user_missing' });
+  expect(result.status).toEqual({ kind: 'unavailable', code: 'agent_user_missing' });
   expect(peakInFlight, 'passwd + group getent lookups overlap concurrently').toBeGreaterThanOrEqual(2);
 });

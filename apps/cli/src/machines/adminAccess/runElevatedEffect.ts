@@ -10,7 +10,7 @@ import type { MachineFirewallRecoveryV1 } from '@happier-dev/protocol/machines/a
 import type { MachineElevatedEffectV1, MachineSetupEffectPlanV1, MachineRecipeStepV1, MachineRecipeCheckV1,
     MachineFirewallTransitionIntentV1 } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { MachineSetupEffectError, readMachineSetupStepExecutionUserV1,
+import { findMachineSetupBlockingObservationV1, MachineSetupEffectError, readMachineSetupObservationFailureV1, readMachineSetupStepExecutionUserV1,
     type MachineSetupApplyResultV1, type MachineSetupStageDecisionV1 } from '@happier-dev/cli-common/machineSetup';
 import { buildManagedAskSudoersConsoleCommand, buildManagedSudoersSteps } from './managedSudoers';
 import { resolveNativePreauthorization } from './nativePreauthorization';
@@ -339,16 +339,27 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
     type Refusal = Extract<MachineElevatedResultV1, { outcome: 'not_applied' }>;
     const refused = (reasonCode: Refusal['reasonCode']): MachineElevatedResultV1 => ({ outcome: 'not_applied', reasonCode });
     let nativeFailure: Refusal['failure'];
-    const rememberNativeFailure = (kind: NonNullable<Refusal['failure']>['kind'], nativeReason?: string, requiredFact?: string, remedy?: string,
-        context?: Pick<NonNullable<Refusal['failure']>, 'stepId' | 'phase'>) => {
-        const reason = MachineSetupObservationReasonV1Schema.safeParse(nativeReason);
-        const missingFact = requiredFact ?? (nativeReason === 'needs_admin_to_check' ? 'administrator'
-            : nativeReason === 'required_fact_unavailable' ? 'nativeSetupObservation' : undefined);
-        nativeFailure ??= { kind, ...(reason.success ? { reason: reason.data } : {}), ...(missingFact ? {
+    type NativeFailure = NonNullable<Refusal['failure']>;
+    const retainNativeFailure = ({ requiredFact, remedy, ...failure }: NativeFailure) => {
+        const missingFact = requiredFact ?? (failure.reason === 'needs_admin_to_check' ? 'administrator'
+            : failure.reason === 'required_fact_unavailable' ? 'nativeSetupObservation' : undefined);
+        nativeFailure ??= { ...failure, ...(missingFact ? {
             requiredFact: missingFact,
             remedy: `Required native fact ${missingFact} is unavailable. Check this Machine's administrator access and the named prerequisite, then retry the operation.`,
-        } : {}), ...(remedy ? { remedy } : {}), ...context };
-        return nativeReason === 'platform_unsupported' ? 'platform_unsupported' : nativeFailure.kind;
+        } : {}), ...(remedy ? { remedy } : {}) };
+        return failure.reason === 'platform_unsupported' ? 'platform_unsupported' : nativeFailure.kind;
+    };
+    const rememberNativeFailure = (kind: NativeFailure['kind'], nativeReason?: string, requiredFact?: string, remedy?: string,
+        context?: Pick<NativeFailure, 'stepId' | 'phase'>) => {
+        const reason = MachineSetupObservationReasonV1Schema.safeParse(nativeReason);
+        return retainNativeFailure({ kind, ...(reason.success ? { reason: reason.data } : {}), requiredFact, remedy, ...context });
+    };
+    const rememberCheckedFailure = (blocked: NonNullable<ReturnType<typeof findMachineSetupBlockingObservationV1>>) => {
+        const failure = readMachineSetupObservationFailureV1(blocked);
+        return failure ? retainNativeFailure(failure) : rememberNativeFailure(
+            blocked.status === 'unsupported' ? 'native_check_unsupported' : 'native_check_unavailable', blocked.reason,
+            typeof blocked.facts.requiredFact === 'string' ? blocked.facts.requiredFact : blocked.stepId,
+            typeof blocked.facts.remedy === 'string' ? blocked.facts.remedy : undefined);
     };
     const nativeRefused = (reasonCode: Refusal['reasonCode']): MachineElevatedResultV1 => ({
         outcome: 'not_applied', reasonCode, ...(nativeFailure ? { failure: nativeFailure } : {}),
@@ -662,12 +673,8 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                             sameStrictJsonValue(plan.basis, request.basis) && plan.steps.length === 1 && plan.steps[0]?.kind === 'firewall');
                     if (!matches) { await stop('plan_stale'); continue; }
                     if (stopReason) continue;
-                    const unavailable = plans.flatMap(entry => entry.plan.nativeFacts)
-                        .find(fact => fact.status === 'unavailable' || fact.status === 'unsupported');
-                    if (unavailable) { await stop(rememberNativeFailure(unavailable.status === 'unsupported'
-                        ? 'native_check_unsupported' : 'native_check_unavailable', unavailable.reason,
-                        typeof unavailable.facts.requiredFact === 'string' ? unavailable.facts.requiredFact : unavailable.stepId,
-                        typeof unavailable.facts.remedy === 'string' ? unavailable.facts.remedy : undefined)); continue; }
+                    const blocked = plans.map(({ plan }) => findMachineSetupBlockingObservationV1(plan)).find(fact => fact !== undefined);
+                    if (blocked) { await stop(rememberCheckedFailure(blocked)); continue; }
                     dependencies.emit?.({ type: 'machine.setup.checked', data: { plans } });
                     if (input.signal?.aborted || stopReason) { await stop(input.signal?.aborted ? 'cancelled' : stopReason); continue; }
                     checkedFirewallPlans = plans;
@@ -690,11 +697,8 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
                         await stop('plan_stale'); continue;
                     }
                     if (request.kind === 'check') { terminal = record; if (connectorSession) child.stdin.end(); continue; }
-                    const unavailable = plan.nativeFacts.find(fact => fact.status === 'unavailable' || fact.status === 'unsupported');
-                    if (unavailable) { await stop(rememberNativeFailure(unavailable.status === 'unsupported'
-                        ? 'native_check_unsupported' : 'native_check_unavailable', unavailable.reason,
-                        typeof unavailable.facts.requiredFact === 'string' ? unavailable.facts.requiredFact : unavailable.stepId,
-                        typeof unavailable.facts.remedy === 'string' ? unavailable.facts.remedy : undefined)); continue; }
+                    const blocked = findMachineSetupBlockingObservationV1(plan);
+                    if (blocked) { await stop(rememberCheckedFailure(blocked)); continue; }
                     if (request.acceptPlan && !await request.acceptPlan(plan)) { await stop('denied'); continue; }
                     dependencies.emit?.({ type: 'machine.setup.checked', data: { plan } });
                     if (input.signal?.aborted) { await stop('cancelled'); continue; }
@@ -792,11 +796,7 @@ async function runElevatedProcessInternal(input: Omit<RunElevatedEffectInput, 'e
             });
         const failureContext = 'stepId' in result && result.stepId
             ? { stepId: result.stepId, phase: effectStarted ? 'apply' as const : 'check' as const } : undefined;
-        if (!nativeFailure && result.failure) {
-            const failure = result.failure;
-            rememberNativeFailure(failure.kind, failure.reason, failure.requiredFact, failure.remedy, failureContext);
-            nativeFailure = { ...(nativeFailure ?? {}), ...failure };
-        }
+        if (!nativeFailure && result.failure) retainNativeFailure({ ...failureContext, ...result.failure });
         if (result.status === 'applied') {
             if (!exitedCleanly) {
                 rememberNativeFailure('native_protocol_invalid', undefined, undefined,

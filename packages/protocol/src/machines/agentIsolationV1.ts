@@ -145,6 +145,8 @@ export type MachineAgentIsolationPreviewInputV1 = z.infer<typeof MachineAgentIso
 export const MachineAgentIsolationReadyPreviewV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('ready'), plan: AgentIsolationEffectPlanV1Schema, policy: MachineAgentIsolationPolicyV1Schema,
   metadataVersion: version, status: MachineAgentIsolationResultStatusV1Schema,
+  // Private manager response for a failed Workspace readiness probe.
+  workspacePath: z.optional(id),
 }));
 export const MachineAgentIsolationPreviewResultV1Schema = lazyZodSchema(() => z.union([
   MachineAgentIsolationReadyPreviewV1Schema,
@@ -169,7 +171,7 @@ export const MachineAgentIsolationSetInputV1Schema = lazyZodSchema(() => z.stric
 export type MachineAgentIsolationSetInputV1 = z.infer<typeof MachineAgentIsolationSetInputV1Schema>;
 export const MachineAgentIsolationSetResultV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({ kind: z.literal('accepted'), operationId: id, metadataVersion: version, status: MachineAgentIsolationResultStatusV1Schema,
-    retirement: z.optional(AgentIsolationRetirementResultV1Schema) }),
+    workspacePath: z.optional(id), retirement: z.optional(AgentIsolationRetirementResultV1Schema) }),
   z.strictObject({ kind: z.literal('unchanged'), metadataVersion: version, status: MachineAgentIsolationResultStatusV1Schema,
     retirement: z.optional(AgentIsolationRetirementResultV1Schema) }),
   z.strictObject({ kind: z.literal('plan_changed'), current: MachineAgentIsolationReadyPreviewV1Schema,

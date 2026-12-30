@@ -67,6 +67,7 @@ it.skipIf(process.platform !== 'linux')('converts personal setup at restart and 
         const memberGrant = inheritedTraversal.has(path) ? 'user:65534:--x\nmask::--x\n' : '';
         return { code: 0, stdout: `user::rwx\n${memberGrant}group::---\nother::---\n`, stderr: '' };
       }
+      if (command.executable === 'setfacl' && command.args[0] === '--version') return { code: 0, stdout: '', stderr: '' };
       if (command.executable === 'setfacl') {
         const path = command.args.at(-1)!;
         expect(command.args).toEqual(['-n', '-x', 'u:65534', '--', path]);
