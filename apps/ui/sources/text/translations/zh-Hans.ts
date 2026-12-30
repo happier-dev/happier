@@ -12709,7 +12709,6 @@ export const zhHans: TranslationStructure = {
       rememberThis: '记住',
       remembered: '已保存',
       answeringBelow: '在下方回答',
-      askedLead: '已提问',
       offlineRetry: '无法连接到此 Home。请重试以发送答案。',
       composerOfflineRetry: '你的答案没有发出去。请再发送一次。',
       sendAnswer: '发送答案',

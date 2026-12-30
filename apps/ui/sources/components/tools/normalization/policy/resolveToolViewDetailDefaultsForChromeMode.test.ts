@@ -42,10 +42,10 @@ describe('resolveToolViewDetailDefaultsForChromeMode', () => {
         }
     });
 
-    it('shows a question and its answer without a press, unless the person chose titles only', () => {
+    it('shows a question and its answer without a press in every chrome, also in Compact density', () => {
         for (const chromeMode of ['cards', 'activity_feed'] as const) {
             expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'default', toolName: 'AskUserQuestion' })).toBe('summary');
-            expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'title', toolName: 'AskUserQuestion' })).toBe('title');
+            expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'title', toolName: 'AskUserQuestion' })).toBe('summary');
         }
     });
 });

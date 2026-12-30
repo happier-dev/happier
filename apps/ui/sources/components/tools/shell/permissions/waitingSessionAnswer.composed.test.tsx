@@ -173,7 +173,9 @@ describe('an answer the Home keeps until the computer is back', () => {
         const tray = () => page.findByTestId('agentInput.permissionRequests.chrome');
 
         await settle();
-        expect(text('page-row:question')).toContain(t('status.waitingForYourResponse'));
+        expect(text('page-row:question').split('Which build?')).toHaveLength(2);
+        expect(text('page-row:question')).toContain(t('tools.askUserQuestion.answeringBelow'));
+        expect(text('page-row:question')).not.toContain(t('status.waitingForYourResponse'));
         expect(tray()).toBeTruthy();
 
         // One answered: its row holds the answer, and the tray asks only for the other.
@@ -201,7 +203,9 @@ describe('an answer the Home keeps until the computer is back', () => {
         // The agent refused the question's answer: it asks again, in both places, and says why.
         await act(() => publish([{ ...question, status: 'discarded', discardedAt: 3, discardedReason: 'question_answer_mismatch' }, permission]));
         await settle();
-        expect(text('page-row:question')).toContain(t('status.waitingForYourResponse'));
+        expect(text('page-row:question').split('Which build?')).toHaveLength(2);
+        expect(text('page-row:question')).toContain(t('tools.askUserQuestion.answeringBelow'));
+        expect(text('page-row:question')).not.toContain(t('status.waitingForYourResponse'));
         expect(text('page-row:question')).not.toContain(waits);
         expect(tray()).toBeTruthy();
         expect(text('page-queue')).toContain(t('errors.questionAnswerMismatch'));

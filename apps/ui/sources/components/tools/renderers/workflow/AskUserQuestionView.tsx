@@ -379,20 +379,17 @@ const styles = StyleSheet.create((theme) => ({
     },
     trayAnchor: {
         flexDirection: 'row',
-        alignItems: 'center',
+        alignItems: 'flex-start',
         gap: theme.space.s6,
         minWidth: 0,
     },
-    trayAnchorLead: {
-        ...Typography.variant('meta', 'semiBold'),
-        flexShrink: 0,
-        color: theme.colors.text.primary,
-    },
-    trayAnchorQuestion: {
-        ...Typography.variant('meta'),
+    trayAnchorQuestions: {
         flexShrink: 1,
         minWidth: 0,
-        color: theme.colors.text.secondary,
+    },
+    trayAnchorQuestion: {
+        ...Typography.variant('body'),
+        color: theme.colors.text.primary,
     },
     trayAnchorTail: {
         flexDirection: 'row',
@@ -1108,11 +1105,6 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                     style={styles.submittedContainer}
                     accessibilityLiveRegion="polite"
                 >
-                    <View style={styles.stateHeader}>
-                        <Icon name="check" size={16} color={theme.colors.text.secondary} />
-                        <Text style={styles.stateTitle}>{answeredByLabel ?? t('tools.askUserQuestion.answered')}</Text>
-                        {answeredElsewhere ? <Text style={styles.stateByline}>{` · ${t('tools.askUserQuestion.answeredElsewhere')}`}</Text> : null}
-                    </View>
                     <View style={styles.answerGrid}>
                         {answerRows.map((row) => (
                             <View key={row.key} style={styles.submittedItem}>
@@ -1122,6 +1114,11 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
                                     testID={`ask-user-question.meaning:${row.qIndex}`} text={row.meaning} style={styles.submittedMeaning} /> : null}
                             </View>
                         ))}
+                    </View>
+                    <View style={styles.stateHeader}>
+                        <Icon name="check" size={14} color={theme.colors.text.tertiary} />
+                        <Text style={styles.stateByline}>{answeredByLabel ?? t('tools.askUserQuestion.answered')}</Text>
+                        {answeredElsewhere ? <Text style={styles.stateByline}>{` · ${t('tools.askUserQuestion.answeredElsewhere')}`}</Text> : null}
                     </View>
                     {waitingAnswer ? <><WaitingQuestionEntry /><PermissionAnswerWaitingNotice testIDPrefix="ask-user-question" /></> : null}
                     {rememberSeed ? (
@@ -1178,20 +1175,15 @@ export const AskUserQuestionView = React.memo<ToolViewProps>(({ tool, messageId,
     if (isRunning && otherPresentation === 'tray') {
         return (
             <ToolSectionView>
-                {/* One quiet line keeps what was asked where it was asked (lab R6 A1): ? Asked · <question> ··· Answering below ↓
+                {/* What was asked stays where it was asked, whole, beside where it is answered (lab R6 A1).
                     A phone shows the row right above the tray, so there only the pointer stays. */}
                 <View testID="ask-user-question.answering-in-tray" style={styles.trayAnchor}>
-                    {isPhone ? null : (
-                        <>
-                            <Icon name="question" size={14} color={theme.colors.state.attention.textForeground} />
-                            <Text style={styles.trayAnchorLead}>{t('tools.askUserQuestion.askedLead')}</Text>
-                            {questions?.[0]?.question ? (
-                                <Text testID="ask-user-question.answering-in-tray.question" numberOfLines={1} style={styles.trayAnchorQuestion}>
-                                    {questions[0].question}
-                                </Text>
-                            ) : null}
-                        </>
-                    )}
+                    {isPhone ? null : <View style={styles.trayAnchorQuestions}>
+                        {questions.map((question, index) => (
+                            <ToolFindText key={`${question.answerKey}:${index}`} messageId={messageId} blockId={`tool-question-${index}-prompt`}
+                                testID="ask-user-question.answering-in-tray.question" text={question.question} style={styles.trayAnchorQuestion} />
+                        ))}
+                    </View>}
                     <View style={[styles.trayAnchorTail, isPhone && styles.trayAnchorTailAlone]}>
                         <Text style={styles.trayAnchorText}>{t('tools.askUserQuestion.answeringBelow')}</Text>
                         <Icon name="arrow-down" size={14} color={theme.colors.text.tertiary} />

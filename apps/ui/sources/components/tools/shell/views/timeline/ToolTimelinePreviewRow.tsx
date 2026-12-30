@@ -136,7 +136,7 @@ export const ToolTimelinePreviewRow = React.memo(function ToolTimelinePreviewRow
     const header: React.ComponentProps<typeof ToolTimelineRowHeader> = {
         density,
         icon,
-        ...resolveToolTimelineHeaderText(model, collapsedDetailLevel),
+        ...resolveToolTimelineHeaderText(model, collapsedDetailLevel, false),
         statusText: headerStatusText,
         causeText: actionFailure?.summary ?? null,
         onPress: props.onPress ?? null,

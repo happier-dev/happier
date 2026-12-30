@@ -263,7 +263,7 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(ensureSidechainMessagesLoadedMock).not.toHaveBeenCalled();
     });
 
-    it('auto-expands and shows waiting-for-response status for pending questions', async () => {
+    it('auto-expands pending questions without a second header status', async () => {
         const screen = await renderToolTimelineRow({
             tool: {
                 name: 'AskUserQuestion',
@@ -281,7 +281,7 @@ describe('ToolTimelineRow (tap action)', () => {
 
         expect(screen.findByTestId('tool-timeline-body')).not.toBeNull();
         expect(screen.findAllByType('SpecificToolView' as any)).toHaveLength(1);
-        expect(screen.getTextContent()).toContain('status.waitingForYourResponse');
+        expect(screen.getTextContent()).not.toContain('status.waitingForYourResponse');
         expect(screen.getTextContent()).not.toContain('status.actionRequired');
     });
 

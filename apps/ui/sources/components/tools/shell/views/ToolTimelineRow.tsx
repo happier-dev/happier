@@ -45,7 +45,6 @@ import { isGenericSubAgentToolName, isSubAgentTranscriptToolName } from '@happie
 import { buildToolCallMessageRouteId } from "@happier-dev/session-core/messages";
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { PendingPromptPointer } from '../permissions/PendingPromptPointer';
-import { useComposerTrayHolds } from '../permissions/composerTrayHolds';
 import { useToolAnswerWaits } from '../permissions/useToolAnswerWaits';
 import { readOfferedPlanAnswer } from '@/components/sessions/plans/offeredPlanAnswer';
 import { NativePlanApprovalScope } from '@/components/sessions/plans/NativePlanApprovalScope';
@@ -56,7 +55,6 @@ import { resolvePermissionRequestId } from '@/components/tools/renderers/core/re
 import { ApprovalPromptCard } from '../approvals/ApprovalPromptCard';
 import { ScriptChildPrompt } from './ScriptChildPrompt';
 import { isToolCallOnOfflineMachine, resolveInactiveSessionToolCallFailure } from '../permissions/resolveInactiveSessionToolCallFailure';
-import { useDeviceType } from '@/utils/platform/responsive';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 import { resolveToolErrorSummary } from '@/components/tools/shell/presentation/resolveToolErrorSummary';
 import { resolveToolInlineErrorDisplay } from '@/components/tools/shell/presentation/resolveToolInlineErrorDisplay';
@@ -447,16 +445,10 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
     // Answering a question is sending to the agent; every other request takes the approval right.
     const canAnswer = asksQuestion ? interaction.canSendMessages && sourceInteraction.canSendMessages && transcriptSource.actions !== null
         : canApprovePermissions;
-    // The question's tray right below says who asks and that it waits: a phone's title line has no room to say it twice.
-    const trayAsksQuestion = useComposerTrayHolds(props.sessionId, asksQuestion ? resolvePermissionRequestId(toolForRendering) : null);
-    const isPhone = useDeviceType() === 'phone';
-    const pendingUserActionStatusText = !isPendingUserAction || answerWaits
+    // A question says itself below its header where it waits, or shows its form there.
+    const pendingUserActionStatusText = !isPendingUserAction || answerWaits || (asksQuestion && canAnswer)
         ? null
-        : !canAnswer
-            ? t('session.sharing.permissionApprovalsDisabledTitle')
-            : !asksQuestion
-                ? t('status.actionRequired')
-                : trayAsksQuestion && isPhone ? null : t('status.waitingForYourResponse');
+        : !canAnswer ? t('session.sharing.permissionApprovalsDisabledTitle') : t('status.actionRequired');
     const headerStatusText = effectiveDetailLevel === 'title' ? null : (pendingUserActionStatusText ?? statusText);
     // One owner decides where a waiting prompt is answered; a Next landing reveals the call but leaves its answer in the tray.
     const resolvedPermissionPromptSurface = props.forcePermissionPromptsInTranscript
@@ -522,7 +514,7 @@ const ToolTimelineRowContent = React.memo((props: ToolTimelineRowProps & { displ
         openActionTestID: "tool-timeline-row-open",
         density: density,
         icon: icon,
-        ...resolveToolTimelineHeaderText(headerModel, headerDetailLevel),
+        ...resolveToolTimelineHeaderText(headerModel, headerDetailLevel, isBodyVisible && !shouldHideBodyPermanently),
         findRanges: find?.ranges,
         findRevealBlockId: find?.reveal?.blockId,
         subtitleWraps: asksPermissionHere ? 'whole' : readHappierActionCallId(toolForRendering.name, toolForRendering.input) !== null,

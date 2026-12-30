@@ -12903,7 +12903,6 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
       rememberThis: 'Запомнить',
       remembered: 'Сохранено',
       answeringBelow: 'Ответ ниже',
-      askedLead: 'Вопрос',
       offlineRetry: 'Нет подключения к этому Home. Повторите попытку, чтобы отправить ответ.',
       composerOfflineRetry: 'Ваш ответ не отправлен. Отправьте его ещё раз.',
       sendAnswer: 'Отправить ответ',

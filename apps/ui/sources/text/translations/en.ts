@@ -13952,7 +13952,6 @@ const enTools = {
     rememberThis: 'Remember this',
     remembered: 'Saved',
     answeringBelow: 'Answering below',
-    askedLead: 'Asked',
     offlineRetry: 'No connection to this Home. Retry to send your answer.',
     composerOfflineRetry: 'Your answer didn\'t go out. Send it again.',
     sendAnswer: 'Send answer',

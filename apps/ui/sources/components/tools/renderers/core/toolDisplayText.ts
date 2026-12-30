@@ -43,7 +43,10 @@ export function projectToolFindText(tool: ToolCall, context: ToolFindTextContext
         ? formatTranscriptProjectCommandStartTitle(projectCommand)
         : header.title;
     const blocks: ToolDisplayTextBlock[] = [{ id: 'tool-title', text: title, format: 'plain', kind: 'toolTitle' }];
-    if (header.subtitle) blocks.push({ id: 'tool-subtitle', text: header.subtitle, format: 'plain', kind: 'toolTitle' });
+    // Question and answer matches reveal their body blocks, including when a title-only tool is closed.
+    if (header.normalizedToolName !== 'AskUserQuestion' && header.subtitle) {
+        blocks.push({ id: 'tool-subtitle', text: header.subtitle, format: 'plain', kind: 'toolTitle' });
+    }
     if (header.statusText) blocks.push({ id: 'tool-status', text: header.statusText, format: 'plain', kind: 'toolTitle' });
     const errors = resolveToolInlineErrorDisplay({
         tool: normalized,

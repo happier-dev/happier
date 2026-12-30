@@ -2332,15 +2332,19 @@ describe('AskUserQuestionView', () => {
         const { SessionPendingPromptCards } = await import('@/components/tools/shell/permissions/SessionPendingPromptCards');
         const { UserActionPromptCard } = await import('@/components/tools/shell/userActions/UserActionPromptCard');
         const { projectPendingTranscriptItems } = await import('@/components/sessions/transcript/items/projectPendingTranscriptItems');
+        const followUpPrompt = 'Should I include the archived files in the review?';
+        const input = { questions: [...makeFreeformTool().input.questions, {
+            question: followUpPrompt, options: [{ label: 'Include them' }, { label: 'Skip them' }],
+        }] };
         const request = { id: 'toolu_1', tool: 'AskUserQuestion', kind: 'user_action' as const,
-            turnId: 'tray-turn', createdAt: 1, arguments: makeFreeformTool().input };
+            turnId: 'tray-turn', createdAt: 1, arguments: input };
         askUserQuestionSessionState.current = { agentState: { requests: { toolu_1: request } } };
         const pending = projectPendingTranscriptItems({
             items: [], messageIdsOldestFirst: [], messagesById: {}, pendingMessages: [], pendingUserActionRequests: [request],
         })[0];
         if (pending?.kind !== 'pending-user-action') throw new Error('Expected an uncommitted question in the transcript');
         const pendingRequest = pending.request;
-        const transcript = makeToolViewProps(makeFreeformTool({ permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
+        const transcript = makeToolViewProps(makeFreeformTool({ input, permission: { id: 'toolu_1', status: 'pending', turnId: 'tray-turn' } }), { sessionId: 's1' });
         let advance: React.Dispatch<React.SetStateAction<number>> = () => {};
         function SessionScreen() {
             const [phase, setPhase] = React.useState(0);
@@ -2369,11 +2373,13 @@ describe('AskUserQuestionView', () => {
         await act(async () => advance(1));
         expect(screen.findByTestId('ask-user-question.answering-in-tray')).toBeTruthy();
         // The folded transcript line keeps what was asked; the tray says that the turn waits on it.
-        expect(screen.findByTestId('ask-user-question.answering-in-tray.question')?.props.children).toBe('Which file should I inspect?');
+        const anchoredPrompts = screen.findAllHostsByTestId('ask-user-question.answering-in-tray.question');
+        expect(anchoredPrompts.map(node => node.props.children)).toEqual(['Which file should I inspect?', followUpPrompt]);
         expect(screen.findByTestId('user-action-prompt-card.waits')).toBeTruthy();
         expect(fields()).toHaveLength(1);
         expect(fields()[0]?.props).toMatchObject({ editable: true, value: 'kept across surfaces' });
 
+        await screen.pressByTestIdAsync('ask-user-question.option:1:0');
         await act(async () => advance(2));
         expect(screen.findByTestId('question-group-send')).toBeTruthy();
         expect(fields()).toHaveLength(1);

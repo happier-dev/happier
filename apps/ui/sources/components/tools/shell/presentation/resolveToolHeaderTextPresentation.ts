@@ -13,6 +13,21 @@ import { readHappierActionToolName } from '@happier-dev/protocol/actions/happier
 import type { KnownToolDefinition } from '@/components/tools/catalog/_types';
 import { resolveToolWorkKind } from './toolWorkKind';
 import { resolveToolAutoReviewStatusText } from './resolveToolAutoReviewStatusText';
+import { normalizeAskUserQuestionInput, resolveRecordedAskUserQuestionSubtitle } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
+
+export function resolveAskUserQuestionHeaderSubtitle(
+    tool: ToolCall,
+    subtitle: string | null,
+    detail: ToolViewDetailLevel,
+    bodyVisible: boolean,
+): string | null {
+    if (bodyVisible) return null;
+    if (tool.state === 'running') {
+        return normalizeAskUserQuestionInput(tool.input)?.questions.map(question => question.question).join(' · ') || null;
+    }
+    return detail === 'title' ? resolveRecordedAskUserQuestionSubtitle(tool) : subtitle;
+}
 
 let cachedKnownToolKeys: string[] | null = null;
 function readKnownToolKeys(): string[] {
@@ -138,7 +153,8 @@ export function resolveToolHeaderTextPresentation(params: {
             statusText = extracted;
         }
     }
-    statusText ??= resolveToolAutoReviewStatusText(tool.input);
+    if (normalizedToolName === 'AskUserQuestion') statusText = null;
+    else statusText ??= resolveToolAutoReviewStatusText(tool.input);
 
     const knownTitle = knownTool?.title
         ? typeof knownTool.title === 'function' ? knownTool.title({ tool, metadata }) : knownTool.title

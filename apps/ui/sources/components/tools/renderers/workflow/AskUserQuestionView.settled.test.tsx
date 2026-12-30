@@ -19,6 +19,10 @@ import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLo
 import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import type { PendingNativeAnswerContent } from '@/sync/domains/state/storageTypes';
 
+vi.mock('react-native', async () => {
+    const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
+    return createReactNativeWebMock({ useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }) });
+});
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 vi.mock('@/utils/web/radixCjs', async () =>
     (await import('@/dev/testkit/mocks/radixCjs')).createRadixCjsModuleMock());
@@ -32,6 +36,8 @@ const { storage } = await import('@/sync/domains/state/storageStore');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { Text } = await import('@/components/ui/text/Text');
 const { AskUserQuestionView, projectAskUserQuestionDisplayText } = await import('./AskUserQuestionView');
+const { ToolTimelineRow } = await import('../../shell/views/ToolTimelineRow');
+const { ToolView } = await import('../../shell/views/ToolView');
 await import('@/sync/ops/actions/defaultActionExecutor');
 const initialState = storage.getState();
 
@@ -121,6 +127,44 @@ it('reopens with the full prompt, chosen answer and meaning that Find indexes', 
     for (const block of blocks) {
         expect(findTestInstanceByTypeContainingText(screen, Text, block.text)).toBeDefined();
     }
+});
+
+const questionRows = [['timeline', ToolTimelineRow], ['card', ToolView]] as const;
+
+it.each(questionRows)('reopens the question, choice and meaning once in a Compact %s row', async (_chrome, Row) => {
+    // Compact's general setting is title, including at the phone width.
+    storage.setState(state => ({ settings: { ...state.settings, toolViewDetailLevelDefault: 'title' } }));
+    // No shortened header: the catalog would otherwise use the full question as its subtitle.
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'completed', createdAt: 12, completedAt: 40,
+        input: { questions: [{ ...question, header: undefined }] }, result: { answers } });
+    const source = createTestSessionTranscriptSource({ sessionId: 'worker', serverId });
+    const open = () => renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="phone-question" metadata={null} /></AppPaneProvider>,
+        source,
+    );
+    await (await open()).unmount();
+    const screen = await open();
+    for (const word of [prompt, choice, meaning]) {
+        expect(screen.getTextContent().split(word)).toHaveLength(2);
+    }
+});
+
+it.each(questionRows)('shows both pending prompts once to a read-only viewer with a %s title override', async (_chrome, Row) => {
+    storage.setState(state => ({ settings: { ...state.settings, toolViewDetailLevelByToolName: { AskUserQuestion: 'title' } } }));
+    const second = 'When does the discount start?';
+    const tool = makeToolCall({ id, name: 'AskUserQuestion', state: 'running', createdAt: 12, completedAt: null,
+        input: { questions: [{ ...question, header: undefined }, { ...question, header: undefined, question: second }] },
+        permission: { id, turnId, status: 'pending', kind: 'user_action' } });
+    const source = createTestSessionTranscriptSource({ sessionId: 'worker', serverId,
+        interaction: { canSendMessages: false, canApprovePermissions: false } });
+    const screen = await renderWithSessionTranscriptSource(
+        <AppPaneProvider><Row tool={tool} sessionId="worker" serverId={serverId} messageId="pending-phone-question" metadata={null} /></AppPaneProvider>,
+        source,
+    );
+    for (const promptText of [prompt, second]) {
+        expect(screen.getTextContent().split(promptText)).toHaveLength(2);
+    }
+    expect(screen.findByTestId('ask-user-question.submit')).toBeNull();
 });
 
 it('opens one editable note and sends exactly one confirmation to the lead on this Home', async () => {

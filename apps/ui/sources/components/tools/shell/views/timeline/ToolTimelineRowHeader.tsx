@@ -20,7 +20,7 @@ import { FindHighlightedText } from '@/components/ui/text/FindHighlightedText';
 import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import type { ToolViewDetailLevel } from '@/components/tools/normalization/policy/resolveToolViewDetailLevel';
 import type { ToolHeaderModel } from '../../presentation/buildToolHeaderModel';
-import { resolveRecordedAskUserQuestionSubtitle } from '@/components/tools/renderers/workflow/askUserQuestionContent';
+import { resolveAskUserQuestionHeaderSubtitle } from '../../presentation/resolveToolHeaderTextPresentation';
 import { resolveToolWorkKind } from '../../presentation/toolWorkKind';
 import { resolveTranscriptRhythmLayout, resolveTranscriptRunPitchPx } from '@/components/sessions/transcript/messageActions/messageActionNeighbourGap';
 import { TRANSCRIPT_FOLD_GUTTER_PX } from '@/components/sessions/transcript/fold/TranscriptFoldHeader';
@@ -45,17 +45,18 @@ export type ToolTimelineRowHeaderDisclosure =
 export function resolveToolTimelineHeaderText(
     { normalizedToolName, title, subtitle, toolForRendering }: Pick<ToolHeaderModel, 'normalizedToolName' | 'title' | 'subtitle' | 'toolForRendering'>,
     detail: ToolViewDetailLevel,
+    bodyVisible = detail === 'summary' || detail === 'full',
 ) {
     const compact = detail === 'title' || detail === 'compact';
     const readPath = (normalizedToolName === 'Read' || normalizedToolName === 'read') && subtitle;
     const kind = resolveToolWorkKind(normalizedToolName);
     const pathTitle = (kind === 'edit' || kind === 'read') && /[\\/]/.test(title);
-    const titleSubtitle = detail === 'title' && normalizedToolName === 'AskUserQuestion'
-        ? resolveRecordedAskUserQuestionSubtitle(toolForRendering)
-        : readPath ? subtitle : null;
+    const visibleSubtitle = normalizedToolName === 'AskUserQuestion'
+        ? resolveAskUserQuestionHeaderSubtitle(toolForRendering, subtitle, detail, bodyVisible)
+        : detail === 'title' && !readPath ? null : subtitle;
     return {
         title,
-        subtitle: detail === 'title' ? titleSubtitle : subtitle,
+        subtitle: visibleSubtitle,
         compactPath: compact ? readPath || (pathTitle ? title : null) : null,
         wrapTitle: !compact && pathTitle,
         wrapPathDetail: !compact && Boolean(readPath),

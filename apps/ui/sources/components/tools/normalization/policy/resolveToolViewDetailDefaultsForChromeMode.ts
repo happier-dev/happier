@@ -23,8 +23,9 @@ export function resolveToolViewDetailLevelDefaultForChromeMode(params: {
     setting: ToolViewDetailLevelSetting;
     toolName?: string;
 }): ToolViewDetailLevel {
-    // Files the agent hands to the person are its reply, so neither the general setting nor Compact density hides them.
-    if (params.toolName === 'SendUserFile') return 'summary';
+    // Files the agent hands to the person are its reply, and a question with its answer is a turn of the conversation, so
+    // neither the general setting nor Compact density hides them.
+    if (params.toolName === 'SendUserFile' || params.toolName === 'AskUserQuestion') return 'summary';
     // A plan, its answer and the way to its Tasks are a turn of the conversation too.
     if (params.toolName === 'ExitPlanMode') return 'summary';
     if (params.setting === 'default') {

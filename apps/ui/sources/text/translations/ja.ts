@@ -13292,7 +13292,6 @@ localTailscale: {
       rememberThis: '記憶する',
       remembered: '保存しました',
       answeringBelow: '下で回答中',
-      askedLead: '質問',
       offlineRetry: 'この Home に接続できません。回答を送信するには、もう一度お試しください。',
       composerOfflineRetry: '回答を送信できませんでした。もう一度送信してください。',
       sendAnswer: '回答を送信',

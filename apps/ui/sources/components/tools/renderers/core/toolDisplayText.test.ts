@@ -8,6 +8,18 @@ import { normalizeExternalSessionTranscriptMessages } from '@/sync/runtime/exter
 import { projectToolFindText } from './toolDisplayText';
 
 describe('projectToolFindText', () => {
+    it('indexes a question and answer once, without the hidden shell subtitle or status', () => {
+        const question = 'Who gets the discount?';
+        const choice = 'New customers';
+        const tool = makeToolCall({ name: 'AskUserQuestion', state: 'completed', input: {
+            questions: [{ question, options: [{ label: choice, description: 'Existing customers keep their price.' }] }],
+        }, result: { answers: { [question]: choice } } });
+        const blocks = projectToolFindText(tool, { toolViewTimelineChromeMode: 'activity_feed' });
+        expect(blocks.filter(block => block.text === question).map(block => block.id)).toEqual(['tool-question-0-answer-label']);
+        expect(blocks.filter(block => block.text === choice).map(block => block.id)).toEqual(['tool-question-0-answer']);
+        expect(blocks.some(block => block.id === 'tool-status' || block.id === 'tool-subtitle')).toBe(false);
+    });
+
     it.each(['running', 'completed'] as const)('matches the rendered Script child count while %s', async (state) => {
         const child: ToolCallMessage = {
             kind: 'tool-call', id: 'read', localId: null, createdAt: 1, children: [],

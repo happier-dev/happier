@@ -43,6 +43,7 @@ import {
     type ToolViewDetailLevelSetting,
     type ToolViewExpandedDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
+import { resolveAskUserQuestionHeaderSubtitle } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
 import { deriveToolTimelineDensity } from '@/components/tools/normalization/policy/deriveToolTimelineDensity';
 import { resolvePermissionPromptSurface } from '@/utils/sessions/permissions/permissionPromptPolicy';
 import { useEnsureSidechainsLoaded } from '@/hooks/session/useEnsureSidechainsLoaded';
@@ -416,7 +417,9 @@ const ToolViewContent = React.memo<ToolViewProps & { displaySettings: ToolCardDi
         [messageId],
     );
 
-    const headerDescription = effectiveDetailLevel === 'title' ? null : description;
+    const headerDescription = normalizedToolName === 'AskUserQuestion' && (isBodyVisible || toolForRendering.state === 'running')
+        ? resolveAskUserQuestionHeaderSubtitle(toolForRendering, description, effectiveDetailLevel, isBodyVisible)
+        : effectiveDetailLevel === 'title' ? null : description;
     const headerStatusText = effectiveDetailLevel === 'title' ? null : status;
     const showSubtitleInline = timelineDensity === 'compact' || effectiveDetailLevel === 'compact';
     // One place states a failure: the open body's error block when it draws one, otherwise the
