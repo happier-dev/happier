@@ -41,7 +41,7 @@ function WaitingQuestion(props: Readonly<{ scopeId: string | null; sources: Sess
     const index = Math.max(0, waiting.findIndex(({ item }) => item.key === choice.itemKey));
     const { item, target } = waiting[index]!;
     const demanded = React.useMemo(() => [item], [item]);
-    useWorkReportContentDemand(demanded, sources.serverId, true);
+    useWorkReportContentDemand(demanded, sources.serverId, true, true);
     const { openItem } = useSessionWorkOpeners({
         sessionId: sources.sessionId, serverId: sources.serverId, scopeId: props.scopeId ?? '',
         subagents: sources.agentActivity.subagents, agentActivity: sources.agentActivity,

@@ -20,10 +20,13 @@ import { SessionWorkSourcesProvider, useSessionWorkSourcesOwner, type SessionWor
 import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
-import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createArtifactListHttpResponse, createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { createLayoutArtifactHttpBoundary } from '@/dev/testkit/harness/homeHubArtifactHttpBoundary';
+import { SessionWorkerQuestion } from '@/components/sessions/work/SessionWorkerQuestion';
+import { groupWorkByState } from '@/components/sessions/work/workProjection';
+import type { Session } from '@/sync/domains/state/storageTypes';
 import { useSessionAgentActivity } from '@/hooks/session/useSessionAgentActivity';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { storage, useSession } from '@/sync/domains/state/storage';
@@ -60,6 +63,7 @@ const answers: { targetId: string; input: unknown }[] = [];
 let inventoryStatus = 200;
 let runListStatus = 200;
 let runListReads = 0;
+let homeHelper: Session | null;
 let returned: DecryptedArtifact | null;
 let keptLayout: ReturnType<typeof createLayoutArtifactHttpBoundary<ReturnType<typeof WidgetAreaLayoutV1Schema.parse>>> | null;
 const runtime = installSessionPaneRuntimeTestHarness({
@@ -68,6 +72,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
     features: () => createRootLayoutFeaturesResponse({ features: { workflows: { enabled: true } } }),
     request: async (input, init) => {
         const url = new URL(input instanceof Request ? input.url : String(input));
+        if (homeHelper && url.pathname === `/v2/sessions/${homeHelper.id}`) {
+            return Response.json(createPlainSessionByIdResponseFixture(homeHelper));
+        }
         if (url.pathname === '/v3/automations/runs/workflow-storage' && init?.body) {
             const body = JSON.parse(String(init.body));
             if (body.operation === 'list') {
@@ -103,6 +110,7 @@ beforeEach(() => {
     runListStatus = 200;
     runListReads = 0;
     returned = null;
+    homeHelper = null;
     keptLayout = null;
     answers.length = 0;
     router.push.mockClear();
@@ -131,6 +139,16 @@ function Groups({ demanded = false, foreign = false, sessionId = leadId, onSourc
     return <SessionWorkSourcesProvider value={sources}>
         <SessionOverviewGroups address={address} session={lead} summary={summary} demanded={demanded} testID="overview" />
     </SessionWorkSourcesProvider>;
+}
+
+/** The same question above the lead's message field. */
+function QuestionAboveMessageField() {
+    const lead = useSession(leadId, runtime.serverId)!;
+    const activity = useSessionAgentActivity({ sessionId: lead.id, serverId: runtime.serverId, session: lead });
+    const sources = useSessionWorkSourcesOwner({
+        sessionId: lead.id, serverId: runtime.serverId, ownerMetadata: lead.metadata, agentActivity: activity,
+    });
+    return <SessionWorkerQuestion scopeId={null} sources={sources} needsYou={groupWorkByState(sources.projection).needsYou} />;
 }
 
 function Content({ presentation }: { presentation: 'full' | 'rail' }) {
@@ -266,6 +284,36 @@ describe('Session Overview groups', () => {
             await vi.waitFor(() => expect(answers).toEqual([{ targetId: 'question-helper', input: expect.objectContaining({
                 id: 'helperQuestion', answers: { [question]: ['Keep'] },
             }) }]));
+        } finally { await screen.unmount(); }
+    });
+
+    it.each([
+        ['in Overview', <Groups key="overview" demanded />],
+        ['above the message field', <QuestionAboveMessageField key="field" />],
+    ])('shows what a helper asks %s when only its name had arrived before', async (_place, surface) => {
+        const now = Date.now();
+        const question = 'Which slot should the helper take?';
+        const viewer = createSessionViewerFixture({ attention: {
+            needsAttention: true, reasons: ['user_action_required'], primary: 'user_action_required', presentation: 'full',
+        } });
+        homeHelper = session('named-helper', { viewer, pendingUserActionRequestCount: 1, pendingRequestObservedAt: now, agentState: { requests: {
+            slot: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: now, arguments: { questions: [{
+                question, header: 'Slot', multiSelect: false,
+                options: [{ label: 'Morning', description: '9 to 12' }, { label: 'Afternoon', description: '14 to 17' }],
+            }] } },
+        } } });
+        storage.getState().applySessions([session(leadId)]);
+        storage.setState(state => ({ sessionListRowsByServerId: { ...state.sessionListRowsByServerId, [runtime.serverId]: {
+            ...state.sessionListRowsByServerId[runtime.serverId],
+            'named-helper': createSessionListRenderableSessionFixture({
+                id: 'named-helper', serverId: runtime.serverId, active: true, activeAt: now, manager: { sessionId: leadId },
+                metadata: homeHelper!.metadata, viewer, hasPendingUserActionRequests: true, pendingRequestObservedAt: now,
+            }),
+        } } }));
+        const screen = await renderScreen(<runtime.Wrapper>{surface}</runtime.Wrapper>);
+        try {
+            expect(screen.findByTestId('session-work-needs-you:session:named-helper')).not.toBeNull();
+            await vi.waitFor(() => expect(screen.getTextContent()).toContain(question), { timeout: 5_000 });
         } finally { await screen.unmount(); }
     });
 

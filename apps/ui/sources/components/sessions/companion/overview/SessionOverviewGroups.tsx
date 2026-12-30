@@ -56,7 +56,7 @@ export const SessionOverviewGroups = React.memo(function SessionOverviewGroups(p
     const sources = useSessionWorkSources();
     const work = sources?.sessionId === address.sessionId && sources.serverId === address.serverId ? sources : null;
     const reported = React.useMemo(() => [...needsYou, ...didntWork], [didntWork, needsYou]);
-    useWorkReportContentDemand(reported, address.serverId, props.demanded);
+    useWorkReportContentDemand(reported, address.serverId, props.demanded, true);
     const { openItem } = useOverviewOpeners(address, work);
     const tailStarts = React.useMemo(() => {
         const items = [...needsYou, ...didntWork, ...ongoing];

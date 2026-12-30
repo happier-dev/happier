@@ -798,7 +798,7 @@ describe('MobileBottomChromeHost mounted chrome', () => {
             pushes: route.navigate.mock.calls.length })
             .toEqual({ path: '/session/session-1', surface, serverId: runtime.serverId, pushes: 0 });
     });
-    it.each(['browse', 'git', 'terminal'] as const)('a %s tab press on a native phone moves only the Session route query', async surface => {
+    it.each(['companion', 'browse', 'git'] as const)('a %s tab press on a native phone moves only the Session route query', async surface => {
         native.os = 'android'; route.pathname = '/session/session-1'; route.params.mobileSurface = 'chat'; enableCockpit();
         const screen = await renderScreen(<Harness mounted />);
         // The mounted navigator publishes a transition after the initial surface is shown.

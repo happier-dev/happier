@@ -177,6 +177,7 @@ export function createPlainSessionByIdResponseFixture(session: Session): V2Sessi
         lastRuntimeIssue: session.lastRuntimeIssue,
         lastViewedSessionSeq: session.lastViewedSessionSeq,
         unreadSince: session.unreadSince,
+        viewer: session.viewer,
         ...(access ? {
             effectiveAccess: { v: 1, level: access.level,
                 capabilities: access.capabilities, sources: access.sources ?? [] },
@@ -184,6 +185,7 @@ export function createPlainSessionByIdResponseFixture(session: Session): V2Sessi
                 canApprovePermissions: access.capabilities.approveRuntimePermissions } } : {}),
         } : {}),
         pendingVersion: session.pendingVersion, pendingCount: session.pendingCount,
+        pendingFromOthersCount: session.pendingFromOthersCount,
         pendingPermissionRequestCount: session.pendingPermissionRequestCount,
         pendingUserActionRequestCount: session.pendingUserActionRequestCount,
         pendingRequestObservedAt: session.pendingRequestObservedAt,
