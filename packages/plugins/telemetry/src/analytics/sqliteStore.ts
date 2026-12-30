@@ -428,7 +428,7 @@ export function createSqliteAnalyticsStore(
             }, { signal: input.signal });
             return compareVersions(input, cohorts);
         },
-        async queryVersionBreakdown(input) {
+        async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();
             const cutoff = retainedSince(input.readAt);
             if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
@@ -445,7 +445,7 @@ export function createSqliteAnalyticsStore(
             return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit || rows[0]?.hasOlder === 1,
                 rows: spec.project(rows.slice(0, input.limit)) };
         },
-        async queryVersionWay(input) {
+        async queryVersionWay(input): ReturnType<AnalyticsStore['queryVersionWay']> {
             input.signal?.throwIfAborted();
             const cutoff = retainedSince(input.readAt);
             if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };

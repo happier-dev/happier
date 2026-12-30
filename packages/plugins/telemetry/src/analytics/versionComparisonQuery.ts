@@ -16,16 +16,19 @@ const afterAssignment = 'sampleAt >= assignedAt AND contextVersion = assignedVer
 function visitorMeasures(measures: readonly VersionMeasure[], dialect: Dialect) {
     const { bind } = dialect;
     return measures.flatMap((measure, i) => {
-        if (measure.kind === 'latency' && (measure.step === null || measure.valueProperty === null)) {
-            return [`NULLIF(0.0, 0.0) AS value${i}`, `1 AS absent${i}`];
-        }
-        const match = `${afterAssignment} AND sampleAt < assignedAt + ${bind(measure.windowMs)} AND (${dialect.matches(measure.step, i)})`;
-        const count = `SUM(CASE WHEN ${match} THEN 1 ELSE 0 END)`;
+        const matchStep = (step: NonNullable<VersionMeasure['step']>) =>
+            `${afterAssignment} AND sampleAt < assignedAt + ${bind(measure.windowMs)} AND (${dialect.matches(step, i)})`;
+        const countMatches = (match: string) => `SUM(CASE WHEN ${match} THEN 1 ELSE 0 END)`;
         if (measure.kind === 'rate' || measure.kind === 'frequency') {
+            const count = countMatches(matchStep(measure.step));
             const value = measure.kind === 'frequency' ? count : `CASE WHEN ${count} >= ${bind(measure.minimumEvents ?? 1)} THEN 1 ELSE 0 END`;
             return [`${value} AS value${i}`, `0 AS absent${i}`];
         }
-        const sample = `CASE WHEN ${match} THEN ${dialect.numericProperty(measure.valueProperty)} ELSE NULL END`;
+        const { step, valueProperty } = measure;
+        if (step === null || valueProperty === null) return [`NULLIF(0.0, 0.0) AS value${i}`, `1 AS absent${i}`];
+        const match = matchStep(step);
+        const count = countMatches(match);
+        const sample = `CASE WHEN ${match} THEN ${dialect.numericProperty(valueProperty)} ELSE NULL END`;
         const value = measure.kind === 'amount' ? `COALESCE(SUM(${sample}), 0)`
             : `${{ mean: 'AVG', minimum: 'MIN', maximum: 'MAX' }[measure.summary]}(${sample})`;
         // A qualifying event missing its value is unknown. A visitor without a latency measurement is also unknown.

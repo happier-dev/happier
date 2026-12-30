@@ -1,7 +1,7 @@
 import { metricPeriodAlignment } from '@happier-dev/plugin-sdk/database';
-import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
+import { TELEMETRY_ANALYTICS_SCHEMAS_V1, type AnalyticsBreakdownDimensionV1, type AnalyticsFunnelStepV1 } from '@happier-dev/database-protocol';
 import { ANALYTICS_PUBLICATION_CAMPAIGN_KEY } from '@happier-dev/analytics/attribution';
-import type { AnalyticsEventV1, AnalyticsFilterV1, AnalyticsStore, AnalyticsWindow } from './types.js';
+import type { AnalyticsEventV1, AnalyticsStore, AnalyticsWindow } from './types.js';
 import { liveActivePageLimit, projectAnalyticsExport, type AnalyticsExportEvent } from './types.js';
 import { projectRetention, retentionQuery, type RetentionRow } from './retention.js';
 import { discoveredReferralPostLimit, pageview, projectReferralAttribution, projectReferralChannels, referralAttributionSql, referralChannelSql, resolveReferralPostWindows,
@@ -65,7 +65,7 @@ ORDER BY (partition, id)`;
 const columnByDimension = {
     event: 'name', path: 'path', referrer: 'referrer', utm_source: 'utm_source', utm_medium: 'utm_medium',
     utm_campaign: 'utm_campaign', device: 'device', browser: 'browser', os: 'os', release: 'service_version', service: 'service_name',
-} as const satisfies Record<Exclude<AnalyticsFilterV1['kind'], 'property'>, keyof typeof eventColumns>;
+} as const satisfies Record<Exclude<AnalyticsBreakdownDimensionV1['kind'], 'entry' | 'exit' | 'property'>, keyof typeof eventColumns>;
 const counts = "count() AS events, uniqExact(nullIf(actor_id, '')) AS actors";
 
 type BindingValue = string | number | readonly string[] | readonly number[];
@@ -767,7 +767,7 @@ export function createClickHouseAnalyticsStore(options: {
             const rows = await query<Parameters<typeof querySpec.project>[0][number]>(querySpec.sql, params, input.signal);
             return compareVersions(input, querySpec.project(rows));
         },
-        async queryVersionBreakdown(input) {
+        async queryVersionBreakdown(input): ReturnType<AnalyticsStore['queryVersionBreakdown']> {
             input.signal?.throwIfAborted();
             const cutoff = retainedSince(input.readAt);
             if (versionEvidenceExpired(input, cutoff)) return { kind: 'breakdown', status: 'no-longer-kept' };
@@ -781,7 +781,7 @@ export function createClickHouseAnalyticsStore(options: {
             return { kind: 'breakdown', status: 'ready', hasMore: rows.length > input.limit,
                 rows: spec.project(rows.slice(0, input.limit)) };
         },
-        async queryVersionWay(input) {
+        async queryVersionWay(input): ReturnType<AnalyticsStore['queryVersionWay']> {
             input.signal?.throwIfAborted();
             const cutoff = retainedSince(input.readAt);
             if (versionEvidenceExpired(input, cutoff)) return { kind: 'way', status: 'no-longer-kept' };

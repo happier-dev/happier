@@ -144,7 +144,7 @@ function Body({ state }: Readonly<{ state: VisitorVersionsSpecimenState }>) {
             const result = await answer.start(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, startedAtMs: VISITOR_VERSIONS_NOW, shares: input.shares, newVisitorsUntilMs: input.newVisitorsUntilMs, resultOnMs: input.resultOnMs } }));
             return result;
-        } } })} actions={{ stop: async (input) => {
+        } } })} actions={{ ...answer, stop: async (input) => {
             const result = await answer.stop(input);
             if (result.status === 'done') setVersion((current) => ({ ...current, test: { ...current.test!, state: 'stopped', endedAtMs: VISITOR_VERSIONS_NOW } }));
             return result;

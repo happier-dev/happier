@@ -1233,7 +1233,8 @@ describe('Hosted analytics HTTP with SQLite admissions and a ClickHouse HTTP bou
             expect(reopened.statusCode, reopened.body).toBe(200);
             const item = reopened.json().items.find((value: { key?: string }) => value.key === key);
             expect(item.revision).toBe(runningRevision + 1);
-            if (content || updatedDraftContent) expect(item.content).toMatchObject(content ?? updatedDraftContent);
+            const expectedContent = content ?? updatedDraftContent;
+            if (expectedContent) expect(item.content).toMatchObject(expectedContent);
             expect(reopened.body).not.toContain(title);
             expect(reopened.body).not.toContain(pageAddress);
             if (mode === 'stop during the read') {

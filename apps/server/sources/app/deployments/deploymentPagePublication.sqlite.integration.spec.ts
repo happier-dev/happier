@@ -17,7 +17,8 @@ import {
     ArtifactHttpReadV1Schema,
     openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1,
 } from '@happier-dev/protocol';
-import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { sealSessionDataKeyBundleV0, openSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { encodeBase64, decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -98,9 +99,15 @@ describe('Deployment page publication', () => {
                 | typeof DEPLOYMENT_ENVIRONMENT_DELETE_ACTION_ID_V1 | typeof DEPLOYMENT_VERSION_START_ACTION_ID_V1
                 | typeof DEPLOYMENT_VERSION_STOP_ACTION_ID_V1,
                 input: object, bearer = ownerToken) => {
-                const bound = bindHomeDomainActionHttpRequestV1(id, { serverId, ...input });
+                const { serverTransport, inputSchema } = getActionSpec(id);
+                if (!serverTransport) throw new Error(`Expected a transport for ${id}`);
+                const bound = bindHomeDomainHttpRequestV1({ transport: serverTransport,
+                    inputSchema: serverTransport.inputSchema ?? inputSchema, input: { serverId, ...input } });
+                if (bound.method !== 'POST' || !bound.body || typeof bound.body !== 'object') {
+                    throw new Error(`Expected a JSON POST for ${id}`);
+                }
                 return app.inject({ method: bound.method, url: bound.path,
-                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body as object });
+                    headers: { authorization: `Bearer ${bearer}` }, payload: bound.body });
             };
             const write = (input: object, bearer?: string) =>
                 action(DEPLOYMENT_VERSION_SAVE_ACTION_ID_V1, { environmentId: environment.id, key, ...input }, bearer);
@@ -124,10 +131,10 @@ describe('Deployment page publication', () => {
             draft.files.push(unused);
             const broken = addScript('export function start( {');
             const corrected = addScript('export function start() {} export function cleanup() {}');
-            const document = { title: 'Private draft', sentence: null, choices: [], pages: [{ versionId: 'original', draft }] };
+            const draftDocument = { title: 'Private draft', sentence: null, choices: [], pages: [{ versionId: 'original', draft }] };
             const encoded = {
-                header: { environmentId: environment.id, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: document.title },
-                body: JSON.stringify(document),
+                header: { environmentId: environment.id, kind: DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, title: draftDocument.title },
+                body: JSON.stringify(draftDocument),
             };
             const storeEncrypted = async (kind: string, value: typeof encoded) => {
                 const dataKey = randomBytes(32);
@@ -200,8 +207,8 @@ describe('Deployment page publication', () => {
                 artifactId: stored.id, revision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
                 header: header.value as Record<string, unknown>, body: (body.value as { body: string }).body,
             }, DEPLOYMENT_VERSION_ARTIFACT_KIND_V1, DeploymentVersionDraftV1Schema);
-            expect(reopened).toMatchObject({ ok: true, content: document });
-            if (!reopened.ok || !reopened.content.pages?.[0]) throw new Error('Expected the reopened page draft');
+            expect(reopened).toMatchObject({ ok: true, content: draftDocument });
+            if (!reopened.ok || !reopened.content?.pages?.[0]) throw new Error('Expected the reopened page draft');
             const preview = prepareDeploymentPageFiles({ ...scope, draft: reopened.content.pages[0].draft });
             const unavailableFile = await get(preview.address);
             expect.soft(unavailableFile.statusCode).toBe(503);
@@ -290,8 +297,16 @@ describe('Deployment page publication', () => {
                         await Promise.all([
                             ...exactResponses,
                             page.goto(`${homeUrl}/?env=${encodeURIComponent(environment.id)}${origin === homeUrl ? '' : '&collector=1'}`).then(() =>
-                                page.waitForFunction(() => document.title === 'Published' &&
-                                    getComputedStyle(document.getElementById('heading')!).color === 'rgb(255, 0, 0)')),
+                                page.waitForFunction(() => {
+                                    // This callback runs in the browser. The Server's TypeScript project has no DOM library.
+                                    const pageGlobal = globalThis as typeof globalThis & {
+                                        document: { title: string; getElementById(id: string): object | null };
+                                        getComputedStyle(element: object): { color: string };
+                                    };
+                                    const heading = pageGlobal.document.getElementById('heading');
+                                    return pageGlobal.document.title === 'Published' && heading !== null &&
+                                        pageGlobal.getComputedStyle(heading).color === 'rgb(255, 0, 0)';
+                                })),
                         ]);
                     };
                     const editor = await browser.newPage();
@@ -308,7 +323,7 @@ describe('Deployment page publication', () => {
                     await editor.route('**/versions/files/**', route => {
                         const decision = prepared.answerRequest({ address: route.request().url(), method: route.request().method() });
                         if (decision.kind === 'pass') return route.continue();
-                        if (decision.kind === 'block') return route.abort();
+                        if (decision.kind !== 'answer') return route.abort();
                         const { body, status, headers } = decision.answer;
                         return route.fulfill({ status, headers, body: body && Buffer.from(body.data, body.encoding) });
                     });

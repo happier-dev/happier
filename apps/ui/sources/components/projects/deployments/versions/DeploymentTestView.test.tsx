@@ -394,7 +394,7 @@ describe('a test with visitors', () => {
     it('offers the same stop and keep controls after the counted close becomes unavailable', async () => {
         const stop = vi.fn<DeploymentVersionActions['stop']>(async () => ({ status: 'done' }));
         const keep = vi.fn<DeploymentVersionActions['keep']>(async () => ({ status: 'done' }));
-        const props = { change, actions: { stop, keep }, counted: true, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
+        const props = { change, actions: { ...createVisitorVersionActions(), stop, keep }, counted: true, nowMs: VISITOR_VERSIONS_NOW, onBack: () => {}, onStart: () => {}, onTurnOnInsights: () => {}, onOpenApproval: () => {} };
         const before = await renderScreen(<DeploymentTestView {...props} version={{ ...running, test: { ...running.test!, countedCloseUnavailable: true } }} />);
         expect(before.getTextContent()).toContain('Nobody is counting this test any more.');
         modal.spies.confirm.mockResolvedValueOnce(true);

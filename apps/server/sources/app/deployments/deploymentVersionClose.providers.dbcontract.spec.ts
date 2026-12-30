@@ -123,7 +123,10 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
                 const response = await app.inject({ method: 'POST', url: '/v1/deployments/versions/list', headers,
                     payload: { serverId, projectSourceId } });
                 expect(response.statusCode, response.body).toBe(200);
-                return DeploymentVersionListResultV1Schema.parse(response.json()).items.find(candidate => candidate.key === key);
+                const item = DeploymentVersionListResultV1Schema.parse(response.json()).items
+                    .find(candidate => candidate.mayChange && candidate.key === key);
+                if (!item?.mayChange) throw new Error('Expected to reopen the test as its manager');
+                return item;
             };
             if (mode === 'mode-transition') {
                 const before = await db.deploymentVersion.findUniqueOrThrow({ where: version });
@@ -210,7 +213,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
                 expect(item).toMatchObject({ countedCloseUnavailable: true, countedCloseRefusal: 'analytics_store_unavailable' });
                 expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim.runId }, select: { state: true, errorCode: true } }))
                     .toEqual({ state: 'failed', errorCode: 'analytics_store_unavailable' });
-                expect(item?.countedResults).toBeUndefined();
+                expect(item.countedResults).toBeUndefined();
                 const kept = await app.inject({ method: 'POST', url: `/v1/deployments/environments/${environment.id}/versions/keep`,
                     headers, payload: { serverId, environmentId: environment.id, key, expectedRevision: 2, versionId: 'b' } });
                 expect(kept.statusCode, kept.body).toBe(200);
@@ -219,7 +222,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
             expect(item).toMatchObject({ revision: 3, serving: { test: { state: 'finished' } }, countedResults: [
                 { choice: { kind: 'ask' }, result: { case: 'too-few', round: 1, allocationRevision: 2 } },
             ] });
-            expect(await db.deploymentVersion.findUniqueOrThrow({ where: version })).toMatchObject({ countedPlan: null, countedResults: item?.countedResults });
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: version })).toMatchObject({ countedPlan: null, countedResults: item.countedResults });
             expect(await db.automationRun.findUniqueOrThrow({ where: { id: claim.runId }, select: { state: true } })).toEqual({ state: 'succeeded' });
             expect(requestedPartitions).toEqual([hostedAnalyticsPartition(projectSourceId, environment.id)]);
             const notice = await db.artifact.findMany({ where: notices, select: { id: true } });
@@ -231,7 +234,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')('Hosted counted
             }
             await executeHostedDeploymentVersionClose(claim, worker);
             expect(await db.artifact.findMany({ where: notices, select: { id: true } })).toEqual(notice);
-            expect(await db.deploymentVersion.findUniqueOrThrow({ where: version })).toMatchObject({ revision: 3, countedResults: item?.countedResults });
+            expect(await db.deploymentVersion.findUniqueOrThrow({ where: version })).toMatchObject({ revision: 3, countedResults: item.countedResults });
         }, { authentication: 'real' });
     });
 });

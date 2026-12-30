@@ -47,18 +47,19 @@ describe('deployment test reading', () => {
             scope: { serverId: 'server', accountId: 'account', projectSourceId: 'project' },
             transport: { listEnvironments: vi.fn(), readEnvironment: vi.fn(), listHistory: vi.fn(), readReceipt: vi.fn() },
         });
-        const another = { ...operand, testId: 'another' };
+        const another = { ...operand, testId: 'another', evidenceEndsAt: operand.evidenceEndsAt + 1 };
         const visible = [
             ['first', { state: 'live', comparison: operand, measures }],
             ['second', { state: 'live', comparison: another, measures }],
             ['closed', { state: 'settled', choice: { kind: 'ask' }, comparison: result, measures }],
         ] as const;
-        const read = vi.fn(async (input: VersionComparisonInputV1) => ({ ok: true as const, value: { ...result, testId: input.testId } }));
+        const read = vi.fn(async (input: VersionComparisonInputV1) => ({ ok: true as const, value: { ...result, testId: input.testId, readAt: input.evidenceEndsAt } }));
         const mounted = await renderHook(() => useDeploymentTestReadingsResource(controller, 'prod', visible, { status: 'ready', key: 'hosted' }, read, demand));
         try {
             await act(async () => {});
             expect(read.mock.calls.map(([input]) => input.testId)).toEqual(['test', 'another']);
-            expect(mounted.getCurrent().second?.comparison.testId).toBe('another');
+            expect(mounted.getCurrent().first?.comparison.readAt).toBe(operand.evidenceEndsAt);
+            expect(mounted.getCurrent().second?.comparison.readAt).toBe(another.evidenceEndsAt);
             expect(mounted.getCurrent().closed?.comparison).toBe(result);
         } finally {
             await mounted.unmount();
