@@ -3,7 +3,7 @@ import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protoco
 import { z } from 'zod/mini';
 
 import {
-    EMPTY_EXPERIMENT_START_DRAFT, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
+    EMPTY_EXPERIMENT_START_DRAFT, listExperimentComparisonVersions, readExperimentAim, readExperimentAimTimes, readExperimentNumber,
     type ExperimentAim, type ExperimentStartDraft, type ExperimentStartSubject,
 } from './experimentStartDraft';
 
@@ -41,9 +41,10 @@ function isMeasured(condition: WorkflowGoalConditionV1): condition is Measured {
 function describeAim(subject: ExperimentStartSubject, draft: ExperimentStartDraft): string {
     if (draft.aim === 'enough') return '';
     const value = readExperimentAim(subject, draft);
+    if (draft.aim === 'own') return value === null ? draft.ownAim : `${draft.ownAim.trim()} ${draft.unit.trim()}`;
     if (value !== null) return `${value} ${draft.unit.trim()}`;
     const times = readExperimentAimTimes(draft.aim);
-    return times === null ? draft.ownAim.trim() : `${times} times as good as today`;
+    return times === null ? '' : `${times} times as good as today`;
 }
 
 function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; ownAim: string }> {
@@ -51,7 +52,9 @@ function readAim(aimFor: string, unit: string): Readonly<{ aim: ExperimentAim; o
     if (words === '') return { aim: 'enough', ownAim: '' };
     const times = /^(2|5|10|100) times as good as today$/.exec(words)?.[1];
     if (times === '2' || times === '5' || times === '10' || times === '100') return { aim: times, ownAim: '' };
-    return { aim: 'own', ownAim: words.endsWith(` ${unit}`) ? words.slice(0, -unit.length - 1) : words };
+    const suffix = ` ${unit}`;
+    const number = unit !== '' && words.endsWith(suffix) ? words.slice(0, -suffix.length) : '';
+    return { aim: 'own', ownAim: readExperimentNumber(number) === null ? aimFor : number };
 }
 
 /** Where the words name the number that is good enough ("under 2 seconds"), so a changed number isn't contradicted by them. */
@@ -89,7 +92,9 @@ export function readExperimentStart(inputs: unknown, known?: Readonly<{ heading?
         draft: {
             ...EMPTY_EXPERIMENT_START_DRAFT, objective, unit, ...(goal ? { comparator: goal.comparator, goodEnough: goal.target } : {}),
             measurement: data.measurement ?? null, ...(data.aimFor === undefined ? {} : readAim(data.aimFor, unit)), ...(data.boldness ? { boldness: data.boldness } : {}), ...(data.mode ? { way: data.mode } : {}),
-            versions: versions.map((version) => version.id), mustStay: conditions.filter((condition) => condition.mustStay).map((condition) => condition.name),
+            versions: versions.map((version) => version.id),
+            ...(data.mode === 'compare' && versions[0] ? { baselineVersion: versions[0].id } : {}),
+            mustStay: conditions.filter((condition) => condition.mustStay).map((condition) => condition.name),
             ...(data.maxTries === undefined ? {} : { maxTries: String(data.maxTries) }), ...(data.maxElapsedMs === undefined ? {} : { hours: data.maxElapsedMs / HOUR_MS }), note: data.note ?? '',
         },
     };
@@ -140,7 +145,7 @@ export function writeExperimentStartInputs(subject: ExperimentStartSubject, draf
     const at = goalBefore === undefined || goalBefore.target === goal.target ? -1 : findTarget(words, goalBefore.target);
     const others = (before?.conditions ?? []).filter((condition) => !condition.mustStay && condition !== goalBefore);
     const versionsBefore = Array.isArray(original.versions) ? original.versions as readonly unknown[] : [];
-    const chosen = draft.versions.flatMap((id) => {
+    const chosen = listExperimentComparisonVersions(subject, draft).flatMap((id) => {
         const kept = versionsBefore.find((version) => typeof version === 'object' && version !== null && 'revision' in version && version.revision === id);
         const known = subject.versions.find((version) => version.id === id);
         return kept !== undefined ? [kept] : known ? [{ revision: known.id, name: known.name }] : [];

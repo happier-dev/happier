@@ -378,9 +378,11 @@ export async function executeWorkflowExperimentV1(
     }
     const versions = candidates.map(row => version(input.conditions, row.readings, row.checks));
     const comparison = compareWorkflowGoalCandidatesV1({ conditions: input.conditions, baseline: versions[0],
-      candidates: versions.slice(1).flatMap(candidate => candidate ? [candidate] : []), repeat: { count: input.repeats } });
+      candidates: versions.slice(1).flatMap(candidate => candidate ? [candidate] : []),
+      repeat: { count: input.repeats }, requireMet: true });
     const selected = comparison.bestCandidateIds.length === 1 && comparison.reviewCandidateIds.length === 0;
-    const winningId = selected ? comparison.bestCandidateIds[0] : comparison.retainId;
+    const winningId = selected ? comparison.bestCandidateIds[0]
+      : comparison.baseline?.absolute.status === 'met' ? comparison.retainId : undefined;
     const explicitlyChosen = input.keepVersion ? candidates.find(row => row.revision === input.keepVersion) : undefined;
     const winner = input.keepVersion ? undefined : candidates[versions.findIndex(candidate => candidate?.id === winningId && winningId !== undefined)];
     const best = winner && primaryReading(input.conditions, winner.readings)?.source.invocation;
@@ -432,36 +434,36 @@ export async function executeWorkflowExperimentV1(
     const measurements = input.measurements ?? [];
     const observed = readings(measurements, 'confirm-measure');
     const resetFailure = measurements.find(row => isObject(row) && row.status === 'failed' && typeof row.reason === 'string');
-    const reason = isObject(resetFailure) && typeof resetFailure.reason === 'string' ? resetFailure.reason : undefined;
+    const resetReason = isObject(resetFailure) && typeof resetFailure.reason === 'string' ? resetFailure.reason : undefined;
     const ran = measurements.some(row => isObject(row) && isObject(row.results)
       && Object.hasOwn(row.results, 'confirm-measure-evidence'));
+    const chosen = primaryReading(conditions, incumbent.readings);
+    const revision = chosen?.source.revision;
+    const matching = revision !== undefined && observed.every(item => item.source.revision === revision) ? observed : [];
     const reference = explicitlyChosen ? incumbent.readings : baseline;
-    const { request: plan, ruledOut } = checkPlan(conditions, observed, reference, repeats, !explicitlyChosen);
-    if (input.phase === 'plan_confirmation_check') return plan && !reason ? { plan } : {};
-    const verified = plan && !reason ? await readCheck(checkBlocks.confirmation) : undefined;
-    const candidate = version(conditions, observed, verified ? [verified] : []);
+    const { request: plan, ruledOut } = checkPlan(conditions, matching, reference, repeats, !explicitlyChosen);
+    if (input.phase === 'plan_confirmation_check') return plan && !resetReason ? { plan } : {};
+    const verified = plan && !resetReason ? await readCheck(checkBlocks.confirmation) : undefined;
+    const candidate = version(conditions, matching, verified ? [verified] : []);
     const comparison = compareWorkflowGoalCandidatesV1({
       conditions, baseline: version(conditions, reference),
       candidates: candidate ? [candidate] : [], repeat: { count: repeats },
     });
     const answer = comparison.candidates[0];
-    const chosen = primaryReading(conditions, incumbent.readings);
-    const revision = chosen?.source.revision;
-    const sameRevision = revision !== undefined && observed.length > 0 && observed.every(item => item.source.revision === revision);
     const priorPasses = new Set(incumbent.verdict.conditions.filter(item => item.status === 'met').map(item => item.conditionId));
     const lostPriorPass = answer?.absolute.conditions.some(
       item => priorPasses.has(item.conditionId) && item.status === 'not_met');
     const earlierGuardFailed = conditions.some(condition => condition.mustStay && incumbent.verdict.conditions.some(
       item => item.conditionId === condition.id && item.status === 'not_met'));
-    const status = reason || !sameRevision || !answer ? 'not_known'
+    const status = resetReason || !answer ? 'not_known'
       : ruledOut || earlierGuardFailed || answer.reason === 'guard_failed' || lostPriorPass ? 'did_not_hold'
         : answer.comparison === 'not_comparable' ? 'not_known'
           : answer.comparison === 'better' || (explicitlyChosen && answer.comparison === 'tie') ? 'held' : 'did_not_hold';
-    const keptVersion: WorkflowExperimentKeepDecisionV1 = status === 'held' && chosen && revision !== undefined
+    const keptVersion: WorkflowExperimentKeepDecisionV1 = (explicitlyChosen || status === 'held') && chosen && revision !== undefined
       ? { status: 'kept', revision, invocation: chosen.source.invocation }
       : { status: 'none' };
-    return { status, keptVersion,
-      measurementSource, command: ran ? input.selection.command : null, ...(reason ? { reason } : {}),
+    return { status, keptVersion, measurementSource,
+      command: ran ? input.selection.command : null, ...(resetReason ? { reason: resetReason } : {}),
       chosen: chosen ?? null, reading: primaryReading(conditions, observed) ?? null,
       chosenReadings: incumbent.readings, readings: observed, comparison };
   }

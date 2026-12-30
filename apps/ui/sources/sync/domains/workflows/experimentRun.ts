@@ -71,6 +71,8 @@ export type ExperimentEndReason = WorkflowContainerClosingV1
 export type ExperimentConfirmation = ExperimentStep & Readonly<{
     status: 'held' | 'did_not_hold' | 'not_known';
     measurementSource?: 'independent' | 'agreed';
+    /** The revision the evaluator tried to confirm. Fresh readings identify their own revision. */
+    revision?: string;
     chosen?: ExperimentReading;
     reading?: ExperimentReading;
     chosenReadings: readonly ExperimentReading[];
@@ -229,13 +231,16 @@ function readConfirmation(row: CurrentInvocation | undefined, rows: CurrentInvoc
     const measurementSource = result?.measurementSource;
     const chosen = WorkflowAddressedReadingV1Schema.safeParse(result?.chosen).data;
     const reading = WorkflowAddressedReadingV1Schema.safeParse(result?.reading).data;
+    const chosenReadings = readReadingList(result?.chosenReadings) ?? (chosen ? [chosen] : []);
+    const revision = chosen?.source.revision ?? chosenReadings[0]?.source.revision;
     return {
         ...step,
         status: status === 'held' || status === 'did_not_hold' ? status : 'not_known',
         measurementSource: measurementSource === 'independent' || measurementSource === 'agreed' ? measurementSource : undefined,
         chosen,
         reading: reading ?? opened[0],
-        chosenReadings: readReadingList(result?.chosenReadings) ?? (chosen ? [chosen] : []),
+        ...(revision === undefined ? {} : { revision }),
+        chosenReadings,
         readings: readReadingList(result?.readings) ?? (opened.length ? opened : reading ? [reading] : []),
     };
 }
@@ -356,7 +361,7 @@ export function projectExperimentRun(run: WorkflowRunSummaryV1, invocations: rea
             measurement: readStep(steps.measure ?? rows.find(({ progress: { invocationPath: { blockId } } }) => blockId === 'measure' || blockId === 'compare-measure')),
             evaluation: readStep(evaluation),
             readings,
-            revision: compared?.revision,
+            revision: compared?.revision ?? readings[0]?.source.revision,
             name: compared?.name,
             conditions: verdict && evaluation ? verdict.conditions.map((result) => ({
                 id: result.conditionId, address: invocationAddress(evaluation.index), result,

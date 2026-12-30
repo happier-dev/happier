@@ -105,8 +105,7 @@ function occurrence() {
         }));
     }
 
-    function heldVersion(index: number, name: string, primary: Measure, values: readonly number[]) {
-        const revision = revisions[index]!;
+    function heldVersion(index: number, name: string, primary: Measure, values: readonly number[], revision = revisions[index]!) {
         const invocations = values.map((value, sample) => {
             const saved = createWorkflowInvocationIndexFixture({
                 runId: `saved-run-${index}`, id: `saved-${index}-${sample}`, sequence: String(sample), lifecycle: 'completed',
@@ -146,12 +145,12 @@ type Observation = { metric: Measure; value: number };
 const samples = (metric: Measure, ...values: number[]): Observation[] => values.map((value) => ({ metric, value }));
 
 function improve({
-    primary = speed, guards = [], repeats = 1, before = samples(primary, 3.4),
-}: { primary?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
+    primary = speed, goodEnough = primary, guards = [], repeats = 1, before = samples(primary, 3.4),
+}: { primary?: Measure; goodEnough?: Measure; guards?: Measure[]; repeats?: number; before?: Observation[] } = {}) {
     const run = occurrence();
     run.skipOtherWay('compare');
     const baseline = run.measurements('baseline', [], revisions[0]!, before, 'baseline-repeats');
-    const config = recipe(primary, guards, repeats);
+    const config = { ...recipe(primary, guards, repeats), goodEnough };
     let previous: Extract<Phase, { phase: 'rule' }>['previous'];
     const trials: ReturnType<typeof json>[] = [];
     let misses = 0;
@@ -207,10 +206,10 @@ async function finish(run: ReturnType<typeof occurrence>, keptVersion?: unknown)
 }
 
 async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unknown,
-    revision: string, observed: Observation[]) {
-    const first = await run.measurements('confirm-independent', [], revision, observed.slice(0, 1), 'confirmation-repeats');
+    revision: string, observed: Observation[], measuredRevision = revision) {
+    const first = await run.measurements('confirm-independent', [], measuredRevision, observed.slice(0, 1), 'confirmation-repeats');
     const pending = run.view('running');
-    const rest = await run.measurements('confirm-independent', [], revision, observed.slice(1), 'confirmation-repeats', 1);
+    const rest = await run.measurements('confirm-independent', [], measuredRevision, observed.slice(1), 'confirmation-repeats', 1);
     const result = await run.execute(WorkflowExperimentInputV1Schema.parse({ phase: 'confirm', selection, measurements: [...first, ...rest] }));
     run.row('confirm', [], { result: json(result) });
     if (!result || !('keptVersion' in result)) throw new Error('Expected the evaluator to say which version it kept');
@@ -218,11 +217,11 @@ async function confirmVersion(run: ReturnType<typeof occurrence>, selection: unk
     return pending;
 }
 
-async function compare(primary: Measure, values: [number, number, number], confirmation?: number, keepVersion = '') {
+async function compare(primary: Measure, values: [number, number, number], confirmation?: number, keepVersion = '', measuredRevision?: string, versionRevisions = revisions) {
     const run = occurrence();
     run.skipOtherWay('improve');
     const prepared = await run.execute({ phase: 'prepare_compare', ...recipe(primary, [], 1),
-        versions: values.map((value, index) => run.heldVersion(index, ['Today', 'Tuned', 'Rebuilt'][index]!, primary, [value])),
+        versions: values.map((value, index) => run.heldVersion(index, ['Today', 'Tuned', 'Rebuilt'][index]!, primary, [value], versionRevisions[index]!)),
     });
     run.row('compare-rule', [], { input: json({ phase: 'prepare_compare', objective: 'Improve checkout' }), result: json(prepared) });
     if (!prepared || !('versions' in prepared) || !prepared.versions) throw new Error('Expected the named versions to be reopened');
@@ -232,7 +231,10 @@ async function compare(primary: Measure, values: [number, number, number], confi
     if (confirmation !== undefined) {
         const picked = await run.execute({ phase: 'select', compared: json(compared), compareRule: json(prepared) });
         if (!picked || !('selection' in picked) || !picked.selection || !picked.revision) throw new Error('Expected a selected comparison version');
-        await confirmVersion(run, picked.selection, picked.revision, samples(primary, confirmation));
+        await confirmVersion(run, picked.selection, picked.revision, samples(primary, confirmation), measuredRevision);
+    } else {
+        const picked = await run.execute({ phase: 'select', compared: json(compared), compareRule: json(prepared) });
+        if (picked && 'selection' in picked && !picked.selection) await finish(run);
     }
     return run.view();
 }
@@ -242,7 +244,7 @@ describe('experiment Run page evidence', () => {
         const run = improve({ guards: [card, receipt], before: [...samples(speed, 3.4), ...samples(card, 100), ...samples(receipt, 100)] });
         await run.trial([...samples(speed, 1.8), ...samples(card, 100), ...samples(receipt, 100)]);
         await run.trial([...samples(speed, 1.2), ...samples(card, 0), ...samples(receipt, 100)]);
-        const { title, before, tries, bestId } = run.view();
+        const { title, before, tries, bestId } = run.view('running');
         expect(title).toBe('Improve checkout');
         expect(before.value).toBe(3.4);
         expect(bestId).toBe('trials:0');
@@ -258,7 +260,7 @@ describe('experiment Run page evidence', () => {
     it('keeps the same starting version through a tie, a loss and a failed build', async () => {
         const run = improve();
         for (const value of [2.4, 2.4, 2.8, null, 2.2]) await run.trial(value === null ? null : samples(speed, value));
-        const { tries, bestId } = run.view();
+        const { tries, bestId } = run.view('running');
         expect(bestId).toBe('trials:4');
         expect(tries.map(({ baseId, outcome, value }) => [baseId, outcome, value])).toEqual([
             [null, 'kept', 2.4],
@@ -294,16 +296,17 @@ describe('experiment Run page evidence', () => {
         ] });
     });
 
-    it('falls back to the other improved version when the one to keep does not hold', async () => {
-        const { tries, bestId, confirmed } = await compare(speed, [3.4, 1.9, 1.8], 2.4);
-        expect({ bestId, confirmed }).toEqual({ bestId: 'compare-trials:1', confirmed: 'did_not_hold' });
-        expect(tries.map(({ outcome }) => outcome)).toEqual(['kept', 'not_confirmed']);
+    it('shows a failed automatic confirmation without keeping another improvement', async () => {
+        const view = await compare(speed, [3.4, 1.9, 1.8], 2.4);
+        expect(view).toMatchObject({ bestId: null, confirmed: 'did_not_hold', reached: false });
+        expect(view.tries.map(({ outcome, value }) => [outcome, value])).toEqual([['worse', 1.9], ['not_confirmed', 2.4]]);
+        expect(view.tries[1]?.readings.at(-1)).toEqual({ label: 'again', value: 2.4, values: [2.4] });
     });
 
     it.each([
         { values: [1.51, 1.54], status: 'held', bestId: 'trials:1', outcome: 'kept', value: 1.8, again: 1.5 },
-        { values: [2.61, 2.64], status: 'did_not_hold', bestId: 'trials:0', outcome: 'not_confirmed', value: 2.6, again: 2.6 },
-        { values: [], status: 'not_known', bestId: 'trials:1', outcome: 'kept', value: 1.8, again: null },
+        { values: [2.61, 2.64], status: 'did_not_hold', bestId: null, outcome: 'not_confirmed', value: 2.6, again: 2.6 },
+        { values: [], status: 'not_known', bestId: null, outcome: 'not_confirmed', value: 1.8, again: null },
     ] as const)('shows pending evidence and then $status from the independent confirmation', async ({ values, status, bestId, outcome, value, again }) => {
         const run = improve({ repeats: 2, before: samples(speed, 3.41, 3.44) });
         await run.trial(samples(speed, 2.41, 2.44));
@@ -322,18 +325,56 @@ describe('experiment Run page evidence', () => {
             { label: 'with', value: 1.8, values: [1.81, 1.84] },
             ...(again === null ? [] : [{ label: 'again', value: again, values }]),
         ]);
-        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : undefined);
-        if (status === 'did_not_hold') expect(view.reached).toBe(false);
+        expect(view.tries[1]?.reason).toBe(status === 'not_known' ? 'No answer' : status === 'did_not_hold' ? 'Broke: Checkout latency' : undefined);
+        expect(view.reached).toBe(status === 'held');
     });
 
-    it.each([{ again: 2.4, confirmed: 'held', chosen: true, bestId: 'compare-trials:1', outcomes: ['kept', 'worse'] },
-        { again: 3.9, confirmed: 'did_not_hold', chosen: undefined, bestId: 'compare-trials:2', outcomes: ['not_confirmed', 'kept'] }])(
-        'follows the version the person named, not the best one, when it $confirmed', async ({ again, confirmed, chosen, bestId, outcomes }) => {
-            const view = await compare(speed, [3.4, 2.4, 1.8], again, revisions[1]);
-            expect(view).toMatchObject({ bestId, confirmed });
-            expect(view.chosen).toBe(chosen);
-            expect(view.tries.map(({ outcome }) => outcome)).toEqual(outcomes);
-        });
+    it.each([
+        { again: 1.9, confirmed: 'held', reached: true, outcome: 'kept', reason: undefined },
+        { again: 3.9, confirmed: 'did_not_hold', reached: false, outcome: 'not_confirmed', reason: 'Broke: Checkout latency' },
+    ] as const)('reopens the slower version the person kept when confirmation is $confirmed', async ({ again, confirmed, reached, outcome, reason }) => {
+        const view = await compare(speed, [3.4, 1.9, 1.8], again, revisions[1]);
+        expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed, reached });
+        expect(view.tries.map((item) => [item.outcome, item.value])).toEqual([[outcome, 1.9], ['worse', 1.8]]);
+        expect(view.tries[0]?.reason).toBe(reason);
+        expect(view.tries[0]?.readings.slice(1)).toEqual([
+            { label: 'with', value: 1.9, values: [1.9] },
+            { label: 'again', value: again, values: [again] },
+        ]);
+        expect(view.tries[1]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
+    });
+
+    it('shows a reading only on the revision measured when the chosen revision was not checked', async () => {
+        const view = await compare(speed, [3.4, 1.9, 1.8], 1.1, revisions[1], revisions[2]);
+        expect(view).toMatchObject({ bestId: 'compare-trials:1', chosen: true, confirmed: 'not_known', reached: false });
+        expect(view.tries[0]?.readings.map(({ label }) => label)).toEqual(['before', 'with']);
+        expect(view.tries[1]?.readings.at(-1)).toEqual({ label: 'again', value: 1.1, values: [1.1] });
+    });
+
+    it('can reopen Today as the explicitly kept version even when its confirmation fails', async () => {
+        const view = await compare(speed, [3.4, 1.9, 1.8], 3.6, revisions[0]);
+        expect(view).toMatchObject({ bestId: 'compare-trials:0', chosen: true, confirmed: 'did_not_hold', reached: false });
+        expect(view.tries[0]).toMatchObject({ name: 'Today', outcome: 'not_confirmed', value: 3.4, reason: 'Broke: Checkout latency' });
+        expect(view.tries[0]?.readings.at(-1)).toEqual({ label: 'again', value: 3.6, values: [3.6] });
+    });
+
+    it('reopens the addressed result when two versions have the same revision', async () => {
+        const view = await compare(speed, [3.4, 1.9, 1.8], 1.7, '', undefined, [revisions[0]!, revisions[1]!, revisions[1]!]);
+        expect(view).toMatchObject({ bestId: 'compare-trials:2', confirmed: 'held', reached: true });
+        expect(view.tries.find(({ id }) => id === view.bestId)).toMatchObject({ name: 'Rebuilt', value: 1.8 });
+    });
+
+    it.each([
+        { target: 'a separate', options: { goodEnough: { ...speed, target: '1' } }, found: 1.8, again: 1.6 },
+        // The start window writes good enough as one of the conditions too.
+        { target: 'its own', options: {}, found: 2.8, again: 2.7 },
+    ])('keeps a confirmed improvement that does not reach $target good-enough target', async ({ options, found, again }) => {
+        const run = improve(options);
+        await run.trial(samples(speed, found));
+        run.loop({ kind: 'exhausted', rounds: 1 });
+        await run.confirm(samples(speed, again));
+        expect(run.view()).toMatchObject({ bestId: 'trials:0', confirmed: 'held', reached: false, end: 'tries' });
+    });
 
     it('uses Today as the baseline and shows the other improvement as unchosen', async () => {
         const view = await compare(speed, [3.4, 2.4, 1.8], 1.7);
@@ -350,8 +391,11 @@ describe('experiment Run page evidence', () => {
         const throughput = { ...speed, id: 'throughput', name: 'Checkouts per second', measure: 'rate',
             comparator: 'gte', target: '10', unit: 'checkouts/s' } as const;
         const faster = await compare(throughput, [5, 6, 9]);
-        expect(faster).toMatchObject({ bestId: 'compare-trials:2', measure: { lowerIsBetter: false } });
-        expect(faster.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 9, outcome: 'kept' });
+        expect(faster).toMatchObject({ bestId: null, reached: false, measure: { lowerIsBetter: false } });
+        expect(faster.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 9, outcome: 'worse' });
+        const qualifies = await compare(throughput, [5, 6, 11], 12);
+        expect(qualifies).toMatchObject({ bestId: 'compare-trials:2', reached: true, confirmed: 'held' });
+        expect(qualifies.tries.at(-1)).toMatchObject({ name: 'Rebuilt', value: 11, outcome: 'kept' });
     });
 
     it.each([
@@ -388,6 +432,10 @@ describe('experiment Run page evidence', () => {
         const run = improve();
         for (const value of values) await run.trial(samples(speed, value));
         if (closing) run.loop(closing);
+        if (end === 'reached') {
+            expect(run.view(state)).toMatchObject({ bestId: null, end: 'tries', reached: false });
+            await run.confirm(samples(speed, 1.5));
+        }
         expect(run.view(state).end).toBe(end);
     });
 

@@ -9,6 +9,7 @@ type ComparisonInput = Readonly<{
   baseline?: WorkflowGoalVersionV1;
   candidates: readonly WorkflowGoalVersionV1[];
   priorities?: readonly string[];
+  requireMet?: boolean;
   /** The admitted minimum repeats and optional maximum acceptable within-version spread, in each measure's unit. */
   repeat: Readonly<{ count: number; maxSpread?: Readonly<Record<string, string>> }>;
 }>;
@@ -173,7 +174,7 @@ function dominates(left: Trial, right: Trial, priorities: readonly string[]): bo
 }
 
 /** Relative comparisons reuse the absolute evaluation and keep the baseline available for a tie or no eligible gain. */
-export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidates, repeat, priorities = [] }: ComparisonInput): WorkflowGoalComparisonV1 {
+export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidates, repeat, priorities = [], requireMet = false }: ComparisonInput): WorkflowGoalComparisonV1 {
   const reference = baseline && assessWorkflowGoalV1({ ...baseline, conditions });
   const base = reference && inspectTrial(reference.scopes, repeat);
   const baselineReason = base?.failure ? `baseline_${base.failure}` as const : base ? undefined : 'baseline_missing';
@@ -197,10 +198,11 @@ export function compareWorkflowGoalCandidatesV1({ conditions, baseline, candidat
     }
     return { trial, verdict: { id: candidate.id, absolute, ...relative } };
   });
-  const improved = assessed.filter(({ verdict }) => verdict.comparison === 'better');
+  const eligible = requireMet ? assessed.filter(({ verdict }) => verdict.absolute.status === 'met') : assessed;
+  const improved = eligible.filter(({ verdict }) => verdict.comparison === 'better');
   const best = improved.filter(candidate => !improved.some(other => other !== candidate
     && dominates(other.trial, candidate.trial, priorities)));
-  const comparableChoices = assessed.filter(({ verdict }) => verdict.comparison === 'better' || verdict.reason === 'conflicting_measures');
+  const comparableChoices = eligible.filter(({ verdict }) => verdict.comparison === 'better' || verdict.reason === 'conflicting_measures');
   const review = comparableChoices.filter(candidate => !comparableChoices.some(other => other !== candidate
     && dominates(other.trial, candidate.trial, priorities)));
   const needsChoice = review.length > 1 || review.some(item => item.verdict.reason === 'conflicting_measures');

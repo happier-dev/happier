@@ -36,6 +36,24 @@ describe('starting an experiment from a place that measured something', () => {
             goodEnough: { kind: 'measure', comparator: 'lt', target: '2', unit: 'seconds' }, mode: 'keep_trying', maxTries: 12 });
     });
 
+    it('opens a saved Workflow’s inputs and submits them with the current draft edits', async () => {
+        const onRun = vi.fn();
+        const goodEnough = { kind: 'measure', id: 'speed', name: 'Load', measure: 'Load', subject: 'Product page',
+            unit: 'seconds', comparator: 'lt', target: '2', precision: 1, mustStay: false, proof: 'self' };
+        const definition = createWorkflowDefinitionFixture({ inputs: [
+            { name: 'objective', valueType: 'string', required: false, default: 'Saved target' },
+            { name: 'goodEnough', valueType: 'json', required: false, default: goodEnough },
+            { name: 'measurement', valueType: 'string', required: false, default: './saved-measure' },
+            { name: 'repeats', valueType: 'number', required: false, default: 3 },
+        ] });
+        const screen = await open({ onRun, definition, inputs: definition.inputs ?? [],
+            values: { objective: 'Product page: load' } });
+        await act(async () => { screen.findByTestId('experiment-start-enough')!.props.onChangeText('1.5'); });
+        await act(async () => { screen.findByTestId('experiment-start')!.props.onPress(); });
+        expect(onRun.mock.calls[0]?.[0]).toMatchObject({ objective: 'Product page: load', measurement: './saved-measure',
+            goodEnough: { target: '1.5' }, repeats: 3 });
+    });
+
     it('sends the agents that were chosen for its roles', async () => {
         const onRun = vi.fn();
         const roleOverrides = [{ roleId: 'builder', engine: { agentTargetKey: 'agent:happier.agent.codex/codex' } }];

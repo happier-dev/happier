@@ -11,6 +11,7 @@ import type { CustomModalInjectedProps } from '@/modal';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 import { useServerScopedMachineLabel } from '@/sync/domains/state/storage';
+import { buildWorkflowRunStartInputs, projectWorkflowRunInputFields } from '@/sync/domains/workflows/workflowAuthoring';
 import type { WorkflowRunNowRequest } from './useWorkflowRunNowController';
 
 import { WorkflowProjectTargetControl } from '../editor/WorkflowProjectTargetControl';
@@ -31,7 +32,15 @@ export function WorkflowExperimentStart(props: WorkflowRunComposerModalProps & C
     accountLifetime?: ServerAccountScopeLifetime | null;
 }>) {
     const { onRun, onCancel, startPlacement, accountLifetime, retainedRequest } = props;
-    const [original] = React.useState(() => ({ ...(retainedRequest?.input.inputs ?? props.values) }));
+    const [original] = React.useState(() => {
+        if (retainedRequest) return { ...(retainedRequest.input.inputs ?? props.values) };
+        const fields = projectWorkflowRunInputFields({
+            inputs: props.inputs,
+            values: props.values,
+            ...(props.originSession ? { originSession: props.originSession } : {}),
+        });
+        return { ...props.values, ...buildWorkflowRunStartInputs(fields) };
+    });
     const [start] = React.useState(() => readExperimentStart(original) ?? { subject: OPEN_SUBJECT, draft: EMPTY_EXPERIMENT_START_DRAFT });
     const target = startPlacement?.target ?? null;
     const machineName = useServerScopedMachineLabel(props.serverId, startPlacement?.machineName ? null : target?.machineId);

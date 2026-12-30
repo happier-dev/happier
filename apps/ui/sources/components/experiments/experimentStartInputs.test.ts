@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import { readExperimentStartProblem } from './experimentStartDraft';
 import { readExperimentStart, writeExperimentStartInputs } from './experimentStartInputs';
 
 const goal = { kind: 'measure', id: 'speed', name: 'Product page', mustStay: false, proof: 'self', measure: 'load', subject: 'product page', unit: 'seconds', comparator: 'lt', target: '2', precision: 1 } as const;
@@ -44,4 +45,39 @@ describe('the window and the inputs of the experiment', () => {
         const inputs = writeExperimentStartInputs(start.subject, { ...start.draft, versions: ['a'.repeat(40), 'c'.repeat(40)] }, compare);
         expect(inputs.versions).toEqual([compare.versions[0], compare.versions[2]]);
     });
+
+    it('keeps the unit on numeric advice for the Agent and reopens the editable number', () => {
+        const { subject, draft } = readExperimentStart(proposed)!;
+        const edited = { ...draft, aim: 'own' as const, ownAim: '001.50' };
+        expect(readExperimentStartProblem(subject, edited)).toBeNull();
+        const saved = writeExperimentStartInputs(subject, edited, proposed);
+        expect(saved.aimFor).toBe('001.50 seconds');
+        expect(saved.goodEnough).toEqual(proposed.goodEnough);
+        expect(readExperimentStart(saved)?.draft.ownAim).toBe('001.50');
+    });
+
+    it('preserves personal advice in words and refuses a number no further than good enough', () => {
+        const { subject, draft } = readExperimentStart(proposed)!;
+        const ownAim = '  Keep the main checkout under load  ';
+        const own = { ...draft, aim: 'own' as const, ownAim };
+        expect(readExperimentStartProblem(subject, own)).toBeNull();
+        const saved = writeExperimentStartInputs(subject, own, proposed);
+        expect(saved.aimFor).toBe(ownAim);
+        expect(readExperimentStart(saved)?.draft.ownAim).toBe(ownAim);
+        expect(readExperimentStartProblem(subject, { ...own, ownAim: '2' })).toBe('aim_not_further');
+        expect(readExperimentStartProblem(subject, { ...own, ownAim: '003.50' })).toBe('aim_not_further');
+    });
+
+    it('reopens a deliberately selected baseline ahead of the other versions and preserves its evidence', () => {
+        const first = { revision: 'a'.repeat(40), name: 'First', invocations: [] };
+        const baseline = { revision: 'b'.repeat(40), name: 'Baseline', invocations: [{
+            runId: 'earlier-run', invocationRecordId: 'earlier-sample', invocationAttempt: '1',
+        }] };
+        const compare = { ...proposed, mode: 'compare', versions: [first, baseline] };
+        const { subject, draft } = readExperimentStart(compare)!;
+        const saved = writeExperimentStartInputs(subject, { ...draft, baselineVersion: baseline.revision }, compare);
+        expect(saved.versions).toEqual([baseline, first]);
+        expect(readExperimentStart(saved)?.draft).toMatchObject({ baselineVersion: baseline.revision });
+    });
+
 });

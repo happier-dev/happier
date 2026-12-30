@@ -628,7 +628,8 @@ describe('workflow loop outcomes', () => {
         { value: 1.6, revision: candidateRevision }],
     });
     expect(checked).toHaveLength(2);
-    expect(projected.best).toBeUndefined();
+    expect(projected.best).toEqual(projected.attempts[1]?.readings[0]?.source.invocation);
+    expect(projected.keptVersion).toEqual({ status: 'kept', revision: candidateRevision });
     expect(projected.confirmation).toMatchObject({ status: 'did_not_hold', chosen: { reading: { value: 1.8 } },
       reading: { reading: { value: 1.6 } }, result: { comparison: { candidates: [{ absolute: {
         conditions: expect.arrayContaining([expect.objectContaining({ conditionId: cardCondition.id,

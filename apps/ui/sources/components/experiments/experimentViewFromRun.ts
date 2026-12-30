@@ -1,5 +1,6 @@
 import { z } from 'zod/mini';
 
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import type { WorkflowReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import type { ExperimentAttempt, ExperimentReading, ExperimentRun, ExperimentStep } from '@/sync/domains/workflows/experimentRun';
 import type {
@@ -96,16 +97,6 @@ function readReadingProblem(readings: readonly ExperimentReading[], step: Experi
     return undefined;
 }
 
-/** The version the evaluator settled on: the one it kept, else the one it had measured again, else the best so far. */
-function isPicked(run: ExperimentRun, attempt: ExperimentAttempt, evaluation: Evaluation | undefined): boolean {
-    const has = (address: Readonly<{ invocationRecordId: string }>) => attempt.readings.some(({ source }) => source.invocation.invocationRecordId === address.invocationRecordId);
-    const { keptVersion: kept, confirmation } = run;
-    if (kept.status === 'kept') return (attempt.revision ?? attempt.readings[0]?.source.revision) === kept.revision;
-    if (confirmation?.chosenReadings.length) return confirmation.chosenReadings.some(({ source }) => has(source.invocation));
-    if (evaluation?.selectedIndex !== undefined) return attempt.scope.index === evaluation.selectedIndex;
-    return run.mode === 'improve' && [...run.attempts].reverse().find((item) => read(evaluationSchema, item.evaluation)?.outcome === 'gain') === attempt;
-}
-
 export const readExperimentAttemptId = ({ scope }: ExperimentAttempt) => `${scope.blockId}:${scope.index}`;
 
 function toNumber(value: string | undefined): number | null {
@@ -172,6 +163,13 @@ function readEnd(run: ExperimentRun, reached: boolean, better: boolean, paused: 
     return better ? 'tries' : 'nothing_better';
 }
 
+function findAddressedAttempt(run: ExperimentRun, revision: string | undefined, address: ExperimentRun['best']): ExperimentAttempt | undefined {
+    if (revision === undefined || address === undefined) return undefined;
+    return run.attempts.find((attempt) => attempt.revision === revision && attempt.readings.some(({ source: { invocation } }) =>
+        invocation.runId === address.runId && invocation.invocationRecordId === address.invocationRecordId
+        && invocation.invocationAttempt === address.invocationAttempt));
+}
+
 /** Words and numbers for the page. Which try is best, and why one wasn't kept, was decided by the experiment's evaluator. */
 export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLabels): ExperimentView {
     const rule = run.attempts.map((attempt) => read(ruleSchema, attempt.rule)).reverse().find((item) => item !== undefined) ?? read(ruleSchema, run.rule);
@@ -189,24 +187,43 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
     const problem = (reading: ExperimentReadingProblem | undefined, step: ExperimentStep | undefined) => reading ? labels.describeReadingProblem(reading)
         : step && (step.lifecycle === 'failed' || step.lifecycle === 'cancelled') ? labels.describeUnmeasured(step) : undefined;
     const beforeProblem = beforeEstimate === null ? problem(readReadingProblem(run.baselineReadings.length ? run.baselineReadings : today?.readings ?? [], todayStep, primary, conditions), todayStep) : undefined;
-    const confirmed = run.confirmation?.status ?? null;
-    // Better in its try, measured again, and the evaluator kept none: nobody knows whether it holds.
-    const unanswered = run.keptVersion.status === 'none' && confirmed === 'not_known';
-    const confirmation = read(evaluationSchema, run.confirmation);
-    const confirmedConditions = confirmation?.comparison.candidates[0]?.absolute?.conditions;
-    const confirmedValue = toNumber(confirmation?.comparison.candidates[0]?.measurements?.find((entry) => entry.conditionId === primary?.id)?.candidate);
+    const { keptVersion, confirmation } = run;
+    const confirmed = confirmation?.status ?? null;
+    const checkedRevision = confirmation?.revision;
+    const confirmationReadings = new Map<string, ExperimentReading[]>();
+    for (const reading of confirmation?.readings ?? []) {
+        const revision = reading.source.revision;
+        if (revision === undefined) continue;
+        const readings = confirmationReadings.get(revision);
+        if (readings) readings.push(reading);
+        else confirmationReadings.set(revision, [reading]);
+    }
+    const checks = checkedRevision !== undefined && confirmationReadings.get(checkedRevision)?.length === confirmation?.readings.length
+        ? read(evaluationSchema, confirmation)?.comparison.candidates[0] : undefined;
+    const checkedValue = toNumber(checks?.measurements?.find((entry) => entry.conditionId === primary?.id)?.candidate);
+    const comparison = compared ? read(evaluationSchema, today?.evaluation) : undefined;
+    const chosen = comparison?.keepVersion !== undefined;
+    const keptAttempt = keptVersion.status === 'kept' ? findAddressedAttempt(run, keptVersion.revision, run.best) : undefined;
+    const checkedAttempt = findAddressedAttempt(run, checkedRevision, confirmation?.chosen?.source.invocation);
+    // The running page has a provisional choice while the evaluator's final result is still pending.
+    const provisional = keptVersion.status === 'pending' && !isTerminalAutomationRunStateV3(run.state)
+        ? compared ? run.attempts.find((attempt) => attempt.scope.index === comparison?.selectedIndex)
+            : run.attempts.findLast((attempt) => read(evaluationSchema, attempt.evaluation)?.outcome === 'gain')
+        : undefined;
+    const best = keptAttempt ?? provisional;
+    const bestId = best ? readExperimentAttemptId(best) : null;
+    const reached = keptAttempt !== undefined && checkedAttempt === keptAttempt && confirmed === 'held'
+        && (compared || read(evaluationSchema, keptAttempt.evaluation)?.goodEnough === true);
 
     const values = new Map<string, Readonly<{ values: readonly number[]; value: number | null }>>();
     const byRound = new Map(run.attempts.map((attempt) => [attempt.scope.index, readExperimentAttemptId(attempt)]));
     const tries: ExperimentTry[] = [];
     let current: ExperimentCurrentTry | null = null;
-    let bestId: string | null = null;
-    let reached = false;
-    let fell = false;
-    let chosen = false;
 
-    // The first compared version is the one the others are measured against.
-    const attempts = compared ? run.attempts.filter((attempt) => attempt.scope.index > 0) : run.attempts;
+    // Today is a reference unless it also has a kept decision or a new reading of its own.
+    const attempts = compared ? run.attempts.filter((attempt) => attempt !== today
+        || attempt === best || (attempt.revision !== undefined && confirmationReadings.has(attempt.revision))) : run.attempts;
+    let hadGain = false;
     for (const [position, attempt] of attempts.entries()) {
         const id = readExperimentAttemptId(attempt);
         const order = position + 1;
@@ -224,10 +241,11 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
         const base = baseId === null ? { values: beforeValues, value: evaluatedBefore ?? beforeEstimate } : values.get(baseId);
         const baseValue = evaluatedBase ?? base?.value ?? null;
         const baseValues = base?.values ?? [];
-        const best = isPicked(run, attempt, evaluation);
-        chosen ||= evaluation?.keepVersion !== undefined;
-        const again = best && run.confirmation ? readValues(run.confirmation.readings, primary) : [];
-        const againValue = again.length > 0 ? confirmedValue ?? middle(again) : null;
+        const isChecked = checkedAttempt === attempt;
+        const checkedConditions = isChecked ? checks?.absolute?.conditions : undefined;
+        const again = attempt.revision === undefined || (checkedAttempt && checkedRevision === attempt.revision && !isChecked)
+            ? [] : readValues(confirmationReadings.get(attempt.revision) ?? [], primary);
+        const againValue = again.length > 0 ? (isChecked ? checkedValue : null) ?? middle(again) : null;
         const readings: ExperimentReadings[] = [
             ...(baseValue === null ? [] : [{ label: 'before' as const, value: baseValue, values: baseValues }]),
             ...(value === null ? [] : [{ label: 'with' as const, value, values: measured }]),
@@ -239,52 +257,46 @@ export function readExperimentView(run: ExperimentRun, labels: ExperimentViewLab
             current = { ...shared, stage: readStage(attempt), readingsDone: measured.length, readingsTotal: Math.max(admitted?.repeats ?? 1, measured.length) };
             continue;
         }
-        const settled = readOutcome(candidate, compared ? best : evaluation?.outcome === 'gain', value, compared);
-        const outcome = best && settled === 'kept' && confirmed === 'did_not_hold' ? 'not_confirmed' : settled;
-        const didNotHold = outcome === 'not_confirmed';
-        const improved = settled === 'kept' && candidate?.comparison !== 'tie' && candidate?.comparison !== 'worse' || compared && outcome === 'worse' && candidate?.comparison === 'better';
-        if (best) {
-            bestId = didNotHold ? baseId : id;
-            fell = didNotHold;
-            reached = !didNotHold && (compared || evaluation?.goodEnough === true);
-        }
+        const gain = evaluation?.outcome === 'gain';
+        hadGain ||= gain;
+        const kept = best === attempt;
+        const didNotHold = isChecked && confirmed === 'did_not_hold';
+        const unanswered = isChecked && confirmed === 'not_known' && keptVersion.status !== 'pending';
+        const outcome = didNotHold || (!kept && unanswered) ? 'not_confirmed'
+            : readOutcome(candidate, kept || (!compared && gain), value, compared);
+        const improved = compared ? candidate?.comparison === 'better' : gain;
+        const conditionStatus = (id: string) => {
+            const fresh = checkedConditions?.find((entry) => entry.conditionId === id && entry.status !== 'not_known');
+            return fresh ?? attempt.conditions.find((entry) => entry.id === id)?.result;
+        };
         const mustStay = conditions.filter((condition) => condition.mustStay).map((condition): ExperimentMustStay => {
-            const verdict = attempt.conditions.find((entry) => entry.id === condition.id)?.result;
-            // What measuring it again found out about the best one counts over what was found first.
-            const again = best ? confirmedConditions?.find((entry) => entry.conditionId === condition.id && entry.status !== 'not_known') : undefined;
-            const status = again?.status ?? verdict?.status;
-            const cases = verdict?.cases?.filter((entry) => entry.status === 'not_met').map((entry) => entry.caseId) ?? [];
-            const detail = (again ?? verdict)?.detail ?? cases.join(', ');
-            return { id: condition.id, name: condition.name, state: status === 'met' ? 'held' : status === 'not_met' ? 'broke' : 'unknown', ...(detail ? { detail } : {}) };
+            const verdict = conditionStatus(condition.id);
+            const cases = verdict && 'cases' in verdict ? verdict.cases?.filter((entry) => entry.status === 'not_met').map((entry) => entry.caseId) : undefined;
+            const detail = verdict?.detail ?? cases?.join(', ');
+            return { id: condition.id, name: condition.name, state: verdict?.status === 'met' ? 'held' : verdict?.status === 'not_met' ? 'broke' : 'unknown', ...(detail ? { detail } : {}) };
         });
         const firstBroke = mustStay.find((entry) => entry.state === 'broke');
+        const unmet = (didNotHold || attempt === keptAttempt || compared)
+            ? conditions.find((condition) => conditionStatus(condition.id)?.status === 'not_met') : undefined;
         const cost = labels.describeUsage(attempt);
         const reason = outcome === 'unmeasured' ? problem(measured.length ? undefined : readReadingProblem(attempt.readings, attempt.measurement, primary, conditions), attempt.measurement) ?? labels.describeUnmeasured(attempt)
-            ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined) : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
-            : outcome === 'kept' && best && unanswered ? labels.unanswered : undefined;
+            ?? (beforeProblem && measured.length ? labels.nothingToCompare : undefined)
+            : outcome === 'broke' && firstBroke ? labels.brokeName(firstBroke.name)
+                : unanswered ? labels.unanswered : unmet ? labels.brokeName(unmet.name) : undefined;
         values.set(id, { values: measured, value });
         tries.push({
-            ...shared, value: outcome === 'unmeasured' ? null : didNotHold ? againValue ?? value : value, outcome,
+            ...shared, value: outcome === 'unmeasured' ? null : outcome === 'not_confirmed' && !kept ? againValue ?? value : value, outcome,
             ...(build ? { lesson: build.lesson } : {}), ...(mustStay.length ? { mustStay } : {}), ...(improved ? { improved } : {}),
             ...(attempt.revision ? { revision: attempt.revision.slice(0, 7) } : {}), ...(cost ? { cost } : {}), ...(reason ? { reason } : {}),
         });
     }
 
-    if (compared && fell) {
-        // The chosen version didn't hold: the only other one that is better than today is what remains.
-        const others = tries.flatMap((item, index) => item.improved && item.outcome !== 'not_confirmed' ? [index] : []);
-        if (others.length === 1) {
-            tries[others[0]!] = { ...tries[others[0]!]!, outcome: 'kept' };
-            bestId = tries[others[0]!]!.id;
-        }
-    }
-
-    const end = readEnd(run, reached, bestId !== null || fell, labels.paused);
+    const end = readEnd(run, reached, bestId !== null || hadGain || confirmed !== null, labels.paused);
     const endReason = end === 'failed' && run.endReason && 'code' in run.endReason ? labels.describeUnmeasured({ reason: run.endReason }) : undefined;
     const objective = [run.rule, ...run.attempts.map((attempt) => attempt.rule)].map((step) => objectiveSchema.safeParse(step?.input).data?.objective).find((item) => item !== undefined);
     return {
         title: objective ?? labels.title, measure, before: { value: evaluatedBefore ?? beforeEstimate, readings: beforeValues, ...(beforeProblem ? { problem: beforeProblem } : {}) }, tries, current, bestId,
-        ...(compared ? { compared } : {}), ...(chosen && !fell ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
+        ...(compared ? { compared } : {}), ...(chosen ? { chosen } : {}), maxTries: labels.maxTries, reached, paused: labels.paused, end, ...(endReason ? { endReason } : {}), confirmed,
         ...(end === null && run.endReason !== undefined ? { triesOver: true } : {}),
         ...(run.confirmation?.measurementSource === 'independent' ? { confirmedByOwnCheck: true } : {}),
         ...(labels.spending ? { spending: labels.spending } : {}),

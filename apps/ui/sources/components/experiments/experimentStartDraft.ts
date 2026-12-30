@@ -37,6 +37,7 @@ export type ExperimentStartDraft = Readonly<{
     way: ExperimentWay;
     /** Compare only: the versions to measure. */
     versions: readonly string[];
+    baselineVersion?: string;
     mustStay: readonly string[];
     maxTries: string;
     hours: number;
@@ -92,6 +93,15 @@ export function listExperimentAims(subject: ExperimentStartSubject, draft: Exper
     return ['enough', ...further, 'own'];
 }
 
+export function listExperimentComparisonVersions(subject: ExperimentStartSubject, draft: ExperimentStartDraft): readonly string[] {
+    const known = new Set(subject.versions.map((version) => version.id));
+    const selected = [...new Set(draft.versions.filter((id) => known.has(id)))];
+    const baseline = draft.baselineVersion;
+    return baseline !== undefined && selected.includes(baseline)
+        ? [baseline, ...selected.filter((id) => id !== baseline)]
+        : selected;
+}
+
 export type ExperimentStartProblem =
     'objective_missing' | 'good_enough_missing' | 'good_enough_already' | 'unit_missing' | 'script_missing' | 'aim_not_further' | 'tries_missing' | 'versions_missing';
 
@@ -103,7 +113,7 @@ export function readExperimentStartProblem(subject: ExperimentStartSubject, draf
     if (subject.now !== null && !isBetter(draft, enough, subject.now)) return 'good_enough_already';
     if (draft.unit.trim() === '') return 'unit_missing';
     if (draft.measurement?.trim() === '') return 'script_missing';
-    if (draft.way === 'compare') return draft.versions.length < 2 ? 'versions_missing' : null;
+    if (draft.way === 'compare') return listExperimentComparisonVersions(subject, draft).length < 2 ? 'versions_missing' : null;
     if (draft.way === 'keep_trying') {
         if (draft.aim === 'own') {
             const aim = readExperimentNumber(draft.ownAim);

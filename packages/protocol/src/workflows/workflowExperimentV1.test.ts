@@ -49,3 +49,84 @@ describe('Experiment measurement admission', () => {
     expect(WorkflowExperimentInputV1Schema.safeParse({ ...input, conditions: [withSource] }).success).toBe(false);
   });
 });
+
+const speed = { kind: 'measure', id: 'speed', name: 'Page speed', mustStay: false, proof: 'self',
+  measure: 'latency', subject: 'home', unit: 's', comparator: 'lt', target: '2', precision: 1 } as const;
+
+const comparisonVersion = (index: number, value: number, suffix = '') => {
+  const reading = {
+    reading: { ...observation, value },
+    source: { invocation: { ...invocation, invocationRecordId: `sample-${index}${suffix}` },
+      revision: String(index + 1).repeat(40), environment: 'local', runner: 'machine' },
+  };
+  return { index, revision: reading.source.revision, readings: [reading], checks: [] };
+};
+
+function experiment(input: unknown) {
+  return executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(input),
+    async () => undefined, async () => undefined);
+}
+
+describe('Experiment choice', () => {
+  it('reports an improvement short of the target without selecting it for confirmation', async () => {
+    const versions = [comparisonVersion(0, 3.4), comparisonVersion(1, 2.4)];
+    const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,
+      versions, keepVersion: '' });
+    expect(compared).toMatchObject({ comparison: { candidates: [{
+      comparison: 'better', absolute: { status: 'not_met' },
+    }] } });
+    expect(compared).not.toHaveProperty('selectedIndex');
+    expect(compared).not.toHaveProperty('best');
+  });
+
+  async function select(chosen: ReturnType<typeof comparisonVersion>, confirmation = '') {
+    const baseline = comparisonVersion(0, 3.4);
+    const compared = await experiment({ phase: 'evaluate_compared', conditions: [speed], repeats: 1,
+      versions: [baseline, chosen], keepVersion: chosen.revision });
+    const selection = await experiment({ phase: 'select', compared, compareRule: {
+      conditions: [speed], repeats: 1, measurement: './measure', confirmation, confirmationReset: '',
+    } });
+    if (!selection || !('selection' in selection)) throw new Error('Expected the explicitly chosen version to be admitted');
+    return selection.selection;
+  }
+
+  it('reopens the explicitly selected revision with the unmet condition after a fresh reading', async () => {
+    const chosen = comparisonVersion(1, 2.4);
+    const selection = await select(chosen);
+    const fresh = comparisonVersion(1, 2.5, '-confirmation');
+    const confirmed = await experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': fresh.readings[0] } },
+    ] });
+    expect(confirmed).toMatchObject({ status: 'did_not_hold', keptVersion: { status: 'kept', revision: chosen.revision,
+      invocation: chosen.readings[0]!.source.invocation },
+      comparison: { candidates: [{ absolute: { conditions: [{ conditionId: 'speed', status: 'not_met' }] } }] },
+    });
+    const retained = JSON.parse(JSON.stringify(confirmed));
+    await expect(experiment({ phase: 'finish', mode: 'compare',
+      keptVersion: retained.keptVersion })).resolves.toMatchObject({ keptVersion: retained.keptVersion });
+  });
+
+  it('does not attach another revision’s condition verdict to the chosen revision', async () => {
+    const chosen = comparisonVersion(1, 2.4);
+    const selection = await select(chosen);
+    const other = comparisonVersion(2, 1.4);
+    await expect(experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': other.readings[0] } },
+    ] })).resolves.toMatchObject({ status: 'not_known',
+      keptVersion: { status: 'kept', revision: chosen.revision },
+      readings: other.readings, comparison: { candidates: [] },
+    });
+  });
+
+  it('uses the separately agreed command for confirmation', async () => {
+    const chosen = comparisonVersion(1, 1.8);
+    const selection = await select(chosen, './agreed-confirmation');
+    const fresh = comparisonVersion(1, 1.5, '-confirmation');
+    await expect(experiment({ phase: 'confirm', selection, measurements: [
+      { results: { 'confirm-measure-evidence': fresh.readings[0] } },
+    ] })).resolves.toMatchObject({ status: 'held', measurementSource: 'independent',
+      keptVersion: { status: 'kept', revision: chosen.revision },
+      comparison: { candidates: [{ absolute: { status: 'met' } }] },
+    });
+  });
+});
