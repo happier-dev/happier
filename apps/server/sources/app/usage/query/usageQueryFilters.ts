@@ -77,5 +77,5 @@ export function canMatchUsageFilters(row: UsageFilterRow & Pick<ScopedUsageContr
 export type WorkflowRunUsageFilters = Readonly<{ workflowRunIds: readonly string[] }>;
 
 export function workflowRunUsageWhere(workflowRunIds: readonly string[]) {
-    return { workflowRunId: { in: [...workflowRunIds] }, scope: 'turn_delta', isCumulative: false } as const;
+    return { workflowRunId: { in: [...workflowRunIds] }, scope: 'turn_delta' as const, isCumulative: false };
 }
