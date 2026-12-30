@@ -3907,7 +3907,7 @@ describe('WorkflowRunScreen', () => {
     const SUITE_ID = '33333333-3333-4333-8333-333333333333';
     const REPOSITORY_SUITE = 'repo:.happier/workflows/nightly.yaml';
     it.each([
-        ['a saved suite', SUITE_ID, { kind: 'inline' }, { kind: 'inline', sourceArtifactId: SUITE_ID }],
+        ['a saved suite started inline', SUITE_ID, { kind: 'inline', sourceArtifactId: SUITE_ID }, { kind: 'inline', sourceArtifactId: SUITE_ID }],
         ['a repository suite', null, { kind: 'repo', workflow: REPOSITORY_SUITE, digest: 'a'.repeat(64) }, { kind: 'repo', workflow: REPOSITORY_SUITE }],
         ['steps that were never saved', null, { kind: 'inline' }, null],
     ] as const)('starts a new Run with only the tests that failed in this one: %s', async (_name, sourceArtifactId, accepted, sent) => {

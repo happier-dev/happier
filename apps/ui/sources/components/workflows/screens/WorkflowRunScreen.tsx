@@ -37,7 +37,7 @@ import type {
 import type {
     WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
-import type { WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { isInternalTaskReferenceV1 } from '@happier-dev/triage-protocol/v1';
 import { createWorkflowRunUsageAccumulatorV1, isWorkflowNotSetUpCodeV1, WORKFLOW_TESTS_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { EXECUTION_RUN_PERMISSION_RESPOND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -534,11 +534,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     const firstFailedReadRef = React.useRef<AbortController | null>(null);
     const detail = cachedRow?.detail;
     const observedSource = detail?.acceptedContext?.source;
-    const observedSourceArtifactId = cachedRow?.summary?.sourceArtifactId ?? (
-        observedSource?.kind === 'saved' || observedSource?.kind === 'automation'
-            ? observedSource.definitionId ?? null
-            : null
-    );
+    const observedSourceArtifactId = cachedRow?.summary?.sourceArtifactId
+        ?? (observedSource === undefined ? undefined : readWorkflowSourceDefinitionId(observedSource)) ?? null;
     // Revocation clears private content, but this mounted Run still demands
     // its admitted source's grant changes. Retain only that routing identity.
     const demandedSourceRef = React.useRef({ contentIdentity, sourceArtifactId: observedSourceArtifactId });
@@ -2489,7 +2486,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; routeTarget?: Workflo
     // Only an open, stopped step of a test has one; its card finds the searches made for it.
     const authoredDefinition = detail?.authoredDefinition ?? visibleDefinition;
     const repairableDefinition = summary !== null && authoredDefinition !== null && visibleAcceptedContext !== null
-        && workflowRunCanBeRepaired(summary, authoredDefinition, visibleAcceptedContext.source.kind) ? authoredDefinition : null;
+        && workflowRunCanBeRepaired(summary, authoredDefinition, visibleAcceptedContext.source, visibleReplay !== undefined || visibleTestStep !== undefined)
+        ? authoredDefinition : null;
     const invocationHistoryComplete = (invocationWindow?.loaded ?? false) && invocationWindow?.nextCursor == null;
     const missingControl = React.useMemo(() => repairableDefinition === null || selectedInvocationId === null ? null
         : readWorkflowMissingControl({ definition: repairableDefinition, children: visibleAcceptedContext?.frozenChildren ?? {},

@@ -5,14 +5,13 @@ import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { internalTaskAddressFromRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows/workflowPluginSourceContractV1';
-import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunStartRequestV1, type WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowTestSelectionRequestV1 } from '@happier-dev/protocol/workflows/workflowTestSelectionV1';
 import type { WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
 
 import type { WorkflowRunComposerModalProps } from '@/components/workflows/run/useWorkflowRunComposerModal';
 import { useWorkflowRunNowController, withWorkflowStartVisibility, type WorkflowRunNowRequest, type WorkflowReviewedSetup } from '@/components/workflows/run/useWorkflowRunNowController';
 import type { WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
-import type { WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { randomUUID } from '@/platform/randomUUID';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { useMountedRef } from '@/hooks/ui/useMountedRef';
@@ -243,8 +242,7 @@ export function useWorkflowComposerStart(params: Readonly<{
         // The composer asks only for person inputs; host-bound ones keep their defaults in the submission.
         inputs: pending.reviewedInputs,
         definition: retainedRequest?.reviewedDefinition ?? pending.entry.definition,
-        sourceArtifactId: pending.entry.source.kind === 'saved' ? pending.entry.source.definitionId
-            : pending.entry.source.kind === 'inline' ? pending.entry.source.sourceArtifactId : undefined,
+        sourceArtifactId: readWorkflowSourceDefinitionId(pending.entry.source),
         optionsConsumer: pending.entry.source.kind === 'catalog' ? { kind: 'workflow', workflow: pending.entry.source.workflow }
             : pending.entry.source.kind === 'saved' ? { kind: 'workflow', workflow: pending.entry.source.definitionId } : undefined,
         values: pending.values,

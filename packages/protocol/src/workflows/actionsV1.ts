@@ -283,6 +283,22 @@ export function readWorkflowStartSourceRunIdV1(source: z.infer<typeof WorkflowRu
   return source.kind === 'inline' ? source.testStep?.seed?.seededFromRunId ?? source.replay?.runId : undefined;
 }
 
+type WorkflowSourceIdentity = Readonly<{
+  kind: string;
+  definitionId?: string;
+  sourceArtifactId?: string;
+}>;
+
+/** The saved Workflow that a start or an accepted Run belongs to. */
+export function readWorkflowSourceDefinitionId(source: WorkflowSourceIdentity): string | undefined {
+  return source.kind === 'inline' ? source.sourceArtifactId
+    : source.kind === 'saved' || source.kind === 'automation' ? source.definitionId : undefined;
+}
+
+export function isWorkflowLocatorRepairSourceEligible(source: WorkflowSourceIdentity, seeded: boolean): boolean {
+  return !seeded && (source.kind === 'repo' || readWorkflowSourceDefinitionId(source) !== undefined);
+}
+
 /** A full rerun reopens its previous Run. An editor replay seeds a specific occurrence. */
 export function readWorkflowFullReplayRequestV1(source: z.infer<typeof WorkflowRunSourceV1Schema>) {
   return source.kind === 'inline' && source.replay?.intent !== 'from_occurrence' ? source.replay : undefined;

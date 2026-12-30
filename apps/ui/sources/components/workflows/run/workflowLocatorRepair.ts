@@ -1,4 +1,5 @@
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { isWorkflowLocatorRepairSourceEligible, type WorkflowRunAcceptedContextV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import {
     readWorkflowLocatorRepairTargetV1,
     type WorkflowLocatorRepairResultV1,
@@ -93,8 +94,8 @@ export function readWorkflowLocatorFindings(input: Readonly<{
 
 /** A repair needs a Run that is over and tests somebody saved; the executor refuses every other one. */
 export function workflowRunCanBeRepaired(run: Pick<WorkflowRunSummaryV1, 'state' | 'workflowCustodyState'>,
-    definition: Pick<WorkflowDefinitionV1, 'purpose'>, sourceKind: string): boolean {
+    definition: Pick<WorkflowDefinitionV1, 'purpose'>, source: WorkflowRunAcceptedContextV1['source'], seeded: boolean): boolean {
     return run.state === 'failed' && run.workflowCustodyState === 'settled'
         && (definition.purpose === 'test' || definition.purpose === 'suite')
-        && (sourceKind === 'repo' || sourceKind === 'saved' || sourceKind === 'automation');
+        && isWorkflowLocatorRepairSourceEligible(source, seeded);
 }

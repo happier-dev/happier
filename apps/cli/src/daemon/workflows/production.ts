@@ -93,7 +93,7 @@ import { WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnve
 import { confirmWorkflowRunTeamV1, prepareWorkflowRunDataKeyV1, resolveWorkflowRunDataKeyV1, runWorkflowRecipientKeyPreparationV1, type WorkflowRunAccountEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { ReviewStartTerminalValueV1Schema } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { isWorkflowLocatorRepairSourceEligible, WorkflowRunListResultV1Schema, WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { readWorkflowPullRequestPolicyV1, workflowChildLists, workflowDefinitionInvocationBlocksV1, walkWorkflowBlocks, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -2337,9 +2337,10 @@ async function readAutomaticLocatorRepairOccurrences(
 ): Promise<string[]> {
   const occurrences: string[] = [];
   for await (const { occurrence, insideFailedSetup, outerWorkflow } of currentWorkflowRows({ runId, deps: { store } }, 'failed')) {
-    if (insideFailedSetup || !outerWorkflow || readWorkflowTestOutcomeV1([{
+    if (insideFailedSetup) continue;
+    if (accepted.definition.purpose === 'suite' && (!outerWorkflow || readWorkflowTestOutcomeV1([{
       index: outerWorkflow, progress: outerWorkflow.reason ? { reason: { code: outerWorkflow.reason } } : {},
-    }]) !== 'failed') continue;
+    }]) !== 'failed')) continue;
     if (readWorkflowLocatorRepairTargetV1(accepted.authoredDefinition, accepted.frozenChildren, occurrence.path, occurrence.reason)) {
       occurrences.push(occurrence.recordId);
     }
@@ -3793,7 +3794,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (publicationRecovery && !publication) return result;
       const needsLocatorRepair = !publicationRecovery && run.workflowCustodyState === 'settled'
         && result.state === 'failed' && result.reason === WORKFLOW_TESTS_FAILED
-        && accepted.definition.purpose === 'suite' && accepted.definition.automaticLocatorRepair !== false
+        && (accepted.definition.purpose === 'suite' || accepted.definition.purpose === 'test')
+        && accepted.definition.automaticLocatorRepair !== false
+        && isWorkflowLocatorRepairSourceEligible(accepted.source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)
         && accepted.authorization.principal.kind !== 'api'
         && await allowsAutomaticLocatorRepair(store);
       const followUps = await params.onCommittedTransition?.({ run, result,

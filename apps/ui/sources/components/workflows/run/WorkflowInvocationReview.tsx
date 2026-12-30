@@ -12,7 +12,7 @@ import { classifyWorkflowHoldV1 } from '@happier-dev/protocol/workflows/workflow
 import { decodeExecutionRunResultObservation } from '@happier-dev/protocol/execution/runs/resultContract';
 import { registerMountedWorkflowDraftOwner } from '@/sync/ops/actions/workflowAuthoringAction';
 import type { WorkflowProgressEnvelopeV1, WorkflowRunInvocationIndexV1, WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import type { WorkflowRunAcceptedContextV1, WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowSourceDefinitionId, type WorkflowRunAcceptedContextV1, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { matchesWorkflowAcceptedDefinitionV1 } from '@happier-dev/protocol/workflows/workflowValidationV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { getWorkflowDefinition } from '@/sync/domains/workflows/workflowDefinitionActions';
@@ -157,8 +157,7 @@ export function WorkflowInvocationReview(props: Readonly<{
     const [validated, setValidated] = React.useState<Readonly<{ content: string; proposal: WorkflowDefinitionV1 | null }> | null>(null);
     const proposal = validated?.content === proposalContent ? validated?.proposal ?? null : null;
     const source = props.acceptedContext?.source;
-    const definitionId = source?.kind === 'saved' || source?.kind === 'automation' ? source.definitionId
-        : source?.kind === 'inline' ? source.sourceArtifactId : undefined;
+    const definitionId = source === undefined ? undefined : readWorkflowSourceDefinitionId(source);
     const repository = source?.kind === 'repo' ? source.workflow : undefined;
     const project = props.acceptedContext?.workspaceTarget?.project;
     const sharesRunBlock = React.useMemo(() => {

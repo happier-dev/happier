@@ -66,7 +66,7 @@ import { createWorkflowRunUsageAccumulatorV1, WORKFLOW_CODE_RUNTIME_PROBE_PHASE_
 import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowRunWaitSnapshotV1Schema, WorkflowRunListRequestV1Schema, WorkflowRunListResultV1Schema,
   WorkflowRunAcceptedContextV1Schema, WorkflowRepositoryRunReviewCustodyV1Schema,
   type WorkflowRepositoryRunReviewCustodyV1, type WorkflowRepositoryTrustSnapshotV1,
-  readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
+  isWorkflowLocatorRepairSourceEligible, readWorkflowSourceDefinitionId, readWorkflowFullReplayRequestV1, readWorkflowRunMaterializationSourceV1, type WorkflowRepositoryDefinitionGetResultV1, type WorkflowRunPrivateMetadataV1, type WorkflowRunAcceptedContextV1, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
 import { materializeWorkflowAcceptedSnapshotV1, type WorkflowRolePolicyRefusalV1, workflowStepStartsAgentV1, resolveWorkflowRunStartedByForActionCallerV1, readWorkflowAcceptedAgentStartLeavesV1, readWorkflowRunLeafStartRequestV1,
   hasUnresolvedWorkflowValueV1, bindWorkflowActionFieldV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
 import { workflowStoredContentReadErrorCodeV1, openWorkflowAcceptedSnapshotListingStoredEnvelopeV1, openWorkflowRunSealedTeamIdV1, openWorkflowRunAcceptedContentStoredEnvelopeV1, openWorkflowCheckpointStoredEnvelopeV1, openWorkflowFinalResultStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1, openWorkflowProgressSnapshotV1, openWorkflowRunDisplaySummaryStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, sealWorkflowCheckpointStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '../../workflows/workflowStoredContentV1.js';
@@ -1725,7 +1725,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       ? { kind: 'replay', ...seedAddress, ...(occurrenceReplay.targetRevision ? { targetRevision: occurrenceReplay.targetRevision } : {}) }
       : testStep ? { kind: 'test_step', ...(seedAddress ? { seed: seedAddress } : {}) } : undefined;
     if (input.testSelection?.kind === 'failed_in_run'
-      && (input.testSelection.runId === input.runId || (readSuiteDefinitionId(rawSource) === undefined && rawSource.kind !== 'repo'))) {
+      && (input.testSelection.runId === input.runId || (readWorkflowSourceDefinitionId(rawSource) === undefined && rawSource.kind !== 'repo'))) {
       throw workflowError('invalid_input');
     }
     if (replayRequest && input.subject !== undefined || replayRequest?.runId === input.runId || seedAddress?.seededFromRunId === input.runId
@@ -2785,9 +2785,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!sameStrictJsonValue(qualifyAcceptedRunSubject(accepted, accountId), subject)) accepted = { ...accepted, subject };
         replayAccepted = accepted;
       }
-      const sourceArtifactId = accepted.source.kind === 'saved' || accepted.source.kind === 'automation'
-        ? accepted.source.definitionId ?? null
-        : accepted.source.kind === 'inline' ? accepted.source.sourceArtifactId ?? replaySource?.snapshot.run.sourceArtifactId ?? null : null;
+      const sourceArtifactId = readWorkflowSourceDefinitionId(accepted.source)
+        ?? (accepted.source.kind === 'inline' ? replaySource?.snapshot.run.sourceArtifactId : undefined) ?? null;
       const census = enc.witness.mode === 'e2ee'
         ? admissionCensus ?? WorkflowRunRecipientCensusResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.census',
           runId: input.runId, sourceArtifactId, ...(visibleTeamId !== undefined ? { visibleTeamId } : {}),
@@ -3231,11 +3230,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     return invocationIds.map(id => rows.get(id)!);
   };
 
-  /** The saved suite a start or an accepted Run comes from. The App sends the reviewed steps bound to it. */
-  const readSuiteDefinitionId = (source: Readonly<{ kind: string; definitionId?: string; sourceArtifactId?: string }>) =>
-    source.kind === 'inline' ? source.sourceArtifactId
-      : source.kind === 'saved' || source.kind === 'automation' ? source.definitionId : undefined;
-
   const readPriorSuiteFailures = async (
     runId: string,
     source: Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0]['context']['source'],
@@ -3248,8 +3242,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     });
     const earlier = prior.accepted.source;
     const earlierProject = prior.accepted.workspaceTarget?.project;
-    const definitionId = readSuiteDefinitionId(source);
-    const sameSuite = definitionId !== undefined ? definitionId === readSuiteDefinitionId(earlier)
+    const definitionId = readWorkflowSourceDefinitionId(source);
+    const sameSuite = definitionId !== undefined ? definitionId === readWorkflowSourceDefinitionId(earlier)
       : source.kind === 'repo' && earlier.kind === 'repo' && source.workflow === earlier.workflow
         && earlierProject !== undefined
         && (project.workspaceRefId !== undefined ? project.workspaceRefId === earlierProject.workspaceRefId
@@ -4722,6 +4716,10 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     const currentRequester = context.actionRequestAttributionV1?.requester?.accountId ?? readActionPrincipalAccountIdV1(context)
       ?? await deps.resolveAccountId(context.signal);
     if (originalRequester !== currentRequester) throw workflowError('run_access_denied');
+    const source = accepted.source;
+    if (!isWorkflowLocatorRepairSourceEligible(source, 'executionSeed' in accepted && accepted.executionSeed !== undefined)) {
+      throw workflowError('source_unavailable');
+    }
     const project = accepted.workspaceTarget.project;
     assertRunResourceRestriction(context, { machineId: project.machineId, project }, deps.normalizeAbsolutePath);
     const child = context.executeOrdinaryChildAction;
@@ -4759,9 +4757,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const repairInput = { runId, occurrences, ...(previousSearchRunId === undefined ? {} : { previousSearchRunId }) };
 
-    const source = accepted.source;
-    const root = source.kind === 'repo' ? source.workflow
-      : source.kind === 'saved' || source.kind === 'automation' ? source.definitionId : undefined;
+    const savedId = readWorkflowSourceDefinitionId(source);
+    const root = source.kind === 'repo' ? source.workflow : savedId;
     if (!root) throw workflowError('source_unavailable');
     const targets = await Promise.all(occurrences.map(async occurrence => {
       const row = await readPriorProgress(runId, occurrence, opened, context.signal);
@@ -4772,7 +4769,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       }
       const definitionRef = target.definitionRef ?? root;
       const parsed = parseWorkflowDefinitionRefV1(definitionRef);
-      const savedRoot = target.definitionRef === null && (source.kind === 'saved' || source.kind === 'automation');
+      const savedRoot = target.definitionRef === null && savedId !== undefined;
       if (!savedRoot && parsed?.kind !== 'repo' && parsed?.kind !== 'artifact') throw workflowError('source_unavailable');
       const request = !savedRoot && parsed?.kind === 'repo' ? { workflow: definitionRef } : { definitionId: definitionRef };
       const authoredFingerprint = target.definitionRef === null
@@ -4810,7 +4807,8 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         if (!currentTarget || !item.authoredFingerprint
           || fingerprintWorkflowLocatorRepairLeafV1(currentTarget.leaf) !== item.authoredFingerprint
           || !sameStrictJsonValue(currentTarget.locator, target.locator)
-          || (target.definitionRef === null && !sameStrictJsonValue(authored, target.definition))
+          // An App Run keeps its draft, including start choices. Only the exact saved step may be repaired.
+          || (source.kind !== 'inline' && target.definitionRef === null && !sameStrictJsonValue(authored, target.definition))
           || (originalDigest !== undefined && digest !== originalDigest)
           || (originalRevision !== undefined && !sameStrictJsonValue(originalRevision, revision))) {
           throw workflowError('currentness_conflict');

@@ -6347,12 +6347,15 @@ it('starts the unassigned locator repair in a fresh Codex Session for the Run re
     prepareWorkspace: async () => ({ ok: true, workspaceTarget: { project: { ...project, checkoutRootPath: directory } } }),
   });
   const actions = createWorkflowActionExecutor({ isWorkflowFeatureEnabled: () => true, definitions: unexpectedWorkflowDefinitions(), runs: owner });
+  let canOpenSavedTest = false;
   const executor = createActionExecutor({
     ...createUnavailableActionTransportDeps(),
     workflowAction: actions,
     executeOrdinaryChildAction: async ({ actionId, input, context: childContext }) => {
       ExternalActionTargetV1Schema.parse(childContext.externalActionTarget);
       if (actionId === WORKFLOW_DEFINITION_GET_ACTION_ID_V1) {
+        expect(childContext.actionRequestAttributionV1?.requester).toEqual(requester);
+        if (!canOpenSavedTest) return { ok: false, errorCode: 'run_access_denied', error: 'run_access_denied' };
         return { ok: true, result: input.definitionId === testId ? { ...saved, definitionId: testId, definition: test } : saved };
       }
       if (actionId !== WORKFLOW_RUN_START_ACTION_ID_V1) throw new Error('Unexpected repair Action');
@@ -6367,7 +6370,7 @@ it('starts the unassigned locator repair in a fresh Codex Session for the Run re
   const claim = (storage: WorkflowRunStorageTestkit) => ({ runId: storage.run().id, attempt: 0,
     expectedRevision: storage.run().revision, accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
   await owner.execute({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, context,
-    input: { runId, source: { kind: 'saved', definitionId, revision }, executionTarget: { kind: 'session' } } })
+    input: { runId, source: { kind: 'inline', sourceArtifactId: definitionId, definition }, executionTarget: { kind: 'session' } } })
     .catch(error => { throw new Error(JSON.stringify(error)); });
   await expect(workflowDaemonProcess({ directory, storage: red, action: { executor,
     buildContext: async execution => ({ ...buildWorkflowActionContext(execution), bypassApprovals: true }),
@@ -6380,6 +6383,9 @@ it('starts the unassigned locator repair in a fresh Codex Session for the Run re
     ...context, runtimeAccountId: accountId,
     actionRequestAttributionV1: { ...context.actionRequestAttributionV1, requester: { ...requester, accountId } },
   })).resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+  await expect(executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context))
+    .resolves.toMatchObject({ ok: false, errorCode: 'run_access_denied' });
+  canOpenSavedTest = true;
   const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, input, context);
   if (!started.ok) throw new Error(JSON.stringify(started));
   expect(started.result).toMatchObject({ run: { id: searchId } });
@@ -9104,7 +9110,8 @@ it.each(['own pull request', 'approved fork'] as const)(
   },
 );
 
-it.each(['replacement verified', 'Agent not installed'] as const)('uses the schema-checked repair transport when %s', async scenario => {
+it.each(['replacement verified', 'Agent not installed', 'App suite', 'App test', 'App repair off',
+  'unbound inline', 'App saved step changed'] as const)('uses the schema-checked repair transport when %s', async scenario => {
   const {
     WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_DEFINITION_UPDATE_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1,
     WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
@@ -9140,6 +9147,8 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
   const suite: WorkflowDefinitionV1 = {
     ...test, purpose: 'suite', defaults: { agentTarget }, blocks: [{ kind: 'workflow', id: 'test', workflowRef: testId, input: {} }],
   };
+  const isApp = scenario.startsWith('App') || scenario === 'unbound inline';
+  const startedDefinitionId = scenario === 'App suite' || !isApp ? rootId : testId;
   const definitions = new Map(([[rootId, suite], [testId, test]] as const).map(([id, definition]) => [id, {
     definitionId: id, definition, revision: { headerVersion: 1, bodyVersion: 1 },
     metadata: { title: id }, access: 'owner' as const,
@@ -9230,8 +9239,16 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
       accountCurrentness: currentness, acceptedEnvelope: storage.acceptedEnvelope()! });
   };
 
-  await start({ runId, source: { kind: 'saved', definitionId: rootId, revision: readDefinition(rootId).revision }, executionTarget: { kind: 'session' } });
-  await expect(execute(runId)).resolves.toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
+  const saved = readDefinition(startedDefinitionId);
+  await start({ runId, source: isApp
+    ? { kind: 'inline', ...(scenario === 'unbound inline' ? {} : { sourceArtifactId: startedDefinitionId }),
+      definition: { ...saved.definition, defaults: { agentTarget }, automaticLocatorRepair: scenario !== 'App repair off' } }
+    : { kind: 'saved', definitionId: startedDefinitionId, revision: saved.revision },
+    executionTarget: { kind: 'session' } });
+  const automatic: { occurrences?: string[] } = {};
+  await expect(execute(runId, { onCommittedTransition: async transition => {
+    automatic.occurrences = await transition.locatorRepair?.readOccurrences();
+  } })).resolves.toMatchObject({ state: 'failed', reason: 'workflow_tests_failed' });
   const failure = stores.get(runId)?.rows().find(({ index, contentEnvelope }) => {
     if (index.lifecycle !== 'failed') return false;
     const progress = openWorkflowProgressStoredEnvelopeV1({ mode: 'plain', binding: {
@@ -9242,9 +9259,23 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
     return progress.content.invocationPath.blockId === 'save';
   });
   expect(failure).toBeDefined();
+  if (scenario === 'App saved step changed') {
+    const current = readDefinition(testId);
+    const click = test.blocks[0]!;
+    if (click.kind !== 'action') throw new Error('test_expected_click');
+    definitions.set(testId, { ...current, definition: { ...test, blocks: [{ ...click, input: {
+      ...click.input, payload: { kind: 'literal', value: { locator: { kind: 'css', selector: '#another-save' } } },
+    } }] }, revision: { ...current.revision, bodyVersion: current.revision.bodyVersion + 1 } });
+  }
   const started = await executor.execute(WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, {
     runId, occurrences: [failure!.index.id],
   }, { ...context, actionRequestId: searchRunId });
+  if (scenario === 'unbound inline' || scenario === 'App saved step changed') {
+    expect(started).toMatchObject({ ok: false,
+      errorCode: scenario === 'unbound inline' ? 'source_unavailable' : 'currentness_conflict' });
+    expect(automatic.occurrences).toEqual(scenario === 'unbound inline' ? undefined : [failure!.index.id]);
+    return;
+  }
   if (scenario === 'Agent not installed') {
     expect(started, JSON.stringify(started)).toMatchObject({
       ok: false, errorCode: 'target_unavailable', details: { reason: 'agent_not_installed' },
@@ -9254,6 +9285,7 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
     return;
   }
   expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { run: { id: searchRunId } } });
+  expect(automatic.occurrences).toEqual(scenario === 'App repair off' ? undefined : [failure!.index.id]);
 
   await expect(executor.execute('workflow.run.list', { runId: searchRunId }, context))
     .resolves.toMatchObject({ ok: true, result: { runs: [{ id: searchRunId }] } });
@@ -9311,8 +9343,13 @@ it.each(['replacement verified', 'Agent not installed'] as const)('uses the sche
 
   const accepted = await executor.execute(WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1,
     { runId: searchRunId, occurrences: repairs.map(repair => repair.occurrence) }, context);
-  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ outcome: { kind: 'updated' } }],
+  expect(accepted, JSON.stringify(accepted)).toMatchObject({ ok: true, result: { writes: [{ definitionRef: testId, outcome: { kind: 'updated' } }],
     rerun: { admission: 'created' } } });
+  const repaired = readDefinition(testId).definition;
+  expect(repaired).toEqual({ ...test, blocks: test.blocks.map(block => block.kind === 'action' ? {
+    ...block, input: { ...block.input, payload: { kind: 'literal', value: { locator } } },
+  } : block) });
+  expect(readDefinition(rootId).definition).toEqual(suite);
   const rerun = [...stores.keys()].find(id => id !== runId && id !== searchRunId);
   expect(rerun).toBeDefined();
   await expect(execute(rerun!)).resolves.toMatchObject({ state: 'succeeded' });

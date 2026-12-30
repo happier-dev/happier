@@ -9,7 +9,7 @@ import { storeWorkflowStepResult } from '@happier-dev/protocol/workflows/workflo
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { workflowDefinitionPreviewStepsV1 } from '@happier-dev/protocol/workflows';
-import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
+import { readWorkflowLocatorRepairSearchStepV1, workflowLocatorRepairDefinitionV1, workflowLocatorRepairSearchRunIdV1 } from '@happier-dev/protocol/workflows/workflowLocatorRepairV1';
 import { WorkflowProgressEnvelopeV1Schema, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { sealWorkflowProgressStoredEnvelopeV1, sealWorkflowRunAcceptedEnvelopesV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -104,7 +104,7 @@ function storedRow(runId: string, owner: string, id: string, lifecycle: 'failed'
 }
 
 /** The Home's stored Runs and saved tests: the external system. Every parser and decision above it is the shipped one. */
-function createHome(options: Readonly<{ owner?: string; stops?: number }> = {}) {
+function createHome(options: Readonly<{ owner?: string; stops?: number; savedInline?: boolean }> = {}) {
     const owner = options.owner ?? 'account-a';
     const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'account-a', encryptionMode: 'plain' });
     const saveDefinition = (id: string, definition: WorkflowDefinitionV1, bodyVersion = 1) => artifacts.replaceStoredRow({
@@ -159,9 +159,16 @@ function createHome(options: Readonly<{ owner?: string; stops?: number }> = {}) 
         },
         /** The computer asks a person before it starts anything. */
         set asksFirst(value: boolean) { asks = value; },
-        openRedRun: () => store(RED, suite, savedSource(), {}, 'failed', STOPS.slice(0, options.stops ?? 2).map((id, index) => storedRow(RED, owner, id, 'failed', index + 1, {
+        openRedRun: () => store(RED, suite, options.savedInline ? { kind: 'inline', sourceArtifactId: SUITE } : savedSource(), {}, 'failed', STOPS.slice(0, options.stops ?? 2).map((id, index) => storedRow(RED, owner, id, 'failed', index + 1, {
             blockKind: 'action', invocationPath: { blockId: 'save-filter', scope: [{ kind: 'workflow', blockId: `test-${index}` }] },
             reason: { code: 'selector_not_found', message: 'No element matches the locator.' } }))),
+        storeAutomaticSearch() {
+            const repair = { runId: RED, occurrences: [STOPS[0]] };
+            const test = clickTest(OLD);
+            const definition = workflowLocatorRepairDefinitionV1(repair, [{ occurrence: STOPS[0], definitionRef: TESTS[0],
+                leafId: 'save-filter', oldLocator: OLD, revision: { headerVersion: 1, bodyVersion: 1 } }], [test], { agentTarget: AGENT });
+            return store(workflowLocatorRepairSearchRunIdV1(RED), definition, { kind: 'inline' }, { repair }, 'running', []);
+        },
         /** The finished work of a Run, as its computer stores it before the Account's Run wake reaches the App. */
         settle: (id: string, state: 'succeeded' | 'failed', errorCode = 'workflow_tests_failed') => update(id, { state, workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:05:00.000Z',
             ...(state === 'failed' ? { errorCode } : {}) }),
@@ -290,8 +297,8 @@ async function findRepair(screen: Screen, repairs: readonly Repair[]) {
     await wake(searchId);
 }
 
-it('repairs one missing button in both tests it stopped, and only the new Run decides whether that worked', async () => {
-    await connect(createHome());
+it('repairs both called tests of a suite started inline from its saved definition, and waits for the new Run result', async () => {
+    await connect(createHome({ savedInline: true }));
     const screen = await openStep();
     await says(screen, 'unsearched.title');
     expect(said(screen, 'headline')).toContain('notFound Save filter');
@@ -331,6 +338,16 @@ it('repairs one missing button in both tests it stopped, and only the new Run de
     const again = await openStep(STOPS[1]);
     await says(again, 'passed.title');
     expect(home.starts).toHaveLength(2);
+});
+
+it('shows the automatic search linked to a suite started inline from its saved definition', async () => {
+    await connect(createHome({ savedInline: true, stops: 1 }));
+    await home.storeAutomaticSearch();
+    const screen = await openStep();
+    await says(screen, 'looking.title');
+    await screen.pressByTestIdAsync(`${CARD}-open-search`);
+    expect(JSON.stringify(routerSpy.push.mock.calls)).toContain(searchId);
+    expect(home.starts).toEqual([]);
 });
 
 it('says why a search stopped and leads to it, because looking again alone may not help', async () => {
