@@ -21,6 +21,31 @@ function createNativeListenerBoundary() {
 }
 
 describe('protected Home endpoint supervision', () => {
+    it.each([80, 8443])('keeps the native direct HTTPS endpoint on port %i through resume', async (port) => {
+        const scope = { origin: `https://home.example.test:${port}`, bindingId: 'original' };
+        let open = false;
+        const endpoints = createHomeCertificateEndpointSupervisor({
+            async startEndpoint() {
+                open = true;
+                return { handle: 'direct', port, capability: 'admission', direct: true };
+            },
+            async stopEndpoint() { open = false; },
+            async isEndpointListening(origin, bindingId, requestedPort) {
+                return open && origin === scope.origin && bindingId === scope.bindingId && requestedPort === port;
+            },
+        });
+
+        const endpoint = await endpoints.acquire(scope);
+        const url = `${scope.origin}/home/v1/features`;
+        expect(endpoint.requestUrl(url)).toBe(url);
+
+        endpoints.markSuspended();
+        await expect(endpoints.markForeground()).resolves.toEqual([]);
+        expect(endpoint.socketDial(url).endpoint).toBe(url);
+        await endpoint.release();
+        expect(open).toBe(false);
+    });
+
     it('never gives a returning Home a native handle that the last holder is already closing', async () => {
         const native = createNativeListenerBoundary();
         let finishStop!: () => void;
