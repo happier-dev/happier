@@ -43,7 +43,7 @@ describe('Broker repair setup command', () => {
                         sealedAnswer: mode === 'answer substituted' ? encodeBase64(randomBytes(64), 'base64url') : sealedAnswer };
                 },
             });
-            if (mode === 'intact') expect(result).toEqual({ ok: true, publicKey: checked, command: `sudo happier machine repair-access install '${checked}'` });
+            if (mode === 'intact') expect(result).toEqual({ ok: true, publicKey: checked, command: `sudo "$(command -v happier)" machine repair-access install '${checked}'` });
             else expect(result).toEqual({ ok: false, error: 'setup_proof_invalid' });
         });
 });

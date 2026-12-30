@@ -2,9 +2,17 @@ import { MANAGED_REPAIR_SSH_USER, ManagedRepairPublicKeyV1Schema } from '@happie
 
 const usage = 'Usage: happier machine repair-access remove | install <public-key> [daemon-pid]';
 
+/** The one Happier daemon running in this computer's Homes. The installer still proves that it is a user service. */
+async function findRunningDaemonPid(): Promise<number | undefined> {
+    const { listDaemonStatusesForAllKnownServers } = await import('@/daemon/multiDaemon');
+    const pids = new Set((await listDaemonStatusesForAllKnownServers()).flatMap(({ daemon }) =>
+        daemon.running && daemon.pid !== null ? [daemon.pid] : []));
+    return pids.size === 1 ? [...pids][0] : undefined;
+}
+
 export async function runMachineRepairAccessCommand(args: readonly string[]): Promise<number> {
     if (args.length === 1 && (args[0] === '--help' || args[0] === '-h')) {
-        process.stdout.write(`${usage}\nRun this command as root on the computer. For the first install, supply the running Happier daemon PID if prompted.\n`);
+        process.stdout.write(`${usage}\nRun this command as root on the computer. The first install finds the running Happier service itself. Supply its daemon PID only if several run here.\n`);
         return 0;
     }
     const [command, publicKey, pid] = args;
@@ -33,13 +41,18 @@ export async function runMachineRepairAccessCommand(args: readonly string[]): Pr
         }
         const native = await import('@happier-dev/cli-common/machineSetup');
         const { terminateProcessTree } = await import('@/processes/terminate/terminateProcessTree');
-        return applyManagedSshRepairAccess({ kind: 'install', repairPublicKey: publicKey }, {
-            manualBrokerInstall: { daemonPid },
+        const install = (servicePid: number | undefined) => applyManagedSshRepairAccess({ kind: 'install', repairPublicKey: publicKey }, {
+            manualBrokerInstall: { daemonPid: servicePid },
             readEffectiveSshPolicy: () => native.readNativeEffectiveSshPolicy(
                 (executable, args, env, inputBytes, discardOutput) => native.runMachineSetupNativeCommand(
                     { executable, args, env, inputBytes, discardOutput }, { terminateOnAbort: terminateProcessTree }),
                 { user: MANAGED_REPAIR_SSH_USER, host: 'localhost', address: '127.0.0.1' }),
         });
+        const installed = await install(daemonPid);
+        if (daemonPid !== undefined || installed.status !== 'refused' || installed.reason !== 'unsupported_repair_service') return installed;
+        // Without an earlier install the installer needs the running service.
+        const runningPid = await findRunningDaemonPid();
+        return runningPid === undefined ? installed : install(runningPid);
     })() : await applyManagedSshRepairAccess({ kind: 'remove' });
     if (result.status === 'installed') {
         process.stdout.write(`${result.hostPublicKey}\n`);
@@ -52,7 +65,7 @@ export async function runMachineRepairAccessCommand(args: readonly string[]): Pr
     const reason = result.status === 'refused' ? result.reason : 'repair_access_apply_failed';
     process.stderr.write(`${reason}\n`);
     if (validInstall && pid === undefined && reason === 'unsupported_repair_service') {
-        process.stderr.write('If Happier is running as a systemd user service, rerun with its daemon PID after the public key.\n');
+        process.stderr.write('Sign in as the person who runs Happier here, check that its service is running, and run this command again. If several Happier services run here, add the daemon PID of the right one after the public key.\n');
     }
     return 1;
 }

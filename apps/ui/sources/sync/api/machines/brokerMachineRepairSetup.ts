@@ -20,6 +20,9 @@ import { openBrokerAnswerV1 } from '@happier-dev/protocol/broker/brokerOAuthV1';
 import { sealBrokerOperandV1 } from '@happier-dev/protocol/broker/brokerOperandV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
+/** What a person runs on the server. sudo doesn't search ~/.local/bin, where Happier's installer puts the command. */
+export const repairAccessCommand = (args: string) => `sudo "$(command -v happier)" machine repair-access ${args}`;
+
 export async function prepareBrokerMachineRepairSetup(input: Readonly<{
     scope: BrokerMachineRepairScopeV1;
     wrappingKey: Readonly<{ keyId: string; publicKey: string }>;
@@ -51,7 +54,7 @@ export async function prepareBrokerMachineRepairSetup(input: Readonly<{
             reply.data.sealedAnswer, BrokerMachineRepairSetupAnswerV1Schema);
         if (!checked || checked.homeId !== scope.homeId || checked.accountId !== scope.accountId
             || checked.machineId !== scope.machineId || checked.publicKey !== reply.data.publicKey) return refusal;
-        return { ok: true as const, publicKey: checked.publicKey, command: `sudo happier machine repair-access install '${checked.publicKey}'` };
+        return { ok: true as const, publicKey: checked.publicKey, command: repairAccessCommand(`install '${checked.publicKey}'`) };
     } finally {
         answerKey.fill(0);
     }

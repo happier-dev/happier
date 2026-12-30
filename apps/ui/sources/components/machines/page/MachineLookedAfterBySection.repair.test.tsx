@@ -397,7 +397,7 @@ describe('Repair over SSH on a server the Home looks after', () => {
     await view.screen.pressByTestIdAsync(`${ROW}.turnOff`);
     await view.settle(() => expect(view.has('machine-repair.submit')).toBe(true));
     await view.screen.pressByTestIdAsync('machine-repair.submit');
-    await view.settle(() => expect(view.screen.getTextContent()).toContain('sudo happier machine repair-access remove'));
+    await view.settle(() => expect(view.screen.getTextContent()).toContain('sudo "$(command -v happier)" machine repair-access remove'));
     expect(view.sent('/v1/machines/repair/disable')).toEqual([{ machineId: 'vps' }]);
     expect(view.applied).toEqual([]);
     expect(view.text(ROW)).toContain(t('common.off'));

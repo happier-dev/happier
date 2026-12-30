@@ -12,6 +12,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { Modal, type CustomModalInjectedProps } from '@/modal';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
+import { repairAccessCommand } from '@/sync/api/machines/brokerMachineRepairSetup';
 import { t } from '@/text';
 
 const NAMES = { machineName: 'hetzner-vps', homeName: 'Homelab' };
@@ -65,16 +66,20 @@ const passwordQuestion = (adminUsername: string): QualifiedActionOperation => ({
     } as unknown as ActionOperationSnapshotV1,
 } as QualifiedActionOperation);
 
-type SheetState = Readonly<{ mode: MachineRepairSheetMode; phase: () => MachineRepairSetupPhase; online?: boolean; replacesAccess?: boolean }>;
+type SheetState = Readonly<{ mode: MachineRepairSheetMode; phase: () => MachineRepairSetupPhase; online?: boolean; replacesAccess?: boolean; keyService?: boolean }>;
 const form = (refusal: string | null) => (): MachineRepairSetupPhase => ({ kind: 'form', refusal });
 const running = (operation: () => QualifiedActionOperation | null) => (): MachineRepairSetupPhase =>
     ({ kind: 'running', approvalPending: false, operation: operation() });
+const SPECIMEN_KEY = `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB${'q7Zk2mXw'.repeat(5)}Ys`;
 const SHEETS: Readonly<Record<string, SheetState>> = {
     setup: { mode: 'install', phase: form(null) },
     again: { mode: 'install', phase: form(null), replacesAccess: true },
     running: { mode: 'install', phase: running(() => null) },
     password: { mode: 'install', phase: running(() => passwordQuestion('deploy')) },
     refused: { mode: 'install', phase: form('unsupported_sshd_configuration') },
+    'key-service': { mode: 'install', phase: form(null), keyService: true },
+    'key-service-command': { mode: 'install', keyService: true, phase: () => ({ kind: 'broker-command', publicKey: SPECIMEN_KEY,
+        command: repairAccessCommand(`install '${SPECIMEN_KEY}'`), refusal: null, pending: false }) },
     'admin-off': { mode: 'install', phase: form('mode_none') },
     'turn-off': { mode: 'remove', phase: form(null) },
     'turn-off-offline': { mode: 'remove', phase: form(null), online: false },
@@ -88,12 +93,12 @@ const INBOX: Readonly<Record<string, () => QualifiedActionOperation>> = {
 export const MACHINE_REPAIR_SPECIMEN_SHEETS = [...Object.keys(SHEETS), ...Object.keys(INBOX)];
 
 function SpecimenSheet(props: CustomModalInjectedProps & Readonly<{ sheet: string }>) {
-    const { mode, phase, online = true, replacesAccess = false } = SHEETS[props.sheet]!;
+    const { mode, phase, online = true, replacesAccess = false, keyService } = SHEETS[props.sheet]!;
     const [address, setAddress] = React.useState('vps.example.com');
     const [port, setPort] = React.useState('22');
     const fixed = React.useMemo(phase, [phase]);
     return <MachineRepairSheetView {...NAMES} mode={mode} phase={fixed} online={online} replacesAccess={replacesAccess} address={address} port={port}
-        onAddress={setAddress} onPort={setPort} onInstall={nothing} onRemove={nothing} onAdminAccess={nothing} onClose={props.onClose} setChrome={props.setChrome} />;
+        broker={keyService ? { installationId: 'specimen' } : undefined} onAddress={setAddress} onPort={setPort} onInstall={nothing} onRemove={nothing} onAdminAccess={nothing} onClose={props.onClose} setChrome={props.setChrome} />;
 }
 
 /**

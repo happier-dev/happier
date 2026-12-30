@@ -18,6 +18,7 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { ModalCardFooterActions } from '@/modal/components/card/ModalCardFooterActions';
 import { useFlowSheetGutterPx } from '@/modal/components/card/ModalCardFrame';
 import { readActionOperationSudoPrompt } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { repairAccessCommand } from '@/sync/api/machines/brokerMachineRepairSetup';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useMachineField } from '@/sync/store/hooks';
 import { useRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
@@ -40,7 +41,7 @@ type SheetFacts = Readonly<{
 type Props = SheetFacts & Readonly<{ serverId: string; machineId: string; onChanged: () => void }>;
 
 const TEST_ID = 'machine-repair';
-const REMOVE_COMMAND = 'sudo happier machine repair-access remove';
+const REMOVE_COMMAND = repairAccessCommand('remove');
 
 const SHEET_CHROME = { kind: 'card', header: 'question', phonePresentation: 'sheet', scrollHost: 'bounded', bodyScroll: 'auto',
     dimensions: { size: 'md' }, testID: `${TEST_ID}-sheet` } as const;
@@ -112,6 +113,7 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
     const [hostKeyInput, setHostKeyInput] = React.useState('');
     const hostKey = ManagedRepairHostKeyV1Schema.safeParse(hostKeyInput.trim());
     const fingerprint = hostKey.success ? computeSshHostKeyFingerprint(hostKey.data.split(' ')[1]!) : null;
+    const wrongHostKey = hostKeyInput.trim() !== '' && !fingerprint;
     const leftover = phase.kind === 'leftover';
     const operation = running ? phase.operation : null;
     const question = operation ? readActionOperationSudoPrompt(operation.snapshot) : null;
@@ -182,12 +184,14 @@ export function MachineRepairSheetView(props: SheetFacts & Pick<CustomModalInjec
                 ) : null}
                 {brokerCommand ? (
                     <View style={styles.command}>
-                        <Text variant="body">{t('alwaysOnLookAfter.repair.brokerInstall')}</Text>
+                        <Text variant="body">{t('alwaysOnLookAfter.repair.brokerInstall', names)}</Text>
                         <CodeBlockView code={brokerCommand.command} language="bash" wrap showHeaderRow={false} showCopyButton
                             scrollTestID={`${TEST_ID}.command`} />
-                        <HappierField label={t('alwaysOnLookAfter.repair.brokerHostKey')} theme={fieldTheme}>
+                        <HappierField label={t('alwaysOnLookAfter.repair.brokerHostKey')} theme={fieldTheme}
+                            hint={wrongHostKey ? undefined : t('alwaysOnLookAfter.repair.brokerHostKeyHint')}
+                            issue={wrongHostKey ? t('alwaysOnLookAfter.repair.brokerHostKeyHint') : undefined}>
                             <HappierTextField testID={`${TEST_ID}.hostKey`} label={t('alwaysOnLookAfter.repair.brokerHostKey')}
-                                value={hostKeyInput} autoCapitalize="none" disabled={pending} theme={fieldTheme} onChangeText={setHostKeyInput} />
+                                value={hostKeyInput} placeholder="ssh-ed25519 AAAA…" autoCapitalize="none" disabled={pending} theme={fieldTheme} onChangeText={setHostKeyInput} />
                         </HappierField>
                         {fingerprint ? <Text variant="body">{t('alwaysOnLookAfter.repair.brokerConfirm', {
                             address: address.trim().toLowerCase(), port: String(port), fingerprint,

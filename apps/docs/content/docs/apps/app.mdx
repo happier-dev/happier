@@ -235,14 +235,14 @@ While the row says **On**, choose **Restart Happier** or **Reboot server** at an
 **Turn off** deletes the key at your Home at once. If the server is online, Happier removes the access there too, which you approve once. If it is offline, run this on the server later:
 
 ```bash
-sudo happier machine repair-access remove
+sudo "$(command -v happier)" machine repair-access remove
 ```
 
 After an automatic SSH repair, Inbox Updates tells you when Happier comes back or misses the return deadline.
 
 On a Home using the private Broker in the 0.3 development build, **Restart Happier** uses the Broker's SSH access. A compatible new cloud computer gets that access at first boot. If the repair row says the computer was made before the private service was turned on, make a new computer to get repair. You can keep using or delete the older computer.
 
-For a personally enrolled Linux server, choose **Set up** or **Set up again**, enter its address and port, then choose **Get install command**. Run the verified command on the server. For a first installation, follow the prompt to append the PID of the Happier systemd user service. Paste the SSH host key printed by the command. Check the address and fingerprint shown in the App, then choose **Restart Happier**. If the first connection is interrupted, you can retry setup. Existing Home repair access is kept until the Broker has connected successfully.
+For a personally enrolled Linux server, choose **Set up** or **Set up again**, enter its address and port, then choose **Get install command**. Run the verified command on the server, signed in as the person who runs Happier there. It finds the running Happier service itself. If several Happier services run on that server, it asks you to add the daemon PID of the right one. Paste the last line the command prints, the server's SSH host key. Check the address and fingerprint shown in the App, then choose **Restart Happier**. If the first connection is interrupted, you can retry setup. Existing Home repair access is kept until the Broker has connected successfully.
 
 **Settings → Notifications → Types → Machines** controls phone push for machine vitals, Memory Guard and service health. The Inbox and each machine's alert rules and offline enrollment are managed separately. An authorized agent can change this push topic without an open app.
 
