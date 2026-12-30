@@ -952,7 +952,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `action.spec.get`
 
-**Get action spec** — Get a Happier action spec, hints, examples and invoking Session context. Agent, MCP and CLI results reference named schemaSections: retrieve a section only with the same id and a returned schemaPath of /inputSchema/definitions/&lt;name&gt;, /outputSchema/definitions/&lt;name&gt; or /completion/terminalOutputSchema (what a waiting call finally returns); omit schemaPath for the root schema. Never invent JSON Pointer paths or metadata/property leaves. Nothing is truncated. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to &#123;kind:"home"&#125; for Home. Never guess serverId/accountId.
+**Get action spec** — Get a Happier action spec, hints, examples and invoking Session context. When schemaSections are listed, read one with the same id and its schemaPath. A section may list fields or continuation pages. Omit schemaPath for the overview. Section-local # references resolve against the original inputSchema, outputSchema or terminalOutputSchema root. Outputs are included by default; set includeOutputSchema:false for input-only discovery. UI/API keep full schemas. Session Board actions fill omitted sessionId from the invoking Session; widget Actions require a qualified surface: use invocationContext.widgetSurface for this Session Board, changing only owner to &#123;kind:"home"&#125; for Home. Never guess serverId/accountId.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `required` result; `blocking` flow.
@@ -964,7 +964,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `id` (text, required): Action id — The exact Happier action id.
 - `includeOutputSchema` (boolean): Include output schema — Include the complete output schema. Defaults to true; set false for input-only discovery.
-- `schemaPath` (text): Schema section — Use only a returned schemaSections path: /inputSchema/definitions/&lt;name&gt;, /outputSchema/definitions/&lt;name&gt; or /completion/terminalOutputSchema. Omit schemaPath for the root schema; never invent JSON Pointer paths or metadata/property leaves. Named definitions are complete and local references keep their original root.
+- `schemaPath` (text): Schema section — Use a path from schemaSections with the same Action id. Sections can list fields or continuation pages. Omit schemaPath for the overview.
 
 ## `action.spec.search`
 
@@ -25892,7 +25892,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `session.spawn_new`
 
-**Create Session** — Create a new Session on the requested Machine using the selected Agent. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory &#123;kind:"path",path&#125; for a folder or &#123;kind:"managed"&#125; for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”
+**Create Session** — Create a new Session on the requested Machine using the selected Agent. From an existing Session, omit executionTarget to start on this computer and put the first task in initialInput.text. In Voice, use this Action for a separate coding Session and session.message.send for work in the bound Session. For a named model or a choice among returned labels, use spokenModelName. For a named coding Agent, use spokenAgentName. Creation and initialInput admission are receipts. Read session.status.get for the coding Session’s turn outcome. Pass directory &#123;kind:"path",path&#125; for a folder or &#123;kind:"managed"&#125; for a private folder. If a folder is needed, use the computer name from the available computer options in conversation and ask “Which folder should it work in?”
 
 - Safety: `safe`; side effect: `write`.
 - Approval: `optional` result; `deferred` flow.
@@ -27731,7 +27731,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `subagents.delegate.start`
 
-**Hand off a task** — No additional description is published.
+**Hand off a task** — Start a Happier-managed delegation from a Crew row or selected Agent backend targets.
 
 - Safety: `safe`; side effect: `external`.
 - Approval: `optional` result; `deferred` flow.
@@ -28020,7 +28020,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 ## `tasks.internal.read`
 
-**Read Happier task** — Read one owner-qualified task through its resource authority.
+**Read Happier task** — Read one owner-qualified task through its resource authority, or find the tasks already saved from a structured plan.
 
 - Safety: `safe`; side effect: `read`.
 - Approval: `none` result; `deferred` flow.
@@ -33348,6 +33348,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `approvalProfileId` (json): Approval profile id
 - `privateProvisionArm` (json): Private provision arm
 - `privateGscSchedule` (json): Private gsc schedule
+- `brokerGscSchedule` (json): Broker gsc schedule
 - `executionTarget` (json): Execution target
 - `inputs` (json): Inputs
 - `visibleTeamId` (json): Visible team id
@@ -33463,7 +33464,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `triggerId` (text): Trigger
 - `patch` (json, required): Changes — For a reviewed legacy conversion, include the reviewed target and project, and optionally enabled.
 - `confirmLegacyConversion` (boolean, required): Store reviewed workflow without end-to-end encryption
-- `privateGscEnrollment` (json): Private gsc enrollment
 - `armingCustody` (select): Arming custody
 - `termsAcceptance` (json): Terms acceptance
 - `armingIssuer` (text): Arming issuer

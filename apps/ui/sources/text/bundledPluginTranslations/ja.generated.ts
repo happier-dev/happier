@@ -640,6 +640,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.asOf": "{time} 時点",
   "plugins.analyticsViews.page.askAgent": "エージェントに聞く",
   "plugins.analyticsViews.page.askPrompt": "このデータビューの内容を説明してください。",
+  "plugins.analyticsViews.page.check": "知らせてほしいとき…",
+  "plugins.analyticsViews.page.checkFailed": "このアプリはまだチェックを開けません。アップデートしてから、もう一度お試しください。",
   "plugins.analyticsViews.page.choose": "ボードからデータビューを選んでください",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector は別のコンピューターにあります。",
   "plugins.analyticsViews.page.databaseQuery": "データベースクエリ",

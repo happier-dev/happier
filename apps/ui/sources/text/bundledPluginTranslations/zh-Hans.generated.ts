@@ -640,6 +640,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.analyticsViews.page.asOf": "截至 {time}",
   "plugins.analyticsViews.page.askAgent": "询问智能体",
   "plugins.analyticsViews.page.askPrompt": "帮我看懂这个数据视图。",
+  "plugins.analyticsViews.page.check": "何时告诉我…",
+  "plugins.analyticsViews.page.checkFailed": "此应用还无法打开检查。请更新后重试。",
   "plugins.analyticsViews.page.choose": "从看板中选择数据视图",
   "plugins.analyticsViews.page.collectorElsewhere": "Collector 在另一台电脑上。",
   "plugins.analyticsViews.page.databaseQuery": "数据库查询",
