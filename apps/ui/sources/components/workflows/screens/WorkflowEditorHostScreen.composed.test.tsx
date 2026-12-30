@@ -1362,6 +1362,7 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
     let updateIssued: ReturnType<typeof createDeferred<void>> | null = null;
     let updateReceipt: ReturnType<typeof createDeferred<void>> | null = null;
     let updateCommitted: ReturnType<typeof createDeferred<void>> | null = null;
+    let heldArtifactRead: ((response: Response) => Promise<Response>) | null = null;
     let artifactReadUnavailable = false;
     let automationUpdatesUnavailable = false;
     const boundary = await serveActionHomes({ homes: [{ key: 'home', serverUrl: 'https://workflow-mcp.test',
@@ -1500,10 +1501,12 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         }
         if (request.path !== `/v1/artifacts/${artifact.id}`) return undefined;
         if (request.method === 'GET') {
-            if (artifactReadUnavailable) {
-                return Response.json({ error: 'temporarily_unavailable' }, { status: 503 });
-            }
-            return Response.json(artifact);
+            const read = heldArtifactRead;
+            heldArtifactRead = null;
+            const response = artifactReadUnavailable
+                ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+                : Response.json(artifact);
+            return read ? read(response) : response;
         }
         if (request.method !== 'POST') return undefined;
         const update = updateSchema.parse(request.body);
@@ -1520,12 +1523,13 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         artifact.body = update.body;
         artifact.headerVersion += 1;
         artifact.bodyVersion += 1;
+        const response = Response.json({ success: true, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion });
         const receipt = updateReceipt;
         updateReceipt = null;
         updateCommitted?.resolve();
         updateCommitted = null;
         await receipt?.promise;
-        return Response.json({ success: true, headerVersion: artifact.headerVersion, bodyVersion: artifact.bodyVersion });
+        return response;
     } });
     const scope = { serverId: boundary.homes.home!.id, accountId: 'account-a' };
     const target = getActiveServerSnapshot();
@@ -1564,6 +1568,16 @@ async function serveMountedDraftActionHome(definition = createWorkflowDefinition
         updateReceipt = createDeferred<void>();
         updateCommitted = createDeferred<void>();
         return { ...updateReceipt, committed: updateCommitted.promise };
+    }, holdNextArtifactRead: () => {
+        const captured = createDeferred<void>();
+        const gate = createDeferred<'deliver' | 'fail'>();
+        heldArtifactRead = async response => {
+            captured.resolve();
+            return await gate.promise === 'fail'
+                ? Response.json({ error: 'temporarily_unavailable' }, { status: 503 })
+                : response;
+        };
+        return { ...gate, captured: captured.promise };
     } };
 }
 
@@ -3860,6 +3874,136 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(readBodyProps()!.draftStore.get()!.name).toBe('Saved here');
         expect(boundary.updates).toHaveLength(1);
     });
+
+    it.for(['older conflict read', 'failed conflict read', 'older acknowledgment', 'source switch'] as const)(
+        'keeps the active editor state when a late Save settles (%s)', async (settlement, { onTestFinished }) => {
+            const boundary = await serveMountedDraftActionHome();
+            const { getWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
+            const { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } = await import('@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1');
+            const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+            const { createWorkflowDefinitionActions } = await import('@happier-dev/protocol');
+            const { normalizeRawMessage, RawRecordSchema } = await import('@happier-dev/session-core/raw');
+            const definitionId = SAVED_TRIGGER_WORKFLOW_ID;
+            const sessionId = 'authoring-session';
+            const caller = { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 };
+            const presentation = createSideChatPresentation(boundary.scope.serverId, true);
+            getStorage().getState().applySessions([createSessionFixture({ id: sessionId, seq: 0 })]);
+            presentation.open({ serverId: boundary.scope.serverId, sessionId }, { kind: 'workflow', id: definitionId });
+            const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId }} />, presentation);
+            const original = await getWorkflowDefinition({ definitionId });
+            const account = await captureLazyActionAccountContext(boundary.scope.serverId);
+            onTestFinished(() => account.dispose());
+            // Both editors write through the real definition owner and Home transport.
+            const agent = createWorkflowDefinitionActions({ artifactStore: account.workflowArtifacts,
+                encodeListCursor: account.encodeArtifactListCursor,
+                resolveMaterializer: async () => ({ effects: { resolveTargetAvailability: async () => true } }),
+            });
+            const writeAgentRevision = () => agent.update({ definitionId, expectedRevision: { headerVersion: 2, bodyVersion: 2 },
+                definition: { ...original.definition, defaults: { ...original.definition.defaults, permissionMode: 'read-only' } },
+                metadata: { ...original.metadata, title: 'Agent revision 3' } }, undefined, {
+                surface: 'agent', authority: 'account_automation', serverId: boundary.scope.serverId,
+                runtimeAccountId: boundary.scope.accountId, callerPermissionMode: 'yolo',
+                sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, actionCaller: caller, defaultSessionId: sessionId,
+                agentStartContext: { caller, baseline: { machineId: 'machine-a', directory: '/repo' }, roles: {},
+                    callerPermissionCeiling: 'yolo', ledSubtreeSessionIds: [], workDepthLimit: 4 },
+            });
+            const publish = (seq: number, type: 'assistant' | 'user', content: unknown[]) => {
+                const raw = RawRecordSchema.parse({ role: 'agent', content: { type: 'output',
+                    data: { type, uuid: `agent-save-${seq}`, message: { role: type, content } } } });
+                const message = normalizeRawMessage(`agent-save-${seq}`, null, seq, raw, { seq, messageRole: 'agent' });
+                if (!message) throw new Error('Expected the Agent write event');
+                getStorage().getState().applyMessages(sessionId, [message]);
+            };
+            await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Local working draft' }));
+            const acknowledgment = settlement === 'older acknowledgment' ? boundary.holdNextUpdateReceipt() : null;
+            const update = acknowledgment === null ? boundary.holdNextUpdate() : null;
+            let read: ReturnType<typeof boundary.holdNextArtifactRead> | undefined;
+            let agentUpdate: ReturnType<typeof boundary.holdNextUpdate> | undefined;
+            let agentWrite: ReturnType<typeof writeAgentRevision> | undefined;
+            let retiredSave: Promise<unknown> | undefined;
+            try {
+                if (settlement === 'source switch') {
+                    await act(async () => { retiredSave = readBodyProps()!.mountedDraftActions!.execute('workflow.authoring.draft.save', {}); });
+                } else {
+                    await screen.pressByTestIdAsync('workflow-editor-save');
+                }
+                if (update) {
+                    await update.issued;
+                    const peer = await updateWorkflowDefinition({ definitionId, expectedRevision: original.revision,
+                        definition: original.definition, metadata: { ...original.metadata, title: 'Peer revision 2' } });
+                    expect(peer.revision).toEqual({ headerVersion: 2, bodyVersion: 2 });
+                    if (settlement !== 'source switch') {
+                        // Let the Agent read revision 2 before holding the conflict GET for those same bytes.
+                        agentUpdate = boundary.holdNextUpdate();
+                        agentWrite = writeAgentRevision();
+                        await Promise.race([agentUpdate.issued, agentWrite]);
+                    }
+                    read = boundary.holdNextArtifactRead();
+                    update.resolve();
+                    await read.captured;
+                } else {
+                    await acknowledgment?.committed;
+                }
+                if (settlement === 'source switch') {
+                    await screen.update(<WorkflowEditorHostScreen source={{ kind: 'new' }} />);
+                    await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Replacement draft' }));
+                } else {
+                    const tool = getActionSpec('workflow.definition.update').bindings?.mcpToolName;
+                    await act(async () => publish(1, 'assistant', [{ type: 'tool_use', id: 'agent-write',
+                        name: `mcp__happier__${tool}`, input: { definitionId } }]));
+                    agentUpdate?.resolve();
+                    const revision = await (agentWrite ?? writeAgentRevision());
+                    expect(revision.revision).toEqual({ headerVersion: 3, bodyVersion: 3 });
+                    expect(revision.savedBy).toBeDefined();
+                    await act(async () => publish(2, 'user', [{ type: 'tool_result', tool_use_id: 'agent-write',
+                        content: [{ type: 'text', text: JSON.stringify(revision) }], is_error: false }]));
+                    await vi.waitFor(() => expect(readBodyProps()!.saveConflict).toMatchObject({
+                        currentRevision: revision.revision, currentDraft: { name: 'Agent revision 3', defaults: { permissionMode: 'read-only' } },
+                        savedBy: revision.savedBy,
+                    }));
+                    await screen.pressByTestIdAsync('workflow-editor-compare');
+                    await screen.pressByTestIdAsync('workflow-editor-comparison-sheet-technical');
+                    expect(screen.getTextContent()).toContain('h3 · b3');
+                }
+            } finally {
+                await act(async () => {
+                    update?.resolve();
+                    agentUpdate?.resolve();
+                    acknowledgment?.resolve();
+                    if (settlement === 'failed conflict read') boundary.setReadUnavailable(true);
+                    read?.resolve(settlement === 'failed conflict read' ? 'fail' : 'deliver');
+                });
+            }
+            await vi.waitFor(() => expect(readBodyProps()!.savePending).toBe(false));
+            boundary.setReadUnavailable(false);
+            if (settlement === 'source switch') {
+                await expect(retiredSave).resolves.toMatchObject({ status: 'refused', reason: 'draft_retired' });
+                expect(readBodyProps()!.draftStore.get().name).toBe('Replacement draft');
+                expect(readBodyProps()!.saveConflict).toBeNull();
+                return;
+            }
+            expect(readBodyProps()!.draftStore.get().name).toBe('Local working draft');
+            expect(readBodyProps()!.saveConflict).toMatchObject({
+                currentRevision: { headerVersion: 3, bodyVersion: 3 },
+                savedBy: { kind: 'agent', accountId: boundary.scope.accountId, sessionId },
+            });
+            expect(screen.getTextContent()).toContain('h3 · b3');
+            expect(screen.getTextContent()).toContain('Agent revision 3');
+            expect(screen.getTextContent()).toContain('Local working draft');
+            expect(screen.getTextContent()).toContain('read-only');
+            await screen.pressByTestIdAsync('workflow-editor-compare');
+
+            await act(async () => readBodyProps()!.menuActions?.find(action => action.id === 'discardChanges')?.onSelect());
+            await vi.waitFor(() => expect(readBodyProps()!.draftStore.get().name).toBe('Agent revision 3'));
+            await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get(), name: 'Published revision 4' }));
+            await screen.pressByTestIdAsync('workflow-editor-save');
+            await vi.waitFor(() => expect(readBodyProps()!.saveStatus.kind).toBe('saved'));
+            expect(await getWorkflowDefinition({ definitionId })).toMatchObject({
+                revision: { headerVersion: 4, bodyVersion: 4 }, metadata: { title: 'Published revision 4' },
+                definition: { defaults: { permissionMode: 'read-only' } },
+            });
+        },
+    );
 
     it('saves a new edit after a conflict was discarded, without opening the Workflow again', async () => {
         const boundary = await serveMountedDraftActionHome();

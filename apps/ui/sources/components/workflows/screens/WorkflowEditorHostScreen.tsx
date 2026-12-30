@@ -279,6 +279,9 @@ export type WorkflowEditorSource =
 
 type SavedRevision = Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>, 'definitionId' | 'revision' | 'metadata' | 'definition' | 'savedBy' | 'savedAt'>;
 
+function isWorkflowRevisionBehind(revision: SavedRevision['revision'], known: SavedRevision['revision']): boolean {
+    return revision.headerVersion < known.headerVersion || revision.bodyVersion < known.bodyVersion;
+}
 
 const NO_WORKFLOW_INPUTS: WorkflowEditorDraft['inputs'] = [];
 /** One empty identity, so clearing highlights that are already clear does not re-render the editor. */
@@ -1764,6 +1767,80 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [startStandsOnPage]);
     const documentPresentation = React.useMemo(() => ({ editable: canEditDefinition }), [canEditDefinition]);
 
+    // Hydration, Home pushes, Agent receipts and Save conflicts share one
+    // adoption decision. Read dirty state when the read settles, not when it starts.
+    const acceptSavedRevision = useEventCallback((revision: SavedRevision & Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>, 'editability'>,
+        { changedBlockIds = null, compareAfterConflict = false }: {
+            changedBlockIds?: readonly string[] | null;
+            compareAfterConflict?: boolean;
+        } = {}) => {
+        const accepted = saved?.definitionId === revision.definitionId && contentScopeKey === accountScopeKey;
+        if (accepted) {
+            // A dirty draft keeps its saved baseline while Compare can show a newer version.
+            const comparedRevision = saveConflict?.currentRevision;
+            if (isWorkflowRevisionBehind(revision.revision, saved.revision)
+                || (comparedRevision && isWorkflowRevisionBehind(revision.revision, comparedRevision))) return;
+        }
+        if (!compareAfterConflict && accepted && pluginJsonValuesEqual(revision.revision, saved.revision)) {
+            // Home can publish the saved bytes before the Session receipt arrives.
+            // Adoption already recorded their history; the receipt adds attribution only.
+            if (changedBlockIds !== null) {
+                setSavedByAgent(true);
+                setHighlightedBlockIds(changedBlockIds);
+            }
+            return;
+        }
+        const pending = pendingDefinitionUpdateRef.current;
+        const pendingUpdate = pending?.isCurrent() ? pending.update : null;
+        // Leave matching bytes to the Save receipt, which owns the final result.
+        if (!compareAfterConflict && accepted && changedBlockIds === null && pendingUpdate?.definitionId === revision.definitionId
+            && pluginJsonValuesEqual(pendingUpdate.expectedRevision, saved.revision)
+            && pluginJsonValuesEqual(pendingUpdate.metadata, revision.metadata)
+            && sameWorkflowDefinitionAuthoringContentV1(pendingUpdate.definition, revision.definition)) return;
+        const draft = draftStore.get();
+        const incoming = buildWorkflowEditorDraftFromDefinition({
+            draftId: draft?.draftId ?? randomUUID(),
+            name: revision.metadata.title,
+            definition: revision.definition,
+            editability: revision.editability,
+            ...projectWorkflowCaptureMetadata(revision.metadata),
+        });
+        if (compareAfterConflict || (accepted && canEditDefinition && draft !== null
+            && (saveConflict !== null || definitionHasChanges(draft) || description !== savedDescriptionRef.current || pendingUpdate !== null))) {
+            const comparison = { currentDraft: incoming, currentDescription: revision.metadata.description ?? '',
+                currentRevision: revision.revision, savedBy: revision.savedBy, savedAt: revision.savedAt };
+            setSaveConflict(current => current?.currentRevision && isWorkflowRevisionBehind(revision.revision, current.currentRevision)
+                ? current : comparison);
+            return;
+        }
+        const nextDescription = revision.metadata.description ?? '';
+        const before = snapshotRef.current;
+        savedDraftRef.current = incoming;
+        initialDraftBaselineRef.current = incoming;
+        savedDescriptionRef.current = nextDescription;
+        if (before !== null) {
+            const after = { ...before, draft: incoming, description: nextDescription };
+            if (accepted || changedBlockIds !== null) history.record(before, after,
+                t(changedBlockIds === null ? 'workflows.editor.history.edited' : 'workflows.editor.history.agent'));
+            snapshotRef.current = after;
+            if (accepted && saveConflict === null && deviceDraftBasisRef.current !== null) {
+                persistSnapshot(after, false, revision.revision);
+            }
+        }
+        setDraft(incoming);
+        setDescription(nextDescription);
+        setSaved({ definitionId: revision.definitionId, revision: revision.revision,
+            metadata: revision.metadata, definition: revision.definition, savedBy: revision.savedBy, savedAt: revision.savedAt });
+        if (!accepted) {
+            setSaveConflict(null);
+            setSaveFailure(undefined);
+        }
+        const adoptedAtMs = revision.savedAt ?? (accepted || changedBlockIds !== null ? Date.now() : null);
+        setSaveTime(adoptedAtMs === null ? null : { kind: 'workflow', atMs: adoptedAtMs });
+        setSavedByAgent(changedBlockIds !== null);
+        setHighlightedBlockIds(changedBlockIds ?? NO_HIGHLIGHTED_BLOCKS);
+        setContentScopeKey(accountScopeKey);
+    });
     const handleSave = React.useCallback(async (caller?: WorkflowActionCallerContext, asCopy = false, operation?: WorkflowActionOperation): Promise<WorkflowDraftMutationResultV1 | ActionApprovalRequestCreatedResult> => {
         const snapshot = snapshotRef.current;
         const creates = pendingDefinitionCreatesRef.current ??= { save: new Map(), copy: new Map() };
@@ -1911,7 +1988,8 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                             setDefinitionAccess(result.access);
                             setSaveTime({ kind: 'workflow', atMs: result.savedAt ?? Date.now() });
                             setSavedByAgent(false);
-                            setSaveConflict(null);
+                            setSaveConflict(current => !copying && current?.currentRevision
+                                && isWorkflowRevisionBehind(result.revision, current.currentRevision) ? current : null);
                             const setup = draft.storeBundle;
                             if (setup?.update && !copying) {
                                 const finishSetup = (snapshot: WorkflowEditorSnapshot): WorkflowEditorSnapshot => {
@@ -2059,21 +2137,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                         const current = await getWorkflowDefinition({ definitionId: persisted.definitionId, accountLifetime });
                         if (!isCurrent()) return { status: 'refused', reason: 'draft_retired' };
                         setDefinitionAccess(current.access);
-                        setSaveConflict({
-                            currentDraft: buildWorkflowEditorDraftFromDefinition({
-                                draftId: randomUUID(),
-                                name: current.metadata.title,
-                                definition: current.definition,
-                                editability: current.editability,
-                                ...projectWorkflowCaptureMetadata(current.metadata),
-                            }),
-                            currentDescription: current.metadata.description ?? '',
-                            currentRevision: current.revision,
-                            savedBy: current.savedBy,
-                            savedAt: current.savedAt,
-                        });
+                        acceptSavedRevision(current, { compareAfterConflict: true });
                     } catch {
-                        if (isCurrent()) setSaveConflict({ currentDraft: null, currentRevision: null });
+                        if (isCurrent()) setSaveConflict(current => current ?? { currentDraft: null, currentRevision: null });
                     }
                     return { status: 'refused', reason: 'save_conflict' };
                 }
@@ -2098,7 +2164,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 }
             }
         })();
-    }, [accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceDefinitionId, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
+    }, [acceptSavedRevision, accountLifetime, canEditDefinition, canManagePersonalTriggers, captureSourceGeneration, clearDeviceDraft, createOwner, deviceDraftKey, moveDeviceDraft, persistDeviceDraft, definitionHasChanges, definitionDraftDirty, descriptionDraftDirty, description, saved, saveConflict, savePending, sourceDefinitionId, sourceKind, persistSnapshot, triggerRecoveryIssue, triggers, history, machines, recentMachinePaths, rememberAuthoringMemory, editableDefinitionId, rememberedProject, retargetFailed, onStoreCopySaved]);
 
     const presentSaveResult = React.useCallback((asCopy: boolean) => {
         const draftId = snapshotRef.current?.draft.draftId;
@@ -2318,75 +2384,6 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         && (createOwnerOverride !== undefined || projectTargetDirty || executionTarget !== savedExecutionTargetRef.current || saveConflict !== null || activeSaveFailure !== undefined
             || (canEditDefinition && (definitionDraftDirty || descriptionDraftDirty || retargetFailed))
             || (canManagePersonalTriggers && (triggersEdited || triggerRecoveryIssue !== null)));
-    // Initial hydration, pushed saved content and Agent snapshots share one
-    // adoption decision. Read dirty state when the read settles, not when it starts.
-    const acceptSavedRevision = useEventCallback((revision: Pick<Awaited<ReturnType<typeof getWorkflowDefinition>>,
-        'definitionId' | 'revision' | 'metadata' | 'definition' | 'editability' | 'savedBy' | 'savedAt'>, changedBlockIds: readonly string[] | null = null) => {
-        const accepted = saved?.definitionId === revision.definitionId && contentScopeKey === accountScopeKey;
-        if (accepted) {
-            // A dirty draft keeps its saved baseline while Compare can show a newer version.
-            const comparedRevision = saveConflict?.currentRevision ?? saved.revision;
-            if (revision.revision.headerVersion < Math.max(saved.revision.headerVersion, comparedRevision.headerVersion)
-                || revision.revision.bodyVersion < Math.max(saved.revision.bodyVersion, comparedRevision.bodyVersion)) return;
-        }
-        if (accepted && pluginJsonValuesEqual(revision.revision, saved.revision)) {
-            // Home can publish the saved bytes before the Session receipt arrives.
-            // Adoption already recorded their history; the receipt adds attribution only.
-            if (changedBlockIds !== null) {
-                setSavedByAgent(true);
-                setHighlightedBlockIds(changedBlockIds);
-            }
-            return;
-        }
-        const pending = pendingDefinitionUpdateRef.current;
-        const pendingUpdate = pending?.isCurrent() ? pending.update : null;
-        // Leave matching bytes to the Save receipt, which owns the final result.
-        if (accepted && changedBlockIds === null && pendingUpdate?.definitionId === revision.definitionId
-            && pluginJsonValuesEqual(pendingUpdate.expectedRevision, saved.revision)
-            && pluginJsonValuesEqual(pendingUpdate.metadata, revision.metadata)
-            && sameWorkflowDefinitionAuthoringContentV1(pendingUpdate.definition, revision.definition)) return;
-        const draft = draftStore.get();
-        const incoming = buildWorkflowEditorDraftFromDefinition({
-            draftId: draft?.draftId ?? randomUUID(),
-            name: revision.metadata.title,
-            definition: revision.definition,
-            editability: revision.editability,
-            ...projectWorkflowCaptureMetadata(revision.metadata),
-        });
-        if (accepted && canEditDefinition && draft !== null
-            && (saveConflict !== null || definitionHasChanges(draft) || description !== savedDescriptionRef.current || pendingUpdate !== null)) {
-            setSaveConflict({ currentDraft: incoming, currentDescription: revision.metadata.description ?? '',
-                currentRevision: revision.revision, savedBy: revision.savedBy, savedAt: revision.savedAt });
-            return;
-        }
-        const nextDescription = revision.metadata.description ?? '';
-        const before = snapshotRef.current;
-        savedDraftRef.current = incoming;
-        initialDraftBaselineRef.current = incoming;
-        savedDescriptionRef.current = nextDescription;
-        if (before !== null) {
-            const after = { ...before, draft: incoming, description: nextDescription };
-            if (accepted || changedBlockIds !== null) history.record(before, after,
-                t(changedBlockIds === null ? 'workflows.editor.history.edited' : 'workflows.editor.history.agent'));
-            snapshotRef.current = after;
-            if (accepted && saveConflict === null && deviceDraftBasisRef.current !== null) {
-                persistSnapshot(after, false, revision.revision);
-            }
-        }
-        setDraft(incoming);
-        setDescription(nextDescription);
-        setSaved({ definitionId: revision.definitionId, revision: revision.revision,
-            metadata: revision.metadata, definition: revision.definition, savedBy: revision.savedBy, savedAt: revision.savedAt });
-        if (!accepted) {
-            setSaveConflict(null);
-            setSaveFailure(undefined);
-        }
-        const adoptedAtMs = revision.savedAt ?? (accepted || changedBlockIds !== null ? Date.now() : null);
-        setSaveTime(adoptedAtMs === null ? null : { kind: 'workflow', atMs: adoptedAtMs });
-        setSavedByAgent(changedBlockIds !== null);
-        setHighlightedBlockIds(changedBlockIds ?? NO_HIGHLIGHTED_BLOCKS);
-        setContentScopeKey(accountScopeKey);
-    });
     const currentStoreCopyUpdate = React.useMemo(() => {
         const lineage = saved?.metadata.storeCopy?.lineage;
         if (storeCopyUpdate === null || saved === null || lineage === undefined) return storeCopyUpdate;
@@ -2603,7 +2600,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         const key = `${accountScopeKey}:${agentRevision.definitionId}:${agentRevision.revision.headerVersion}:${agentRevision.revision.bodyVersion}`;
         if (observedAgentRevisionRef.current === key) return;
         observedAgentRevisionRef.current = key;
-        acceptSavedRevision(agentRevision, agentRevision.changedBlockIds);
+        acceptSavedRevision(agentRevision, { changedBlockIds: agentRevision.changedBlockIds });
     }, [accountScopeKey, activeAccountScope, agentRevision, description, draftStore, editableDefinitionId, routeDraftDirty, savePending, saved]);
     /**
      * The one save status (B1): the host's save owner is the only thing that
