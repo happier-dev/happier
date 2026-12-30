@@ -4640,7 +4640,6 @@ const artifactsBrowserTranslations = { pt: {
             sharedWithYou: 'Compartilhado com você',
             fromFile: ({ name }) => `De ${name}`,
             agentWork: 'Trabalho de um agente',
-            workflowWork: 'Trabalho de um fluxo de trabalho',
             copiedFromFile: ({ path, date }) => `Copiado de ${path} em ${date}`,
             openSession: ({ session }) => `Abrir ${session}`,
         },

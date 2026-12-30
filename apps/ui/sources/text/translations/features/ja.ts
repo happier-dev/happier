@@ -4605,7 +4605,6 @@ const artifactsBrowserTranslations = { ja: {
             sharedWithYou: 'あなたと共有',
             fromFile: ({ name }) => `${name} から`,
             agentWork: 'エージェントの作業',
-            workflowWork: 'ワークフローの作業',
             copiedFromFile: ({ path, date }) => `${date}に ${path} からコピー`,
             openSession: ({ session }) => `${session} を開く`,
         },

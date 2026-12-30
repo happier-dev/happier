@@ -4550,7 +4550,6 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
             sharedWithYou: '与你共享',
             fromFile: ({ name }) => `来自 ${name}`,
             agentWork: '智能体的工作',
-            workflowWork: '工作流的工作',
             copiedFromFile: ({ path, date }) => `于 ${date} 从 ${path} 复制`,
             openSession: ({ session }) => `打开 ${session}`,
         },

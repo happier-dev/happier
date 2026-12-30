@@ -1,10 +1,12 @@
 import * as React from 'react';
+import type { ArtifactReturnedV1 } from '@happier-dev/protocol/artifacts/artifactReturnedV1';
 import { View } from 'react-native';
 import type { WorkerDeliverableReferenceV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { HappierPressable, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { useWorkRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
+import { useReturnedRunName } from '@/components/results/returnedRunName';
 import { useConversationName } from '@/components/sessions/presentation/useConversationName';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
@@ -18,7 +20,7 @@ export type WhatCameBackItem = Readonly<{
     testID: string;
     reference: WorkerDeliverableReferenceV1;
     /** When it came back, and to which conversation where several can be meant: they tell results of one name apart. */
-    cameBack?: Readonly<{ at: number; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
+    cameBack?: Readonly<{ at: number; by?: ArtifactReturnedV1['by']; to?: Readonly<{ serverId: string; sessionId: string | null }> }>;
     /** Opens it where it lives. False or a failure: it could not be opened. Absent: this place can't open anything. */
     onOpen?: () => Promise<boolean> | boolean;
 }>;
@@ -82,8 +84,9 @@ type ReturnedRowProps = Readonly<{ item: WhatCameBackItem; serverId: string | nu
 
 function DatedResultRow({ cameBack, ...row }: ReturnedRowProps & Readonly<{ cameBack: NonNullable<WhatCameBackItem['cameBack']> }>) {
     const conversation = useConversationName(cameBack.to?.serverId ?? '', cameBack.to?.sessionId);
+    const run = useReturnedRunName(cameBack.by ? { by: cameBack.by } : null);
     const age = useWorkRelativeTime(cameBack.at);
-    return <ReturnedResultRow {...row} origin={joinHappierFacts(conversation, age)} />;
+    return <ReturnedResultRow {...row} origin={joinHappierFacts(run ?? conversation, age)} />;
 }
 
 function ReturnedResultRow({ item, serverId, divided, layout, pictures, origin }: ReturnedRowProps & Readonly<{ origin?: string | null }>) {

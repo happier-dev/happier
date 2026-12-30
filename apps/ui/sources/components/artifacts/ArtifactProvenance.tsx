@@ -11,6 +11,7 @@ import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
+import { useReturnedRunName, useReturnedRunsRead } from '@/components/results/returnedRunName';
 import { useWorkspaceFileOpener, type WorkspaceFileOpenTarget } from '@/components/workspaces/files/useWorkspaceFileOpener';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useAddressedProjectCheckoutCensus } from '@/sync/domains/workspaces/useAddressedProjectCheckoutCensus';
@@ -42,17 +43,20 @@ function useProvenanceNames(provenance: Provenance | null, returned: ArtifactRet
         { tag: 'artifacts.provenanceSession', hydrate: 'unsettled', contentDemand: 'list-display' });
     const isSessionVisible = useSessionRecordingVisibility();
     const identityVisible = sessionId === null || isSessionVisible({ sessionId, serverId: source?.serverId });
+    const run = useReturnedRunName(returned);
     const machineId = provenance?.machineId ?? null;
     const machineIds = React.useMemo(() => machineId === null ? [] : [machineId], [machineId]);
     const machines = useMachineDisplayNamesById(machineIds);
     return {
         sessionId,
         // An agent's work whose conversation isn't known: a list has nothing to say about it.
-        named: !identityVisible || source !== null || !returned || returned.by.kind === 'account',
-        session: !identityVisible || (provenance === null && !source) ? t('message.provenanceSession') : source ? getSessionName(source)
+        named: !identityVisible || run !== null || source !== null || !returned || returned.by.kind === 'account',
+        session: !identityVisible || (provenance === null && !source && run === null) ? t('message.provenanceSession')
+            // An Automation's work is known by the Automation's name, not by the one conversation a step worked in.
+            : run ?? (source ? getSessionName(source)
             // What an agent gave back came from its work, not from the file it wrote.
-            : returned ? t(returned.by.kind === 'workflow_run' ? 'artifacts.browser.provenance.workflowWork' : 'artifacts.browser.provenance.agentWork')
-                : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' }),
+            : returned ? t('artifacts.browser.provenance.agentWork')
+                : t('artifacts.browser.provenance.fromFile', { name: provenance?.path.split(/[\\/]/).filter(Boolean).pop() ?? provenance?.path ?? '' })),
         machine: identityVisible && machineId !== null ? machines[machineId] ?? null : null,
     };
 }
@@ -77,6 +81,9 @@ export const ArtifactProvenanceLabel = React.memo(function ArtifactProvenanceLab
 });
 
 function SourcedProvenance(props: Readonly<{ provenance: Provenance | null; returned: ArtifactReturnedV1 | null; presentation: 'line' | 'chip'; serverId?: string | null; testID?: string }>) {
+    // A list has read its Runs already; an opened result reads its own.
+    const alone = React.useMemo(() => [{ returned: props.returned }], [props.returned]);
+    useReturnedRunsRead(alone, props.presentation === 'chip');
     const names = useProvenanceNames(props.provenance, props.returned, props.serverId);
     const sessionId = names.sessionId;
     const router = useRouter();

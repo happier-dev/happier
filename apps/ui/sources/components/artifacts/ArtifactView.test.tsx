@@ -1830,15 +1830,18 @@ describe('Artifact composed view reads', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('says that a returned file is a Workflow’s work when no Session is named, as All results does', async () => {
+    it('names the Workflow that gave a file back once its Run is known, and an agent until then', async () => {
         const row = workspaceCopy();
         const artifact = Object.assign(row, {
             header: { ...row.header, returned: { v: 1, at: 1, by: { kind: 'workflow_run', id: 'nightly' } } },
         });
+        const namedRun = { id: 'nightly', updatedAt: 1, metadata: { kind: 'available' as const, value: { v: 1 as const, title: 'Nightly stock list' } } };
         const screen = await renderScreen(<ArtifactView artifactId={artifact.id} artifact={artifact} presentation="pane" />);
         try {
             const { t } = await import('@/text');
-            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.workflowWork'));
+            expect(screen.getTextContent()).toContain(t('artifacts.browser.provenance.agentWork'));
+            await act(async () => { getStorage().getState().upsertWorkflowRuns([namedRun], getStorage().getState().profileScope); });
+            expect(screen.getTextContent()).toContain('Nightly stock list');
             expect(screen.getTextContent()).not.toContain('docs/note.txt');
             expect(screen.findByTestId('artifact:provenance:open')).toBeNull();
         } finally { await screen.unmount(); }

@@ -88,7 +88,7 @@ function Groups({ workspaceRef, scope, presented, testID }: Readonly<{
         key: row.key,
         testID: `${testID}.cameBack.${row.key}`,
         reference: readReturnedArtifactReference(row.artifact, row.returnedVersion),
-        cameBack: { at: row.returned.at, to: { serverId: row.serverId, sessionId: row.returned.forSessionId ?? row.returned.by.sessionId ?? null } },
+        cameBack: { at: row.returned.at, by: row.returned.by, to: { serverId: row.serverId, sessionId: row.returned.forSessionId ?? row.returned.by.sessionId ?? null } },
         onOpen: () => {
             navigate(artifactViewRoute(row.key, { serverId: row.serverId, bodyVersion: row.returnedVersion }));
             return true;

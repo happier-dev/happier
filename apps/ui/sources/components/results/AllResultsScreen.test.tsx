@@ -178,6 +178,20 @@ describe('/projects/results', () => {
         await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Sale page'));
     });
 
+    it('names the Automation that made a result instead of the conversation its step worked in', async () => {
+        fixture.inventory = [{ ...document(1, 'Stock list', { returned: { ...returned, by: { kind: 'workflow_run', id: 'stock-run', sessionId } } }),
+            provenance: await sealArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId: id(1), bodyVersion: 3,
+                provenance: { savedBy: { kind: 'agent', accountId: fixture.accountId, sessionId }, source: { sessionId, machineId: 'results-machine', path: 'stock-list.html', sha: 'a'.repeat(64) } } }) }];
+        const page = await openPage({ serverId: serverId(), sessionId });
+        await act(async () => { storage.getState().applySessions([createSessionFixture({ id: sessionId, serverId: serverId(),
+            metadata: { path: '/repo/results', host: 'runner', summary: { text: 'Step one', updatedAt: 1 } } as never })]); });
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Step one'));
+        await act(async () => { storage.getState().upsertWorkflowRuns([{ id: 'stock-run', updatedAt: 1,
+            metadata: { kind: 'available', value: { v: 1, title: 'Weekly stock list' } } }], storage.getState().profileScope); });
+        await vi.waitFor(() => expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).toContain('Weekly stock list'));
+        expect(textOf(page.findHostByTestId(`${row(1)}:by`)!)).not.toContain('Step one');
+    });
+
     it.each([1440, 390])('keeps the title and the search in place while the rows scroll, at width %i', async width => {
         fixture.inventory = [document(1, 'Release notes'), document(2, 'Checklist')];
         const page = await openPage({ serverId: serverId(), sessionId }, width);
