@@ -42,7 +42,7 @@ vi.mock('node:dns/promises', async importOriginal => {
     const dns = await importOriginal<typeof import('node:dns/promises')>();
     return { ...dns, lookup: async (hostname: string, options?: import('node:dns').LookupOptions) => {
         const fixture = databaseDns.get(hostname);
-        return fixture ? (options?.all ? [fixture] : fixture) : dns.lookup(hostname, options);
+        return fixture ? (options?.all ? [fixture] : fixture) : dns.lookup(hostname, options ?? {});
     } };
 });
 
@@ -346,7 +346,7 @@ describe('hosted Data View native database transports', () => {
                     headers: Object.fromEntries(new Headers(init.headers)), payload: String(init.body) });
                 return new Response(reply.body, { status: reply.statusCode });
             });
-            cleanup.push({ name: 'broker transport fixture', close: () => vi.unstubAllGlobals() });
+            cleanup.push({ name: 'broker transport fixture', close: () => { vi.unstubAllGlobals(); } });
             const headers = { authorization: `Bearer ${await auth.createToken(account.id, undefined,
                 { signIn: 'new', kind: 'account', authority: 'present_user' })}` };
 
