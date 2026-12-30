@@ -919,6 +919,7 @@ export {
   PersistedAgentTargetRefV1Schema,
   PersistedBackendTargetRefV2Schema,
   buildBackendTargetKeyV2,
+  isBackendTargetKeyV2,
   normalizeBackendTargetKeyV2Input,
   convertBackendTargetRefV2ToV1,
   parseBackendTargetKeyV2,

@@ -100,8 +100,9 @@ export const PersistedBackendTargetRefV2Schema = lazyZodSchema(() => z.union([
 ]));
 export type PersistedBackendTargetRefV2 = z.infer<typeof PersistedBackendTargetRefV2Schema>;
 
-function isBackendTargetKeyV2(value: string): boolean {
-  if (/^backend:[^:]+(?::configured:[^:]+)?$/.test(value)) {
+export function isBackendTargetKeyV2(value: string): boolean {
+  if (value.startsWith('backend:')) {
+    if (!/^backend:[^:]+(?::configured:[^:]+)?$/.test(value)) return false;
     const [backendId, configuredBackendId] = value.slice('backend:'.length).split(':configured:');
     return BackendTargetRefV2Schema.safeParse({
       kind: 'backend',
