@@ -241,10 +241,11 @@ export function buildSessionSpawnNewArgs(
   const selectsNewProject = selectsNewSessionProject(data);
   const args: Record<string, unknown> = {
     ...data,
-    // A Project launch takes the Project's own default, except where a Workflow's trigger or step already chose one.
+    // Keep an implied Workflow start's approval policy out of the Session defaults input.
     approvalProfileId: data.approvalProfileId === undefined
-        && (selectsNewProject ? ctx.approvalProfileId == null || ctx.actionCaller?.kind !== 'workflowRun'
-          : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined)
+        && (ctx.workflowSessionUsesManagedApprovalDefaults
+          || (selectsNewProject ? ctx.approvalProfileId == null || ctx.actionCaller?.kind !== 'workflowRun'
+            : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
         ? undefined
         : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId

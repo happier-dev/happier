@@ -1307,8 +1307,10 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ...(!namesTools && setUp?.unlistedTools ? { unlistedTools: setUp.unlistedTools } : {}),
       ...(options?.agentStep && target.kind === 'session' && selection.acpSessionModeId === undefined && setUp?.mode.value
         ? { acpSessionModeId: setUp.mode.value } : {}),
-      // The native start applies shared approval defaults as restrictions under their own authority.
-      ...(fields.approvalProfileId !== undefined && !decision.managed.approvalProfileId.teamOrGroupDerived
+      // Keep choices from a named Preset. For a fresh step the native Session start
+      // owns defaults for the selected Project, which may differ from the Run workspace.
+      ...((target.kind !== 'session' || !options?.agentStep || decision.managed.approvalProfileId.source === 'preset')
+        && fields.approvalProfileId !== undefined && !decision.managed.approvalProfileId.teamOrGroupDerived
         ? { approvalProfileId: fields.approvalProfileId } : {}),
       ...(fields.capabilitySelection != null ? { capabilitySelection: fields.capabilitySelection } : {}),
       ...(target.kind === 'session' ? {
@@ -1793,7 +1795,9 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         throw error;
       }
       const approvalPolicy = input.context.origin?.actionPolicy;
-      const approvalFor = (selection: WorkflowMaterializedLeafV1['selection']) => {
+      const isNewSessionWork = (selection: WorkflowMaterializedLeafV1['selection'], target: WorkflowRunExecutionTargetV1) =>
+        leaf.kind === 'step' && target.kind === 'session' && !writesIntoExistingSession(selection);
+      const approvalFor = (selection: WorkflowMaterializedLeafV1['selection'], target: WorkflowRunExecutionTargetV1) => {
         if (frozen) return undefined;
         const existing = writesIntoExistingSession(selection);
         const chosen = resolveWorkflowApprovalProfileSelectionV1({
@@ -1802,23 +1806,25 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
           admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
           writesIntoExistingSession: existing,
         });
+        if (chosen.from === 'none' && isNewSessionWork(selection, target)) return undefined;
         return workflowApprovalProfileReachesStepV1(chosen.from, existing) ? chosen : undefined;
       };
       const boundChoices = [...boundEngines?.selections ?? [], ...boundParticipants?.selections ?? []];
       if ([resolved, ...boundChoices].some(choice => writesIntoExistingSession(choice.selection))) {
         existingSessionStepKeys.add(`${sourceKey}\u0000${leaf.id}`);
       }
-      const approvalSelection = [resolved, ...boundChoices].map(choice => approvalFor(choice.selection)).find(chosen => chosen !== undefined);
+      const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
+      const choices = [{ ...resolved, executionTarget }, ...boundChoices];
+      const approvalSelection = choices.map(choice => approvalFor(choice.selection, choice.executionTarget))
+        .find(chosen => chosen !== undefined);
       const withSessionChoices = (selection: WorkflowMaterializedLeafV1['selection'], target: WorkflowRunExecutionTargetV1) => {
-        const approvalProfileId = approvalFor(selection)?.profileId;
-        const memoryEnabled = !frozen && leaf.kind === 'step' && target.kind === 'session'
-          && selection.memoryEnabled === undefined && !writesIntoExistingSession(selection)
+        const approvalProfileId = approvalFor(selection, target)?.profileId;
+        const memoryEnabled = !frozen && selection.memoryEnabled === undefined && isNewSessionWork(selection, target)
           ? input.roleSelection?.defaultMemoryEnabled : undefined;
         if (approvalProfileId === undefined && memoryEnabled === undefined) return selection;
         return { ...selection, ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
           ...(memoryEnabled === undefined ? {} : { memoryEnabled }) };
       };
-      const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
       resolved = { ...resolved, selection: withSessionChoices(resolved.selection, executionTarget) };
       for (const choice of boundChoices) choice.selection = withSessionChoices(choice.selection, choice.executionTarget);
       if (leaf.kind === 'step' && leaf.imageInputs?.length

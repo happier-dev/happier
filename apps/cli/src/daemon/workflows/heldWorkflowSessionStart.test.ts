@@ -783,6 +783,25 @@ describe('prepareHeldWorkflowSessionStart', () => {
     });
   });
 
+  it('seals the resolved approval profile for the owner when a step Session is created', async () => {
+    await withGuestRun('guest', async f => {
+      const prepared = await f.prepare();
+      const committed = await f.launch(prepared, { directory: '/repo',
+        spawnActionContext: { externalActionExecutionAuthorization: prepared.authorization },
+        approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true });
+      if (!committed.ok) throw new Error('Expected the step Session');
+      const [birth] = f.births;
+      if (!birth) throw new Error('The Home got no Session');
+      const sessionDataKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
+      if (!sessionDataKey) throw new Error('The guest cannot open the step Session');
+      expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId: committed.session.sessionId, sessionDataKey,
+        ownerMetadata: birth.ownerMetadata })).toMatchObject({
+        runtime: { approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true },
+      });
+    });
+  });
+
   it('names Skills selected by the step even when the guest has no inherited Skills or prompts', async () => {
     await withGuestRun('guest', async f => {
       const start = await f.prepare(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,

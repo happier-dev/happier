@@ -188,6 +188,41 @@ describe('Session spawn defaults at admission', () => {
     expect(readCatalog).not.toHaveBeenCalled();
   });
 
+  it.each(['personal', 'team-source', 'explicit'] as const)(
+    'uses the %s Project profile over the broader Account default for a fresh Workflow Session', async layer => {
+      const executionTarget = { serverId: 'home', machineId: 'machine' };
+      const workflowSessionProjectWorkspace = {
+        machineId: 'machine', checkoutRootPath: '/run-project', workspaceRefId: 'checkout',
+      };
+      const ownedProfile = 'builtin:read_only';
+      const sourceProfile = 'builtin:external_restricted';
+      const explicitProfile = 'builtin:apply-safe';
+      const defaultProfile = 'builtin:full-trust';
+      const resolved = await resolveSessionSpawnManagedDefaults({
+        executionTarget, agentTarget: target,
+        ...(layer === 'explicit' ? { projectContext: { projectRef: { serverId: 'home', projectKey: 'other' } } } : {}),
+      }, {
+        agentId: 'codex', organizationPolicy: { status: 'absent' },
+        accountSettings: accountSettingsParse({ actionsSettingsV1: { v: 1, actions: {},
+          machineApprovalProfiles: { machine: defaultProfile } } }),
+        startContext: { surface: 'api', workflowSessionProjectWorkspace },
+        readWorkspaceRefs: async () => [{ id: 'checkout', serverId: 'home', projectKey: 'run-project',
+          machineId: 'machine', rootPath: '/run-project', createdAtMs: 1,
+          source: { sourceId: 'run-source', revision: 1 } }],
+        readPersonalDefaults: async ({ projectKey }) => projectKey === 'other'
+          ? { revision: 1, defaults: { approvalProfileId: explicitProfile } }
+          : layer === 'personal' ? { revision: 1, defaults: { approvalProfileId: ownedProfile } } : null,
+        readSource: async ({ sourceId }) => ({ ok: true, source: { id: sourceId, name: 'Run Project', revision: 1,
+          owner: { kind: 'team', teamId: 'team' } }, canManage: false,
+          ...(layer !== 'personal' ? { sessionDefaults: { revision: 1, defaults: { approvalProfileId: sourceProfile } } } : {}) }),
+        readTeam: async () => team(),
+        readHome: async () => ({ homeDefaults: null }),
+      });
+      expect(resolved.approvalProfileId).toBe(layer === 'explicit' ? explicitProfile
+        : layer === 'personal' ? ownedProfile : sourceProfile);
+    },
+  );
+
   it.each([undefined, 'custom:team-profile'])('retains inherited approval provenance only for an omitted choice (%s)', async approvalProfileId => {
     const executionTarget = { serverId: 'home', machineId: 'machine' };
     const admittedInput = SessionSpawnNewInputV2Schema.parse({

@@ -335,6 +335,7 @@ export type WorkflowStepExecutor = (params: Readonly<{
   frozenChildrenSavedBy?: WorkflowAcceptedSnapshotV1['frozenChildrenSavedBy'];
   automationCause?: AutomationRunCause;
   workflowApprovalProfileSource?: WorkflowMaterializedLeafV1['approvalProfileSource'];
+  startedBy?: WorkflowAcceptedSnapshotV1['startedBy'];
   startReviewedProfile?: WorkflowStartReviewedProfile;
   step: WorkflowStep;
   /** Purpose retained by the invocation that admitted this turn. */
@@ -1486,6 +1487,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     originSessionId?: string;
     heldOrigin?: HeldOriginSession;
     origin?: WorkflowAcceptedOriginV1;
+    startedBy?: WorkflowAcceptedSnapshotV1['startedBy'];
     automationCause?: AutomationRunCause;
     /** Strictly admitted metric condition; execution is limited to the source-only accepted definition. */
     checkNow?: WorkflowSeriesCondition;
@@ -1520,7 +1522,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionSeed, testSelection, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy, workDepth, authorization, originSessionId, heldOrigin, origin, startedBy, automationCause, checkNow, approvedOperation, hasApprovedOperation, cancelCleanup, previousObservationFingerprint, reserveObservation, workflowRevision, bypassObservationDedupe, observesRunFromStart, signal }) => {
       if (checkNow !== undefined && selectWorkflowMetricCheckNowSource(definition, checkNow) === undefined) {
         return { state: 'failed', reason: 'check_now_unsupported' };
       }
@@ -1614,7 +1616,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
         const context = withAbortSignal({
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren, frozenChildrenSavedBy,
           seed, selectedTestScopes,
-          workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, automationCause,
+          workDepth, sourceKey: '$root', authorization, originSessionId, heldOrigin, origin, startedBy, automationCause,
           workflowReviewDocument: readAdmittedReviewWorkflowDocumentV1({ inputs, origin }),
           startReviewedProfiles: readWorkflowStartReviewedProfiles({ source, origin, authoredDefinition, approvedOperation }),
           ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
@@ -1896,6 +1898,7 @@ type ExecutionContext = Readonly<{
   originSessionId?: string;
   heldOrigin?: HeldOriginSession;
   origin?: WorkflowAcceptedOriginV1;
+  startedBy?: WorkflowAcceptedSnapshotV1['startedBy'];
   automationCause?: AutomationRunCause;
   startReviewedProfiles?: ReadonlyMap<string, WorkflowStartReviewedProfile>;
   hasApprovedOperation?: boolean;
@@ -6076,6 +6079,7 @@ async function executeStepBlock(
       ...(context.frozenChildrenSavedBy ? { frozenChildrenSavedBy: context.frozenChildrenSavedBy } : {}),
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selectedLeaf.approvalProfileSource ? { workflowApprovalProfileSource: selectedLeaf.approvalProfileSource } : {}),
+      startedBy: context.startedBy,
       startReviewedProfile: context.startReviewedProfiles?.get(effectiveStep.id),
       step: effectiveStep,
       ...(turnPurpose === undefined ? {} : { turnPurpose }),

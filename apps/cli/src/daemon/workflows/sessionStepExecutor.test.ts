@@ -982,6 +982,12 @@ describe('workflow Session step executor', () => {
       return { status: 'success', sessionId: readySessionId };
     });
     readiness.post.mockImplementation(async (url: string, body: { tags: string[] }) => {
+      if (url.endsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list')) {
+        ProjectAccountRowListRequestV1Schema.parse(body);
+        return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({
+          status: 'listed', rows: [], coverage: 'complete',
+        }) };
+      }
       // The Agent already took every earlier prompt here, so none waits in a Session's queue.
       if (/\/pending\/[^/]+\/withdraw$/.test(url)) return { status: 200, data: { ok: true, outcome: 'already_delivered' } };
       if (!url.endsWith('/v2/sessions/lookup-by-tags')) throw new Error(`Unexpected readiness write: ${url}`);
@@ -1333,10 +1339,18 @@ describe('workflow Session step executor', () => {
     { name: 'reviewed parent covers Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', readiness: 'install' },
     { name: 'inline Workflow start already approved the Session profile', approvalProfileId: STORED_APPROVAL_PROFILE.id,
       review: 'none', inlineStart: true },
+    { name: 'Agent Workflow birth retains its inherited Team profile', approvalProfileId: undefined,
+      review: 'none', inlineStart: true, parentAgent: true },
+    { name: 'GitHub trigger with a deleted profile retains outside approval', approvalProfileId: 'builtin:external_restricted',
+      review: 'approve', fromWebhook: true, freshOnly: true, deletedTrigger: true },
     { name: 'same selection', approvalProfileId: 'builtin:full-trust', review: 'none' },
-    { name: 'omitted selection', approvalProfileId: undefined, review: 'none' },
+    { name: 'omitted selection uses managed defaults instead of the ambient Run profile', approvalProfileId: undefined, review: 'none' },
     { name: 'No folder Workflow birth uses a managed directory', approvalProfileId: undefined, review: 'none',
       managedDirectory: true },
+    { name: 'schedule keeps the stored inherited profile as a limit', approvalProfileId: undefined,
+      review: 'none', fromWebhook: true, startCause: 'schedule', freshOnly: true, inheritedTrigger: true },
+    { name: 'trigger Run now keeps the stored inherited profile as a limit', approvalProfileId: undefined,
+      review: 'none', fromWebhook: true, startCause: 'manual', freshOnly: true, inheritedTrigger: true },
     { name: 'one-shot scheduled alternate profile pauses before Session startup', approvalProfileId: 'builtin:full-trust',
       review: 'approve', fromWebhook: true, startCause: 'schedule', freshOnly: true },
     { name: 'one-shot scheduled matching profile starts directly', approvalProfileId: 'builtin:apply-safe',
@@ -1394,26 +1408,16 @@ describe('workflow Session step executor', () => {
     const savedBy = 'savedBy' in testCase ? testCase.savedBy : undefined;
     const savedWorkflow = replaySource !== undefined || savedBy !== undefined;
     const allowingTrigger = 'allowingTrigger' in testCase;
-    let triggerProfile = replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
+    const deletedTrigger = 'deletedTrigger' in testCase;
+    const inheritedTrigger = 'inheritedTrigger' in testCase;
+    let triggerProfile = deletedTrigger ? '598a3307-b427-48f4-9c38-ee93497014e0'
+      : replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
     const artifactProfiles = allowingTrigger ? await import('@happier-dev/protocol/actions/approvalProfileArtifactV1') : undefined;
     const replayDefinitionId = 'c443aa51-af47-454c-b437-326c096e36d5';
     const readinessEvents: string[] = [];
     const launches = installSessionCreationTransport(readinessEvents, 'readiness' in testCase
       && (testCase.readiness === 'install' || testCase.readiness === 'refused'),
       'readiness' in testCase && (testCase.readiness === 'update' || testCase.readiness === 'update-status'));
-    if (allowingTrigger) {
-      // Home reports that this disposable Account has no saved Projects.
-      const post = readiness.post.getMockImplementation()!;
-      readiness.post.mockImplementation(async (url: string, body: unknown) => {
-        if (url.endsWith(PROJECT_ACCOUNT_ROWS_ROUTE_V1 + '/list')) {
-          ProjectAccountRowListRequestV1Schema.parse(body);
-          return { status: 200, data: ProjectAccountRowListResponseV1Schema.parse({
-            status: 'listed', rows: [], coverage: 'complete',
-          }) };
-        }
-        return post(url, body);
-      });
-    }
     if ('readiness' in testCase && testCase.readiness === 'refused') {
       const originalRpc = readiness.callMachineRpc.getMockImplementation()!;
       readiness.callMachineRpc.mockImplementation(async request => request.method === RPC_METHODS.DAEMON_AGENTS_INSTALL_READ
@@ -1500,7 +1504,9 @@ describe('workflow Session step executor', () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => new Response(JSON.stringify(
       String(url).includes('/features') ? features : { id: 'account-1' }), { status: 200 })));
     const credentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'account-1' })).toString('base64url')}.signature`, encryption: null };
+    const machineId = 'machine-1';
     const settings = accountSettingsParse({ actionsSettingsV1: { v: 1,
+      ...(inheritedTrigger ? { machineApprovalProfiles: { [machineId]: 'builtin:full-trust' } } : {}),
       actions: allowingTrigger ? { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } }
         : 'readiness' in testCase && testCase.readiness === 'update-status'
         ? { 'machines.agents.install.status': { approvalRequiredSurfaces: ['agent'] } }
@@ -1527,7 +1533,6 @@ describe('workflow Session step executor', () => {
       triggerProfile = choice.result.profileChange.id;
       await publishApprovalProfileArtifactChange({ credentials, id: triggerProfile, profile: choice.profile });
     }
-    const machineId = 'machine-1';
     const operations = createHostActionOperationRuntime({ machineId, resolveAccountId: async () => 'account-1' });
     const isApprovalExecutionOriginCurrent = 'fromWebhook' in testCase
       ? createDaemonApprovalExecutionOriginCurrentness({
@@ -1603,12 +1608,19 @@ describe('workflow Session step executor', () => {
           execution: { conversation: { kind: 'fresh' }, approvalProfileId } }],
       };
       const admitted = await materializeWorkflowAcceptedSnapshotV1({
-        definition, effects: { resolveTargetAvailability: async () => true }, admission: { kind: 'user' },
+        definition, effects: { resolveTargetAvailability: async () => true },
+        admission: 'parentAgent' in testCase
+          ? { kind: 'agent', admitLeaf: async () => ({ ok: true, stamped: { workDepth: 1 } }) }
+          : { kind: 'user' },
         context: { source: { kind: 'inline' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
           workspaceTarget: { project: workspace },
           authorization: { principal: { kind: 'host' } },
-          origin: { kind: 'direct', originSessionId: 'origin-session', startApprovedBy: { accountId },
-            actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:read_only' },
+          origin: { kind: 'direct', originSessionId: 'origin-session',
+            ...('parentAgent' in testCase ? {} : { startApprovedBy: { accountId } }),
+            actionPolicy: { authority: 'account_automation',
+              ...('parentAgent' in testCase
+                ? { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true }
+                : { approvalProfileId: 'builtin:read_only' }) },
             actionRequestAttributionV1: { requestRef: 'start', requester: { serverId: 'server-1', accountId },
               persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } },
       });
@@ -1626,7 +1638,9 @@ describe('workflow Session step executor', () => {
       try {
         expect(await Promise.race([running, published])).toMatchObject({ state: 'succeeded' });
         expect(artifacts.size).toBe(0);
-        expect(launches).toMatchObject([{ approvalProfileId }]);
+        expect(launches).toMatchObject(['parentAgent' in testCase
+          ? { approvalProfileId: 'builtin:full-trust', approvalProfileTeamOrGroupDerived: true }
+          : { approvalProfileId }]);
       } finally {
         abort.abort();
         await running.catch(() => undefined);
@@ -1684,7 +1698,7 @@ describe('workflow Session step executor', () => {
         inputs: replaySource === 'no_choice' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
         defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource ? [spawn] : [
         { ...defineStep, id: 'launch', inputMode: 'none', document: { text: '', references: [], attachments: [] },
-          execution: { conversation: { kind: 'fresh' }, ...(freshOnly ? { approvalProfileId }
+          execution: { conversation: { kind: 'fresh' }, ...(freshOnly && !deletedTrigger ? { approvalProfileId }
             : explicitProfiles ? { approvalProfileId: 'builtin:external_restricted' } : {}) } },
         ...(freshOnly ? [] : [
           ...(explicitProfiles || triggerProfile ? [] : [{ ...defineStep, id: 'deliver', execution: { conversation: { kind: 'origin_session' as const } } }]),
@@ -2147,10 +2161,11 @@ describe('workflow Session step executor', () => {
         `Startup escaped review: ${JSON.stringify({ result: first, progress: readWebhookProgress?.(), readinessEvents })}`);
       const request = await actionDeps.approvalsGet!({ artifactId: first, serverId: 'server-1' });
       expect(request).toMatchObject({ status: 'open', approval: { flow: 'blocking' },
-        ...(freshOnly ? { deciderRequirement: 'person', executionOriginV1: {
-          approvalProfileId, caller: { kind: 'workflowRun', runId: webhookRunId,
-            authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
-        } } : {}) });
+        ...(deletedTrigger ? { executionOriginV1: { approvalProfileId, approvalProfileSource: 'outside_start' } }
+          : freshOnly ? { deciderRequirement: 'person', executionOriginV1: {
+            approvalProfileId, caller: { kind: 'workflowRun', runId: webhookRunId,
+              authenticatedStarterV1: { requester: { accountId: 'account-1' } } },
+          } } : {}) });
       expect(launches).toHaveLength(0);
       if (freshOnly && startCause === 'schedule') {
         await vi.waitFor(() => expect(readWebhookProgress?.()).toContainEqual(expect.objectContaining({
@@ -2193,9 +2208,16 @@ describe('workflow Session step executor', () => {
       return;
     }
     if (freshOnly) {
-      await expect(pending).resolves.toMatchObject({ state: 'succeeded' });
+      const result = await pending;
+      expect(result, JSON.stringify({ result, progress: readWebhookProgress?.() })).toMatchObject({ state: 'succeeded' });
       expect(launches).toHaveLength(1);
-      expect(launches[0]?.approvalProfileId).toBe(approvalProfileId);
+      if (inheritedTrigger) {
+        expect(launches[0]).toMatchObject({
+          approvalProfileId: 'builtin:apply-safe', approvalProfileTeamOrGroupDerived: true,
+        });
+      } else {
+        expect(launches[0]?.approvalProfileId).toBe(approvalProfileId);
+      }
       expect(artifacts.size).toBe((review === 'approve' ? 1 : 0) + (savedWorkflow ? 1 : 0));
       return;
     }
@@ -2243,7 +2265,7 @@ describe('workflow Session step executor', () => {
         directory: expect.stringMatching(/[/\\]session-directories[/\\][a-f0-9]{64}$/u) });
     }
     expect(launches[0]?.approvalProfileId).toBe(approvalProfileId !== undefined ? approvalProfileId
-      : 'fromWebhook' in testCase ? 'builtin:external_restricted' : 'builtin:full-trust');
+      : 'fromWebhook' in testCase ? 'builtin:external_restricted' : null);
     expect(artifacts.size).toBe('fromWebhook' in testCase ? 2 : review === 'approve' ? 1 : 0);
     if ('readiness' in testCase && (testCase.readiness === 'update' || testCase.readiness === 'update-status')) {
       expect(readiness.callMachineRpc.mock.calls.filter(([request]) =>
@@ -5151,8 +5173,8 @@ describe('workflow Session step executor', () => {
       let accepted = await admit();
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       if (policy === 'composed-replay-profile') {
-        // A new replay inherits its initiating profile while retaining the old
-        // frozen model leaf, whose original selection had no profile reference.
+        // The freshly initiating profile governs Actions. The frozen model
+        // leaf carries no profile pick into the new Session.
         const previous = accepted.snapshot;
         const origin = { ...previous.origin!, actionPolicy: { ...previous.origin?.actionPolicy,
           authority: 'present_user' as const, approvalProfileId: STORED_APPROVAL_PROFILE.id } };
@@ -5312,7 +5334,7 @@ describe('workflow Session step executor', () => {
         expect(reservations).toHaveLength(1); expect(launches).toHaveLength(1); expect(births).toHaveLength(1);
         if (profile) expect(launches[0]).toMatchObject({ profileId: profile.id, permissionMode: 'read-only' });
         if (policy === 'composed-replay-profile') expect(births[0]).toMatchObject({ ownerMetadata: {
-          v: { runtime: { approvalProfileId: STORED_APPROVAL_PROFILE.id } },
+          v: { runtime: { approvalProfileId: null } },
         } });
         expect(inputs).toEqual(mixed ? [addressed(existing.sessionId), addressed('new-session')] : [addressed('new-session')]);
         expect(invitationCards).toBe(1);

@@ -51,42 +51,41 @@ export async function commitRestrictedDaemonSessionBirth(input: Readonly<{
   const { binding } = authorization;
   const mode = binding.accountEncryptionMode;
   const agentState = { controlledByUser: false };
-  let fields;
+  const workflowStep = readRestrictedSessionWorkflowStep(authorization);
+  const admitted = readRestrictedSessionBirthCarrier(authorization);
+  const encryptedStep = admitted?.workflowStep;
+  const placement = { encryptionMode: mode,
+    ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
+    ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}),
+    ...(workflowStep
+      ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
+        ...(encryptedStep ? { ownerRecipientContentPublicKeyFingerprint: encryptedStep.recipientFingerprint } : {}) }
+      : { originKind: 'none', workDepth: 0 }) };
+  let body: Readonly<Record<string, unknown>> | undefined;
   if (mode === 'plain') {
     const plain = buildSessionMetadataEnvelopeCreateFields({
       credentials: { token, encryption: null }, accountEncryptionMode: 'plain', storedContentMode: 'plain',
       metadata, agentState, writePolicy: admitAccountWritePolicy({ mode }),
     });
-    fields = { ...plain, dataEncryptionKey: null };
-  } else if (mode === 'e2ee' && binding.restrictedSessionSpawnCodec) {
-    const birth = readRestrictedSessionBirthCarrier(authorization)?.birth;
-    if (!birth) return null;
-    const sessionKey = decodeBase64(birth.sessionDataKey);
-    try {
-      const sharedMetadata = projectSessionSharedMetadataV1({ metadata, agentState });
-      fields = { metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
-        sharedMetadata: { ciphertext: encodeBase64(encrypt(sessionKey, 'dataKey', sharedMetadata)) },
-        agentState: encodeBase64(encrypt(sessionKey, 'dataKey', agentState)),
-        preparedFinalSessionId: birth.sessionId, ownerMetadata: birth.ownerMetadata, dataEncryptionKey: birth.dataEncryptionKey };
-    } finally { sessionKey.fill(0); }
-  } else {
-    return null;
+    body = { ...plain, dataEncryptionKey: null, ...placement };
+  } else if (mode === 'e2ee' && binding.restrictedSessionSpawnCodec && admitted) {
+    // Retrying this admitted frame must reuse the original ciphertext and key wrap.
+    body = retainRestrictedSessionBirthRequest(authorization, () => {
+      const { birth } = admitted;
+      const sessionKey = decodeBase64(birth.sessionDataKey);
+      try {
+        const sharedMetadata = projectSessionSharedMetadataV1({ metadata, agentState });
+        return { metadataLayoutVersion: SESSION_METADATA_LAYOUT_VERSION_V1,
+          sharedMetadata: { ciphertext: encodeBase64(encrypt(sessionKey, 'dataKey', sharedMetadata)) },
+          agentState: encodeBase64(encrypt(sessionKey, 'dataKey', agentState)),
+          preparedFinalSessionId: birth.sessionId,
+          ownerMetadata: encryptedStep?.sealOwnerMetadata?.(sessionKey, metadata) ?? birth.ownerMetadata,
+          dataEncryptionKey: birth.dataEncryptionKey, ...placement };
+      } finally { sessionKey.fill(0); }
+    });
   }
-  // Keep the original randomized ciphertext together with the opened key wrap.
-  // Retrying this admitted frame must not manufacture a new opaque birth body.
-  const workflowStep = readRestrictedSessionWorkflowStep(authorization);
-  const encryptedStep = readRestrictedSessionBirthCarrier(authorization)?.workflowStep;
-  const preparedBody = { ...fields, encryptionMode: mode,
-    ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
-    ...(input.keptOutsideHome ? { currentStorageState: 'machine_only' } : {}), ...(workflowStep
-    ? { originKind: 'run_step', originRunId: workflowStep.runId, workDepth: workflowStep.workDepth,
-      ...(encryptedStep ? { ownerRecipientContentPublicKeyFingerprint: encryptedStep.recipientFingerprint } : {}) }
-    : { originKind: 'none', workDepth: 0 }) };
-  const body = mode === 'e2ee'
-    ? retainRestrictedSessionBirthRequest(authorization, () => preparedBody)
-    : preparedBody;
   if (!body) return null;
-  const agentStartWorkDepth = workflowStep ? undefined : readRestrictedSessionBirthCarrier(authorization)?.startValues?.agentStartWorkDepth;
+  const agentStartWorkDepth = workflowStep ? undefined : admitted?.startValues?.agentStartWorkDepth;
   const response = await postSessionCreationRequest<unknown>({
     serverUrl: authority.projection.serverHttpBaseUrl, token, restrictedSpawn: binding,
     launchMachineId: binding.machineId, launchInstallationId: binding.installationId,

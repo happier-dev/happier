@@ -902,12 +902,13 @@ describe('accepted Workflow selection bindings', () => {
       .toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'work' } });
   });
   it.each([
-    { defaults: {}, execution: undefined, expected: 'profile:origin' },
+    { defaults: {}, execution: undefined, expected: 'profile:origin', sessionExpected: undefined },
     { defaults: { approvalProfileId: 'profile:default' }, execution: undefined, expected: 'profile:default' },
     { defaults: { approvalProfileId: 'profile:default' }, execution: { approvalProfileId: 'profile:step' }, expected: 'profile:step' },
     { defaults: { approvalProfileId: 'profile:default' }, execution: { approvalProfileId: null }, expected: null },
     { defaults: { approvalProfileId: null }, execution: undefined, expected: null },
-  ])('freezes one reference for Agent and Action leaves with step/default/origin precedence ($expected)', async ({ defaults, execution, expected }) => {
+  ])('freezes one reference for Agent and Action leaves with step/default/origin precedence ($expected)', async (testCase) => {
+    const { defaults, execution, expected } = testCase;
     const accepted = await materialize({ definition: { ...definition, defaults: { agentTarget, ...defaults }, blocks: [
       { ...definition.blocks[0], execution },
       { kind: 'action', id: 'list', actionId: 'workflow.trigger.list', execution,
@@ -919,8 +920,44 @@ describe('accepted Workflow selection bindings', () => {
     });
     expect(accepted).toMatchObject({ ok: true });
     if (!accepted.ok) throw new Error(accepted.error.code);
-    expect(accepted.snapshot.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual([expected, expected]);
+    expect(accepted.snapshot.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual(['sessionExpected' in testCase ? testCase.sessionExpected : expected, expected]);
   });
+  it('retains the starting Agent’s profile when repeating a fresh Session under a different profile', async () => {
+    const origin = { kind: 'direct' as const, actionPolicy: {
+      authority: 'account_automation' as const, approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true,
+    } };
+    const accepted = await materialize({ context: { ...context, origin }, admission: {
+      kind: 'agent', admitLeaf: async () => ({ ok: true, stamped: { workDepth: 1 } }),
+    } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    const first = accepted.snapshot.materializedLeaves[0];
+    expect(first?.selection.approvalProfileId).toBeUndefined();
+    expect(accepted.snapshot.origin?.actionPolicy).toMatchObject({
+      approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true,
+    });
+    const again = await materialize({ replay: { snapshot: accepted.snapshot }, context: { ...context, origin: {
+      ...origin, actionPolicy: { ...origin.actionPolicy, approvalProfileId: 'builtin:full-trust' },
+    } } });
+    if (!again.ok) throw new Error(JSON.stringify(again.error));
+    expect(again.snapshot.materializedLeaves[0]?.selection.approvalProfileId).toBeUndefined();
+    expect(again.snapshot.origin?.actionPolicy).toMatchObject({
+      approvalProfileId: 'builtin:read_only', approvalProfileTeamOrGroupDerived: true,
+    });
+  });
+
+  it('leaves the approval pick open when Workflow admission reads defaults for its workspace', async () => {
+    const projectContext = { projectRef: { serverId: 'home', projectKey: 'chosen-project' } };
+    const accepted = await materialize({
+      definition: { ...definition, defaults: { ...definition.defaults, projectContext } },
+      effects: { resolveTargetAvailability: available, readScheduledRoleManagedDefaults: async () => ({
+        homeDefaults: { approvalProfileId: 'profile:workspace-home' },
+      }) },
+    });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(accepted.snapshot.materializedLeaves[0]?.selection).toMatchObject({ projectContext });
+    expect(accepted.snapshot.materializedLeaves[0]?.selection.approvalProfileId).toBeUndefined();
+  });
+
   // DESIGN-V2 12-14: a trigger's profile belongs to the new work its Run starts. A Session that already
   // exists keeps its own, so delivering into it must not ask for a different one.
   it.each([
@@ -947,7 +984,8 @@ describe('accepted Workflow selection bindings', () => {
       [leaf.blockId, [leaf.selection.approvalProfileId, leaf.approvalProfileSource]]))).toEqual({
       deliver: [delivered, undefined], named: [delivered, undefined], reply: [delivered, undefined],
       chosen: ['profile:step', 'step'],
-      fresh: ['profile:trigger', source], continue: ['profile:trigger', source], list: ['profile:trigger', source],
+      fresh: [source ? 'profile:trigger' : undefined, source], continue: [source ? 'profile:trigger' : undefined, source],
+      list: ['profile:trigger', source],
     });
   });
   it('asks in the work a trigger that asks first starts, and keeps the Workflow profile for an existing Session', async () => {

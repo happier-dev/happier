@@ -159,6 +159,7 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
   authoredChoices?: NonNullable<ActionExecutorContext['sessionCreationDefaults']>['authoredChoices'];
   readTeam?: (teamId: string) => Promise<unknown>;
   readHome?: () => Promise<unknown>;
+  readWorkspaceRefs?: ManagedSessionDefaultsContextLoaderV1['readWorkspaceRefs'];
   readPersonalDefaults?: ManagedSessionDefaultsContextLoaderV1['readPersonalDefaults'];
   readSource?: ManagedSessionDefaultsContextLoaderV1['readSource'];
   resolveTeamCredentialResourceCatalog?: ResolveSpawnConnectedServicesTeamResourceCatalog;
@@ -249,12 +250,16 @@ export async function resolveSessionSpawnManagedDefaults(input: SpawnDefaultSele
     && indexedDeclarations.some(({ purposeKey }) => !settledPurposes.has(purposeKey))
     && Boolean(params.readPurposeCatalog);
   const needsCapturedDefaults = !params.capturedContext && readSessionSpawnConfigurationSource(input) !== 'retained';
+  const workflowProject = input.projectContext === undefined ? params.startContext?.workflowSessionProjectWorkspace : undefined;
   const [purposeCatalogResult, capturedResult] = await Promise.allSettled([
     needsPurposeCatalog ? params.readPurposeCatalog!() : Promise.resolve(params.purposeCatalog),
     needsCapturedDefaults
       ? loadManagedSessionDefaultsContextV1({ ...input.projectContext,
+          ...(workflowProject ? { workspace: { ...workflowProject,
+            serverId: params.startContext?.serverIdentityId ?? input.executionTarget.serverId } } : {}),
           primaryTeamId: input.primaryTeamId, sharedTeamIds: [...sharedTeamIds], policyDefaults: policy,
         }, {
+          ...(params.readWorkspaceRefs ? { readWorkspaceRefs: params.readWorkspaceRefs } : {}),
           ...(params.readPersonalDefaults ? { readPersonalDefaults: params.readPersonalDefaults } : {}),
           readSource: source => params.readSource!(source),
           ...(params.readTeam ? { readTeam: async (teamId: string) => {

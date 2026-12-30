@@ -62,7 +62,7 @@ import { WORKFLOW_SESSION_LAUNCH_FIELD_IDS } from '@happier-dev/protocol/workflo
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { ResolvedRoleV1, SessionAwarenessOriginV1, SessionInitialAccessDraftV1, SessionOwnerModeCatalogV2, SessionRolesV1 } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { resolveInheritedApprovalProfileIdV1, workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
   classifyWorkflowAbort,
   stopsWorkflowOwnedWork,
@@ -118,15 +118,15 @@ import {
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 
 /**
- * The profile a step asks of the Session it runs in: its own, else the one its Run was admitted with. A profile chosen
- * on the trigger is for the work the Run starts, so a step that received none keeps its Session's own.
+ * A step may carry an accepted choice. Ambient Run policy applies only to writes into pre-existing Sessions.
  */
 function readAdmittedStepApprovalProfileId(
   execution: Pick<WorkflowSessionAuthoringSelection, 'approvalProfileId'>,
   origin: Pick<WorkflowAcceptedOriginV1, 'actionPolicy'> | undefined,
+  writesIntoExistingSession: boolean,
 ): string | null | undefined {
   if (execution.approvalProfileId !== undefined) return execution.approvalProfileId;
-  return workflowApprovalProfileReachesStepV1(origin?.actionPolicy?.approvalProfileSource ?? 'none', true)
+  return writesIntoExistingSession && workflowApprovalProfileReachesStepV1(origin?.actionPolicy?.approvalProfileSource ?? 'none', true)
     ? origin?.actionPolicy?.approvalProfileId : undefined;
 }
 
@@ -204,7 +204,7 @@ export type CreateFreshWorkflowSessionConversation = (params: Readonly<{
   /** Explicit empty tool list enforced for tool-free decisionMode steps. */
   tools?: readonly [];
   signal?: AbortSignal;
-}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'sourceKey' | 'frozenChildrenSavedBy' | 'automationCause' | 'workflowApprovalProfileSource' | 'startReviewedProfile'>) => Promise<MaterializedWorkflowSessionConversation>;
+}> & Pick<Parameters<WorkflowStepExecutor>[0], 'source' | 'sourceKey' | 'frozenChildrenSavedBy' | 'automationCause' | 'workflowApprovalProfileSource' | 'startedBy' | 'startReviewedProfile'>) => Promise<MaterializedWorkflowSessionConversation>;
 
 /** Installed original Session startup custody, never an alternate creator. */
 export type WorkflowSessionStartup = (input: Readonly<{
@@ -246,6 +246,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
   /** Accepted Run depth, shared by every retry and recovery. */
   workDepth: number;
   originRunId: string;
+  projectWorkspace?: ActionExecutorContext['workflowSessionProjectWorkspace'];
   /** Saved host selection frozen into the accepted Run, separate from its portable definition. */
   sessionPlacement?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionPlacementSelectionV1;
   managedTargetPlacement?: import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2').SessionSpawnNewTargetedAuthoringInputV2['managedTargetPlacement'];
@@ -270,7 +271,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
 }>): CreateFreshWorkflowSessionConversation {
   const isCurrentHome = (serverId: string) => serverId === deps.serverId || serverId === deps.serverIdentityId
     || isServerProfileHomeIdentity(deps.serverId, serverId);
-  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
+  return async ({ selection: authoredSelection, directory: managedDirectory, launch, workspace, creationKey, initialTitle, frozenRole, admittedPresetSecretBindingsV1, initialTriggers, observationOnly, retainedStartupOperation, retainedStartupOperationSnapshot, startupAuthorization, origin: acceptedOrigin, source, sourceKey, frozenChildrenSavedBy, automationCause, workflowApprovalProfileSource, startedBy, startReviewedProfile, retainedInvitationApproval, onInvitationApproval, onStartupObservation, tools, signal }) => {
     signal?.throwIfAborted();
     if (workspace.machineId !== deps.machineId) {
       throw new WorkflowSessionCompositionError('target_unavailable');
@@ -557,11 +558,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     if (frozenRole) initialSessionRolesV1 = { ...(initialSessionRolesV1 ?? {
       overrides: {}, sessionRoles: { [frozenRole.roleId]: frozenRole }, notes: '',
     }), roleId: frozenRole.roleId };
-    const approvalProfileId = startupContext?.approvalProfileId !== undefined
-      ? startupContext.approvalProfileId
-      : selection.approvalProfileId !== undefined || acceptedOrigin?.actionPolicy?.approvalProfileId !== undefined
-        ? resolveInheritedApprovalProfileIdV1(selection.approvalProfileId, acceptedOrigin?.actionPolicy?.approvalProfileId)
-        : undefined;
+    const approvalProfileId = selection.approvalProfileId;
     signal?.throwIfAborted();
     const directory: SessionDirectoryIntentV1 = managedDirectory ?? { kind: 'path', path: workspace.directory };
     const request: CreateSpawnedSessionParams = {
@@ -675,7 +672,15 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           ? { projectFilesSource: { ...source, target: { ...source.target, serverId: deps.serverId } } } : {}),
       };
     }
+    // A trigger's inherited profile stays a limit on the Session it starts, including Run now.
+    const inheritsTriggerProfile = approvalProfileId === undefined && automationCause !== undefined
+      && startupContext?.workflowApprovalProfileSource === undefined
+      && typeof startupContext?.approvalProfileId === 'string';
     const actionAdmission = { context: { ...startupContext,
+      ...(deps.projectWorkspace ? { workflowSessionProjectWorkspace: deps.projectWorkspace } : {}),
+      ...(inheritsTriggerProfile ? { approvalProfileTeamOrGroupDerived: true } : {}),
+      ...(approvalProfileId === undefined && startedBy !== 'agent' && !inheritsTriggerProfile
+        ? { workflowSessionUsesManagedApprovalDefaults: true as const } : {}),
       ...(deps.serverIdentityId ? { serverIdentityId: deps.serverIdentityId } : {}),
       ...(admittedPresetSecretBindingsV1 ? { admittedPresetSecretBindingsV1 } : {}),
     },
@@ -1506,7 +1511,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
     assertWorkflowAdmissionSignal(params.signal);
     const discussionDestination = params.input.discussionReplyTo ?? params.origin?.discussion;
     const attribution = readWorkflowOriginRequester(params.origin, conversation.sessionId);
-    const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
+    const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin,
+      prepared.inputPath === 'origin_session' || (prepared.existing !== null
+        && (!keepsStepSessionDepth || (prepared.existing.origin?.kind === 'run_step'
+          && prepared.existing.origin.runId !== params.runId))));
     const reviewVerification: ReviewVerificationScopeV1 | undefined = review?.tryIt && params.reviewVerification
       ? assignedViews?.length ? {
         reviewId: params.reviewVerification.reviewId, verify: true,
@@ -1834,7 +1842,19 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           params.originSessionId ? { kind: 'session', ids: [params.originSessionId] } : { kind: 'available' },
           existing ? { kind: 'session', ids: [existing.sessionId] } : { kind: 'unavailable' });
       }
-      const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin);
+      if (existing && selection?.kind !== 'existing_session' && !isOrigin && resolution.kind !== 'retained') {
+        const actual = await readExisting({
+          sessionId: existing.sessionId, machineId: existing.machineId,
+          ...(params.signal ? { signal: params.signal } : {}),
+        });
+        if (!actual) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [existing.sessionId] });
+        existing = actual;
+      }
+      const admittedApprovalProfileId = readAdmittedStepApprovalProfileId(params.execution, params.origin,
+        isOrigin || (existing !== null && (selection?.kind === 'existing_session'
+          || (existing.origin?.kind !== 'run_step' || existing.origin.runId !== params.runId)
+          && !(existing.origin?.kind === 'discussion' && params.participant?.kind === 'model'
+            && existing.origin.discussionParticipant?.discussionId === params.origin?.discussion?.discussion.discussionId))));
       const baseSelection = admittedApprovalProfileId !== undefined && params.execution.approvalProfileId === undefined
         ? { ...params.execution, approvalProfileId: admittedApprovalProfileId }
         : params.execution;
@@ -1842,13 +1862,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ? { ...baseSelection, allowedTools: [] as string[], unlistedTools: 'deny' as const }
         : baseSelection;
       if (existing && selection?.kind !== 'existing_session' && !isOrigin) {
-        const actual = resolution.kind === 'retained' ? existing : await readExisting({
-          sessionId: existing.sessionId, machineId: existing.machineId,
-          ...(params.signal ? { signal: params.signal } : {}),
-        });
-        if (!actual) throw workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [existing.sessionId] });
-        existing = actual;
-        assertWorkflowSessionReuseCompatible(effectiveSelection, actual);
+        assertWorkflowSessionReuseCompatible(effectiveSelection, existing);
       } else if (existing && (selection?.kind === 'existing_session' || isOrigin)) {
         assertWorkflowSessionReuseCompatible(effectiveSelection, existing, true);
       }
@@ -1976,6 +1990,7 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
         ...(params.frozenChildrenSavedBy ? { frozenChildrenSavedBy: params.frozenChildrenSavedBy } : {}),
         ...(params.automationCause ? { automationCause: params.automationCause } : {}),
         ...(params.workflowApprovalProfileSource ? { workflowApprovalProfileSource: params.workflowApprovalProfileSource } : {}),
+        startedBy: params.startedBy,
         startReviewedProfile: params.startReviewedProfile,
         ...(params.origin ? { origin: params.origin } : {}),
         ...(params.invocation.execution?.kind === 'action' && params.invocation.execution.actionId === 'discussion.invite'

@@ -23,7 +23,7 @@ import { deriveWorkflowSessionCreationTag, SessionCreationKeyV1Schema } from '@h
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1, type VerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readWorkflowStepStartContentV1, describeWorkflowStepProviderRefusalV1, describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectRunOwnAgentV1, selectRunStartEnvironmentV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
-import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
+import { sealWorkflowStepSessionBirthV1, sealWorkflowStepSessionOwnerFactsV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import axios from '@/api/client/credentialAxios';
@@ -331,6 +331,18 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
           : !brought && (omissions?.includes('mcp_server') || toolListUnreadable) ? { mcp: { servers: [], unreadable: true } } : {}),
       },
       workflowStep: { runId, workDepth: input.workDepth, recipientFingerprint: recipient.bindingFingerprint,
+        sealOwnerMetadata: (dataKey, profile) => {
+          if (profile.approvalProfileId === undefined) return birth.ownerMetadata;
+          const key = decodeBase64(heldWorkflowRun.birth.runDataKey);
+          try {
+            return sealWorkflowStepSessionOwnerFactsV1({ runDataKey: key, sessionId, dataKey, randomBytes,
+              ownerMetadata: { ...owner.ownerMetadata, runtime: { ...owner.ownerMetadata.runtime,
+                approvalProfileId: profile.approvalProfileId,
+                approvalProfileTeamOrGroupDerived: profile.approvalProfileTeamOrGroupDerived } } });
+          } finally {
+            key.fill(0);
+          }
+        },
         ...(startContentItems.length ? { startContentNotice: { v: 1, items: startContentItems } } : {}),
         publish: prepareWorkflowStepSessionPublication({ authorization, authority, installation: installationRecipient, selected,
           encodedSessionKey: birth.sessionDataKey, managedId, enrolled, run: input }),

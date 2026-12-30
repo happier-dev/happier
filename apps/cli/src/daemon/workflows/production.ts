@@ -47,6 +47,7 @@ import { WORKFLOW_WORK_CAPACITY_RAISE_REFUSED_V1 } from '@happier-dev/protocol/s
 import { createActionExecuteFailureError, parseActionExecuteFailure, readActionErrorCodeV1, SAVED_CONTENT_AUTHORSHIP_REQUIRED, type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
   ApprovalProfileIdV1Schema,
+  getBuiltInApprovalProfileV1,
   resolveWorkflowApprovalProfileSelectionV1,
   workflowStepWritesIntoExistingSessionV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
@@ -3467,15 +3468,28 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           if (parsedProfileId.success) triggerDefaultApprovalProfileId = parsedProfileId.data;
         }
       }
-      const approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
-        triggerSet: storedDefinition.data,
-        trigger: triggerDefaultApprovalProfileId,
-        // A trigger sealed before it was saved, or saved while its plugin wasn't there to say, holds no choice.
-        strangersCanWrite: triggerDefaultApprovalProfileId === undefined
-          && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
-          && !isHomeMonitor
-          && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true),
+      let approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
+        triggerSet: storedDefinition.data, trigger: triggerDefaultApprovalProfileId,
       });
+      const chosenProfile = approvalSelection.from === 'trigger' ? approvalSelection.profileId : undefined;
+      if (chosenProfile !== null && !getBuiltInApprovalProfileV1(chosenProfile)
+        && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent' && !isHomeMonitor
+        && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true)) {
+        const { credentials } = params.execution;
+        const held = restricted !== undefined || credentials.heldWorkflowRun !== undefined
+          || credentials.pressedWorkflowRun !== undefined;
+        const carriedProfiles = (restricted && 'approvalProfiles' in restricted ? restricted.approvalProfiles : undefined)
+          ?? credentials.heldWorkflowRun?.birth.approvalProfiles ?? credentials.pressedWorkflowRun?.approvalProfiles;
+        try {
+          const available = chosenProfile !== undefined && (held
+            ? carriedProfiles?.some(profile => profile.id === chosenProfile)
+            : await (await import('@/settings/actionsSettingsProvider')).readCliSavedApprovalProfile(credentials, chosenProfile, claim.signal));
+          // A deleted choice cannot grant the outside trigger the Account's broader policy.
+          if (!available) approvalSelection = resolveWorkflowApprovalProfileSelectionV1({ strangersCanWrite: true });
+        } catch (error) {
+          return refuseSourceRead('trigger_approval_profile', error);
+        }
+      }
       const reviewTurn = source.kind === 'catalog' && source.ref === REVIEW_AND_CONVERGE_BUILTIN_ID
         && inputs.reviewSession === undefined
         && lifecycleCause && sourceSessionId !== undefined
@@ -4413,6 +4427,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       machineId: params.machineId,
       workDepth: accepted.workDepth,
       originRunId: claim.runId,
+      projectWorkspace: accepted.workspaceTarget.project,
       ...(runSandbox ? { managedTargetPlacement: { managedId: runSandbox.managedId, workspaceRoot: runSandbox.rootPath,
         projectFiles: { kind: 'none' } } } : {
         ...(placement ? { sessionPlacement: placement } : {}),
@@ -4951,6 +4966,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           approvedOperation: accepted.approvedOperation,
           hasApprovedOperation: hasRunConsent,
           ...(accepted.origin ? { origin: accepted.origin } : {}),
+          startedBy: accepted.startedBy,
           ...(initial.run.origin.kind === 'automation' && initial.run.origin.cause
             ? { automationCause: initial.run.origin.cause } : {}),
           ...(accepted.origin?.originSessionId ? { originSessionId: accepted.origin.originSessionId,

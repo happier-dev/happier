@@ -1640,6 +1640,11 @@ export type ActionExecutorContext = Readonly<{
   approvalProfileId?: string | null;
   /** Opened once by the host catalog, shared by admission and its consumers. */
   approvalProfile?: import('../approvalProfiles.js').BoundApprovalProfileV1 | null;
+  /** A Workflow step's Session birth uses managed defaults while its startup Action keeps the Run policy. */
+  workflowSessionUsesManagedApprovalDefaults?: true;
+  /** Accepted Run checkout used when a fresh Workflow Session has no authored Project selection. */
+  workflowSessionProjectWorkspace?: Pick<import('../../workflows/workflowWorkspaceV1.js').WorkflowWorkspaceDescriptorV1,
+    'machineId' | 'checkoutRootPath' | 'workspaceRefId'>;
   /** Source of the explicit profile frozen on a Workflow leaf. */
   workflowApprovalProfileSource?: import('../approvalProfileIdV1.js').WorkflowApprovalProfileSourceV1;
   /** Creation provenance of the inherited profile; private host context, never authored Action input. */

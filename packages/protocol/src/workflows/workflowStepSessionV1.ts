@@ -26,17 +26,31 @@ export function sealWorkflowStepSessionBirthV1(input: Readonly<{
 }>): RestrictedSessionBirthV1 {
   const { runDataKey, sessionId, randomBytes } = input;
   const dataKey = deriveChildSessionDataKeyV1(runDataKey, sessionId);
-  const contentRoot = deriveChildSessionOwnerFactsRootV1(runDataKey, sessionId);
   try {
     return { sessionId, sessionDataKey: encodeBase64(dataKey),
       dataEncryptionKey: prepareVerifiedOtherResourceRecipientEnvelopeV1({ recipient: input.recipient, dataKey, purpose: 'session',
         kem: input.kem, randomBytes }).encryptedDataKey,
-      // Nobody else ever reads this key, so its frame doesn't follow the Account's own write rule.
-      ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes,
-        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
-        ownerMetadata: { ...input.ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, dataKey) } }) };
+      ownerMetadata: sealWorkflowStepSessionOwnerFactsV1({ ...input, dataKey }) };
   } finally {
     dataKey.fill(0);
+  }
+}
+
+export function sealWorkflowStepSessionOwnerFactsV1(input: Readonly<{
+  runDataKey: Uint8Array;
+  sessionId: string;
+  dataKey: Uint8Array;
+  ownerMetadata: SessionOwnerMetadataV1;
+  randomBytes: (length: number) => Uint8Array;
+}>): RestrictedSessionBirthV1['ownerMetadata'] {
+  const { runDataKey, sessionId, dataKey, ownerMetadata, randomBytes } = input;
+  const contentRoot = deriveChildSessionOwnerFactsRootV1(runDataKey, sessionId);
+  try {
+    // Nobody else ever reads this key, so its frame doesn't follow the Account's own write rule.
+    return sealSessionOwnerMetadataEnvelopeV1({ material: { type: 'contentRoot', contentRoot }, randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: 0 }),
+      ownerMetadata: { ...ownerMetadata, ...nameSessionInOwnerMetadataV1(sessionId, dataKey) } });
+  } finally {
     contentRoot.fill(0);
   }
 }

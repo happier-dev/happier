@@ -129,6 +129,7 @@ export async function readKeptWorkflowSavedSettingsV1(workspace: WorkspaceDefaul
 /** One demanded read per selected record. Adapters own transport/admission;
  * the shared builder owns Team selection and every defaults layer. */
 export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionDefaultsContextSelectionV1 & Readonly<{
+  workspace?: WorkspaceDefaultsSelectionInput;
   primaryTeamId?: string | null; sharedTeamIds?: readonly string[];
   memberDefaults?: ManagedSessionDefaultsV1 | null;
   policyDefaults?: ManagedSessionDefaultsContext['policyDefaults'];
@@ -146,10 +147,12 @@ export async function loadManagedSessionDefaultsContextV1(input: ProjectSessionD
       return null;
     }
   }
+  const { projectRef, sourceRef } = input.workspace
+    ? await resolveWorkspaceManagedSessionDefaultsSelection(input.workspace, deps) : input;
   const [personalDefaultsRow, sourceRead] = await Promise.all([
-    input.projectRef && deps.readPersonalDefaults ? readOptional('personal-project', () => deps.readPersonalDefaults!(input.projectRef!)) : null,
-    input.sourceRef ? readOptional('project', async () => {
-      const value = await deps.readSource(input.sourceRef!);
+    projectRef && deps.readPersonalDefaults ? readOptional('personal-project', () => deps.readPersonalDefaults!(projectRef)) : null,
+    sourceRef ? readOptional('project', async () => {
+      const value = await deps.readSource(sourceRef);
       if (!value.ok) {
         const failure = ActionExecuteFailureSchema.safeParse(value);
         throw createActionExecuteFailureError(failure.success ? failure.data
