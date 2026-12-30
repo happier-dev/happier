@@ -2089,7 +2089,10 @@ export async function sendSessionMessage(
   const followOriginal = protectedAdmission?.request.v === 1
     && (discussionAddressing !== undefined || protectedAdmission.request.followDeliveryV1 !== undefined);
   let receiverPolicyAvailable = true;
-  if (senderSessionId || discussionAddressing) {
+  // Home applies the receiver's mutes when it admits a followed original, and it alone starts
+  // a Session kept on this computer.
+  const homeAppliesReceiverPolicy = followOriginal && params.targetRunsHere !== undefined;
+  if ((senderSessionId || discussionAddressing) && !homeAppliesReceiverPolicy) {
     const scopes = await readSessionDeliveryMutedScopes({
       receiver: { kind: 'session', sessionId }, token: params.credentials.token,
       ...(params.signal ? { signal: params.signal } : {}),
