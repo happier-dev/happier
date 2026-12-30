@@ -192,7 +192,7 @@ function SessionMessageRouteLoaded(props: { sessionId: string; messageId: string
                     routeMessageId: props.messageId, messagesById: transcript.messagesById, reducerState: transcript.reducerState,
                 }) : null;
                 if (currentId && transcript?.messagesById[currentId]) return;
-                const result = await sync.loadOlderMessages(props.sessionId);
+                const result = await sync.loadOlderMessages(props.sessionId, { routeMessageId: props.messageId });
                 if (canceled) return;
 
                 if (result.status === 'retryable_error') {

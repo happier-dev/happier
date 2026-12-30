@@ -30,7 +30,7 @@ import { markWorkflowRunIdsDeferred, readWorkflowRunReadDemand } from './domains
 import { workflowRunStoreKey } from './store/domains/workflowRuns';
 import type { ArtifactSavedByV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import { tryDeriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
-import { SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
+import { buildSessionMessagesPath, SESSION_MESSAGES_PAGE_SIZE, type SessionMessageV1, type SessionMessagesPageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { REQUESTER_SIGN_IN_RENEWAL_CHANGE_PREFIX_V1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { MACHINE_RECIPIENT_ACCESS_CHANGE_KIND_V1, isMachineProjectionChangeKindV1, readAccountSettingsVersionChangeV1, readTeamChangeTargetsV1, readDeploymentSavedCheckChangeTargetsV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type PushedAccountChangesPageV1 } from '@happier-dev/protocol/changes';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
@@ -819,6 +819,7 @@ import { fetchAndApplySessionResultPreview } from './engine/sessions/fetchAndApp
 import {
     SessionMessagePageDecryptionError,
     SessionMessagePageResponseError,
+    runSessionMessagesPagePipeline,
     type SessionMessagesEncryption,
 } from './engine/sessions/sessionMessagesPagePipeline';
 import type { SessionTranscriptLoadIssue } from './store/domains/transcriptLoading';
@@ -834,7 +835,7 @@ import {
     readMountedSessionTranscriptConsumerSessionIdsForRetention,
     subscribeSessionTranscriptConsumerReleases,
 } from './runtime/sessionRealtimeTranscriptConsumers';
-import { resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
+import { parseStableSessionMessageRouteId, resolveSessionMessageRouteId } from '@happier-dev/session-core/messages';
 import { isSessionMessageRevisionHeld } from '@happier-dev/session-core/transcript';
 import { readTranscriptIndex } from '@happier-dev/session-core/reducer';
 import { resolveSessionListQueryPageDemand, type CompleteSessionListQueryCoverage, type SessionListQueryPageRequest } from './domains/session/listing/sessionListQueryController';
@@ -919,6 +920,7 @@ const SESSION_LIST_BACKGROUND_HYDRATION_SCROLL_SETTLE_MS = 180;
 type LoadOlderMessagesOptions = Readonly<{
     limit?: number;
     authority?: ServerAccountRequestAuthority;
+    routeMessageId?: string;
 }>;
 
 export type LoadTargetWindowMessagesTarget =
@@ -14707,7 +14709,55 @@ class Sync {
                   status: hasMore ? 'loaded' : 'no_more',
               };
           }
+          const route = parseStableSessionMessageRouteId(options?.routeMessageId);
+          if (route?.kind === 'server') {
+              const session = storage.getState().sessions[sessionId];
+              const authority = session && this.resolveTranscriptAuthority(session, readExternalSessionLinkFromSession(session));
+              if (authority && authority.kind !== 'live_agent' && authority.kind !== 'unavailable') {
+                  return this.loadHostedRouteMessage(sessionId, route.value, session.encryptionMode === 'plain' ? 'plain' : 'e2ee');
+              }
+          }
           return this.loadOlderMessagesForChain({ sessionId, scope: 'main', limit: options?.limit });
+      }
+
+      private async loadHostedRouteMessage(
+          sessionId: string,
+          messageId: string,
+          sessionEncryptionMode: 'plain' | 'e2ee',
+      ): Promise<TranscriptOlderPageLoadResult> {
+          // A committed helper launch can belong to a Run's sidechain. The server ID
+          // identifies it across all chains without advancing any chain's history cursor.
+          try {
+              return await this.withSessionTranscriptRead(sessionId, async read => {
+                  const result = await runSessionMessagesPagePipeline({
+                      sessionId,
+                      serverId: read.serverId,
+                      sessionEncryptionMode,
+                      purpose: 'target-window',
+                      page: {
+                          direction: 'older',
+                          scope: 'all',
+                          requestPath: buildSessionMessagesPath({ sessionId, scope: 'all', messageId }),
+                      },
+                      lifecyclePolicy: 'suppress',
+                      messageIds: new Set([messageId]),
+                      getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
+                      isSessionKnown: read.isSessionKnown,
+                      request: read.request,
+                      sessionReceivedMessages: this.sessionReceivedMessages,
+                      applyMessages: (id, messages) => this.applyMessages(id, messages, { notifyVoice: false }),
+                      ...read.pageOptions,
+                      log,
+                  });
+                  if (result.skippedMissingSession || result.skippedSuperseded) {
+                      return { loaded: 0, hasMore: true, status: 'not_ready' };
+                  }
+                  return { loaded: result.applied, hasMore: false, status: 'no_more' };
+              });
+          } catch (error) {
+              console.error('Failed to load the linked message:', error);
+              return { loaded: 0, hasMore: true, status: 'retryable_error' };
+          }
       }
 
       public async loadOlderMessagesFromCursor(sessionId: string, beforeSeq: number, options?: LoadOlderMessagesOptions): Promise<TranscriptOlderPageLoadResult> {
