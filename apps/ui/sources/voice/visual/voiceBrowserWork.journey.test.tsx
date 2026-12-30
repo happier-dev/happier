@@ -1768,6 +1768,7 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
                 : { status: 'error', errorCode: clicked ? 'outcome_unknown' : 'human_interrupted',
                     ...(!lostActivationReply ? { summary: clicked ? `${t('browserTool.clickedPage')}. ${t('voicePresence.browserWork.unconfirmed')}`
                         : `${t('voicePresence.browserWork.notSent')}. ${t('errors.personHadControl')}` } : {}) });
+            if (clicked && !lostActivationReply) expect(JSON.stringify(await deciding)).toContain('"interruptionCause":"human_interrupted"');
             if (lostActivationReply) expect((await deciding)?.summary).not.toContain(t('voicePresence.browserWork.notSent'));
             const outcome = t(confirmed ? 'voicePresence.browserWork.pageAnswered'
                 : clicked ? 'voicePresence.browserWork.unconfirmed' : 'voicePresence.browserWork.notSent');

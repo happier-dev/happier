@@ -371,17 +371,19 @@ export function createVoiceBrowserWork(host: Readonly<{
     async function settleOutcome(next: Submit, result: ActionExecuteResult, by: 'voice' | 'tap', allowReview: boolean): Promise<VoiceBrowserActionResult> {
         const page = readPageResult(result);
         const interaction = page?.interactionResult;
+        const cause = page?.resultSummary.interruptionCause;
+        const interruption = cause ? { interruptionCause: cause } : {};
         if (interaction?.kind === 'submission' && interaction.outcome === 'accepted') {
             submit = null;
             patch({ phase: 'accepted', review: null, messages: interaction.messages });
             // No sign on a page proves a send, so its words are quoted.
-            return { ok: true, result: { status: 'page_answered', pageMessages: interaction.messages,
+            return { ok: true, result: { status: 'page_answered', pageMessages: interaction.messages, ...interruption,
                 nextStep: 'Tell the person what the page said. Say it was sent only if the page’s own words say so.' } };
         }
         if (interaction?.kind === 'submission' && interaction.outcome === 'refused') {
             patch({ phase: 'refused', review: null, messages: interaction.messages });
             return { ok: false, errorCode: 'invalid_input', error: 'invalid_input',
-                details: { status: 'not_sent', pageMessages: interaction.messages } };
+                details: { status: 'not_sent', pageMessages: interaction.messages, ...interruption } };
         }
         if (!result.ok && page?.resultSummary.completion !== 'uncertain') {
             if (allowReview && PAGE_CHANGED.has(result.errorCode)) return readAndAsk(next, true, by === 'voice' ? 'reply' : 'card');
@@ -406,7 +408,7 @@ export function createVoiceBrowserWork(host: Readonly<{
             : pageMessages;
         patch({ phase: 'unconfirmed', review: null, messages });
         return { ok: false, errorCode: 'outcome_unknown', error: 'outcome_unknown',
-            details: { status: 'unconfirmed', clicked, pageMessages, ...(formEmptied ? { formEmptied } : {}) } };
+            details: { status: 'unconfirmed', clicked, pageMessages, ...(formEmptied ? { formEmptied } : {}), ...interruption } };
     }
 
     /** Leave a hold. A draft that was waiting is read and asked again, whatever changed meanwhile. */
