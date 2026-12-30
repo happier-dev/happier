@@ -2265,6 +2265,8 @@ describe('External Home-domain reads on an encrypted Account', () => {
         { name: 'recovers the only Cursor answer on reopen after Home restarts', branch: 'answer_reopen_restart' },
         { name: 'drains waiting Cursor inputs after the first answer save fails', branch: 'answer_queue' },
         { name: 'keeps a completed Cursor answer when a separate transcript row fails', branch: 'other_row_write' },
+        { name: 'fails a streamed Cursor answer whose final row is refused and saves the next answer', branch: 'streamed_answer_write' },
+        { name: 'completes a streamed Cursor answer when a tool row is refused', branch: 'streamed_tool_write' },
         { name: 'saves the next Cursor answer after an answer write fails', branch: 'answer_write' },
         { name: 'saves the next Cursor answer for an encrypted Account after an answer write fails', branch: 'answer_write_encrypted' },
         { name: 'reports a Cursor turn mutation failure only for the affected turn', branch: 'turn_write' },
@@ -2395,9 +2397,21 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const answersQueued = branch === 'answer_queue';
         const reopenLostAnswer = branch === 'answer_reopen' || branch === 'answer_reopen_restart';
         const otherRowFails = branch === 'other_row_write';
+        const streamedAnswerFails = branch === 'streamed_answer_write';
+        const streamedToolFails = branch === 'streamed_tool_write';
+        const streamsFirstAnswer = streamedAnswerFails || streamedToolFails;
+        const firstReply = 'reply from run-1';
         const answerWriteFails = branch === 'answer_write' || branch === 'answer_write_encrypted' || answersQueued || reopenLostAnswer;
         const lostRun = answersQueued ? 'run-2' : 'run-1';
-        const publicationWriteFailure = answerWriteFails || otherRowFails ? {
+        const publicationWriteFailure = streamsFirstAnswer ? {
+            target: 'INSERT ON "SessionMessage"',
+            match: streamedAnswerFails
+                ? `json_extract(NEW."content", '$.v.meta.happierStreamSegmentV1.segmentState') = 'complete'
+                    AND json_extract(NEW."content", '$.v.content.data.message') = '${firstReply}'`
+                : `json_extract(NEW."content", '$.v.content.data.type') = 'tool-call'
+                    AND json_extract(NEW."content", '$.v.content.data.callId') = 'run-1:file'`,
+            sessionId: 'NEW."sessionId"',
+        } : answerWriteFails || otherRowFails ? {
             target: 'INSERT ON "SessionMessage"',
             match: `NEW."localId" = '${otherRowFails ? 'run-1:pull-requests' : lostRun}'`, sessionId: 'NEW."sessionId"',
         } : branch === 'turn_begin_write' ? {
@@ -2422,8 +2436,10 @@ describe('External Home-domain reads on an encrypted Account', () => {
         const restartsDuringReply = branch === 'take_up_replay' || branch === 'take_up_no_replay';
         const cancelsRunningTool = branch === 'take_up_tool_cancelled';
         const restartsAfterTools = branch === 'take_up_tools_replay' || branch === 'take_up_tools_no_replay' || branch === 'take_up_tool_last' || cancelsRunningTool;
-        const openingPushes = restartsDuringReply || restartsAfterTools ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
+        const openingPushes = restartsDuringReply || restartsAfterTools || streamsFirstAnswer ? vi.spyOn(eventRouter, 'emitEphemeral') : undefined;
         if (openingPushes) onTestFinished(() => { openingPushes.mockRestore(); });
+        const turnPushes = streamsFirstAnswer ? vi.spyOn(eventRouter, 'emitUpdate') : undefined;
+        if (turnPushes) onTestFinished(() => { turnPushes.mockRestore(); });
         const opening = 'I will inspect the project. ';
         const closing = branch === 'take_up_tool_last' || cancelsRunningTool ? '' : 'All tests pass.';
         const toolSequence = ['list_directory', opening, 'read_file', 'grep'];
@@ -2598,6 +2614,27 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 return new Response('event: result\ndata: {"runId":"run-1","status":"CANCELLED"}\n\n', {
                     headers: { 'content-type': 'text/event-stream' },
                 });
+            }
+            if (streamsFirstAnswer && stream?.[1] === 'run-1') {
+                const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
+                const encoder = new TextEncoder();
+                const body = new ReadableStream<Uint8Array>({
+                    async start(controller) {
+                        if (streamedToolFails) {
+                            controller.enqueue(encoder.encode(frame('tool_call', {
+                                callId: 'file', name: 'read_file', status: 'running', args: { path: 'README.md' },
+                            })));
+                        }
+                        controller.enqueue(encoder.encode(frame('assistant', { text: 'reply from ' })));
+                        await releaseCursorStream.promise;
+                        if (!init?.signal?.aborted) {
+                            controller.enqueue(encoder.encode(frame('assistant', { text: 'run-1' })
+                                + frame('result', { runId: 'run-1', status: 'FINISHED', text: firstReply })));
+                        }
+                        controller.close();
+                    },
+                });
+                return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
             }
             if (restartsAfterTools && stream?.[1] === 'run-1') {
                 const frame = (type: string, data: object) => `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
@@ -3697,6 +3734,79 @@ describe('External Home-domain reads on an encrypted Account', () => {
                 const ended = await invoke(SESSION_STOP_ACTION_ID_V1, { sessionId, stopIntent: 'lifecycle_control' }, startHeaders, targetApp);
                 expect(ended.json()).toMatchObject({ execution: { ok: true, result: { stopped: true } } });
             };
+            if (streamsFirstAnswer) {
+                try {
+                    await vi.waitFor(() => expect(openingPushes?.mock.calls.some(([{ payload }]) =>
+                        payload.type === 'transcript-stream-segment' && payload.sessionId === sessionId
+                        && JSON.stringify(payload.message.content).includes('reply from '))).toBe(true), { timeout: 10_000 });
+                } finally {
+                    releaseCursorStream.resolve();
+                }
+                const failureIssue = { code: 'session_cloud_answer_save_failed', status: 'failed' };
+                const expectedStatus = streamedAnswerFails ? 'failed' : 'completed';
+                const firstTurn = await vi.waitFor(async () => {
+                    const turn = await db.sessionTurn.findFirstOrThrow({ where: { sessionId, agentTurnId: 'run-1' } });
+                    expect(turn.status).not.toBe('in_progress');
+                    return turn;
+                });
+                const terminalPushes = () => turnPushes?.mock.calls.flatMap(([{ payload: { body } }]) =>
+                    body.t === 'update-session' && body.id === sessionId && body.latestTurnId === firstTurn.turnId
+                    && (body.latestTurnStatus === 'failed' || body.latestTurnStatus === 'completed') ? [body] : []) ?? [];
+                await vi.waitFor(() => expect(terminalPushes().length).toBeGreaterThan(0));
+                expect.soft(firstTurn.status).toBe(expectedStatus);
+                const reloadTurns = async () => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/sessions/${sessionId}/turns`, headers: startHeaders });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return response.json().turns;
+                };
+                const firstTurnStatus = { agentTurnId: 'run-1', status: expectedStatus,
+                    lastRuntimeIssue: streamedAnswerFails ? expect.objectContaining(failureIssue) : null };
+                expect.soft(await reloadTurns()).toMatchObject([firstTurnStatus]);
+
+                const readAgentRows = async () => {
+                    const response = await app.inject({
+                        method: 'GET', url: `/v1/sessions/${sessionId}/messages?role=agent`,
+                        headers: { ...startHeaders, ...currentAccountStoredContentCompatibilityHeaders },
+                    });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return (response.json().messages as Array<{ content: unknown }>).map(({ content }) => JSON.stringify(content));
+                };
+                const firstAgentRows = await readAgentRows();
+                expect.soft(firstAgentRows.filter(row => row.includes(firstReply))).toHaveLength(streamedAnswerFails ? 0 : 1);
+                if (!streamedAnswerFails) expect.soft(firstAgentRows.filter(row => row.includes('"type":"tool-call"'))).toHaveLength(0);
+                await vi.waitFor(() => expect(reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error))
+                    .toContainEqual(expect.objectContaining({ name: 'RuntimeTranscriptRequiredAdmissionError',
+                        ...(streamedAnswerFails
+                            ? { eventKind: 'transcript-message-committed', reason: 'streamed_final_not_durable' }
+                            : { eventKind: 'tool-call' }),
+                    })), { timeout: 10_000 });
+                await db.$executeRawUnsafe('DROP TRIGGER reject_cloud_publication');
+
+                const sent = await invoke(SESSION_MESSAGE_SEND_ACTION_ID_V1, { sessionId, message: 'follow-up prompt' }, startHeaders, targetApp);
+                expect(sent.json(), sent.body).toMatchObject({ execution: { ok: true, result: { status: 'accepted' } } });
+                await waitForReply('reply from run-2');
+                const bothTurns = [firstTurnStatus, { agentTurnId: 'run-2', status: 'completed', lastRuntimeIssue: null }];
+                await vi.waitFor(async () => expect(await reloadTurns()).toMatchObject([
+                    firstTurnStatus, bothTurns[1],
+                ]));
+                for (const push of terminalPushes()) {
+                    expect.soft(push).toMatchObject({
+                        latestTurnStatus: expectedStatus,
+                        lastRuntimeIssue: streamedAnswerFails ? expect.objectContaining(failureIssue) : null,
+                    });
+                }
+                if (streamedAnswerFails) {
+                    const readyRow = await db.sessionMessage.findUnique({
+                        where: { sessionId_localId: { sessionId, localId: `ready:${firstTurn.turnId}` } },
+                    });
+                    expect(readyRow).toBeNull();
+                }
+                await restartHomeCloud();
+                expect.soft(await reloadTurns()).toMatchObject(bothTurns);
+                expect((await readAgentRows()).filter(row => row.includes('reply from run-2'))).toHaveLength(1);
+                expect(vendorSubmissions).toHaveLength(2);
+                return;
+            }
             if (publicationWriteFailure) {
                 const failures = () => reportCloudFailure.mock.calls.slice(beforePublicationFailure).map(([error]) => error);
                 const expectedFailure = branch === 'conversation_id_write'

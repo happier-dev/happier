@@ -73,6 +73,8 @@ type RuntimeMessageDeltaBridge = Readonly<{
 export { RuntimeTranscriptRequiredAdmissionError };
 export type { RuntimeTranscriptRequiredAdmissionFailureReason } from './runtimeTranscriptAdmissionError.js';
 
+export class RuntimeTranscriptForegroundAnswerSaveError extends RuntimeTranscriptRequiredAdmissionError {}
+
 export { commitRequiredRuntimeTranscriptMessage, type RuntimeTranscriptProjectionSession } from './runtimeTranscriptCommit.js';
 
 export type { RuntimeTranscriptProjectionResult } from './runtimeTranscriptProjectionResult.js';
@@ -567,19 +569,25 @@ export async function publishRuntimeTurnChangeSet(params: RuntimeTurnChangeSetPu
   }
 }
 
+function isForegroundStreamedAnswer(segment: StreamedTranscriptFlushSummary['segments'][number]): boolean {
+  return segment.kind === 'assistant' && segment.sidechainId === null
+    && !segment.withdrawn && segment.meta?.phase !== 'commentary';
+}
+
 function assertStreamedTranscriptFlushDurability(
   summaries: readonly StreamedTranscriptFlushSummary[],
   eventKind: 'tool-call' | 'tool-result' | 'turn-complete' | 'turn-failed' | 'turn-cancelled'
     | 'transcript-message-committed' | 'transcript-message-retracted',
 ): void {
-  const failedRequiredSegment = summaries
+  const failedRequiredSegments = summaries
     .flatMap((summary) => summary.segments)
-    .find((segment) => (segment.sawText || segment.withdrawn) && !segment.didDurablyFlush);
-  if (!failedRequiredSegment) return;
-  throw new RuntimeTranscriptRequiredAdmissionError(
-    'streamed_final_not_durable',
-    eventKind,
-  );
+    .filter((segment) => (segment.sawText || segment.withdrawn) && !segment.didDurablyFlush);
+  if (failedRequiredSegments.length === 0) return;
+  // A checkpoint refusal at a tool boundary can still be resolved when the answer closes.
+  const finalizingAnswer = (eventKind === 'transcript-message-committed' || eventKind === 'turn-complete')
+    && failedRequiredSegments.some(isForegroundStreamedAnswer);
+  const SaveError = finalizingAnswer ? RuntimeTranscriptForegroundAnswerSaveError : RuntimeTranscriptRequiredAdmissionError;
+  throw new SaveError('streamed_final_not_durable', eventKind);
 }
 
 /**
@@ -595,18 +603,26 @@ async function closeUnnamedForegroundStreams(bridge: RuntimeMessageDeltaBridge, 
   return readFlushedAssistantReceipt(summaries, turnId, onTurnRowCommitted);
 }
 
+function streamedTranscriptFinalizationFailure(
+  error: unknown, eventKind: string, foregroundAnswer = false,
+): RuntimeTranscriptRequiredAdmissionError {
+  if (error instanceof RuntimeTranscriptRequiredAdmissionError) return error;
+  const SaveError = foregroundAnswer ? RuntimeTranscriptForegroundAnswerSaveError : RuntimeTranscriptRequiredAdmissionError;
+  return new SaveError('streamed_finalization_failed', eventKind, { cause: error });
+}
+
 async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
   bridge: RuntimeMessageDeltaBridge;
   reason: 'tool-call-boundary' | 'turn-end' | 'abort';
-  eventKind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled';
+  event: Extract<AgentSessionRuntimeEvent, { kind: 'tool-call' | 'turn-complete' | 'turn-failed' | 'turn-cancelled' }>;
   interruptedReason?: string;
-  turnId: string | undefined;
   /** The Session whose main answer a person's Stop cuts off here. */
   stoppedSession?: RuntimeTranscriptProjectionSession;
   onTurnRowCommitted?: TurnRowReceipt;
 }>): Promise<Readonly<{ finalAssistantMessageSeq?: number }>> {
   let summaries: readonly StreamedTranscriptFlushSummary[];
-  let turnId = params.turnId;
+  const { event } = params;
+  let turnId = event.turnId;
   try {
     summaries = await params.bridge.flushAll({
       reason: params.reason,
@@ -618,14 +634,9 @@ async function flushRequiredRuntimeTranscriptSegments(params: Readonly<{
       ...(params.interruptedReason ? { interruptedReason: params.interruptedReason } : {}),
     });
   } catch (error) {
-    if (error instanceof RuntimeTranscriptRequiredAdmissionError) throw error;
-    throw new RuntimeTranscriptRequiredAdmissionError(
-      'streamed_finalization_failed',
-      params.eventKind,
-      { cause: error },
-    );
+    throw streamedTranscriptFinalizationFailure(error, event.kind, event.kind === 'turn-complete');
   }
-  assertStreamedTranscriptFlushDurability(summaries, params.eventKind);
+  assertStreamedTranscriptFlushDurability(summaries, event.kind);
   if (params.stoppedSession) keepStoppedAnswer(params.stoppedSession, summaries, null);
   return turnId === undefined ? {} : readFlushedAssistantReceipt(summaries, turnId, params.onTurnRowCommitted);
 }
@@ -695,7 +706,7 @@ function readFlushedAssistantReceipt(
   for (const summary of summaries) for (const segment of summary.segments) {
     const sequence = readTurnRowSequence(segment.didDeliver, segment.committedSequence);
     if (segment.sidechainId !== null || sequence === undefined) continue;
-    const isAssistantAnswer = segment.kind === 'assistant' && !segment.withdrawn && segment.meta?.phase !== 'commentary';
+    const isAssistantAnswer = isForegroundStreamedAnswer(segment);
     onTurnRowCommitted?.(turnId, sequence, isAssistantAnswer);
     if (isAssistantAnswer) {
       finalAssistantMessageSeq = Math.max(finalAssistantMessageSeq ?? 0, sequence);
@@ -1045,8 +1056,7 @@ async function projectRuntimeTranscriptEventContent(
       assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
         bridge: params.runtimeMessageDeltaBridge,
         reason: 'tool-call-boundary',
-        eventKind: event.kind,
-        turnId: event.turnId,
+        event,
         onTurnRowCommitted,
       });
     }
@@ -1192,8 +1202,7 @@ async function projectRuntimeTranscriptEventContent(
     const assistantReceipt = await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: 'turn-end',
-      eventKind: event.kind,
-      turnId: event.turnId,
+      event,
       onTurnRowCommitted,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
@@ -1261,9 +1270,8 @@ async function projectRuntimeTranscriptEventContent(
     await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: 'abort',
-      eventKind: event.kind,
+      event,
       interruptedReason: 'turn-failed',
-      turnId: event.turnId,
     });
     const normalizedTurnChangeSet = params.normalizedToolTurnChangeTracker?.completeTurn({
       sessionId: params.session.sessionId,
@@ -1304,8 +1312,7 @@ async function projectRuntimeTranscriptEventContent(
     const assistantReceipt = params.runtimeMessageDeltaBridge ? await flushRequiredRuntimeTranscriptSegments({
       bridge: params.runtimeMessageDeltaBridge,
       reason: params.questionWaitTurnId === event.turnId ? 'turn-end' : 'abort',
-      eventKind: event.kind,
-      turnId: event.turnId,
+      event,
       ...(params.questionWaitTurnId === event.turnId ? {} : { interruptedReason: 'turn-cancelled' }),
       stoppedSession: params.session,
       onTurnRowCommitted,
@@ -1490,6 +1497,9 @@ async function projectRuntimeTranscriptEventContent(
           ? { unnamedStreamKey: buildRuntimeMessageStreamArgs(event, event.role, null).streamKey }
           : {}),
         ...(params.admission ? { admission: params.admission } : {}),
+      }).catch((error: unknown) => {
+        if (isForegroundAssistantAnswer(event)) throw streamedTranscriptFinalizationFailure(error, event.kind, true);
+        throw error;
       });
       assertRequiredTranscriptAdmission(params.admission, event.kind);
       if (summary) {
@@ -1523,6 +1533,12 @@ async function projectRuntimeTranscriptEventContent(
       eventKind: event.kind,
       ...(params.admission === undefined ? {} : { admission: params.admission }),
       ...(holderReplay ? { holderReplay } : {}),
+    }).catch((error: unknown) => {
+      if (error instanceof RuntimeTranscriptRequiredAdmissionError && error.reason === 'durable_enqueue_failed'
+        && isForegroundAssistantAnswer(event)) {
+        throw new RuntimeTranscriptForegroundAnswerSaveError(error.reason, error.eventKind, { cause: error.cause });
+      }
+      throw error;
     });
     committedLocalIds.add(event.messageId);
     return { ...result, directObservation: observation };

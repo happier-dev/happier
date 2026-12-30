@@ -7,8 +7,7 @@ import {
     buildForegroundStreamKey,
     commitRequiredRuntimeTranscriptMessage,
     createRuntimeTranscriptProjector,
-    isForegroundAssistantAnswer,
-    RuntimeTranscriptRequiredAdmissionError,
+    RuntimeTranscriptForegroundAnswerSaveError,
 } from '@happier-dev/agent-session-host/projectRuntimeTranscriptEvent';
 import { publishRuntimeSessionEvent } from '@happier-dev/agent-session-host/publishRuntimeSessionEvent';
 import type { AgentSessionHostServices } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -154,8 +153,7 @@ export function createHomeCloudPublication(params: Readonly<{
                         });
                 // Keep later writes ordered while the enclosing effect owns reporting this failure.
                 transcriptTail = write.catch(error => {
-                    if (event.kind === 'transcript-message-committed' && isForegroundAssistantAnswer(event)
-                        && error instanceof RuntimeTranscriptRequiredAdmissionError && error.reason === 'durable_enqueue_failed') {
+                    if (error instanceof RuntimeTranscriptForegroundAnswerSaveError && 'turnId' in event && event.turnId) {
                         reply = { turnId: event.turnId, sequence: null };
                     }
                     recordPublicationFailure(error);
