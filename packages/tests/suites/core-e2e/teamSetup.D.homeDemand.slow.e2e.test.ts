@@ -26,11 +26,10 @@ import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testki
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
-import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { buildHomeHubArtifactIdV1 } from '@happier-dev/protocol/home';
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1, MACHINE_SETUP_PLAN_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
-import { encryptDataKeyBase64 } from '../../src/testkit/rpcCrypto';
-import { createSessionWithCiphertexts } from '../../src/testkit/sessions';
+import { prepareRetainedEncryptedSession } from '../../src/testkit/retainedEncryptedSession';
+import { addFriend, setUsername } from '../../src/testkit/socialFriends';
 import { resetRuntimeFetch, setRuntimeFetch } from '../../../../apps/ui/sources/utils/system/runtimeFetch';
 
 // Only native UI/platform APIs are substituted. Home, Team discovery, Actions,
@@ -49,7 +48,10 @@ let memberAccount: Awaited<ReturnType<TeamSetupFFixture['createAccount']>>;
 let unmountHome: (() => Promise<void>) | undefined;
 
 beforeAll(async () => {
-  fixture = await startTeamSetupFFixture({ testDir });
+  fixture = await startTeamSetupFFixture({ testDir, serverEnv: {
+    HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED: '1',
+    HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME: '1',
+  } });
   const account = await fixture.createAccount('member');
   memberAccount = account;
   accountId = readAccountIdFromToken(account.credentials.token);
@@ -82,7 +84,17 @@ afterEach(async () => {
 afterAll(async () => { await fixture?.stop(); });
 
 it('TS.D.homeDemand offers the latest joined Team with setup without demanding it or revealing older joins on dismissal', async () => {
-  if (!ui) throw new Error('UI Action client not started');
+  if (!ui || !fixture) throw new Error('UI Action client not started');
+  const { baseUrl } = fixture.server;
+  const sessionAuthor = await fixture.createAccount('unrelated-session-author');
+  const sessionAuthorId = readAccountIdFromToken(sessionAuthor.credentials.token);
+  await setUsername(baseUrl, memberAccount.auth.token, 'home_offer_member');
+  await setUsername(baseUrl, sessionAuthor.auth.token, 'unrelated_session_author');
+  await addFriend(baseUrl, sessionAuthor.auth.token, accountId);
+  await addFriend(baseUrl, memberAccount.auth.token, sessionAuthorId);
+  const createUnrelatedSession = await prepareRetainedEncryptedSession(baseUrl, sessionAuthor.credentials, {
+    accountId, homeId: fixture.serverId,
+  });
   const context = { surface: 'ui', authority: 'present_user', serverId: ui.serverId,
     actionCaller: { kind: 'host' } } as const;
   // P04: prove this fresh Account's admitted UI → server → daemon path before
@@ -183,18 +195,15 @@ it('TS.D.homeDemand offers the latest joined Team with setup without demanding i
   expect(layoutWrites).toBe(beforeWrites);
   const { act } = await import('react-test-renderer');
   const { storage } = await import('../../../../apps/ui/sources/sync/domains/state/storage');
-  const dataKey = randomBytes(32);
-  const wrapped = sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy', dataKey, recipientPublicKey: memberAccount.credentials.encryption.publicKey,
-    randomBytes: length => randomBytes(length) });
   const node = screen.findByTestId(offerTestId(latest.id));
   if (!node) throw new Error('Rendered Team setup tile missing');
   const tileProps = node.props;
   const beforePushCommits = commits.mock.calls.length;
   await act(async () => {
-    const { sessionId } = await createSessionWithCiphertexts({ baseUrl: fixture!.server.baseUrl, token: memberAccount.auth.token,
-      metadataCiphertextBase64: encryptDataKeyBase64({ path: '/unrelated', machineId, host: 'unrelated', flavor: 'claude' }, dataKey),
-      agentStateCiphertextBase64: encryptDataKeyBase64({ requests: {}, completedRequests: {} }, dataKey),
-      dataEncryptionKeyBase64: Buffer.from(wrapped).toString('base64') });
+    const { sessionId } = await createUnrelatedSession(
+      { path: '/unrelated', host: 'unrelated', flavor: 'claude' },
+      { requests: {}, completedRequests: {} },
+    );
     await waitFor(() => !!storage.getState().sessionListRowsByServerId[ui!.serverId]?.[sessionId],
       { timeoutMs: 60_000, context: 'unrelated Session push reached the App' });
   });
@@ -410,30 +419,12 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     if (saved.kind !== 'saved') throw new Error(`Preset publication failed (${saved.kind})`);
     return saved.preset;
   };
+  // The author uses the same App fixture, so close the member before switching Accounts.
+  await ui.close();
+  ui = undefined;
   const originalPreset = readSavedPreset(await author.executeAsPerson('machines.presets.create', {
     id: presetId, homeId, owner, contentEncryptionMode: 'e2ee', ...await sealPreset('1'),
   }, { presentUserConfirmation: { actionId: 'machines.presets.create' } }));
-  const planPreset = async (revision: number, attached: boolean) => {
-    const planned = await memberAccount.execute('machines.setup.plan', { ...machineTarget, mode: 'effects',
-      ...(attached ? { candidatePreset: { presetId, presetRevision: revision } } : {
-        sources: [{ kind: 'accountPresetOpaque', presetId, presetRevision: revision, contentEncryptionMode: 'e2ee' },
-          { kind: 'direct', setup: {} }],
-      }),
-    });
-    if (!planned.ok) throw new Error(`Preset review refused (${planned.errorCode})`);
-    return MachineSetupPlanResultV1Schema.parse(planned.result);
-  };
-  const confirmPreset = async (plan: Awaited<ReturnType<typeof planPreset>>) => {
-    const applied = await memberAccount.executeReviewed('machines.setup.apply', { ...machineTarget,
-      targets: [machineSetupApplyTargetFromPlanV1(machineTarget, plan)] });
-    if (!applied.ok) throw new Error(`Preset Apply refused (${applied.errorCode})`);
-    const { operationId } = MachineSetupApplyResultV1Schema.parse(applied.result);
-    expect(await observe(operationId, { waitForTerminal: true })).toMatchObject({ state: 'succeeded' });
-  };
-  await confirmPreset(await planPreset(originalPreset.revision, false));
-  expect(await readFile(presetMarker, 'utf8')).toBe('1');
-  // Restore the mounted member after the CLI path that applies the initial preset.
-  await ui.close();
   ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials });
   await waitFor(() => ui!.isAccountReady() && ui!.isMachineActive(machineId), { timeoutMs: 60_000 });
 
@@ -457,6 +448,26 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
   const activeLifetime = captureActiveServerAccountScopeLifetime();
   const lifetime = activeLifetime?.scope.serverId === ui.serverId && activeLifetime.scope.accountId === accountId
     ? activeLifetime : captureServerCredentialAccountScopeLifetime(resolution);
+  const { createMachinePresetCollectionClient, isOpenedManagedMachinePresetV1 } =
+    await import('../../../../apps/ui/sources/sync/ops/machines/machinePresetCollectionClient');
+  const { prepareMachineSetupPresetApplyInput } =
+    await import('../../../../apps/ui/sources/components/settings/machines/managed/machineSetupApply');
+  const memberContext = { ...context, expectedAccountId: lifetime.scope.accountId };
+  const presets = await createMachinePresetCollectionClient(lifetime.scope, homeId).list({ sharedWithTeamId: team.id });
+  if (presets.kind !== 'succeeded') throw new Error(`Member preset list refused (${presets.code})`);
+  const preset = presets.value.find(entry => entry.id === presetId && entry.revision === originalPreset.revision);
+  if (!preset || !isOpenedManagedMachinePresetV1(preset)) throw new Error('Member could not open the published Team preset');
+  const prepared = await prepareMachineSetupPresetApplyInput({
+    executeAction: ui.execute, context: memberContext, homeId, machineId, preset, isCurrent: lifetime.isCurrent,
+  });
+  if (!prepared) throw new Error('Initial preset review did not complete');
+  if (!prepared.ok) throw new Error(`Initial preset review refused (${prepared.errorCode}, ${prepared.failureCause?.phase ?? 'unknown phase'})`);
+  const initialApply = await ui.executeConfirmed('machines.setup.apply', prepared.input, memberContext);
+  if (!initialApply.ok) throw new Error(`Initial preset Apply refused (${initialApply.errorCode})`);
+  const { operationId: initialPresetOperationId } = MachineSetupApplyResultV1Schema.parse(initialApply.result);
+  expect(await observe(initialPresetOperationId, { waitForTerminal: true })).toMatchObject({ state: 'succeeded' });
+  expect(await readFile(presetMarker, 'utf8')).toBe('1');
+
   let selectedSource: ReturnType<typeof useProjectSource> | null = null;
   let catalog: ReturnType<typeof useProjectSources> | null = null;
   let notices: ReturnType<typeof useMachinePresetUpdates> = [];
@@ -478,7 +489,9 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
       { context: 'mounted accepted Source receives the author revision', timeoutMs: 30_000 });
     await waitFor(() => catalog?.state.rows.find(source => source.id === updated.id)?.revision === updated.revision,
       { context: 'mounted Team catalog retains the updated Source', timeoutMs: 30_000 });
-    const readPresetHeaders = () => readMachinePresetRevisionsSnapshot(lifetime.scope.serverId, homeId, accountId);
+    const readPresetHeaders = () => readMachinePresetRevisionsSnapshot(
+      lifetime.scope.serverId, homeId, accountId, { presetIds: [presetId] },
+    );
     await vi.waitFor(() => expect(setupObservation).toMatchObject({
       attachedPresets: [expect.objectContaining({ kind: 'accountPreset', presetId,
         presetRevision: originalPreset.revision, setupRevision: originalPreset.setupRevision })],
@@ -527,7 +540,11 @@ it('TS.D.changedReferences receives Source and preset pushes and keeps both effe
     await apply(changedReview, 'thisTime');
     expect(await readFile(join(folder, 'accepted-version'), 'utf8')).toBe('updated');
     expect(await readFile(presetMarker, 'utf8')).toBe('1');
-    const nextPresetPlan = await planPreset(updatedPreset.revision, true);
+    const nextPreset = await ui.execute('machines.setup.plan', { ...machineTarget, mode: 'effects',
+      candidatePreset: { presetId, presetRevision: updatedPreset.revision },
+    }, memberContext);
+    if (!nextPreset.ok) throw new Error(`Updated preset review refused (${nextPreset.errorCode})`);
+    const nextPresetPlan = MachineSetupPlanResultV1Schema.parse(nextPreset.result);
     const applied = await ui.executeConfirmed('machines.setup.apply', { ...machineTarget,
       targets: [machineSetupApplyTargetFromPlanV1(machineTarget, nextPresetPlan)] }, context);
     if (!applied.ok) throw new Error(`Updated preset Apply refused (${applied.errorCode})`);
@@ -567,16 +584,19 @@ it('TS.D.memberSources keeps a repository-free Source shared by another principa
   const { joinUrl } = TeamInvitationCreateResultV1Schema.parse(invitation.result);
   if (!joinUrl) throw new Error('Invitation URL unavailable');
   const recipient = await fixture.createAccount('setup-source-recipient');
-  expect(await recipient.executeAsPerson('teams.invitations.accept', {
-    v: 1, token: new URL(joinUrl).pathname.split('/').at(-1)!,
-  }, { presentUserConfirmation: { actionId: 'teams.invitations.accept' } }))
-    .toMatchObject({ ok: true, result: { outcome: 'joined' } });
   await ui.close();
   ui = undefined;
   const recipientUi = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials: recipient.uiCredentials });
   try {
     await waitFor(() => recipientUi.isAccountReady(), { timeoutMs: 60_000 });
-    const recipientContext = { ...context, serverId: recipientUi.serverId };
+    const recipientAccountId = readAccountIdFromToken(recipient.credentials.token);
+    if (!recipientAccountId) throw new Error('Recipient Account identity unavailable');
+    const recipientContext = { ...context, serverId: recipientUi.serverId, expectedAccountId: recipientAccountId };
+    const accepted = await recipientUi.executeConfirmed('teams.invitations.accept', {
+      v: 1, token: new URL(joinUrl).pathname.split('/').at(-1)!,
+    }, recipientContext);
+    expect(accepted, 'the signed-in recipient accepts the Team invitation')
+      .toMatchObject({ ok: true, result: { outcome: 'joined' } });
     // Native read controls distinguish query/admission defects from a consumer dropping the admitted row.
     expect(await recipientUi.execute('teams.get', { v: 1, teamId: team.id }, recipientContext))
       .toMatchObject({ ok: true, result: { id: team.id, hasSetup: true } });
@@ -600,7 +620,5 @@ it('TS.D.memberSources keeps a repository-free Source shared by another principa
     } finally { await screen.unmount(); }
   } finally {
     await recipientUi.close();
-    ui = await connectUiActionClient({ serverUrl: fixture.server.baseUrl, credentials });
-    await waitFor(() => ui!.isAccountReady(), { timeoutMs: 60_000 });
   }
 });
