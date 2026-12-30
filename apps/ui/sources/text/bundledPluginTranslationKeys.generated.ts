@@ -5406,6 +5406,51 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.handoff'
     | 'plugins.documentPreviews.limit'
     | 'plugins.documentPreviews.noChapters'
+    | 'plugins.documentPreviews.office.confirmEdit'
+    | 'plugins.documentPreviews.office.edit'
+    | 'plugins.documentPreviews.office.inspect'
+    | 'plugins.documentPreviews.officePage.addToMessage'
+    | 'plugins.documentPreviews.officePage.applyAgain'
+    | 'plugins.documentPreviews.officePage.before'
+    | 'plugins.documentPreviews.officePage.cell'
+    | 'plugins.documentPreviews.officePage.cells'
+    | 'plugins.documentPreviews.officePage.change'
+    | 'plugins.documentPreviews.officePage.checkAgain'
+    | 'plugins.documentPreviews.officePage.clearSelection'
+    | 'plugins.documentPreviews.officePage.couldNotCheck'
+    | 'plugins.documentPreviews.officePage.empty'
+    | 'plugins.documentPreviews.officePage.follows'
+    | 'plugins.documentPreviews.officePage.font'
+    | 'plugins.documentPreviews.officePage.fontShown'
+    | 'plugins.documentPreviews.officePage.fonts'
+    | 'plugins.documentPreviews.officePage.fromBefore'
+    | 'plugins.documentPreviews.officePage.fromDevice'
+    | 'plugins.documentPreviews.officePage.fromFiles'
+    | 'plugins.documentPreviews.officePage.isChanged'
+    | 'plugins.documentPreviews.officePage.isOriginal'
+    | 'plugins.documentPreviews.officePage.isPrepared'
+    | 'plugins.documentPreviews.officePage.keep'
+    | 'plugins.documentPreviews.officePage.keepAll'
+    | 'plugins.documentPreviews.officePage.leaveIt'
+    | 'plugins.documentPreviews.officePage.moreRows'
+    | 'plugins.documentPreviews.officePage.next'
+    | 'plugins.documentPreviews.officePage.noMessage'
+    | 'plugins.documentPreviews.officePage.notAdded'
+    | 'plugins.documentPreviews.officePage.notUndone'
+    | 'plugins.documentPreviews.officePage.ofChanges'
+    | 'plugins.documentPreviews.officePage.ok'
+    | 'plugins.documentPreviews.officePage.onSlide'
+    | 'plugins.documentPreviews.officePage.password'
+    | 'plugins.documentPreviews.officePage.previous'
+    | 'plugins.documentPreviews.officePage.quickView'
+    | 'plugins.documentPreviews.officePage.quote'
+    | 'plugins.documentPreviews.officePage.selection'
+    | 'plugins.documentPreviews.officePage.slideNamed'
+    | 'plugins.documentPreviews.officePage.thePicture'
+    | 'plugins.documentPreviews.officePage.undo'
+    | 'plugins.documentPreviews.officePage.undoAll'
+    | 'plugins.documentPreviews.officePage.was'
+    | 'plugins.documentPreviews.officePage.wordsNotSaved'
     | 'plugins.documentPreviews.opening'
     | 'plugins.documentPreviews.partUnsupported'
     | 'plugins.documentPreviews.presentation'
@@ -5420,6 +5465,47 @@ export type BundledPluginTranslationKey =
     | 'plugins.documentPreviews.tooLarge'
     | 'plugins.documentPreviews.tooLargeDescription'
     | 'plugins.documentPreviews.truncated'
+    | 'plugins.documentPreviews.typing.applyAgain'
+    | 'plugins.documentPreviews.typing.breaks'
+    | 'plugins.documentPreviews.typing.breaksTotal'
+    | 'plugins.documentPreviews.typing.cancel'
+    | 'plugins.documentPreviews.typing.cannotCount'
+    | 'plugins.documentPreviews.typing.changed'
+    | 'plugins.documentPreviews.typing.checkAgain'
+    | 'plugins.documentPreviews.typing.clickPlace'
+    | 'plugins.documentPreviews.typing.edit'
+    | 'plugins.documentPreviews.typing.editing'
+    | 'plugins.documentPreviews.typing.field'
+    | 'plugins.documentPreviews.typing.gone'
+    | 'plugins.documentPreviews.typing.inLatest'
+    | 'plugins.documentPreviews.typing.isWords'
+    | 'plugins.documentPreviews.typing.kept'
+    | 'plugins.documentPreviews.typing.leaveIt'
+    | 'plugins.documentPreviews.typing.makeIt'
+    | 'plugins.documentPreviews.typing.notSaved'
+    | 'plugins.documentPreviews.typing.nowOriginal'
+    | 'plugins.documentPreviews.typing.nowUnknown'
+    | 'plugins.documentPreviews.typing.reviewLatest'
+    | 'plugins.documentPreviews.typing.save'
+    | 'plugins.documentPreviews.typing.saveCopy'
+    | 'plugins.documentPreviews.typing.savedCopy'
+    | 'plugins.documentPreviews.typing.tapPlace'
+    | 'plugins.documentPreviews.typing.totalBecomes'
+    | 'plugins.documentPreviews.typing.tryAgain'
+    | 'plugins.documentPreviews.typing.type'
+    | 'plugins.documentPreviews.typing.unreachable'
+    | 'plugins.documentPreviews.typing.unsaved'
+    | 'plugins.documentPreviews.typing.useLatest'
+    | 'plugins.documentPreviews.typing.useMine'
+    | 'plugins.documentPreviews.typing.waiting'
+    | 'plugins.documentPreviews.typing.whichMany'
+    | 'plugins.documentPreviews.typing.whichOne'
+    | 'plugins.documentPreviews.typing.whyFormula'
+    | 'plugins.documentPreviews.typing.whyLayout'
+    | 'plugins.documentPreviews.typing.whyLocked'
+    | 'plugins.documentPreviews.typing.whyMacros'
+    | 'plugins.documentPreviews.typing.whyUnsupported'
+    | 'plugins.documentPreviews.typing.youTyped'
     | 'plugins.documentPreviews.unavailable'
     | 'plugins.documentPreviews.unsupported'
     | 'plugins.documentPreviews.word'
@@ -17569,6 +17655,51 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.handoff",
   "plugins.documentPreviews.limit",
   "plugins.documentPreviews.noChapters",
+  "plugins.documentPreviews.office.confirmEdit",
+  "plugins.documentPreviews.office.edit",
+  "plugins.documentPreviews.office.inspect",
+  "plugins.documentPreviews.officePage.addToMessage",
+  "plugins.documentPreviews.officePage.applyAgain",
+  "plugins.documentPreviews.officePage.before",
+  "plugins.documentPreviews.officePage.cell",
+  "plugins.documentPreviews.officePage.cells",
+  "plugins.documentPreviews.officePage.change",
+  "plugins.documentPreviews.officePage.checkAgain",
+  "plugins.documentPreviews.officePage.clearSelection",
+  "plugins.documentPreviews.officePage.couldNotCheck",
+  "plugins.documentPreviews.officePage.empty",
+  "plugins.documentPreviews.officePage.follows",
+  "plugins.documentPreviews.officePage.font",
+  "plugins.documentPreviews.officePage.fontShown",
+  "plugins.documentPreviews.officePage.fonts",
+  "plugins.documentPreviews.officePage.fromBefore",
+  "plugins.documentPreviews.officePage.fromDevice",
+  "plugins.documentPreviews.officePage.fromFiles",
+  "plugins.documentPreviews.officePage.isChanged",
+  "plugins.documentPreviews.officePage.isOriginal",
+  "plugins.documentPreviews.officePage.isPrepared",
+  "plugins.documentPreviews.officePage.keep",
+  "plugins.documentPreviews.officePage.keepAll",
+  "plugins.documentPreviews.officePage.leaveIt",
+  "plugins.documentPreviews.officePage.moreRows",
+  "plugins.documentPreviews.officePage.next",
+  "plugins.documentPreviews.officePage.noMessage",
+  "plugins.documentPreviews.officePage.notAdded",
+  "plugins.documentPreviews.officePage.notUndone",
+  "plugins.documentPreviews.officePage.ofChanges",
+  "plugins.documentPreviews.officePage.ok",
+  "plugins.documentPreviews.officePage.onSlide",
+  "plugins.documentPreviews.officePage.password",
+  "plugins.documentPreviews.officePage.previous",
+  "plugins.documentPreviews.officePage.quickView",
+  "plugins.documentPreviews.officePage.quote",
+  "plugins.documentPreviews.officePage.selection",
+  "plugins.documentPreviews.officePage.slideNamed",
+  "plugins.documentPreviews.officePage.thePicture",
+  "plugins.documentPreviews.officePage.undo",
+  "plugins.documentPreviews.officePage.undoAll",
+  "plugins.documentPreviews.officePage.was",
+  "plugins.documentPreviews.officePage.wordsNotSaved",
   "plugins.documentPreviews.opening",
   "plugins.documentPreviews.partUnsupported",
   "plugins.documentPreviews.presentation",
@@ -17583,6 +17714,47 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.documentPreviews.tooLarge",
   "plugins.documentPreviews.tooLargeDescription",
   "plugins.documentPreviews.truncated",
+  "plugins.documentPreviews.typing.applyAgain",
+  "plugins.documentPreviews.typing.breaks",
+  "plugins.documentPreviews.typing.breaksTotal",
+  "plugins.documentPreviews.typing.cancel",
+  "plugins.documentPreviews.typing.cannotCount",
+  "plugins.documentPreviews.typing.changed",
+  "plugins.documentPreviews.typing.checkAgain",
+  "plugins.documentPreviews.typing.clickPlace",
+  "plugins.documentPreviews.typing.edit",
+  "plugins.documentPreviews.typing.editing",
+  "plugins.documentPreviews.typing.field",
+  "plugins.documentPreviews.typing.gone",
+  "plugins.documentPreviews.typing.inLatest",
+  "plugins.documentPreviews.typing.isWords",
+  "plugins.documentPreviews.typing.kept",
+  "plugins.documentPreviews.typing.leaveIt",
+  "plugins.documentPreviews.typing.makeIt",
+  "plugins.documentPreviews.typing.notSaved",
+  "plugins.documentPreviews.typing.nowOriginal",
+  "plugins.documentPreviews.typing.nowUnknown",
+  "plugins.documentPreviews.typing.reviewLatest",
+  "plugins.documentPreviews.typing.save",
+  "plugins.documentPreviews.typing.saveCopy",
+  "plugins.documentPreviews.typing.savedCopy",
+  "plugins.documentPreviews.typing.tapPlace",
+  "plugins.documentPreviews.typing.totalBecomes",
+  "plugins.documentPreviews.typing.tryAgain",
+  "plugins.documentPreviews.typing.type",
+  "plugins.documentPreviews.typing.unreachable",
+  "plugins.documentPreviews.typing.unsaved",
+  "plugins.documentPreviews.typing.useLatest",
+  "plugins.documentPreviews.typing.useMine",
+  "plugins.documentPreviews.typing.waiting",
+  "plugins.documentPreviews.typing.whichMany",
+  "plugins.documentPreviews.typing.whichOne",
+  "plugins.documentPreviews.typing.whyFormula",
+  "plugins.documentPreviews.typing.whyLayout",
+  "plugins.documentPreviews.typing.whyLocked",
+  "plugins.documentPreviews.typing.whyMacros",
+  "plugins.documentPreviews.typing.whyUnsupported",
+  "plugins.documentPreviews.typing.youTyped",
   "plugins.documentPreviews.unavailable",
   "plugins.documentPreviews.unsupported",
   "plugins.documentPreviews.word",
