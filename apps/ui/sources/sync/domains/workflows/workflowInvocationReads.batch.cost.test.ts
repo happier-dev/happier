@@ -372,7 +372,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
         const { accountId } = accountLifetime.scope;
         const signal = new AbortController().signal;
 
-        async function reopen(count: number) {
+        const reopen = async (count: number) => {
             const runId = `experiment-${count}`;
             const settled = count - 2;
             const best = { runId, invocationRecordId: `measure-${settled}`, invocationAttempt: '0' };
@@ -433,7 +433,7 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
                 progress: selectWorkflowInvocationCurrentOpened(history, index.id)?.progress,
             }));
             return projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId }), invocations);
-        }
+        };
 
         for (const count of [2, 20]) {
             const result = await reopen(count);
@@ -519,7 +519,8 @@ describe('reopening experiment outcomes through Workflow invocation history', ()
             report(confirmed, 'confirm-independent-after-reset', [coordinate('confirmation-repeats', 0)], 7),
             createSealedProgressRow({ ...row, id: 'confirm-result', ordinal: 8, progress: {
                 invocationPath: { blockId: 'confirm', scope: [] },
-                result: { status: 'did_not_hold', measurementSource: 'independent', chosen: first, reading: confirmed, chosenReadings: [first, firstPayments], readings: [confirmed] },
+                result: StrictJsonValueSchema.parse({ status: 'did_not_hold', measurementSource: 'independent',
+                    chosen: first, reading: confirmed, chosenReadings: [first, firstPayments], readings: [confirmed] }),
             } }),
             createSealedProgressRow({ ...row, id: 'experiment-result', ordinal: 9, progress: {
                 invocationPath: { blockId: 'experiment-result', scope: [] },

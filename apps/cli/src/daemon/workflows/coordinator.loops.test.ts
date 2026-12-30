@@ -2,6 +2,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1 } from '@happier-dev/protocol/actions/actionCatalog';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectExperimentRun } from '../../../../ui/sources/sync/domains/workflows/experimentRun';
 import { createWorkflowRunSummaryFixture } from '../../../../ui/sources/dev/testkit/fixtures/workflowRunFixtures';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -15,14 +16,14 @@ import {
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { validateWorkflowDefinition, type WorkflowDefinitionV1, type WorkflowCondition } from '@happier-dev/protocol/workflows';
-import { WorkflowRuntimeInterruption, type WorkflowCoordinatorStore, type WorkflowStepExecutor } from './coordinator';
+import { WorkflowRuntimeInterruption, type WorkflowCoordinatorStore, type WorkflowStepExecutionResult, type WorkflowStepExecutor } from './coordinator';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { MAX_AUTOMATION_MATERIALIZED_INPUT_UTF8_BYTES } from '@happier-dev/protocol/automations/automationStoredContentEnvelopeV1';
 import { resolveWorkflowRunStartInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { isAcceptedCommandExitCodeV1, parseWorkflowReadingReportV1 } from '@happier-dev/protocol/workflows/commandOutputV1';
-import type { WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
+import { WorkflowRunAcceptedContextV1Schema, type WorkflowRunGetResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { createRecoveredWorkflowInvocationProgress } from '@happier-dev/protocol/actions/executor/workflowInvocationRecoveryProgress';
 import { WorkflowAcceptedSnapshotV1Schema } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowAuthoredInputV1Schema, projectWorkflowRetainedRuntimeSelectionV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -123,9 +124,9 @@ async function runExperimentCorrection(options: {
   const openedRun: WorkflowRunGetResultV1 = {
     run: createWorkflowRunSummaryFixture({ id: runId, state: 'running' }), callerAccess: { canEdit: true },
     definition: accepted.definition, authoredDefinition: accepted.authoredDefinition, checkpoint: null,
-    acceptedContext: { startedBy: accepted.startedBy, source: accepted.source, inputs: accepted.inputs,
+    acceptedContext: WorkflowRunAcceptedContextV1Schema.parse({ startedBy: accepted.startedBy, source: accepted.source, inputs: accepted.inputs,
       machineId: accepted.machineId, executionTarget: accepted.executionTarget, workspaceTarget: accepted.workspaceTarget,
-      materializedLeaves: accepted.materializedLeaves, frozenChildren: accepted.frozenChildren, origin: accepted.origin },
+      materializedLeaves: accepted.materializedLeaves, frozenChildren: accepted.frozenChildren, origin: accepted.origin }),
   };
   const executor = createActionExecutor({
     workflowAction: async request => {
@@ -175,14 +176,16 @@ async function runExperimentCorrection(options: {
     },
   });
   const result = await createWorkflowCoordinator({
-    ...deps(store, async params => {
+    ...deps(store, async (params): Promise<WorkflowStepExecutionResult> => {
       await params.beforeInputAdmission();
       agentTurns.push(params.step.id);
       if (params.step.id !== 'build') {
-        await params.onInputAccepted({ kind: 'detached_run', runId: `check-${params.invocationRecordId}`,
-          localInputId: `input-${params.invocationRecordId}`,
+        const { invocationRecordId } = params;
+        if (invocationRecordId === undefined) throw new Error('Expected an admitted checker invocation');
+        await params.onInputAccepted({ kind: 'detached_run', runId: `check-${invocationRecordId}`,
+          localInputId: `input-${invocationRecordId}`,
           runtimeSelection: projectWorkflowRetainedRuntimeSelectionV1(params.execution) });
-        const resolved = await store.readInvocationBindingRow(params.invocationRecordId);
+        const resolved = await store.readInvocationBindingRow(invocationRecordId);
         const intent = resolved?.progress.workspace?.creationIntent;
         checked.push({ revision: intent?.kind === 'git_worktree' ? intent.baseRef : undefined,
           conversation: params.execution.conversation, permissionMode: params.execution.permissionMode });
@@ -670,7 +673,7 @@ describe('workflow loop outcomes', () => {
       index: { ...check.index, id: retryId, attempt: '1' },
       progress: {
         ...createRecoveredWorkflowInvocationProgress({
-          prior: { ...check.progress, input: { ...exactInput, input: ['Check a different scenario'] } },
+          prior: { ...check.progress, input: StrictJsonValueSchema.parse({ ...exactInput, input: ['Check a different scenario'] }) },
           priorRecordId: check.index.id,
           attempt: '1',
           input: { kind: 'replacement', value: exactInput },

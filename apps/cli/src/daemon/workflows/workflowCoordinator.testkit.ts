@@ -1,5 +1,6 @@
 import type { WorkflowDefinitionV1, WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows';
 import { updateWorkflowBlock } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { mergeWorkflowResultProvenanceV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { createWorkflowCoordinator, workflowInvocationKey, type WorkflowCoordinatorInvocation, type WorkflowCoordinatorStore } from './coordinator';
 import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
@@ -153,7 +154,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
           ...(record.execution ? { execution: record.execution } : {}),
           ...(record.workspace ? { workspace: record.workspace } : {}),
-          ...(record.input ? { input: record.input } : {}),
+          ...(record.input ? { input: StrictJsonValueSchema.parse(record.input) } : {}),
           ...(record.result !== undefined ? { result: record.result } : {}),
           ...(record.reading === undefined ? {} : { reading: record.reading }),
           ...(record.reason === undefined ? {} : { reason: { code: record.reason,
