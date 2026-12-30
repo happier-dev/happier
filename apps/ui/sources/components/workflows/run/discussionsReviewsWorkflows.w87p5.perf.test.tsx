@@ -6,15 +6,15 @@ import { renderScreen, standardCleanup } from '@/dev/testkit';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
-const reviewFindingCodeRenders = vi.hoisted(() => ({ count: 0 }));
+const reviewFindingExcerptRenders = vi.hoisted(() => ({ count: 0 }));
 
 vi.mock('@/components/reviews/finding/ReviewFindingBody', async () => {
     const ReactMod = await import('react');
     return {
-        ReviewFindingCode: ReactMod.memo(function MockReviewFindingCode(props: any) {
-            reviewFindingCodeRenders.count += 1;
-            return ReactMod.createElement('ReviewFindingCode', { testID: `rfc-${props.path}` });
-        }),
+        ReviewFindingExcerpt: function MockReviewFindingExcerpt(props: any) {
+            reviewFindingExcerptRenders.count += 1;
+            return ReactMod.createElement('ReviewFindingExcerpt', { testID: `rfc-${props.comment.id}` });
+        },
     };
 });
 
@@ -96,9 +96,9 @@ describe('W87-P5 Corridor 2: Discussions, Reviews, and Workflows cost contracts'
     });
 
     describe('W5: ReviewChangesHost ReviewEvidenceExcerpts memoization (N -> 0 re-renders)', () => {
-        it('does not re-render unchanged ReviewFindingCode rows when parent re-renders with same comments', async () => {
+        it('does not re-render unchanged excerpt rows when parent re-renders with same comments', async () => {
             const { ReviewChangesUnavailable } = await import('@/components/reviews/ReviewChangesHost');
-            reviewFindingCodeRenders.count = 0;
+            reviewFindingExcerptRenders.count = 0;
 
             const comments: any[] = Array.from({ length: 15 }, (_, i) => ({
                 id: `c-${i}`,
@@ -119,7 +119,7 @@ describe('W87-P5 Corridor 2: Discussions, Reviews, and Workflows cost contracts'
             const screen = await renderScreen(
                 <ReviewChangesUnavailable reason="Offline 1" comments={comments} onOpenComment={onOpenComment} />,
             );
-            expect(reviewFindingCodeRenders.count).toBe(15);
+            expect(reviewFindingExcerptRenders.count).toBe(15);
 
             // Re-render 5 times with changed reason text, unchanged comments & onOpenComment.
             for (let i = 0; i < 5; i += 1) {
@@ -128,9 +128,9 @@ describe('W87-P5 Corridor 2: Discussions, Reviews, and Workflows cost contracts'
                 );
             }
 
-            // Base HEAD re-renders all 15 ReviewFindingCode rows on every update (90 total renders)!
+            // Base HEAD re-renders all 15 excerpts on every update (90 total renders)!
             // With memoized ReviewEvidenceExcerpts + row, 0 additional renders (stays at 15)!
-            expect(reviewFindingCodeRenders.count).toBe(15);
+            expect(reviewFindingExcerptRenders.count).toBe(15);
             await screen.unmount();
         });
     });
