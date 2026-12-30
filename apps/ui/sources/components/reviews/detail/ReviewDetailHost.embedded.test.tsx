@@ -32,6 +32,8 @@ const [
 ]);
 const { CurrentUiContextCommandsProvider, useCurrentUiContextCommandInventory } =
   await import('@/components/appShell/currentUiContext/CurrentUiContextCommands');
+const { useRouter } = await import('expo-router');
+const { reviewViewRoute } = await import('@/components/artifacts/artifactViewRoute');
 const { useServerCredentialAccountScopeBinding } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
 let fixture:
   | Awaited<ReturnType<typeof createSessionFilesViewFixture>>
@@ -214,6 +216,24 @@ it("embeds the bound round's findings with the Review page's decisions, paging a
       { timeout: 10_000 });
   } finally {
     await page.unmount();
+  }
+});
+
+// Plan 06 §4: "One by one" stands in both places. In a pull request more findings wait behind "Load more"; the walk is a
+// page of its own and reads them there, so the offer neither waits for them nor opens anything inside the tab.
+it('opens the one-by-one page from a pull request while more findings wait to be loaded', async () => {
+  const { view, embedded, reviewId } = await setupBoundRound();
+  const screen = await view.render(embedded);
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:one-by-one')).not.toBeNull(), { timeout: 10_000 });
+    expect(screen.findHostByTestId('review-findings-load-more-comments')).not.toBeNull();
+    const { push } = useRouter();
+    vi.mocked(push).mockClear();
+    await screen.pressByTestIdAsync('review-findings:one-by-one');
+    expect(push).toHaveBeenCalledExactlyOnceWith(reviewViewRoute(reviewId, { serverId: view.scope.serverId, roundOrdinal: 1, oneByOne: true }));
+    expect(screen.findHostByTestId('review-detail:embedded')).not.toBeNull();
+  } finally {
+    await screen.unmount();
   }
 });
 

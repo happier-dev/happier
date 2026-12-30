@@ -24642,7 +24642,7 @@ const pl: WorkflowBuiltinTranslations = {
     previewInputs: { automationId: "ID automatyzacji", instructions: "Instrukcje" },
     keepGoing: { title: 'Kontynuuj do skutku', description: 'Działa, aż cel zostanie osiągnięty' },
     improveThroughExperiments: { title: "Ulepszaj przez eksperymenty", description: "Wypróbuj zmiany, zmierz ich efekty i potwierdź wynik." },
-    reviewAndConverge: { title: 'Przejrzyj i uzgodnij', description: 'Przeglądaj, aż recenzenci się zgodzą', apply: 'Zastosuj', verifyAndFix: 'Sprawdź i napraw', verifyOnly: 'Tylko sprawdź', rounds: 'Rundy przed zatrzymaniem', inputs: { engines: "Recenzenci", reviewSession: "Sesja do przeglądu", useJudge: "Niech sędzia rozstrzyga spory", focus: "Na czym się skupić", then: "Po przeglądzie", thenReport: "Zgłoś ustalenia", thenFix: "Popraw zaakceptowane ustalenia" } },
+    reviewAndConverge: { title: 'Przejrzyj i uzgodnij', description: 'Przeglądaj, aż recenzenci się zgodzą', apply: 'Zastosuj', verifyAndFix: 'Sprawdź i napraw', verifyOnly: 'Tylko sprawdź', rounds: 'Rundy przed zatrzymaniem', inputs: { engines: "Recenzenci", reviewSession: "Sesja do przeglądu", useJudge: "Niech sędzia rozstrzyga spory", focus: "Na czym się skupić", then: "Po przeglądzie", thenReport: "Zgłoś ustalenia", thenFix: "Popraw zaakceptowane ustalenia", thenImprove: "Popraw potwierdzone problemy i sprawdź ponownie", automaticFixRounds: "Ile razy poprawiać i sprawdzać ponownie" } },
     planWithAPanel: { title: "Panel", description: 'Kilku agentów planuje obok siebie, a plan czeka na twój przegląd.', inputs: { request: 'Prośba', requestPlaceholder: 'Co ma zaplanować panel?', engines: 'Planujący' } },
     parallelImplementations: {
         title: "Równoległe implementacje",

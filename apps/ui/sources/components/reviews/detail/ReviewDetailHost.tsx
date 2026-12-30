@@ -1452,6 +1452,10 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
   const commentReadControls = <ReviewCommentReadControls comments={comments} retryTestID="review-detail:comments-retry"
     moreTestID="review-findings-load-more-comments" />;
+  // The walk opens as its own page and reads every finding there, so another page's section offers it while more wait
+  // behind "Load more": also when only those still need a decision.
+  const oneByOneOffered = canEdit && (embedded || !comments.cursor) && (reviewWalkRowIds(findings.rows).length > 0
+    || (embedded && comments.cursor != null && selectedRound === lastOrdinal && (review?.counts.needsDecision ?? 0) > 0));
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
@@ -1470,8 +1474,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
               revealRequest={!phone && linkedFindingReveal?.key === openFinding && linkedFindingReveal !== handledFindingReveal
                 ? linkedFindingReveal : undefined}
               selection={comments.cursor ? undefined : listSelection}
-              onOneByOne={!embedded && canEdit && !comments.cursor && reviewWalkRowIds(findings.rows).length > 0
-                ? openOneByOne : undefined}
+              onOneByOne={oneByOneOffered ? openOneByOne : undefined}
               renderRow={renderFindingRow} />
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it

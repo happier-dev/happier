@@ -24599,7 +24599,7 @@ const pt: WorkflowBuiltinTranslations = {
     previewInputs: { automationId: "ID da automação", instructions: "Instruções" },
     keepGoing: { title: 'Continuar até terminar', description: 'Continua até cumprir o objetivo' },
     improveThroughExperiments: { title: "Melhore com experimentos", description: "Teste mudanças, meça o que funciona e confirme o resultado." },
-    reviewAndConverge: { title: 'Rever e convergir', description: 'Revisa até os revisores concordarem', apply: 'Aplicar', verifyAndFix: 'Verificar e corrigir', verifyOnly: 'Apenas verificar', rounds: 'Rondas antes de parar', inputs: { engines: "Revisores", reviewSession: "Sessão a rever", useJudge: "Deixar um juiz resolver as divergências", focus: "Em que se concentrar", then: "Depois da revisão", thenReport: "Relatar achados", thenFix: "Corrigir achados aceitos" } },
+    reviewAndConverge: { title: 'Rever e convergir', description: 'Revisa até os revisores concordarem', apply: 'Aplicar', verifyAndFix: 'Verificar e corrigir', verifyOnly: 'Apenas verificar', rounds: 'Rondas antes de parar', inputs: { engines: "Revisores", reviewSession: "Sessão a rever", useJudge: "Deixar um juiz resolver as divergências", focus: "Em que se concentrar", then: "Depois da revisão", thenReport: "Relatar achados", thenFix: "Corrigir achados aceitos", thenImprove: "Corrigir o que foi confirmado e revisar de novo", automaticFixRounds: "Quantas vezes corrigir e revisar de novo" } },
     planWithAPanel: { title: "Painel", description: 'Vários agentes planeiam lado a lado e o plano aguarda a sua revisão.', inputs: { request: 'Pedido', requestPlaceholder: 'O que deve o painel planear?', engines: 'Planeadores' } },
     parallelImplementations: {
         title: "Implementações em paralelo",

@@ -24511,7 +24511,7 @@ const zhHant: WorkflowBuiltinTranslations = {
     previewInputs: { automationId: "自動化 ID", instructions: "指示" },
     keepGoing: { title: '持續直到完成', description: '持續進行，直到達成目標' },
     improveThroughExperiments: { title: "透過實驗改進", description: "試驗變更、衡量成效並確認結果。" },
-    reviewAndConverge: { title: '審查並收斂', description: '審查直到審閱者達成共識', apply: '套用', verifyAndFix: '驗證並修復', verifyOnly: '僅驗證', rounds: '停止前的輪數', inputs: { engines: "審閱者", reviewSession: "要審查的工作階段", useJudge: "由裁判解決分歧", focus: "關注重點", then: "審查之後", thenReport: "回報發現", thenFix: "修復已接受的發現" } },
+    reviewAndConverge: { title: '審查並收斂', description: '審查直到審閱者達成共識', apply: '套用', verifyAndFix: '驗證並修復', verifyOnly: '僅驗證', rounds: '停止前的輪數', inputs: { engines: "審閱者", reviewSession: "要審查的工作階段", useJudge: "由裁判解決分歧", focus: "關注重點", then: "審查之後", thenReport: "回報發現", thenFix: "修復已接受的發現", thenImprove: "修正已確認的問題並再次審查", automaticFixRounds: "修正並再次審查的次數" } },
     planWithAPanel: { title: "規劃小組", description: '多個代理並行規劃，然後計畫等待你的審查。', inputs: { request: '請求', requestPlaceholder: '小組應規劃什麼？', engines: '規劃者' } },
     parallelImplementations: {
         title: "平行實作",

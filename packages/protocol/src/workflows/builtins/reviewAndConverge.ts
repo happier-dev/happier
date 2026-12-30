@@ -347,9 +347,10 @@ export const REVIEW_AND_CONVERGE_WORKFLOW_V1: WorkflowDefinitionV1 = {
       optionLabels: {
         report: { key: 'workflows.builtins.reviewAndConverge.inputs.thenReport', fallback: 'Report findings' },
         fix: { key: 'workflows.builtins.reviewAndConverge.inputs.thenFix', fallback: 'Fix accepted findings' },
+        improve: { key: 'workflows.builtins.reviewAndConverge.inputs.thenImprove', fallback: 'Fix confirmed issues and review again' },
       },
     }, valueType: 'string', required: false, default: 'report', enum: ['report', 'fix', 'improve'] },
-    { name: REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1, valueType: 'number', required: false },
+    { name: REVIEW_WORKFLOW_AUTOMATIC_FIX_ROUNDS_INPUT_V1, presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.automaticFixRounds', fallback: 'How many times to fix and review again' } }, valueType: 'number', required: false },
     { name: 'focus', presentation: { title: { key: 'workflows.builtins.reviewAndConverge.inputs.focus', fallback: 'What to focus on' } }, valueType: 'string', required: false, default: 'Review the changes made in this session.' },
   ],
   blocks: [{ kind: 'if', id: 'review-composition', name: 'Run the selected Review steps',

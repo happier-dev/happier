@@ -24550,7 +24550,7 @@ const ja: WorkflowBuiltinTranslations = {
     previewInputs: { automationId: "自動化ID", instructions: "指示" },
     keepGoing: { title: '完了まで続ける', description: '目標を達成するまで続けます' },
     improveThroughExperiments: { title: "実験で改善", description: "変更を試し、効果を測定して結果を確認します。" },
-    reviewAndConverge: { title: 'レビューして収束', description: 'レビュアーが合意するまでレビュー', apply: '適用', verifyAndFix: '検証して修正', verifyOnly: '検証のみ', rounds: '停止までのラウンド数', inputs: { engines: "レビュアー", reviewSession: "レビューするセッション", useJudge: "意見が割れたら審判に判定してもらう", focus: "重点を置く点", then: "レビューの後", thenReport: "指摘を報告", thenFix: "承認された指摘を修正" } },
+    reviewAndConverge: { title: 'レビューして収束', description: 'レビュアーが合意するまでレビュー', apply: '適用', verifyAndFix: '検証して修正', verifyOnly: '検証のみ', rounds: '停止までのラウンド数', inputs: { engines: "レビュアー", reviewSession: "レビューするセッション", useJudge: "意見が割れたら審判に判定してもらう", focus: "重点を置く点", then: "レビューの後", thenReport: "指摘を報告", thenFix: "承認された指摘を修正", thenImprove: "確認済みの問題を修正して再レビュー", automaticFixRounds: "修正と再レビューを繰り返す回数" } },
     planWithAPanel: { title: "パネル", description: '複数のエージェントが並行して計画し、計画はあなたのレビューを待ちます。', inputs: { request: '依頼内容', requestPlaceholder: 'パネルに何を計画させますか？', engines: '計画するエージェント' } },
     parallelImplementations: {
         title: "並行実装",

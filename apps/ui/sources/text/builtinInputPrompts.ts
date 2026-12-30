@@ -36,6 +36,7 @@ const BUILTIN_LABEL_KEYS = {
   'Member grants': 'teams.credentials.audience.membersSection',
   'Broker placement': 'teams.credentials.detail.brokerLabel',
   'Usage limits': 'teams.credentials.limits.title',
+  'Automatic fix rounds': 'workflows.builtins.reviewAndConverge.inputs.automaticFixRounds',
   'Your delivery default': 'workflows.triggers.then.deliveryDefault',
   'Allow one-time Home rendering': 'workflows.bi.digestDisclosure',
   Period: 'usage.board.page.periodLabel',
