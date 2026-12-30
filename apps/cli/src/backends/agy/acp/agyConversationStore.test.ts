@@ -102,6 +102,25 @@ describe('discardAgyConversation', () => {
     });
   });
 
+  it('purges the summary even when a conversation file cannot be removed', async () => {
+    await withTempDir('agy-discard-failed-file-', async (profileDir) => {
+      const store = join(profileDir, 'antigravity-cli');
+      await seedConversationFiles(store, 'target-conv');
+      await mkdir(join(store, 'conversations', 'target-conv.meta'));
+      const dbPath = join(store, 'conversation_summaries.db');
+      createSummaryDb(dbPath);
+
+      await expect(discardAgyConversation(profileDir, 'target-conv')).rejects.toThrow();
+
+      const db = openSqliteDatabaseSync(dbPath, { readOnly: true });
+      try {
+        expect(db.prepare('SELECT conversation_id FROM conversation_summaries').all()).toEqual([{ conversation_id: 'keep-conv' }]);
+      } finally {
+        db.close();
+      }
+    });
+  });
+
   it('does not create conversation_summaries.db when absent', async () => {
     await withTempDir('agy-discard-missing-db-', async (profileDir) => {
       const store = join(profileDir, 'antigravity-cli');

@@ -190,10 +190,12 @@ export async function discardAgyConversation(profileDir: string, conversationId:
   const id = conversationId.trim();
   if (!isSafeConversationId(id)) return;
   const store = join(profileDir, AGY_APP_DATA_DIR);
-  await Promise.all([
+  const removals = await Promise.allSettled([
     ...['.db', '.db-wal', '.db-shm', '.db-journal', '.meta'].map((suffix) => rm(join(store, 'conversations', `${id}${suffix}`), { force: true })),
     rm(join(store, 'brain', id), { recursive: true, force: true }),
     rm(join(store, 'annotations', `${id}.pbtxt`), { force: true }),
   ]);
   await purgeAgyConversationSummary(store, id);
+  const failures = removals.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+  if (failures.length > 0) throw new AggregateError(failures, 'Could not remove Antigravity conversation files');
 }
