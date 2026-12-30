@@ -35,7 +35,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { defaultArtifactPublicShareCommentModeV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
 import { SegmentedValueSelect } from '@/components/ui/navigation/SegmentedTabBar';
 import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
-import { PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
+import { describePublicLinkComments, PublicLinkCommentControls } from '@/components/sharing/PublicLinkCommentControls';
 import { useHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { ArtifactReadOnlyPreview } from '@/components/artifacts/ArtifactReadOnlyPreview';
@@ -237,6 +237,10 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
             guestView={link.publication ? <PublishedLinkGuestView
                 key={JSON.stringify([link.scopeKey, link.publication.id, publishedVersion])} link={link} idPrefix={idPrefix}
                 facts={[
+                    ...(shownVersion === undefined ? [] : [{ text: t('shareSheet.publicLink.frozenAt', { version: shownVersion, when: '' }),
+                        icon: <GuestFactIcon name="file" /> }]),
+                    { text: describePublicLinkComments(link.publication), testID: `${idPrefix}document-share-public-link-guest-comments`,
+                        icon: <GuestFactIcon name="chat-circle" /> },
                     { text: t('shareSheet.publicLink.servedBy', { name: servedBy }), testID: `${idPrefix}document-share-public-link-served`,
                         icon: <GuestFactIcon name={link.cloudHosted ? 'cloud' : 'house'} /> },
                     ...(canTurnPreviewNetworkOff ? [{ text: t('shareSheet.publicLink.unsplashGuestSummary'),
@@ -275,7 +279,7 @@ function DocumentPublicLinkControls(props: DocumentPublicLinkSectionProps): Reac
     </View>;
 }
 
-function GuestFactIcon({ name }: Readonly<{ name: 'cloud' | 'house' | 'image' }>) {
+function GuestFactIcon({ name }: Readonly<{ name: 'chat-circle' | 'cloud' | 'file' | 'house' | 'image' }>) {
     const { theme } = useUnistyles();
     return <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />;
 }

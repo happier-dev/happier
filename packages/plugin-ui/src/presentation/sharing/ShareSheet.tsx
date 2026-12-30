@@ -77,9 +77,12 @@ export function HappierShareSheet(props: HappierShareSheetProps) {
         {props.handoffs?.map((action, index) => <Button key={action.testID ?? index} {...action} emphasis="secondary"
           style={actionStyle} />)}
       </View> : null}
-      {props.cancel ? <Button {...props.cancel} emphasis="secondary" style={actionStyle} /> : null}
-      {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
-        : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
+      {/* Leaving stands beside the commit it declines, never adrift between it and the note. */}
+      <View style={stackPhoneFooter ? styles.phoneStack : styles.closing}>
+        {props.cancel ? <Button {...props.cancel} emphasis="secondary" style={actionStyle} /> : null}
+        {props.primary ? <Button {...props.primary} emphasis="primary" style={actionStyle} />
+          : props.done ? <Button {...props.done} emphasis="secondary" style={actionStyle} /> : null}
+      </View>
     </View> : null}
   </View>;
 }
@@ -142,6 +145,7 @@ const styles = StyleSheet.create({
   // Done keeps the trailing edge: a long note or several hand-offs wrap inside this side, never push Done to a line of its own.
   handoffs: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   footerNote: { flexDirection: 'row', alignItems: 'center', gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx, flexShrink: 1, minWidth: 0 },
+  closing: { flexDirection: 'row', alignItems: 'center', flexShrink: 0, gap: HAPPIER_PAGE_METRICS.groupHeadingGapPx },
   action: { flexGrow: 0 },
   phoneStack: { flexDirection: 'column', alignItems: 'stretch', flexWrap: 'nowrap' },
   phoneAction: { alignSelf: 'stretch' },

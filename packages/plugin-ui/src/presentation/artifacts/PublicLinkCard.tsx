@@ -127,7 +127,7 @@ export function HappierPublicLinkCard(props: HappierPublicLinkCardProps) {
       {props.configuring ? <View style={styles.options} testID="session-public-link-options">
         {/* In a sheet the setup is the tab itself, so it opens on what a link grants. */}
         {inline && !props.published ? <View style={[styles.block, { backgroundColor: colors.tint }]}>
-          <View style={styles.blockMark}>{props.linkMark}</View>
+          <View style={[styles.setupMark, { borderColor: colors.border, backgroundColor: colors.surface }]}>{props.linkMark}</View>
           <View style={styles.consentText}>
             {props.unpublishedTitle ? <Text style={[typography.title, { color: colors.text }]}>{props.unpublishedTitle}</Text> : null}
             <Text style={meta}>{props.description}</Text>
@@ -178,6 +178,9 @@ const styles = StyleSheet.create({
     padding: HAPPIER_PAGE_METRICS.groupSeparatorGapPx, borderRadius: HAPPIER_PAGE_METRICS.sheetRadiusPx },
   // The mark sits on the block's first line.
   blockMark: { height: HAPPIER_TYPE_SCALE.body.lineHeight, justifyContent: 'center' },
+  // The setup's mark is a small raised tile, as tall as the title and the first line beside it.
+  setupMark: { width: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, height: HAPPIER_FIELD_BOX_GEOMETRY.minHeightPx, borderRadius: HAPPIER_FIELD_BOX_GEOMETRY.radiusPx,
+    borderWidth: StyleSheet.hairlineWidth, alignItems: 'center', justifyContent: 'center' },
   blockFacts: { gap: 2 },
   blockAction: { marginTop: HAPPIER_PAGE_METRICS.rowCompactGapPx },
   qr: { alignItems: 'center', paddingVertical: 4 },

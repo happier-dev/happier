@@ -82,6 +82,7 @@ it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('shows Crea
         expect(layout.rect('document-share-pane:link').bottom, 'the options end above the row').toBeLessThanOrEqual(row.top);
         expect(row.bottom, 'which ends above the footer').toBeLessThanOrEqual(create.top);
         expect(cancel.right, 'with Cancel beside Create').toBeLessThanOrEqual(create.left);
+        expect(create.left - cancel.right, 'and no wider gap between them').toBeLessThanOrEqual(12);
         expect(create.right, 'inside the window').toBeLessThanOrEqual(viewport.width);
         expect(layout.rects.get('document-share-publish-to-store'), 'the row is there once').toHaveLength(1);
     } finally {
@@ -94,7 +95,7 @@ it.each([{ width: 390, height: 844 }, { width: 1440, height: 900 }])('shows Crea
 it.each([{ width: 390, height: 844, inFooter: false }, { width: 1440, height: 900, inFooter: true }])('says the uses of a live link beside Done at $width: $inFooter', async ({ inFooter, ...viewport }) => {
     Object.assign(windowSize, viewport);
     publishedLink = { id: 'poster-link', subject: { kind: 'artifact', id: 'poster' }, expiresAt: null, maxUses: 50, useCount: 3,
-        isConsentRequired: false, networkOff: false, createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
+        isConsentRequired: false, networkOff: false, commentMode: 'open', commentVisibility: 'everyone', createdAt: 1, updatedAt: 1, keyDerivation: 'fragment_v1' };
     const host = document.createElement('div');
     document.body.append(host);
     const root = createRoot(host);
@@ -105,6 +106,8 @@ it.each([{ width: 390, height: 844, inFooter: false }, { width: 1440, height: 90
         const footer = document.querySelector('[data-testid="document-share-editor:footer"]')!;
         expect(footer.textContent?.includes(t('shareSheet.publicLink.usesOfMax', { used: 3, max: 50 }))).toBe(inFooter);
         expect(footer.querySelector('[data-testid="document-share-done"]')).not.toBeNull();
+        expect(document.querySelector('[data-testid="document-share-public-link-guest-comments"]')?.textContent)
+            .toBe(t('shareSheet.publicLink.comments.everyoneDescription'));
         expect(document.querySelector('[data-testid="session-public-link-options-create"]')).toBeNull();
     } finally {
         publishedLink = null;

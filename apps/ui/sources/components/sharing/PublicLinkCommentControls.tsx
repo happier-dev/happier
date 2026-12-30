@@ -7,6 +7,13 @@ import { t } from '@/text';
 type CommentMode = NonNullable<PublicShareCommentSettingsV1['commentMode']>;
 type CommentVisibility = NonNullable<PublicShareCommentSettingsV1['commentVisibility']>;
 
+/** What guests get of the comments under these settings, in one sentence for "What guests see". */
+export function describePublicLinkComments(settings: PublicShareCommentSettingsV1): string {
+    if ((settings.commentMode ?? 'off') === 'off') return t('shareSheet.publicLink.comments.offDescription');
+    return t((settings.commentVisibility ?? DEFAULT_PUBLIC_SHARE_COMMENT_VISIBILITY_V1) === 'everyone'
+        ? 'shareSheet.publicLink.comments.everyoneDescription' : 'shareSheet.publicLink.comments.ownAndRepliesDescription');
+}
+
 /** Who may comment through a link and what guests see, chosen before it exists and changed the same way after. */
 export function PublicLinkCommentControls(props: Readonly<{
     idPrefix: string;
@@ -30,9 +37,8 @@ export function PublicLinkCommentControls(props: Readonly<{
         {mode !== 'off' ? <SegmentedChoiceItem<CommentVisibility> testID={`${idPrefix}-guests-see`} testIDPrefix={`${idPrefix}-guests-see`}
             presentation="flow" title={t('shareSheet.publicLink.comments.guestsSee')} disabled={disabled}
             options={[
-                { id: 'own_and_replies', label: t('shareSheet.publicLink.comments.ownAndReplies'),
-                    description: t('shareSheet.publicLink.comments.ownAndRepliesDescription') },
-                { id: 'everyone', label: t('shareSheet.publicLink.comments.everyone'), description: t('shareSheet.publicLink.comments.everyoneDescription') },
+                { id: 'own_and_replies', label: t('shareSheet.publicLink.comments.ownAndReplies') },
+                { id: 'everyone', label: t('shareSheet.publicLink.comments.everyone') },
             ]}
             value={visibility} onChange={next => { if (next !== visibility) onChange({ commentVisibility: next }); }} /> : null}
     </>;

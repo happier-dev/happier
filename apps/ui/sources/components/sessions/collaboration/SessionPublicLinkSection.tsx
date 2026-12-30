@@ -541,7 +541,7 @@ export function SessionPublicLinkCard(props: Readonly<{
             commentsControl={comments ? <PublicLinkCommentControls idPrefix="session-public-link-options" settings={comments} disabled={busy}
                 onChange={change => setComments(current => ({ ...current, ...change }))} /> : undefined}
             turnOffControl={inline ? <TextLinkButton testID="session-public-link-turn-off" tone="danger"
-                label={t('session.collaboration.pane.turnOff')} disabled={mutationsDisabled} onPress={() => { void turnOff(); }} /> : <ToolbarButton
+                label={t('shareSheet.publicLink.turnOffLink')} disabled={mutationsDisabled} onPress={() => { void turnOff(); }} /> : <ToolbarButton
                 testID="session-public-link-turn-off"
                 label={t('session.collaboration.pane.turnOff')}
                 tone="danger"
