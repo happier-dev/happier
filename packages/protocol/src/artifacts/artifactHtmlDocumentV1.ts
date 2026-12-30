@@ -605,6 +605,10 @@ function readHttpLink(value: string | undefined): string | undefined {
   }
 }
 
+function isPageDescription(element: Element): boolean {
+  return element.tagName === 'meta' && readAttribute(element, 'name')?.toLowerCase() === 'description';
+}
+
 function isInlineImage(value: string): boolean {
   return /^data:image\/[a-z\d.+-]+[;,]/iu.test(value);
 }
@@ -615,6 +619,8 @@ function sanitizeSnapshotChildren(parent: ParentNode, saved: boolean): void {
     const tag = child.tagName.toLowerCase();
     if (ACTIVE_ELEMENTS.has(tag) || (tag === 'meta' && (
       readAttribute(child, 'http-equiv') !== undefined || readAttribute(child, 'charset') !== undefined
+      // What the live page says about itself isn't true of a copy that stays as it is.
+      || (!saved && isPageDescription(child))
     ))) {
       defaultTreeAdapter.detachNode(child);
       continue;
@@ -694,8 +700,7 @@ const DIRECTION_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu;
 export function readArtifactHtmlDescriptionV1(bundle: ArtifactHtmlBundleV1): string | null {
   const head = findElement(findElement(parseHtml(readSnapshotHtml(bundle)), 'html'), 'head');
   for (const node of head.childNodes) {
-    if (!defaultTreeAdapter.isElementNode(node) || node.tagName !== 'meta'
-      || readAttribute(node, 'name')?.toLowerCase() !== 'description') continue;
+    if (!defaultTreeAdapter.isElementNode(node) || !isPageDescription(node)) continue;
     const line = collapseWords((readAttribute(node, 'content') ?? '').replace(DIRECTION_CONTROLS, '').replace(/\p{Cc}/gu, ' '));
     if (line) return line;
   }

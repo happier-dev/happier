@@ -102,7 +102,9 @@ export function useSnapshotPlace(account: ServerAccountScope) {
         }
         if (result.kind === 'posted') return result;
         const code = result.failure.errorCode;
-        const stopped = result.withoutKey ? readersWithoutKeyLabel(result.withoutKey) : documentShareRefusal(code, result.reader) ?? discussionFailureLabel(code);
+        const label = result.withoutKey ? readersWithoutKeyLabel(result.withoutKey) : documentShareRefusal(code, result.reader) ?? discussionFailureLabel(code);
+        // Other sentences follow it, and some of these labels are written without an end.
+        const stopped = /[.!?\u3002]$/.test(label) ? label : `${label}${t('errors.sentenceEnd')}`;
         // Whether to write some other way depends on it, so a later refusal doesn't hide it.
         const reason = result.mayHaveArrived && code !== 'outcome_unknown' ? `${stopped} ${t('keptPages.snapshotMayHaveArrived')}` : stopped;
         // Next to somebody who was refused, the ones who have it are the others.
@@ -131,6 +133,8 @@ export function useSnapshotPlace(account: ServerAccountScope) {
     // Nothing to choose from: a snapshot stays the person's own. Once offered, the choice stays while a search lists others.
     const [offered, setOffered] = React.useState(false);
     if (!offered && (discussions.length > 0 || people.length > 0 || directory.status === 'failed')) setOffered(true);
+    // The window's foot says that only this person sees it. What is left to say is whether the Home can read it too.
+    const onlyNamedBelow = place?.kind === 'person' && audience.status === 'ready' && !audience.preview.homeReadable;
     return {
         /** The Discussion or the person chosen, or null when only the person themselves sees it. */
         place,
@@ -140,8 +144,8 @@ export function useSnapshotPlace(account: ServerAccountScope) {
             && (accountMode === 'plain' || accountMode === 'e2ee' && readers.every(({ key }) => readiness.get(key)?.readyCount === 1)),
         problem: problem?.reason ?? null,
         openAlready: problem?.others ?? openCopyLabel(openIn),
-        /** The readers line stands under the field once it is read. */
-        settled: audience.status,
+        /** Something about who reads it stands under the field. */
+        readersSaid: place !== null && audience.status !== 'loading' && !onlyNamedBelow,
         post,
         field: !offered ? null : <View style={styles.place}>
             <FlowSelectField testID="page-snapshot.where" label={t('keptPages.snapshotWhere')} items={items}
@@ -149,8 +153,8 @@ export function useSnapshotPlace(account: ServerAccountScope) {
                 value={person ? t('keptPages.snapshotMessageTo', { name: person.name }) : title ?? t('friends.peopleTeamOnlyYou')} fact={person?.handle}
                 search={discussions.length + people.length >= SEARCH_FROM || continuation !== undefined || query !== ''}
                 searchControl={{ value: query, onValueChange: setQuery }} onSelect={select} />
-            {place === null ? null
-                : <SnapshotReaders audience={audience} viewerAccountId={account.accountId} onRetry={retry} />}
+            {place === null || onlyNamedBelow ? null
+                : <SnapshotReaders audience={audience} person={place.kind === 'person'} viewerAccountId={account.accountId} onRetry={retry} />}
         </View>,
     };
 }
@@ -169,12 +173,13 @@ function openCopyLabel(places: OpenPlaces): string | null {
 }
 
 /** Who can read the message, before it goes out. A Home that can't say so posts nothing from here. */
-function SnapshotReaders({ audience, viewerAccountId, onRetry }: Readonly<{ audience: DiscussionReviewedAudience; viewerAccountId: string; onRetry: () => void }>) {
+function SnapshotReaders({ audience, person, viewerAccountId, onRetry }: Readonly<{ audience: DiscussionReviewedAudience; person: boolean; viewerAccountId: string; onRetry: () => void }>) {
     if (audience.status === 'loading') return null;
+    const homeReadable = t('session.collaboration.discussion.reviewedAudience.homeReadable');
     return audience.status === 'ready'
         ? <SurfaceStateCard testID="page-snapshot.readers" size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
-            title={describeDiscussionAudience(audience.preview, viewerAccountId)}
-            reason={audience.preview.homeReadable ? t('session.collaboration.discussion.reviewedAudience.homeReadable') : undefined} />
+            title={person ? homeReadable : describeDiscussionAudience(audience.preview, viewerAccountId)}
+            reason={!person && audience.preview.homeReadable ? homeReadable : undefined} />
         : <SurfaceStateCard testID="page-snapshot.readers-unavailable" size="line" kind="warning" accessibilitySemantics="status"
             title={t('session.collaboration.discussion.reviewedAudience.unavailable')}
             action={{ testID: 'page-snapshot.readers-retry', label: t('common.retry'), onPress: onRetry }} />;

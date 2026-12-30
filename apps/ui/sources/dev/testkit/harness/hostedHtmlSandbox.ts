@@ -18,9 +18,9 @@ export function installHostedHtmlSandbox(origin = 'https://app.example.test') {
         addEventListener: (type: string, listener: (event: unknown) => void) => { if (type === 'message') listeners.add(listener); },
         removeEventListener: (_type: string, listener: (event: unknown) => void) => { listeners.delete(listener); },
     });
-    const announceReady = async (page: SandboxWindow, from: string) => act(async () => {
+    const announce = async (page: SandboxWindow, from: string, notice = 'proxy-ready') => act(async () => {
         for (const listener of [...listeners]) {
-            listener({ source: page, origin: from, data: { method: 'ui/notifications/sandbox-proxy-ready' } });
+            listener({ source: page, origin: from, data: { method: `ui/notifications/sandbox-${notice}` } });
         }
     });
     return {
@@ -30,11 +30,12 @@ export function installHostedHtmlSandbox(origin = 'https://app.example.test') {
                 if (node.type !== 'iframe') return null;
                 const page: SandboxWindow = { postMessage: vi.fn() };
                 windows.push(page);
-                return { contentWindow: page };
+                // The page has an origin of its own, so the browser keeps its document from the App.
+                return { contentWindow: Object.defineProperty(page, 'document', { get: () => { throw new DOMException('Blocked a frame', 'SecurityError'); } }) };
             },
         },
-        /** Waits for the frame and lets its page ask for the document; answers with the frame and what it received. */
-        async open(root: ReactTestInstance, testID: string): Promise<Readonly<{ frame: ReactTestInstance; received: HostedHtml }>> {
+        /** Waits for the frame and lets its page ask for the document; answers with the frame, what it received and how the document arrives. */
+        async open(root: ReactTestInstance, testID: string): Promise<Readonly<{ frame: ReactTestInstance; received: HostedHtml; load: () => Promise<void> }>> {
             const frame = await vi.waitFor(async () => {
                 await flushHookEffects();
                 return root.findByProps({ 'data-testid': testID });
@@ -42,11 +43,11 @@ export function installHostedHtmlSandbox(origin = 'https://app.example.test') {
             const page = windows.at(-1)!;
             page.postMessage.mockClear();
             // A message that does not come from the opaque page gets no document.
-            await announceReady(page, origin);
+            await announce(page, origin);
             expect(page.postMessage).not.toHaveBeenCalled();
-            await announceReady(page, 'null');
+            await announce(page, 'null');
             expect(page.postMessage).toHaveBeenCalledOnce();
-            return { frame, received: page.postMessage.mock.calls[0]![0].params };
+            return { frame, received: page.postMessage.mock.calls[0]![0].params, load: () => announce(page, 'null', 'document-loaded') };
         },
     };
 }

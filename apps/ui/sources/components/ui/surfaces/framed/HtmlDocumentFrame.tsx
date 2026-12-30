@@ -1,10 +1,11 @@
 import * as React from 'react';
-import { View } from 'react-native';
+import { StyleSheet, View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 import { HappierHtmlSandboxFrame } from '@happier-dev/plugin-ui/presentation';
 
 import type { ArtifactHtmlBundleV1 } from '@happier-dev/protocol/artifacts/artifactHtmlV1';
 import { normalizeUiSurfaceCapabilityRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
+import { BrowserFrameLoading } from '@/components/browser/frame/BrowserFrameLoading';
 import { HostedFrameHost } from '@/components/ui/surfaces/framed/HostedFrameHost';
 
 export type HtmlDocumentFrameState =
@@ -53,8 +54,7 @@ export function HtmlDocumentFrame(
         renderFrame: ({ title, onError, nativeStyle }) =>
           state.phase === 'ready' ? (
             <View style={nativeStyle}>
-              <HostedFrameHost
-                key={props.frameKey}
+              <UntilLoaded key={props.frameKey} testID={props.frameTestID}>{onLoad => <HostedFrameHost
                 title={title}
                 bundle={state.bundle}
                 network={
@@ -88,10 +88,27 @@ export function HtmlDocumentFrame(
                 onError={onError}
                 onUnexpectedNavigation={onError}
                 onNativeHostedHtmlUnavailable={onError}
-              />
+                onLoad={onLoad}
+              />}</UntilLoaded>
             </View>
           ) : null,
       }}
     />
+  );
+}
+
+/** The frame shows nothing until its document has arrived. It says so behind the frame, so whatever is already drawn covers it. */
+function UntilLoaded(props: Readonly<{ testID: string; children: (onLoad: () => void) => React.ReactNode }>) {
+  const [loaded, setLoaded] = React.useState(false);
+  const markLoaded = React.useCallback(() => setLoaded(true), []);
+  return (
+    <>
+      {loaded ? null : (
+        <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <BrowserFrameLoading testID={props.testID} />
+        </View>
+      )}
+      {props.children(markLoaded)}
+    </>
   );
 }

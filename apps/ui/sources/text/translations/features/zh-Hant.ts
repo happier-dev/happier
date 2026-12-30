@@ -27812,7 +27812,7 @@ const Domain_keptPagesTranslations = {
             snapshotOnly: ({ name }: { name: string }) => `僅 ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `只有 ${name} 能看到`,
             snapshotGoesOnlyTo: ({ name }: { name: string }) => `只會傳送給 ${name}`,
-            snapshotMayHaveArrived: "你的快照可能已經送達。",
+            snapshotMayHaveArrived: "你的快照可能已送達。",
             snapshotPersonSees: ({ name }: { name: string }) => `${name} 看到的內容`,
             snapshotWithoutPage: "沒有即時頁面時",
             snapshotSent: ({ name }: { name: string }) => `你的快照已傳送給 ${name}`,

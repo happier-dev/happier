@@ -308,13 +308,15 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         await vi.waitFor(() => expect(rows()).toEqual(['Only you', 'A message to Tom']));
         expect(menu().props.selectedId).toBe('person:sam');
         const text = screen.getTextContent();
-        for (const words of ['A message to Sam', 'Sam sees', 'Without the live page', 'Visible to Sam', 'Only Sam sees it']) expect(text).toContain(words);
+        for (const words of ['A message to Sam', 'Sam sees', 'Without the live page', 'Only Sam sees it']) expect(text).toContain(words);
+        // Who sees it is said once.
+        expect(text).not.toContain('Visible to Sam');
 
         // Sam has the copy, but no Discussion could be started: the window says that he can open it.
         await screen.pressByTestIdAsync('page-snapshot.post');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Sam can open the copy already.'));
         expect(onClose).not.toHaveBeenCalled();
-        expect(screen.getTextContent()).not.toContain('Your snapshot may have arrived already.');
+        expect(screen.getTextContent()).not.toContain('Your snapshot may have arrived.');
         // An answer is lost, then the next press is refused: the person still reads that it may be there.
         forbidden = false;
         answerLost = true;
@@ -323,7 +325,7 @@ it('sends a snapshot as a message to one person, who alone sees it, also when th
         forbidden = true;
         await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));
         await screen.pressByTestIdAsync('page-snapshot.post');
-        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Your snapshot may have arrived already. Sam can open the copy already.'));
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Permission denied. Your snapshot may have arrived. Sam can open the copy already.'));
         forbidden = false;
         answerLost = false;
         await vi.waitFor(() => expect(screen.findByTestId('page-snapshot.post')?.props.disabled).toBe(false));

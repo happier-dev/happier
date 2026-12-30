@@ -6,6 +6,7 @@ import type { SessionSurfaceItemV1 } from '@happier-dev/protocol/sessions/board'
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactViewRoute';
+import { usePageHeight } from '@/components/artifacts/usePageHeight';
 import { VisualSnapshotWords } from '@/components/artifacts/VisualSnapshotWords';
 import { buildDiscussionRouteHref } from '@/components/discussions/discussionRoutes';
 import type { HostedHtmlVisualSnapshotReader } from '@/components/plugins/hostedWeb/hostedHtmlVisualSnapshotCapture';
@@ -35,7 +36,7 @@ import { useVisualSnapshot } from './useVisualSnapshot';
 type Form = 'page' | 'words';
 /** Both forms take the same room, so switching never moves the window; a longer one scrolls inside it. */
 const PREVIEW_HEIGHT_PX = 420;
-const PAGE_HEIGHT_PX = 320;
+const PAGE_MOST_PX = 320;
 
 export type SessionPageSnapshotInput = Readonly<{
     account: ServerAccountScope;
@@ -136,12 +137,13 @@ export function SessionPageSnapshotWindow(props: SessionPageSnapshotInput & Cust
     const problem = posting || !ready ? null : snapshot.failure ? t('keptPages.failed') : place.problem;
     const status = [problem, place.openAlready].filter(Boolean).join(' ') || null;
     // Who can read it and what went wrong belong to the place, so both leave the whole of it in view above the footer.
+    // With nothing to add, the window stays where it is and its title in sight.
     const scroll = usePopoverScrollSourceRef();
     React.useEffect(() => {
-        if (to === null && status === null) return undefined;
+        if (!place.readersSaid && status === null) return undefined;
         const frame = requestAnimationFrame(() => scroll?.current?.scrollToEnd?.({ animated: true }));
         return () => cancelAnimationFrame(frame);
-    }, [place.settled, scroll, status, to]);
+    }, [place.readersSaid, scroll, status, to]);
     const missing = ready && preview.unavailablePlaces > 0;
     const footer = React.useMemo(() => awaitsApproval ? (
         <ModalCardFooterActions note={t('widgetAdd.areaApprovalPending')}>
@@ -198,16 +200,24 @@ const printedDay = (asOf: string) => snapshotDay(Date.parse(asOf));
 /** The page as a print with its date on it, lying in its well a little askew: this one stays as it is. White paper in every theme. */
 function SnapshotPrint({ preview, title, onError }: Readonly<{ preview: VisualSnapshotPreview; title: string; onError: () => void }>) {
     const phone = useIsBottomSheet();
-    return <View style={[styles.print, phone ? styles.printPhone : styles.printWide]}>
-        <View style={styles.heading}>
-            <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>{title}</Text>
-            <Text variant="meta" emphasis="semiBold" style={styles.day}>{printedDay(preview.asOf)}</Text>
+    // The paper ends where the page does. Until that is known the well goes on loading, so the print never changes its size.
+    const { height, probe } = usePageHeight(preview.bundle, PAGE_MOST_PX);
+    return <>
+        {height === null ? <SurfaceStateCard testID="page-snapshot.loading" kind="loading" title={t('common.loading')} /> : null}
+        <View style={[styles.print, phone ? styles.printPhone : styles.printWide, height === null ? styles.unseen : null]}>
+            <View style={styles.heading}>
+                <Text variant="label" emphasis="semiBold" style={styles.title} numberOfLines={1}>{title}</Text>
+                <Text variant="meta" emphasis="semiBold" style={styles.day}>{printedDay(preview.asOf)}</Text>
+            </View>
+            <View>
+                {probe}
+                <HtmlDocumentFrame
+                    testID="page-snapshot.frameHost" frameTestID="page-snapshot.frame" frameKey={preview.asOf} title={title} height={height ?? PAGE_MOST_PX}
+                    state={{ phase: 'ready', bundle: preview.bundle }}
+                    onError={onError} failure={null} loading={null} />
+            </View>
         </View>
-        <HtmlDocumentFrame
-            testID="page-snapshot.frameHost" frameTestID="page-snapshot.frame" frameKey={preview.asOf} title={title} height={PAGE_HEIGHT_PX}
-            state={{ phase: 'ready', bundle: preview.bundle }}
-            onError={onError} failure={null} loading={null} />
-    </View>;
+    </>;
 }
 
 function SnapshotAsWords({ preview, title }: Readonly<{ preview: VisualSnapshotPreview; title: string }>) {
@@ -226,8 +236,9 @@ const styles = StyleSheet.create(theme => ({
         position: 'absolute', gap: theme.space.s12, padding: theme.space.s16, borderRadius: theme.borderRadius.sm,
         backgroundColor: theme.colors.surface.base, ...shadowLevelStyle(theme.colors.shadowLevels[3]), transform: [{ rotate: '-1.2deg' }],
     },
-    printWide: { top: theme.space.s16, left: '14%', right: '14%' },
-    printPhone: { top: theme.space.s16, left: theme.space.s12, right: theme.space.s12 },
+    unseen: { opacity: 0 },
+    printWide: { left: '14%', right: '14%' },
+    printPhone: { left: theme.space.s12, right: theme.space.s12 },
     heading: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: theme.space.s12 },
     title: { flex: 1, minWidth: 0, color: theme.colors.text.primary },
     day: { color: theme.colors.text.primary },

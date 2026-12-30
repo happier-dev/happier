@@ -27912,7 +27912,7 @@ const Domain_keptPagesTranslations = {
             snapshotOnly: ({ name }: { name: string }) => `Solo ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Solo la ve ${name}`,
             snapshotGoesOnlyTo: ({ name }: { name: string }) => `Va solo a ${name}`,
-            snapshotMayHaveArrived: "Quizá tu instantánea ya haya llegado.",
+            snapshotMayHaveArrived: "Quizá tu instantánea haya llegado.",
             snapshotPersonSees: ({ name }: { name: string }) => `Lo que ve ${name}`,
             snapshotWithoutPage: "Sin la página en vivo",
             snapshotSent: ({ name }: { name: string }) => `Tu instantánea se envió a ${name}`,

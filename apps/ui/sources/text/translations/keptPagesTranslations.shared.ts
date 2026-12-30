@@ -32,7 +32,7 @@ export const en = {
     snapshotOnly: ({ name }: { name: string }) => `Only ${name}`,
     snapshotOnlySees: ({ name }: { name: string }) => `Only ${name} sees it`,
     snapshotGoesOnlyTo: ({ name }: { name: string }) => `It goes only to ${name}`,
-    snapshotMayHaveArrived: "Your snapshot may have arrived already.",
+    snapshotMayHaveArrived: "Your snapshot may have arrived.",
     snapshotPersonSees: ({ name }: { name: string }) => `${name} sees`,
     snapshotWithoutPage: "Without the live page",
     snapshotSent: ({ name }: { name: string }) => `Your snapshot went to ${name}`,

@@ -460,9 +460,9 @@ describe('Artifact HTML bundle V1', () => {
     ['entities decoded once, markup as the letters it is', '<meta name="Description" content="&lt;b&gt;Now&lt;/b&gt; &amp;lt;i&amp;gt;">', '<b>Now</b> &lt;i&gt;'],
     ['one line without characters that turn the text around it', '<meta name="description" content="Stock\n\tby &#x202e;shelf">', 'Stock by shelf'],
     ['none from words that only look like a head', '<h1>Stock</h1><pre>&lt;meta name="description" content="No"&gt;</pre>', null],
-  ])('reads what a page says about itself: %s', (_name, html, expected) => {
+  ])('reads what a page says about itself, and leaves it out of a snapshot: %s', (_name, html, expected) => {
     expect(readArtifactHtmlDescriptionV1(artifactHtmlBundleFromBodyV1(html))).toBe(expected);
-    expect(readArtifactHtmlDescriptionV1(prepareArtifactVisualSnapshotV1(html))).toBe(expected);
+    expect(readArtifactHtmlDescriptionV1(prepareArtifactVisualSnapshotV1(html))).toBeNull();
   });
 
   it('freezes captured form values for the same read-only display before and after saving', () => {

@@ -28001,7 +28001,7 @@ const Domain_keptPagesTranslations = {
             snapshotOnly: ({ name }: { name: string }) => `Tylko ${name}`,
             snapshotOnlySees: ({ name }: { name: string }) => `Widzi to tylko ${name}`,
             snapshotGoesOnlyTo: ({ name }: { name: string }) => `Trafi tylko do: ${name}`,
-            snapshotMayHaveArrived: "Twoja migawka być może już dotarła.",
+            snapshotMayHaveArrived: "Twoja migawka być może dotarła.",
             snapshotPersonSees: ({ name }: { name: string }) => `Co widzi ${name}`,
             snapshotWithoutPage: "Bez strony na żywo",
             snapshotSent: ({ name }: { name: string }) => `Twoja migawka została wysłana do: ${name}`,

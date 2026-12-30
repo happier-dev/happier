@@ -101,16 +101,14 @@ describe('ArtifactHtmlBody', () => {
         expect(screen.getTextContent()).toContain('https://shop.example.test/clay');
     });
 
-    it('tells its page what the snapshot said about itself that day', async () => {
+    it('says that a page is loading until its document has arrived', async () => {
         setPlatform('web');
-        const said: (string | undefined)[] = [];
-        const body = (html: string) => <ArtifactBodyActionsProvider value={actions => { if (actions) said.push(actions.sentence); }}>
-            <ArtifactHtmlBody {...props} readPreview={async () => ({ bundle: prepareArtifactVisualSnapshotV1(html) })} />
-        </ArtifactBodyActionsProvider>;
-        await openGuest(await renderBody(body('<meta name="description" content="Stock and orders"><h1>Stock</h1>')));
-        expect(said.at(-1)).toBe('Stock and orders');
-        await openGuest(await renderBody(body('<h1>Stock</h1>')));
-        expect(said.at(-1)).toBeUndefined();
+        const screen = await renderBody(<ArtifactHtmlBody {...props} readPreview={async () => preview} />);
+        const { load } = await openGuest(screen);
+        expect(screen.findByTestId('artifact:htmlPreview-loading')).not.toBeNull();
+        await load();
+        expect(screen.findByTestId('artifact:htmlPreview-loading')).toBeNull();
+        expect(screen.root.findAllByType('iframe' as never)).toHaveLength(1);
     });
 
     it('goes back to the page when its full screen copy does not arrive', async () => {

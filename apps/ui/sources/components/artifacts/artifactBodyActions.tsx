@@ -4,8 +4,6 @@ import * as React from 'react';
 export type ArtifactBodyActions = Readonly<{
   /** What the file is, its size and its pages, said once: in the document's own facts. */
   facts?: string;
-  /** What a page snapshot said about itself on its day: the page's own words. */
-  sentence?: string;
   openFullScreen: (() => void) | null;
   /** `null`: the body has no download of its own (a page is saved from the row). */
   download: (() => void) | null;
