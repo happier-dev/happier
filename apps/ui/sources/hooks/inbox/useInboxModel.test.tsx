@@ -1974,15 +1974,19 @@ describe('useInboxModel work groups (ORC R-10)', () => {
                 attention: { needsAttention: true, reasons: ['pending_blocked'], primary: 'pending_blocked', presentation: 'full' } }),
         });
         // A Workflow step's Session fails with its Run, which reports it: one failure, one row.
-        const [failed, failedStep] = [undefined, { kind: 'run_step' as const, runId: 'latest-failure' }].map((origin, i) => createSessionFixture({
+        const stepOrigin = { kind: 'run_step' as const, runId: 'latest-failure' };
+        const laterStepOrigin = { kind: 'run_step' as const, runId: 'older-failure' };
+        const failedOrigins = [undefined, stepOrigin, laterStepOrigin];
+        const failedAt = [now, now - 11_000, now - 25_000];
+        const [failed, failedStep, laterStepFailure] = failedOrigins.map((origin, i) => createSessionFixture({
             id: `project-failed-${i}`, serverId, encryptionMode: 'plain', active: true, ...(origin ? { origin } : {}),
             ownerAccountId: 'account-a', createdAt: now, updatedAt: now, activeAt: now,
             metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
-            latestTurnId: `failed-turn-${i}`, latestTurnStatus: 'failed', latestTurnStatusObservedAt: now,
+            latestTurnId: `failed-turn-${i}`, latestTurnStatus: 'failed', latestTurnStatusObservedAt: failedAt[i]!,
             viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
                 attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
         }));
-        const listed = [stuck, ...sessions, failed!, failedStep!];
+        const listed = [stuck, ...sessions, failed!, failedStep!, laterStepFailure!];
         for (const session of listed) pendingCensusSessions.set(session.id, session);
         storage.setState({
             ordinarySessionListMembershipByServerId: { [serverId]: listed.map(({ id }) => id) },
@@ -1997,10 +2001,11 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         const isFullAttention = ({ filter }: { filter?: Record<string, unknown> }) =>
             filter?.attention === 'required' && filter.projection !== 'membership';
         const readCount = () => listRuns.mock.calls.filter(([request]) => isFullAttention(request)).length;
-        const successfulPage = page([run('older-failure', '2026-01-02T03:04:05.000Z'),
-            run('latest-failure', '2026-01-02T04:04:05.000Z'),
+        const openFailureAt = new Date(now - 20_000).toISOString();
+        const successfulPage = page([run('older-failure', new Date(now - 30_000).toISOString()),
+            run('latest-failure', new Date(now - 10_000).toISOString()),
             // A step failed and the Run stays open for a retry: it has no end, yet it didn't work.
-            { ...run('open-failure', '2026-01-02T03:34:05.000Z'), state: 'interrupted' as const, finishedAt: null, interruptedFailureAt: '2026-01-02T03:34:05.000Z' }]);
+            { ...run('open-failure', openFailureAt), state: 'interrupted' as const, finishedAt: null, interruptedFailureAt: openFailureAt }]);
         listRuns.mockImplementation(async request => {
             if (isFullAttention(request)) return readCount() === 1 ? fails.promise : successfulPage;
             return { ...page([]), ...(request.filter?.projection === 'membership' ? { projection: 'membership' as const } : {}) };
@@ -2035,6 +2040,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             await vi.waitFor(() => expect(result?.didntWork).toMatchObject([
                 { kind: 'session', entry: { candidate: { sessionId: 'project-failed-0' } } },
                 { kind: 'workflow_run', runId: 'latest-failure' }, { kind: 'workflow_run', runId: 'open-failure' },
+                { kind: 'session', entry: { candidate: { sessionId: 'project-failed-2' } } },
                 { kind: 'workflow_run', runId: 'older-failure' },
             ]));
             expect(result?.failedSources).not.toContain('workflowRuns');
@@ -3765,6 +3771,88 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         storage.setState({ automations: { 'automation-1': createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse(listRow)) } });
         await renderModel(null);
         await vi.waitFor(() => expect(model?.automationAttentionItems[0]?.title).toBe('Notify me'));
+    });
+
+    it('shows an Automation step failure once in Updates while inbox.get keeps both items', async () => {
+        listRuns.mockResolvedValue(page([]));
+        const serverId = appliedSnapshot().serverId;
+        const finishedAt = Date.now();
+        const run = createAutomationRunFixture({ id: 'failed-automation', state: 'failed', finishedAt });
+        automationBoundary.request.mockImplementation(async () => Response.json({ runs: [run], nextCursor: null }));
+        const step = createSessionFixture({ id: 'failed-step', serverId, ownerAccountId: 'account-a',
+            origin: { kind: 'run_step', runId: run.id }, encryptionMode: 'plain', updatedAt: finishedAt - 1,
+            latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: finishedAt - 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        });
+        storage.setState({
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
+        });
+        await renderModel(null);
+        const updateIds = (items: NonNullable<typeof model>['items']) =>
+            items.filter(item => item.view === 'updates').map(item => item.focus.id).sort();
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([run.id, step.id]));
+        expect(updateIds(model!.items)).toEqual([run.id]);
+        expect(await readInbox()).toMatchObject({ ok: true, result: { status: 'ready', items: expect.arrayContaining([
+            expect.objectContaining({ source: expect.objectContaining({ kind: 'automation_run', id: run.id }) }),
+            expect.objectContaining({ source: expect.objectContaining({ kind: 'session', id: step.id }) }),
+        ]) } });
+    });
+
+    it('keeps a read Automation step out of Updates while its Run is retained', async () => {
+        const { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput } = await import('@/sync/domains/workflows/workflowRunDetailActions');
+        const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+        const { serverId, accountId } = accountLifetime.scope;
+        const finishedAt = Date.now();
+        const run = createWorkflowRunSummaryFixture({ id: 'read-automation', ownerAccountId: accountId,
+            origin: { kind: 'automation', automationId: 'automation-1' }, state: 'failed',
+            finishedAt: new Date(finishedAt).toISOString(), failureUnseen: true, attentionRequired: true });
+        let needsAttention = true;
+        listRuns.mockImplementation(async ({ filter }) => ({
+            ...page(needsAttention && filter?.attention === 'required' ? [run] : []),
+            ...(filter?.projection === 'membership' ? { projection: 'membership' } : {}),
+        }));
+        writeWorkflowFailureState = ({ runId, failedAt }) => {
+            needsAttention = false;
+            return Response.json({ runId, attentionSeenFailureAt: failedAt });
+        };
+        const step = createSessionFixture({ id: 'failed-step', serverId, ownerAccountId: 'account-a',
+            origin: { kind: 'run_step', runId: run.id }, encryptionMode: 'plain', updatedAt: finishedAt - 1,
+            latestTurnId: 'failed-turn', latestTurnStatus: 'failed', latestTurnStatusObservedAt: finishedAt - 1,
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        });
+        storage.setState({
+            sessions: {},
+            sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
+        });
+        const screen = await renderModel(null);
+        const updateIds = (items: NonNullable<typeof model>['items']) =>
+            items.filter(item => item.view === 'updates').map(item => item.focus.id).sort();
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id, run.id]));
+        expect(updateIds(model!.items)).toEqual([run.id]);
+        const request = readWorkflowRunFailureSeenInput(run, accountId)!;
+        await act(async () => {
+            const receipt = await createWorkflowRunDetailActions({ accountLifetime }).markFailureSeen(request);
+            storage.getState().applyWorkflowRunFailureSeenReceipt(accountLifetime.scope, request, receipt);
+        });
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id]));
+        expect.soft(updateIds(model!.items)).toEqual([]);
+
+        // Reopening retains the Run body even though the attention window excludes it.
+        await screen.unmount();
+        const reopened = await renderModel(null);
+        await vi.waitFor(() => expect(updateIds(model!.ungroupedItems)).toEqual([step.id]));
+        expect.soft(updateIds(model!.items)).toEqual([]);
+
+        // A cold reload has no retained Run facts. Keep the step failure visible.
+        await reopened.unmount();
+        await act(async () => storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} }));
+        await renderModel(null);
+        await vi.waitFor(() => expect(updateIds(model!.items)).toEqual([step.id]));
     });
 
     it('lists a followed Run once from its owner and clears it on settlement despite a retained notice copy', async () => {

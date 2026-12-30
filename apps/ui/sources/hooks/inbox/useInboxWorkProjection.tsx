@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 import { createStore, type StoreApi } from 'zustand/vanilla';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import type { SessionAttentionStanding } from '@happier-dev/protocol/sessions/organization/standings';
@@ -8,14 +9,16 @@ import { useActivityFollowCandidatesDemand } from '@/activity/source/activityPer
 import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
 import { readActivitySourceAttentionMessages } from '@/activity/source/buildActivityOverviewFromSource';
 import { buildInboxSessionPresentation, inboxSessionCandidateNeedsRequestDetails, type InboxSessionAttentionEntry } from '@/activity/presentation/buildInboxSessionPresentation';
-import { buildInboxWorkGroups, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
+import { buildInboxWorkGroups, isInboxSessionFailureWithoutRequest, type InboxWorkGroup } from '@/activity/presentation/buildInboxWorkGroups';
 import { readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { readSessionWorkStalled } from '@/components/work/status/sessionWorkStatusFacts';
 import { useSetting } from '@/sync/store/hooks';
 import { useStorage } from '@/sync/domains/state/storageStore';
-import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
+import { EMPTY_STORAGE_SCOPE, type StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { resolveWorkflowRunRows, workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRunRows, useSessionOrganizationProjections, useMachineDisplayById } from '@/sync/domains/state/storage';
 import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -37,17 +40,6 @@ import type { WorkflowRunWindow } from '@/components/workflows/library/workflowL
 import { useFullWorkflowAttentionSource, useAutomationAttentionSource, useInboxWorkflowOccurrenceRunIds, WorkflowAttentionSourceBoundary } from './useWorkflowAttentionSource';
 
 /**
- * The server origin link of a step session (ORC §3.1: awareness `origin?: {kind, runId?}`). U4 has
- * not landed it on the awareness schema yet; until then this reads nothing and nothing folds.
- */
-function readAwarenessOriginRunId(entry: InboxSessionAttentionEntry): string | null {
-    const origin: unknown = (entry.candidate.awareness as Readonly<Record<string, unknown>>).origin;
-    if (typeof origin !== 'object' || origin === null) return null;
-    const runId: unknown = (origin as Readonly<Record<string, unknown>>).runId;
-    return typeof runId === 'string' && runId.trim() ? runId.trim() : null;
-}
-
-/**
  * A worker whose machine went offline with its turn in flight (ORC O7). The Session facts owner's
  * stalled fact, which the Work tab counts too; outstanding reports never make a worker stalled.
  */
@@ -65,6 +57,7 @@ const EMPTY_APPEARANCE_TARGETS: readonly Readonly<{
     workspaceKey: string | null;
     workspaceColor: SessionAppearanceColor | null | undefined;
 }>[] = Object.freeze([]);
+const readOriginRunId = ({ candidate }: InboxSessionAttentionEntry) => readSessionWorkflowStepRunId(candidate.session);
 const EMPTY_STANDINGS: Readonly<Record<string, SessionAttentionStanding>> = Object.freeze({});
 
 export function deriveInboxStalledSessions(
@@ -251,6 +244,25 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
     );
     const sessionPresentation = useInboxPendingRequests(baseSessionPresentation, readPendingRequests && presented, order);
 
+    const stepRunIds = React.useMemo(() => {
+        if (!profileScope) return [];
+        const ids = new Set<string>();
+        for (const entry of sessionPresentation.sessionsNeedingAttention) {
+            const { candidate } = entry;
+            if (!areServerProfileIdentifiersEquivalent(candidate.address?.serverId ?? candidate.serverId, profileScope.serverId)
+                || !isInboxSessionFailureWithoutRequest(entry)) continue;
+            const id = readOriginRunId(entry);
+            if (id) ids.add(id);
+        }
+        return [...ids];
+    }, [profileScope, sessionPresentation.sessionsNeedingAttention]);
+    const stepRunScope = React.useMemo<StorageSubscriptionScope>(() => profileScope && stepRunIds.length > 0
+        ? { workflowRunsById: stepRunIds.map(id => workflowRunStoreKey(id, profileScope)) } : EMPTY_STORAGE_SCOPE,
+    [profileScope, stepRunIds]);
+    // Read retained bodies only. A missing Run must not turn a step failure into a detail fetch.
+    const retainedStepRunRows = useStorage(state => resolveWorkflowRunRows(state.workflowRunsById, stepRunIds, profileScope),
+        stepRunScope, shallow);
+
     const sessionsById = source.sessionsById;
     const resolveInboxSession = React.useCallback((sessionId: string, serverId?: string | null) => {
         const home = serverId ?? profileScope?.serverId;
@@ -295,16 +307,17 @@ function useCreateInboxWorkProjection(waitForInitialResourceCoverage: boolean, r
         workflowServerId: workflowAttention.serverId,
         automationRuns,
         automationServerId: automationAttention.serverId,
+        retainedStepRuns: profileScope ? { scope: profileScope, rows: retainedStepRunRows } : undefined,
         openApprovals: openApprovalEntries,
         stalledSessions,
         landings,
         snoozed,
         resolveSession: resolveInboxSession,
-        resolveOriginRunId: readAwarenessOriginRunId,
+        resolveOriginRunId: readOriginRunId,
         }, previousWorkGroups.current);
         previousWorkGroups.current = next;
         return next;
-    }, [order, profileScope?.serverId, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
+    }, [order, profileScope, retainedStepRunRows, automationAttention.serverId, automationRuns, openApprovalEntries, sessionPresentation.sessionsNeedingAttention, resolveInboxSession, landings, snoozed, stalledSessions, workflowRuns, workflowAttention.serverId]);
 
     const { loading: sessionListLoading, retry: retrySessionList, sessionListHasMore } = useInboxSessionSource();
     const membershipLoading = artifactSource.phase === 'loading' || executionRuns.loading

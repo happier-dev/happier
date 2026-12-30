@@ -468,7 +468,15 @@ function useCreateInboxModel(
     }, [order, workGroups, sessionPresentation, isRecordingVisible, workflowAttention.serverId, workflowRunOnceDeliveries, automationPresentation, profileScope?.serverId, openAccountNotices, managedComputerNoticeNames, signInPresentation.descriptions, nextBoundaryMs, executionRuns.entries, machineDeletionEntries, machineSignIns, failedReceipts, discussionAttention.source, pluginDisplayNames, approvalSourceDisplayNames, reviewRequesterNames, deploymentQuestionSubjects, profileScope?.accountId, pluginSessionInbox.rows, sessionsById, source.sessionListRowsByServerId, source.sessionMessagesById, attentionStandings]);
 
     const sharedCauses = useInboxSharedCauses(overview.candidates, source.audienceScopes, projectedItems);
-    const items = React.useMemo(() => withoutCausedStalls(projectedItems, workGroups, sharedCauses), [projectedItems, workGroups, sharedCauses]);
+    const items = React.useMemo(() => {
+        const visibleItems = withoutCausedStalls(projectedItems, workGroups, sharedCauses);
+        const representedFailures = new Set<string>();
+        for (const group of workGroups) for (const item of group.items) {
+            if (item.kind === 'session' && (item.failureRepresentedByRunKey || item.failureSeenInRun)) representedFailures.add(item.key);
+        }
+        return representedFailures.size === 0 ? visibleItems : visibleItems.filter(item =>
+            item.view !== 'updates' || !representedFailures.has(item.key));
+    }, [projectedItems, workGroups, sharedCauses]);
     const spansHomes = React.useMemo(
         () => new Set([
             ...overview.candidates.map(candidate => candidate.address?.serverId ?? candidate.serverId),

@@ -11,7 +11,6 @@ import { compareNewestFirst, isAnswerable, orderNeedsYou } from '@/components/wo
 import { isWorkStatusFailure, isWorkStatusNeedsYou, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { readWorkflowRunWorkStatusFacts } from '@/components/work/status/workflowWorkStatusFacts';
 import { workflowRunPresentedFailureAt, type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { readSessionWorkflowStepRunId } from '@/components/sessions/work/readSessionWorkflowStepRunId';
 import { useInboxPendingRequests } from '@/hooks/inbox/useInboxPendingRequests';
 import { useInboxWorkProjectionWhen } from '@/hooks/inbox/useInboxWorkProjection';
 import { readApprovalArtifactAutomationOrigin, readWorkflowPublicationApprovalRunId } from '@/sync/domains/artifacts/approvalArtifactAdmission';
@@ -66,7 +65,8 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
     const groups = React.useMemo(() => {
         if (!projection) return EMPTY_GROUPS;
         const needsYou: { row: ProjectSinceYouWereHereRow; answerable: boolean; at: number }[] = [];
-        const failures: { row: ProjectSinceYouWereHereRow; at: number }[] = [];
+        const failures: { row: ProjectSinceYouWereHereRow; at: number; representedByRunKey?: string }[] = [];
+        const failedRunKeys = new Set<string>();
         const sessionEntries = new Map(sessions.sessionsNeedingAttention.map(entry => [entry.candidate.address
             ? sessionAddressKey(entry.candidate.address) : null, entry]));
         const projectGroupKey = createProjectGroupIdentityKeyResolver();
@@ -101,10 +101,9 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
                 if (isWorkStatusNeedsYou(candidate.workStatus)) {
                     needsYou.push({ row, answerable: isAnswerable(candidate.workStatus), at: readInboxSessionRowTime(entry) });
                 }
-                // A Workflow step's Session fails with its Run, and the Run's own row says so and offers the repeat.
-                if (isWorkStatusFailure(candidate.workStatus) && candidate.personalAttention.reasons.includes('failed')
-                    && readSessionWorkflowStepRunId(candidate.session) === null) {
-                    failures.push({ row, at: candidate.session.latestTurnStatusObservedAt ?? candidate.session.updatedAt });
+                if (!item.failureSeenInRun && isWorkStatusFailure(candidate.workStatus) && candidate.personalAttention.reasons.includes('failed')) {
+                    failures.push({ row, at: candidate.session.latestTurnStatusObservedAt ?? candidate.session.updatedAt,
+                        representedByRunKey: item.failureRepresentedByRunKey });
                 }
             } else if (item.kind === 'approval') {
                 const { source } = item.approval;
@@ -125,7 +124,10 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
                 // A Run whose step failed can stay open for a retry: it has no end yet, but it has its failure.
                 const at = Date.parse(workflowRunPresentedFailureAt(summary) ?? summary.finishedAt ?? summary.createdAt);
                 if (isWorkStatusNeedsYou(status)) needsYou.push({ row: item, answerable: isAnswerable(status), at });
-                if (summary.failureUnseen && status.failedOutcome !== false) failures.push({ row: item, at });
+                if (summary.failureUnseen && status.failedOutcome !== false) {
+                    failedRunKeys.add(item.key);
+                    failures.push({ row: item, at });
+                }
             }
         }
         for (const row of projection.executionRuns.entries) {
@@ -141,7 +143,11 @@ export function useProjectSinceYouWereHere({ workspaceRef, enabled }: Readonly<{
                 failures.push({ row, at: row.run.finishedAtMs ?? row.run.startedAtMs });
             }
         }
-        return { needsYou: orderNeedsYou(needsYou), didntWork: failures.sort((a, b) => compareNewestFirst(a.at, b.at)).map(({ row }) => row) };
+        const didntWork = failures
+            .filter(({ representedByRunKey }) => !representedByRunKey || !failedRunKeys.has(representedByRunKey))
+            .sort((a, b) => compareNewestFirst(a.at, b.at))
+            .map(({ row }) => row);
+        return { needsYou: orderNeedsYou(needsYou), didntWork };
     }, [projection, project, sessions, census, viewer, focusedViewer?.serverId, belongsToProject]);
 
     const failed = React.useMemo(() => ({

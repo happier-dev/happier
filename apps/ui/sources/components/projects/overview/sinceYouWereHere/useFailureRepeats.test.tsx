@@ -1,3 +1,4 @@
+import type { V2SessionRecord } from '@happier-dev/protocol/sessions/control/contract';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -8,12 +9,19 @@ import { initializeRealAppRuntimeForTests } from '@/dev/testkit/harness/realAppR
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { storage } from '@/sync/domains/state/storageStore';
 import { workflowRunRowFromAutomationRun, workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
+import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createPlainSessionByIdResponseFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { InboxWorkProjectionBoundary } from '@/hooks/inbox/useInboxWorkProjection';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
+import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createWorkflowRunDetailActions, readWorkflowRunFailureSeenInput } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
-import type { ProjectSinceYouWereHereRow } from './useProjectSinceYouWereHere';
+import { useProjectSinceYouWereHere, type ProjectSinceYouWereHereRow } from './useProjectSinceYouWereHere';
 import { useFailureRepeats } from './useFailureRepeats';
 
 vi.mock('socket.io-client', async (importOriginal) => (
@@ -27,18 +35,30 @@ let previousApplied = getAppliedActiveServerSnapshot();
 let previousAvailable = isAppliedActiveServerRuntimeAvailable();
 const requests: [string, Record<string, unknown>][] = [];
 let activeRuns: ReturnType<typeof createWorkflowRunSummaryFixture>[] = [];
+let attentionRuns: typeof activeRuns = [];
+let sessionRows: V2SessionRecord[] = [];
+let workspaceRefs: Parameters<typeof applyProjectAccountRowsFixture>[1]['workspaceRefs'];
 
 await initializeRealAppRuntimeForTests();
 
 beforeEach(async () => {
     requests.length = 0;
     activeRuns = [];
+    attentionRuns = [];
+    sessionRows = [];
+    workspaceRefs = [];
     previousState = storage.getState();
     previousApplied = getAppliedActiveServerSnapshot();
     previousAvailable = isAppliedActiveServerRuntimeAvailable();
     await (await import('@/sync/domains/server/serverRuntime')).upsertAndActivateServer({ serverUrl: 'http://repeat.test', name: 'Shop' });
-    boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'nora', fixtureResponse: async (actionId, input) => {
+    boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'nora', sessionRows: () => sessionRows,
+        projectAccountRows: () => ({ workspaceRefs }),
+        automationRuns: async () => Response.json({ runs: [], nextCursor: null }), fixtureResponse: async (actionId, input) => {
         if (actionId === 'workflow.run.list' && Array.isArray(input.states)) return { ok: true, result: { runs: activeRuns, metadataByRunId: {} } };
+        if (actionId === 'workflow.run.list' && input.attention === 'required') return { ok: true, result: {
+            runs: attentionRuns, metadataByRunId: {},
+            ...(input.projection === 'membership' ? { projection: 'membership' } : {}),
+        } };
         throw new Error(`Unexpected request: ${actionId}`);
     } });
     const home = boundary.request;
@@ -52,6 +72,7 @@ beforeEach(async () => {
         const operation = pathname.endsWith('/workflow-storage') ? JSON.parse(String(init?.body)) : null;
         if (operation?.operation !== 'read_state.set') return home(url, init);
         requests.push([operation.operation, operation]);
+        attentionRuns = attentionRuns.filter(run => run.id !== operation.runId);
         return json({ runId: operation.runId, attentionSeenFailureAt: operation.failedAt });
     });
     await (await import('@/sync/runtime/orchestration/connectionManager')).restoreConnectionToActiveServer(boundary.credentials);
@@ -94,6 +115,66 @@ describe('Do it now on what didn’t work', () => {
             createAutomationRunFixture({ id: 'again', automationId: 'stock-list', state: 'succeeded', revision: 2, updatedAt: 2, finishedAt: 2 }))], scope); });
         expect(hook.getCurrent().rows).toEqual([yesterday]);
         await hook.unmount();
+    });
+
+    it.each(['opened', 'repeated'] as const)('does not resurface the step failure after its Automation Run is %s', async (action) => {
+        const { serverId } = storage.getState().profileScope!;
+        const workspaceRef = { id: 'checkout', serverId, machineId: 'machine-1', rootPath: '/repo', projectKey: 'anchor', createdAtMs: 1 };
+        workspaceRefs = [workspaceRef];
+        applyProjectAccountRowsFixture(storage, { workspaceRefs });
+        const failedAt = Date.now();
+        const summary = createWorkflowRunSummaryFixture({
+            id: 'stock-failed', ownerAccountId: 'nora', state: 'failed', attentionRequired: true, failureUnseen: true,
+            finishedAt: new Date(failedAt).toISOString(),
+            origin: { kind: 'automation', automationId: 'stock-list', originSessionId: 'failed-step' },
+        });
+        const step = createSessionFixture({
+            id: 'failed-step', serverId, ownerAccountId: 'nora', encryptionMode: 'plain', active: true, activeAt: Date.now(),
+            metadata: { path: '/repo', machineId: 'machine-1', host: 'dev', homeDir: '/home/dev' },
+            origin: { kind: 'run_step', runId: summary.id }, latestTurnId: 'failed-turn', latestTurnStatus: 'failed',
+            createdAt: failedAt - 2, updatedAt: failedAt - 1, latestTurnStatusObservedAt: failedAt - 1,
+            lastRuntimeIssue: { v: 1, scope: 'primary_session', status: 'failed', code: 'session_host_lost',
+                occurredAt: failedAt - 1, source: 'stream_error' },
+            viewer: createSessionViewerFixture({ relevance: { relevant: true, reasons: ['owned_by_me'] },
+                attention: { needsAttention: true, reasons: ['failed'], primary: 'failed', presentation: 'full' } }),
+        });
+        sessionRows = [{ ...createPlainSessionByIdResponseFixture(step).session, origin: step.origin }];
+        storage.setState({
+            isDataReady: true,
+            personalSessionListMembershipByServerId: { [serverId]: [step.id] },
+            sessionListRowsByServerId: { [serverId]: { [step.id]: buildSessionListRenderableFromSession(step) } },
+            ordinarySessionListMembershipByServerId: { [serverId]: [step.id] },
+        });
+        const hook = await renderHook(() => {
+            const project = useProjectSinceYouWereHere({ workspaceRef, enabled: true });
+            return { project, repeat: useFailureRepeats(project.didntWork, () => {}, true) };
+        }, { wrapper: InboxWorkProjectionBoundary });
+        try {
+            await vi.waitFor(() => expect(hook.getCurrent().project.didntWork).toMatchObject([
+                { kind: 'session', entry: { candidate: { sessionId: step.id } } },
+            ]));
+            attentionRuns = [summary];
+            await act(async () => { publishHomeAccountChange(serverId, [`workflow-run:${summary.id}`]); });
+            await vi.waitFor(() => expect(hook.getCurrent().project.didntWork).toMatchObject([
+                { kind: 'workflow_run', runId: summary.id },
+            ]));
+            if (action === 'opened') {
+                const accountLifetime = captureActiveServerAccountScopeLifetime()!;
+                const request = readWorkflowRunFailureSeenInput(summary, accountLifetime.scope.accountId)!;
+                await act(async () => {
+                    const receipt = await createWorkflowRunDetailActions({ accountLifetime }).markFailureSeen(request);
+                    storage.getState().applyWorkflowRunFailureSeenReceipt(accountLifetime.scope, request, receipt);
+                });
+            } else {
+                const original = hook.getCurrent().project.didntWork[0]!;
+                await act(async () => { hook.getCurrent().repeat.repeatOf(original)?.onPress?.(); });
+                await vi.waitFor(() => expect(hook.getCurrent().repeat.repeatOf(original)).toEqual({ running: true }));
+            }
+            await vi.waitFor(() => expect(hook.getCurrent().project.didntWork.filter(row => 'kind' in row && row.kind === 'workflow_run')).toEqual([]));
+            expect(hook.getCurrent().project.didntWork).toEqual([]);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('shows a repeat that still runs after the page was left, and offers no second one for the same trigger', async () => {
