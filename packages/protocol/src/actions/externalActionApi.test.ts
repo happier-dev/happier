@@ -547,7 +547,9 @@ it.each([
   const routed = externalActionApi.externalActionExecutionAuthorizationRequestSchemaForActionV1;
   const machineRequest = signedRequest({ kind: 'machine', machineId });
   expect(routed(actionId).parse(machineRequest)).toEqual(machineRequest);
-  expect(routed('session.stop').safeParse(signedRequest(addressedSession, 'session.stop')).success).toBe(false);
+  expect(routed('settings.set').safeParse(signedRequest(addressedSession, 'settings.set')).success).toBe(false);
+  const stop = signedRequest(addressedSession, 'session.stop');
+  expect(routed('session.stop').parse(stop)).toEqual(stop);
   expect(routed(actionId).safeParse({ ...request, installationProof: undefined }).success).toBe(false);
   expect(routed(actionId).parse(request)).toEqual(request);
 });
