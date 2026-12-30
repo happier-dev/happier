@@ -55,6 +55,11 @@ import { sealBrokerEntrySecret } from './privateBrokerEntrySecret';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
 const postgresBoundary = vi.hoisted(() => ({ port: 0, calls: 0 }));
+// Only the installed App may sign for an Account without encryption.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
 vi.mock('node:net', async importOriginal => {
     const actual = await importOriginal<typeof import('node:net')>();
     return { ...actual, createConnection: ((...args: [import('node:net').NetConnectOpts]) => {

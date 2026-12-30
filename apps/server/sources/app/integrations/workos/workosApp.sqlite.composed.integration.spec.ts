@@ -31,6 +31,11 @@ import { createAccountTokenForTests, createLightSqliteHarness } from '@/testkit/
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '../../../../../ui/sources/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, restoreServerAccountForTest } from '../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness';
 
+// Only the installed App may sign for an Account without encryption.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
 vi.mock('socket.io-client', async original =>
     (await import('../../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 

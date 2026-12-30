@@ -39,6 +39,12 @@ import { BROKER_STREAM_PATH } from './privateBrokerStream';
 import { createBrokerTestDatabase } from './privateBroker.testFixture';
 import { createPrivateDeploymentBroker } from './privateDeploymentBroker';
 
+// Only the installed App may sign for an Account without encryption.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
+
 const applicationId = '144000000000000000';
 const installer = '144000000000000001';
 const channelId = '144000000000000002';

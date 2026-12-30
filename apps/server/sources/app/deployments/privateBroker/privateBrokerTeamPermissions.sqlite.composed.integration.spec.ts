@@ -44,6 +44,11 @@ import { createUiConnectedAccountBroker } from '../../../../../ui/sources/sync/o
 import * as appPermission from '../../../../../ui/sources/sync/ops/actions/actionBrokerSchedulePermission';
 
 const deviceValues = vi.hoisted(() => new Map<string, string>());
+// Only the installed App may sign for an Account without encryption.
+vi.mock('react-native', async original => {
+    const module = await original<typeof import('react-native')>();
+    return { ...module, Platform: { ...module.Platform, OS: 'ios' } };
+});
 vi.mock('expo-updates', async () => (await import('../../../../../ui/sources/dev/testkit/mocks/expoUpdates')).createExpoUpdatesMock());
 vi.mock('expo-secure-store', () => ({
     getItemAsync: async (key: string) => deviceValues.get(key) ?? null,
