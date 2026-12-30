@@ -3,7 +3,7 @@ import type { WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import { createWorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
 
-import { foldSuiteTestLines, listSuiteStartingSteps, projectSuiteTestLines } from './workflowSuitePage';
+import { foldSuiteTestLines, projectSuiteTestLines } from './workflowSuitePage';
 
 const test = (id: string): WorkflowBlock => ({ kind: 'workflow', id, name: id, workflowRef: 'builtin:keep-going', input: {} });
 const command = (id: string) => ({ kind: 'action', id, name: id, actionId: 'machine.command.run', input: {} }) as WorkflowBlock;
@@ -17,14 +17,6 @@ describe('the tests of a suite', () => {
         const lines = projectSuiteTestLines(suite([setup, test('a'), loop, command('report')]), new Set(['setup', 'seed']));
         expect(lines.map((line) => [line.block.id, line.testIndex, line.depth, line.canMoveUp, line.canMoveDown])).toEqual([
             ['a', 0, 0, false, true], ['loop', null, 0, true, true], ['b', 1, 1, true, false], ['inside', null, 1, true, false], ['report', null, 0, true, false],
-        ]);
-    });
-
-    it('tells every step around the tests with when it runs, and a step of one test with that test', () => {
-        const framed = { kind: 'group', id: 'frame', body: [{ ...setup, id: 'before', body: [command('reset')] }, test('a')], always: [command('tidy')] } as WorkflowBlock;
-        const steps = listSuiteStartingSteps({ ...suite([setup, framed, command('report')]), onRunFailure: [command('failed')], alwaysAtEnd: [command('stop')] });
-        expect(steps.map(({ block, when }) => [block.id, typeof when === 'string' ? when : when.id])).toEqual([
-            ['seed', 'before'], ['reset', 'a'], ['tidy', 'a'], ['report', 'after'], ['failed', 'failed'], ['stop', 'end'],
         ]);
     });
 

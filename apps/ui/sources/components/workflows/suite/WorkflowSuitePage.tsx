@@ -20,7 +20,8 @@ import { isTerminalWorkflowRunState } from '../presentation/workflowLifecyclePre
 import { WorkflowSentenceWhenHeadingContext } from '../sentence/WorkflowSentenceChip';
 import { useWorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
 import { SHOWN_SUITE_RUNS, WorkflowSuiteLastRuns } from './WorkflowSuiteLastRuns';
-import { WorkflowSuiteStartingSteps } from './WorkflowSuiteStartingSteps';
+import type { SuitePlace } from './suiteStartingStateSources';
+import { WorkflowSuiteStartingState } from './WorkflowSuiteStartingState';
 import { WorkflowSuiteTests } from './WorkflowSuiteTests';
 
 const NO_ISSUES: ReadonlyMap<string, string> = new Map();
@@ -66,6 +67,8 @@ export function WorkflowSuitePage(props: Readonly<{
     /** The Runs of a suite that is a file in a repository, which only its host can tell apart. */
     repositoryRuns: WorkflowRunWindow | null;
     place: React.ReactNode;
+    /** The computer and folder what it starts from is read on; `null` until somebody chose them. */
+    startingPlace: SuitePlace | null;
     triggers: React.ReactNode;
     testIDPrefix: string;
 }>): React.ReactElement {
@@ -95,7 +98,8 @@ export function WorkflowSuitePage(props: Readonly<{
                     onOpenStep={props.onOpenStep} onEditSteps={props.onEditSteps} editable={props.editable} runs={runs?.rows ?? NO_RUNS} results={results}
                     issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`}
                     {...(props.repository === undefined ? {} : { repository: props.repository })} />
-                <WorkflowSuiteStartingSteps draftStore={draftStore} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
+                <WorkflowSuiteStartingState draftStore={draftStore} onChange={props.onChange} editable={props.editable} place={props.startingPlace}
+                    accountLifetime={accountLifetime} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />
                 <ItemGroup title={t('workflowSuites.page.runsOn')} surface="none" constrainToContentWidth={false}>{props.place}</ItemGroup>
                 {props.triggers === undefined || props.triggers === null ? null : (
                     <ItemGroup title={t('workflowSuites.page.when')} surface="none" constrainToContentWidth={false}>

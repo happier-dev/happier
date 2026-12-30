@@ -91,8 +91,6 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         noOtherTests: 'No se encontraron otras pruebas',
         testUnavailable: 'Prueba no disponible',
         testUnavailableNote: 'No se puede abrir. Puede que se haya eliminado.',
-        startingState: 'Estado inicial',
-        asItIs: 'La aplicación tal como está',
         runsOn: 'Se ejecuta en',
         when: 'Cuándo',
         afterwards: 'Después de una ejecución',

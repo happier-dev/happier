@@ -91,8 +91,6 @@ export const workflowSuites = createWorkflowSuiteTranslations({
         noOtherTests: '没有找到其他测试',
         testUnavailable: '测试不可用',
         testUnavailableNote: '无法打开，可能已被删除。',
-        startingState: '初始状态',
-        asItIs: '应用保持原样',
         runsOn: '运行位置',
         when: '何时运行',
         afterwards: '运行之后',

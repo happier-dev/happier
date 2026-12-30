@@ -3,7 +3,7 @@ import { listWorkflowSuiteTestsV1 } from '@happier-dev/protocol/workflows/workfl
 import { workflowChildLists, type WorkflowBlock } from '@happier-dev/protocol/workflows/workflowV1';
 
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { addSuiteTest, readSuiteStartingState, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
+import { addSuiteTest, removeSuiteTest } from '@/sync/domains/workflows/workflowSuiteStartingState';
 
 import type { WorkflowSuiteTest } from '../run/workflowSuiteResult';
 
@@ -41,30 +41,6 @@ export function projectSuiteTestLines(draft: WorkflowEditorDraft, startingStepId
     });
     visit(draft.blocks, 0);
     return lines;
-}
-
-/** A step around the tests, and when it runs: before or after all of them, once the Run failed, at the end, or with one test. */
-export type SuiteStartingStep = Readonly<{ block: WorkflowBlock; when: 'before' | 'after' | 'failed' | 'end' | WorkflowBlock }>;
-
-/** Every step Starting state stands for, in the order the suite runs them; a frame around steps is only told by its steps. */
-export function listSuiteStartingSteps(draft: WorkflowEditorDraft): readonly SuiteStartingStep[] {
-    const { stepIds } = readSuiteStartingState(draft);
-    const tests = new Set(listWorkflowSuiteTestsV1(draft).map((block) => block.id));
-    const steps: SuiteStartingStep[] = [];
-    const testIn = (block: WorkflowBlock): WorkflowBlock | undefined => tests.has(block.id) ? block
-        : workflowChildLists(block).flatMap((list) => list.blocks).map(testIn).find((found) => found !== undefined);
-    const visit = (block: WorkflowBlock, when: SuiteStartingStep['when']) => {
-        if (tests.has(block.id)) return;
-        const held = testIn(block);
-        const frame = held !== undefined || block.kind === 'group' && block.purpose === 'setup' && block.body.length > 0;
-        if (!frame && stepIds.has(block.id)) steps.push({ block, when });
-        if (frame) for (const list of workflowChildLists(block)) for (const child of list.blocks) visit(child, held ?? when);
-    };
-    const firstTest = draft.blocks.findIndex((block) => testIn(block) !== undefined);
-    draft.blocks.forEach((block, index) => visit(block, firstTest < 0 || index < firstTest ? 'before' : 'after'));
-    for (const block of draft.onRunFailure ?? []) steps.push({ block, when: 'failed' });
-    for (const block of draft.alwaysAtEnd ?? []) steps.push({ block, when: 'end' });
-    return steps;
 }
 
 const PROBE = { kind: 'workflow', id: 'suite-page-probe', workflowRef: 'suite-page-probe', input: {} } as const;

@@ -88,8 +88,6 @@ export type WorkflowSuiteCopy = Readonly<{
         noOtherTests: string;
         testUnavailable: string;
         testUnavailableNote: string;
-        startingState: string;
-        asItIs: string;
         runsOn: string;
         when: string;
         afterwards: string;

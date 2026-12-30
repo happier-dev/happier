@@ -1658,6 +1658,36 @@ describe('WorkflowEditorHostScreen composition', () => {
         expect(saved).toEqual({ ...definition, blocks: [setup, checkout, signIn, ...others] });
     });
 
+    it('changes what a suite starts from on its own page and saves its tests unchanged', async () => {
+        const definition = WorkflowDefinitionV1Schema.parse({
+            ...createWorkflowDefinitionFixture({}),
+            purpose: 'suite',
+            blocks: [{ kind: 'group', id: 'setup', purpose: 'setup', body: [suiteCommand('seed', 'Seed the shop')] }, suiteTest('sign-in', 'Sign in'), suiteCommand('report', 'Collect the report')],
+        });
+        const boundary = await serveMountedDraftActionHome(definition);
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite-starting-line:beforeAll')).not.toBeNull());
+        await screen.pressByTestIdAsync('workflow-editor-suite-starting-step-report-menu');
+        await settlePopoverLayout(screen);
+        await screen.pressByTestIdAsync('dropdown-option-remove');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite-starting-step-report')).toBeNull());
+        await saveDirectlyFromUi();
+        await vi.waitFor(() => expect(boundary.updates).toHaveLength(1));
+        expect(readArtifactMutation(boundary.updates[0]).request.definition).toEqual({ ...definition, blocks: definition.blocks.slice(0, 2) });
+    });
+
+    it('keeps the steps only one test has in sight', async () => {
+        await serveMountedDraftActionHome(WorkflowDefinitionV1Schema.parse({
+            ...createWorkflowDefinitionFixture({}),
+            purpose: 'suite',
+            blocks: [{ kind: 'group', id: 'frame', always: [suiteCommand('tidy', 'Empty the basket')],
+                body: [{ kind: 'group', id: 'before', purpose: 'setup', body: [suiteCommand('reset', 'Reset the shop')] }, suiteTest('sign-in', 'Sign in')] }, suiteTest('checkout', 'Checkout')],
+        }));
+        const screen = await renderRunEditor(<WorkflowEditorHostScreen source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} />);
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-editor-suite-tests-line-checkout')).not.toBeNull());
+        for (const id of ['reset', 'tidy']) expect(screen.findByTestId(`workflow-editor-suite-starting-step-${id}`), id).not.toBeNull();
+    });
+
     it('shows a suite step it has no form for among the tests and saves it unchanged', async () => {
         const definition = WorkflowDefinitionV1Schema.parse({
             ...createWorkflowDefinitionFixture({}),

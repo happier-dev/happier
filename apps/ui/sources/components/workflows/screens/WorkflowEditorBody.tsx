@@ -2322,6 +2322,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
                     target={{ accountLifetime: props.accountLifetime, target: props.projectTarget, machineName: props.machineName,
                         ...(props.projectMachines === undefined ? {} : { machines: props.projectMachines }),
                         ...(documentEditable && props.onChangeProjectTarget !== undefined ? { onChange: props.onChangeProjectTarget } : {}) }} />}
+                startingPlace={navigationScope && props.projectTarget?.machineId && typeof props.projectTarget.directory === 'string'
+                    ? { serverId: navigationScope.serverId, machineId: props.projectTarget.machineId, directory: props.projectTarget.directory } : null}
                 triggers={props.triggersSentence ?? props.triggersSection}
                 testIDPrefix={testIDPrefix}
             />
