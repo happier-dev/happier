@@ -16,7 +16,7 @@ afterEach(() => { standardCleanup(); });
 
 async function renderTeamRow(state: Pick<State, 'own' | 'binding' | 'canEdit'>) {
     const counts = resolveLeveledSettingV1({ id });
-    return renderScreen(<LeveledSettingRow testID="row" title="Quiet helper" subtitle="Helper" shared
+    return renderScreen(<LeveledSettingRow<typeof id> testID="row" title="Quiet helper" subtitle="Helper" shared
         options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords}
         state={{ status: 'ready', counts, next: counts, candidates: [], names: {}, lock: null, saving: false, failure: null,
             choose: async () => {}, reset: async () => {}, retry: async () => {}, ...state }} />);
