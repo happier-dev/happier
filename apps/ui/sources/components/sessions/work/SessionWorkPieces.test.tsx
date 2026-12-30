@@ -169,6 +169,28 @@ describe('pieces and agents in the views of a Session’s work', () => {
         expect(projection.sessions.find(({ key }) => key === 'session:back')?.status.state).toBe('unread');
     }, 180_000);
 
+    it('never folds an agent that failed or stopped behind the rest, and puts it first', async () => {
+        const { groupWorkByState, projectWork } = await import('./workProjection');
+        const { WORK_STATE_SECTIONS, WorkStateSection } = await import('./SessionWorkView');
+        const read = (agentEntries: readonly AgentActivityEntry[]) => groupWorkByState(projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries,
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        })).recent;
+        const done = ['one', 'two', 'three', 'four', 'five'].map(id => agent(id, 'succeeded'));
+        const roster = { sessionId: 'lead', serverId: 'home', rowByEntryId: new Map(), onOpenItem: () => {} } as unknown as React.ComponentProps<typeof WorkStateSection>['roster'];
+        const section = (items: ReturnType<typeof read>) => <WorkStateSection section={WORK_STATE_SECTIONS.find(({ key }) => key === 'recent')!}
+            items={items} loading={false} titleTailStartByKey={new Map()} roster={roster} />;
+        const screen = await renderScreen(section(read([...done, agent('broken', 'failed'), agent('halted', 'cancelled')])));
+        const shown = () => ['broken', 'halted', 'one', 'two', 'three', 'four', 'five'].filter(id => screen.getTextContent().includes(id));
+        expect(shown()).toEqual(['broken', 'halted', 'one', 'two']);
+        expect(screen.getTextContent().indexOf('broken')).toBeLessThan(screen.getTextContent().indexOf('one'));
+        // More of them than the fold holds: all of them stay, and only what is settled folds.
+        await screen.update(section(read([...done, ...done.map(({ id }) => agent(`broken-${id}`, 'failed'))])));
+        for (const { id } of done) expect(screen.getTextContent()).toContain(`broken-${id}`);
+        expect(screen.findByTestId('session-work-state-recent-more')).not.toBeNull();
+        await screen.unmount();
+    }, 180_000);
+
     it('says what a piece still waits for, and draws in Flow only pieces with something before or after them', async () => {
         const { projectWork } = await import('./workProjection');
         const { WorkPieceSection } = await import('./WorkPieceRow');

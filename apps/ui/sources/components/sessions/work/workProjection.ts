@@ -23,6 +23,7 @@ import { resolveActionOperationObservation } from '@/sync/domains/actionOperatio
 import { canRequestActionOperationStop } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import type { SessionMachineReachability } from '@/sync/domains/machines/reachability/resolveSessionMachineReachability';
 import { t } from '@/text';
+import { readWorkItemGroupInput } from './workBoardProjection';
 import { projectWorkPieces, type WorkPieceProjection, type WorkPieceSource } from './workPieces';
 import type { WorkStopAddress, WorkStopResource, WorkStopScope } from './selectedWorkStop';
 import type { WorkChangeAddress } from './selectedWorkChanges';
@@ -844,6 +845,23 @@ export type WorkStateGroups = Readonly<{
 
 type LiveWorkStateGroupKey = Exclude<keyof WorkStateGroups, 'archived'>;
 
+/** It waits for somebody, failed or stopped before it was done, so no list folds it away. */
+export function isWorkUnsettled(item: WorkItem): boolean {
+    const { questionWaiting, lastAttempt } = readWorkItemGroupInput(item);
+    return questionWaiting === true || lastAttempt !== undefined || item.status.bucket === 'offline';
+}
+
+/** What is unsettled first, each row together with the rows under it; otherwise the order stays. */
+function listUnsettledFirst(items: readonly WorkItem[]): readonly WorkItem[] {
+    const blocks: WorkItem[][] = [];
+    for (const item of items) {
+        if (item.level === 0 || blocks.length === 0) blocks.push([item]);
+        else blocks.at(-1)!.push(item);
+    }
+    const unsettled = blocks.filter(block => block.some(isWorkUnsettled));
+    return unsettled.length === 0 ? items : [...unsettled, ...blocks.filter(block => !unsettled.includes(block))].flat();
+}
+
 /**
  * The Work list reads by state on every surface (INT r0.5 §6 I4, lab `convo-W1/W8full`): what needs the
  * person, what is still going, and the rest — finished, idle or offline — under Recent.
@@ -884,7 +902,7 @@ export function groupWorkByState(projection: WorkProjection, previous?: WorkStat
     const next = {
         needsYou: withRunHelpers(groups.needsYou),
         working: withRunHelpers(groups.working),
-        recent: withRunHelpers(groups.recent),
+        recent: listUnsettledFirst(withRunHelpers(groups.recent)),
         archived: projection.archivedSessions,
     };
     if (!previous) return next;

@@ -122,7 +122,7 @@ import type { SessionPluginRuntimeState } from '@/components/sessions/plugins/us
 import { SessionWorkPluginSections } from './SessionWorkPluginSections';
 import { SidePaneInspectorSections } from '@/components/ui/lists/SidePaneInspectorSections';
 import {
-    groupWorkByState, resolveWorkMachineNotices, resolveWorkReadPresentation, resolveWorkTitleTailStarts,
+    groupWorkByState, isWorkUnsettled, resolveWorkMachineNotices, resolveWorkReadPresentation, resolveWorkTitleTailStarts,
     type WorkItem, type WorkProjection, type WorkStateGroups,
 } from './workProjection';
 
@@ -690,6 +690,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
         ? { ...listed, working: listed.working.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)), recent: listed.recent.filter(item => !isOnWorkPiece({ piecesByWorkerKey }, item.key)) }
         : listed, [crewTree, listed, piecesByWorkerKey, show]);
     const recentCount = stateGroups?.recent.length ?? 0;
+    const recentFolds = stateGroups !== null && readVisibleWorkItems(stateGroups.recent, RECENT_COLLAPSED_ROWS, recentExpanded).length < recentCount;
     // The digest repeats a Session row only where the lab does: one that needs you. A Working or Recent
     // row the list above already shows is not drawn twice (the Map shows no rows, so there it is).
     const listedQuietSessionIds = React.useMemo(() => {
@@ -710,10 +711,10 @@ export const SessionWorkView = React.memo((props: Readonly<{
     }, [fullStateGroups, recentExpanded, showsBoard, showsTimeline, stateGroups, view, workMap]);
     const showAllRecent = React.useCallback((): CurrentSessionPresentationIntentResultV1 => {
         if (!presented || view !== 'list' || recentCount === 0) return { status: 'unavailable' };
-        if (recentExpanded || recentCount <= RECENT_COLLAPSED_ROWS) return { status: 'unchanged' };
+        if (!recentFolds) return { status: 'unchanged' };
         setRecentExpanded(true);
         return { status: 'applied' };
-    }, [presented, recentCount, recentExpanded, view]);
+    }, [presented, recentCount, recentFolds, view]);
     const recentDisclosure = React.useMemo(() => ({ expanded: recentExpanded, showAll: showAllRecent }), [recentExpanded, showAllRecent]);
 
     React.useLayoutEffect(() => {
@@ -1152,7 +1153,9 @@ function ArchivedWorkRowDemand({ items, serverId }: Readonly<{ items: readonly W
 }
 
 function readVisibleWorkItems(items: readonly WorkItem[], collapsedRows: number | null, expanded: boolean): readonly WorkItem[] {
-    return collapsedRows !== null && !expanded && items.length > collapsedRows ? items.slice(0, collapsedRows) : items;
+    if (collapsedRows === null || expanded) return items;
+    const shown = Math.max(collapsedRows, items.map(isWorkUnsettled).lastIndexOf(true) + 1);
+    return items.length > shown ? items.slice(0, shown) : items;
 }
 
 /** Exported for the dev specimen, which mounts a state section with fixture rows. */

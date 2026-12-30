@@ -828,7 +828,7 @@ describe('projectWork', () => {
             'agent:team:writer',
         ]);
         expect(groups.recent.map((item) => item.key)).toEqual([
-            'session:done', 'session:quiet', 'session:gone', 'agent:run:x', 'run:paused-run',
+            'session:gone', 'session:done', 'session:quiet', 'agent:run:x', 'run:paused-run',
         ]);
         expect(Object.keys(groups)).toEqual(['needsYou', 'working', 'recent', 'archived']);
     });
