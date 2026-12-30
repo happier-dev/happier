@@ -59,6 +59,7 @@ export function createUnavailablePreflightModelList(): PreflightModelList {
 }
 
 export type SessionModelOptionsContext = Readonly<{
+    hostedCatalog?: boolean;
     connectedAccountSelected?: boolean;
     preflight?: PreflightModelList | null;
     preflightUpdatedAt?: number | null;
@@ -243,6 +244,10 @@ function resolveSessionModelList(
     metadata: ComposerOptionsInputV1 | null | undefined,
     context?: SessionModelOptionsContext,
 ): PreflightModelList | null {
+    if (context?.hostedCatalog) {
+        const list = context.preflight;
+        return isPreflightListCurrentForTarget(context) && list && !list.unavailable ? list : null;
+    }
     const sessionList = readDynamicSessionModelList(agentType, metadata);
     const preflight = supportsDynamicSessionModelList(agentType)
         && isPreflightListCurrentForTarget(context ?? {})
@@ -270,6 +275,10 @@ export function supportsFreeformModelSelectionForSession(
     metadata: ComposerOptionsInputV1 | null | undefined,
     context?: SessionModelOptionsContext,
 ): boolean {
+    if (context?.hostedCatalog) {
+        const list = resolveSessionModelList(agentType, metadata, context);
+        return list?.failureCause?.code !== CLOUD_MODEL_CATALOG_NOT_PUBLISHED && list?.supportsFreeform === true;
+    }
     const modelConfig = getAgentModelConfig(agentType);
     if (modelConfig?.supportsSelection === false) return false;
     return resolveSessionModelList(agentType, metadata, context)?.supportsFreeform
@@ -421,6 +430,11 @@ function resolveModelOptionsForSession(
     context?: SessionModelOptionsContext,
 ): readonly ModelOption[] {
     const list = resolveSessionModelList(agentType, metadata, context);
+    if (context?.hostedCatalog) {
+        return list && list.failureCause?.code !== CLOUD_MODEL_CATALOG_NOT_PUBLISHED
+            ? getModelOptionsForPreflightModelList(list)
+            : [{ value: 'default', label: t('common.default'), description: '' }];
+    }
     const options = getModelOptionsForAgentTypeOrPreflight({ agentType, preflight: list,
         // Session metadata already contains the host's runnable publication;
         // Raw or unavailable preflight observations still need account-aware membership.
@@ -447,6 +461,7 @@ export function isModelSelectableForSession(agentType: AgentType, metadata: Comp
     const options = resolveModelOptionsForSession(agentType, metadata, context);
     if (findModelOptionForEffectiveModelId(options, normalized)) return true;
     if (!supportsFreeformModelSelectionForSession(agentType, metadata, context)) return false;
+    if (context?.hostedCatalog) return true;
     const modelConfig = getAgentModelConfig(agentType);
     return modelConfig ? isFreeformModelIdAllowed(modelConfig, normalized) : true;
 }

@@ -1,3 +1,5 @@
+import { sessionUsesCloudRuntime } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
+
 import { getAgentCore } from '@/agents/catalog/catalog';
 import type { ExistingSessionAuthoringSnapshotSession } from '@/components/sessions/authoring/draft/sessionAuthoringDraftAdapters';
 import type { ModelMode, PermissionMode } from '@/sync/domains/permissions/permissionTypes';
@@ -39,7 +41,7 @@ export function resolveSessionComposerState(params: Readonly<{
     const modelMode = params.modelModeOverride
         ?? boundedModelId
         ?? params.snapshot.modelId
-        ?? (agentId ? getAgentCore(agentId)?.model?.defaultMode : null)
+        ?? (agentId && !sessionUsesCloudRuntime(metadata) ? getAgentCore(agentId)?.model?.defaultMode : null)
         ?? 'default';
 
     return {

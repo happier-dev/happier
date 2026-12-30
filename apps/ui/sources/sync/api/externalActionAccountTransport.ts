@@ -1198,7 +1198,7 @@ export function readRetainedHomeCloudCredentialSelection(metadata: SessionOwnerM
 
 /** The same hosted catalog identity used by the Session's model picker and Send. */
 export function readHomeCloudSessionModelDiscovery(ownerMetadata: SessionOwnerMetadataV1, scope: ServerAccountScope) {
-    if (!ownerMetadata.runtime?.cloudBrokerStartOperationId) return undefined;
+    if (ownerMetadata.nativeSession?.runtimeDescriptorV1?.agent.source !== 'cloud') return undefined;
     const selection = readRetainedHomeCloudCredentialSelection(ownerMetadata);
     if (!selection?.connectedServices) return undefined;
     const agentId = resolveHomeCloudBundledAgentId(selection.agentTarget.identity);

@@ -270,7 +270,7 @@ import { SESSION_PROVIDER_LIMITS_SETTINGS } from "@/components/settings/session/
 import { useMountedActionExecution } from "@/components/approvals/useMountedActionExecution";
 import { isSessionLocallyAttached } from "@/sync/domains/session/control/sessionLocalControl";
 import { resolveSessionNativeGoalOwner } from "@/sync/domains/session/control/sessionGoalExecutionCapabilities";
-import { computeOfferedModelOptionControls, computeSessionModelConfigOptionControls, getModelOptionsForSession, isModelSelectableForSession, readSessionOptionValues, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
+import { computeOfferedModelOptionControls, computeSessionModelConfigOptionControls, findModelOptionForEffectiveModelId, getModelOptionsForSession, isModelSelectableForSession, readSessionOptionValues, resolveCanonicalNativeModelSelectionRef, resolveSessionModelLabel } from "@/sync/domains/models/modelOptions";
 import { isArmedModelOnlySessionChange } from "@/providers/session/resolveSessionRoutePresentation";
 import { readArmedRouteContinuationLabel } from "@/components/sessions/agentInput/components/agentContinuationSubmitPresentation";
 import { resolveSessionModelSelectionDisposition } from "@/sync/domains/models/resolveSessionModelSelectionDisposition";
@@ -835,6 +835,7 @@ export function useSessionComposerController({
     const { theme } = useUnistyles();
     const ownerMetadata = readSessionOwnerMetadataView(session);
     const cloudSession = sessionUsesCloudRuntime(ownerMetadata);
+    const homeCloudSession = cloudSession && session.runtimePlacement?.kind === 'home';
     const homePicturesAvailable = homePictureMaxFileBytes !== undefined;
     const attachmentsUploadsEnabled = machineAttachmentsUploadsEnabled || homePicturesAvailable;
     const attachmentsUploadsAvailable = machineAttachmentsUploadsAvailable || homePicturesAvailable;
@@ -4539,7 +4540,7 @@ export function useSessionComposerController({
         if (!agentId || !canSelectModel) return null;
         const mode = ref?.modelId ?? 'default';
         if (ref && !('source' in ref) && ref.providerConnectionId === null
-            && !isModelSelectableForSession(agentId, composerOptionsInput, mode, modelOptionsContext)) return null;
+            && !isModelSelectableForSession(agentId, composerOptionsInput, mode, modelOptionsContext ?? (cloudSession ? { hostedCatalog: true } : undefined))) return null;
         return buildExistingSessionModelActionInput({
             sessionId,
             ...(ref && 'source' in ref ? { modelSelection: ref, ...(binding ? { connectedAccountBinding: binding } : {}) }
@@ -4870,12 +4871,12 @@ export function useSessionComposerController({
     ), [boundProviderModel, declarationContext, existingSessionHiddenNativeModelKeys, existingSessionNativeModels, existingSessionSelectedModelRef,
         providerAgentTargetKey, providerModelProjection.data, providerModelProjection.shownData, providerModelProjection.status, providersFeatureEnabled]);
     const cloudOwnerMetadata = session[SESSION_OWNER_METADATA_PROJECTION]?.ownerMetadata;
-    const cloudModelDiscovery = React.useMemo(() => cloudOwnerMetadata && sessionAccountScope
+    const cloudModelDiscovery = React.useMemo(() => homeCloudSession && cloudOwnerMetadata && sessionAccountScope
         ? readHomeCloudSessionModelDiscovery(cloudOwnerMetadata, sessionAccountScope) : undefined,
-    [cloudOwnerMetadata, sessionAccountScope]);
+    [cloudOwnerMetadata, homeCloudSession, sessionAccountScope]);
     const resolveSessionModelDiscoveryContext = React.useCallback((settings: Readonly<Record<string, unknown>>): SessionModelDiscoveryContext => {
         const target = resolveSessionActionDefaultTarget(sessionActionDefaultBackend);
-        const selectedMachineId = controlMachineTarget?.machineId ?? machineId ?? null;
+        const selectedMachineId = homeCloudSession ? null : controlMachineTarget?.machineId ?? machineId ?? null;
         return {
             ...buildSessionModelDiscoveryContext({
                 target, agentId, machineId: selectedMachineId, serverId: sessionRouteServerId,
@@ -4884,9 +4885,10 @@ export function useSessionComposerController({
                 metadata: ownerMetadata, settings, accountScope: sessionAccountScope,
                 enabled: canSelectModel,
             }),
+            retainedCloudSession: cloudSession,
             ...(cloudModelDiscovery ? { homeCloudModels: cloudModelDiscovery, backendTargetKey: cloudModelDiscovery.targetKey } : {}),
         };
-    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId, cloudModelDiscovery,
+    }, [sessionActionDefaultBackend, agentId, controlMachineTarget?.machineId, machineId, sessionRouteServerId, cloudModelDiscovery, cloudSession, homeCloudSession,
         liveAuthoringContext.snapshot.directory, liveComposerState.profileId, canSelectModel, ownerMetadata, sessionAccountScope]);
     const existingSessionModelOptionOverrides = React.useMemo(() => readSessionOptionValues(composerOptionsInput), [composerOptionsInput]);
     const existingSessionSourceBrowse = React.useMemo(() => ({
@@ -4919,7 +4921,7 @@ export function useSessionComposerController({
                 const existingSessionSelectedModelOptionControls = (() => {
                     if (!agentId) return null;
                     if (selectedConnectedAccount || existingSessionSelectedModelRef?.providerConnectionId) return null;
-                    if (cloudModelDiscovery) {
+                    if (modelOptionsContext.hostedCatalog) {
                         return computeOfferedModelOptionControls({
                             providerId: agentId,
                             modelId: existingSessionSelectedModelRef?.modelId ?? 'default',
@@ -5018,7 +5020,10 @@ export function useSessionComposerController({
                             : selectedConnectedAccount ?? selectedRef ?? null}
                         selectedConnectedAccountBinding={selectedConnectedAccountBinding}
                         selectedTeamCredentialModel={pickerTeamCredentialModel}
-                        reportedModel={existingSessionReportedModel}
+                        reportedModel={modelOptionsContext.hostedCatalog && existingSessionReportedModel
+                            && !('source' in existingSessionReportedModel.ref)
+                            && !findModelOptionForEffectiveModelId(existingSessionNativeModels, existingSessionReportedModel.ref.modelId)
+                            ? null : existingSessionReportedModel}
                         canEnterCustomNativeValue={canEnterCustomModel}
                         onSelectFavoriteModel={canSelectModel ? selectModel : undefined}
                         // Model options (Thinking, effort) are Session settings, not the model grant.
@@ -5092,7 +5097,6 @@ export function useSessionComposerController({
         composerOptionsInput,
         hasWriteAccess,
         existingSessionModelOptionOverrides,
-        cloudModelDiscovery,
         modelChoiceByOwner,
         canSelectModel,
         publishFavoriteModelSelection,

@@ -2,10 +2,12 @@ import * as React from 'react';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { teamCredentialCatalogEntryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { createProviderModelProjectionFixture } from '@/dev/testkit/harness/providerSettingsHarness';
 import { projectComposerOptionsInputV1 } from '@happier-dev/protocol/embed';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
+import { resolveSessionComposerState } from '@/components/sessions/authoring/context/resolveSessionComposerState';
 import { readSessionOptionValues } from '@/sync/domains/models/modelOptions';
 import { installAgentInputCommonModuleMocks } from './agentInputTestHelpers';
 
@@ -43,6 +45,22 @@ async function chipName(props: Readonly<Record<string, unknown>>) {
 }
 
 describe('AgentInput engine chip model name', () => {
+    it('names Cursor on the engine chip while the retained cloud Session uses the vendor default', async () => {
+        const metadata = {
+            path: '', host: '', flavor: 'cursor',
+            runtimeDescriptorV1: { v: 1 as const, agentId: 'cursor', agent: { source: 'cloud' as const, providerSessionId: 'cursor-session' } },
+        };
+        const { modelMode } = resolveSessionComposerState({
+            snapshot: { agentId: 'cursor', modelId: null, directory: '', permissionMode: 'default', profileId: null },
+            session: createSessionFixture({ metadata }),
+        });
+        expect(await chipName({
+            agentType: 'cursor',
+            agentPickerOptions: [{ key: 'cursor', title: 'Cursor', onSelect: () => undefined }],
+            modelMode, metadata,
+        })).toBe('Cursor');
+    });
+
     it('lets the catalog name the model when it holds it', async () => {
         expect(await chipName({
             modelOptionsOverride: [{ value: 'gpt-6-luna', label: 'GPT-6-Luna', description: '' }],

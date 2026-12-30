@@ -10652,6 +10652,98 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
+  it.each(['vendor catalog', 'strict model IDs', 'vendor rows only'] as const)(
+    'renders the retained Home cloud model picker with %s', async check => {
+      const session = storageState.sessions.s1;
+      const agentTargetKey = 'agent:happier.agent.cursor/cursor';
+      const profileId = 'retained-cursor';
+      const connectedServices = { v: 2, bindingsByServiceId: {
+        'happier.agent.cursor/cursor-account': { source: 'connected', selection: 'profile', profileId },
+      } };
+      storageState.sessions.s1 = {
+        ...session,
+        accessLevel: 'owner', access: createSessionAccessFixture('owner'),
+        runtimePlacement: { kind: 'home' }, encryptionMode: 'plain', active: true,
+        metadata: { ...(check === 'strict model IDs' ? { cloudBrokerStartOperationId: 'private-cloud-start' } : {}),
+          path: '', host: '', flavor: 'cursor', connectedServices,
+          runtimeDescriptorV1: { v: 1, agentId: 'cursor', agent: { source: 'cloud', providerSessionId: 'cursor-session' } },
+          sessionModelsV1: { v: 1, agentId: 'cursor', updatedAt: 12, currentModelId: 'composer-2.5-fast',
+            availableModels: [{ id: 'composer-2.5-fast', name: 'Composer 2.5 Fast' }] },
+        },
+      };
+      const path = '/v1/actions/agents.models.list';
+      const vendorModels = [
+        { id: 'vendor-standard', name: 'Vendor Standard' },
+        { id: 'vendor-review', name: 'Vendor Review' },
+      ];
+      let refusal = check === 'strict model IDs' ? 'cloud_credential_missing' : null;
+      homes.answer(canonicalDraftScope.serverId, path, { select: raw => {
+        const { input, requestId } = ExternalActionRequestEnvelopeV1Schema.parse(raw);
+        expect(input).toMatchObject({ homeCloud: { connectedServices } });
+        return { body: projectExternalActionResponseEnvelopeV1({
+          v: 1, actionId: 'agents.models.list', requestId,
+          execution: refusal
+            ? { ok: false, errorCode: refusal, error: refusal }
+            : { ok: true, result: {
+            source: 'dynamic', items: vendorModels.map(({ id, name }) => ({ id, label: name })),
+            probeObservation: { agentId: 'happier.agent.cursor/cursor', source: 'dynamic', availableModels: vendorModels,
+              supportsFreeform: false, runtimeDescriptorV1Accepted: true },
+          } },
+        }) };
+      } });
+      const screen = await renderSessionViewAndSettle({ routeServerId: canonicalDraftScope.serverId });
+      await act(async () => { await sync.migrateSessionMetadataOwnerLayout('s1', { serverId: canonicalDraftScope.serverId }); });
+      const detail: unknown = findAgentInput(screen).props.modelContentOverride;
+      if (!React.isValidElement(detail)) throw new Error('Expected deferred Session model detail');
+      const picker = await renderScreen(detail);
+      const { sessionModelSelectionKey } = await import('@/components/sessions/modelPicker/sessionModelSelectionKey');
+      const row = (modelId: string) => 'model-picker-overlay-option:' +
+        sessionModelSelectionKey({ agentTargetKey, providerConnectionId: null, modelId });
+      try {
+        if (check === 'strict model IDs') {
+          await vi.waitFor(() => expect(picker.findByTestId('model-picker-overlay-probe-failure')).not.toBeNull());
+          expect(picker.findByTestId('model-picker-overlay-refresh')).not.toBeNull();
+          expect(picker.findByTestId('model-picker-overlay-custom')).toBeNull();
+        } else if (check === 'vendor rows only') {
+          expect(picker.findByTestId(row('composer-2.5-fast'))).toBeNull();
+        } else {
+          await waitForHomeGovernance(() => expect(picker.findByTestId(row('vendor-review'))).not.toBeNull());
+          expect(picker.findByTestId(row('vendor-standard'))).not.toBeNull();
+          expect(picker.findByTestId('model-picker-overlay-probe-failure')).toBeNull();
+          expect(picker.findByTestId('model-picker-overlay-custom')).toBeNull();
+
+          await picker.pressByTestIdAsync(row('vendor-review'));
+          await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)
+            ?.modelSelectionIntentV1?.selection?.modelId).toBe('vendor-review'));
+          await act(async () => {
+            await sync.ensureSessionVisibleForMessageRoute('s1', {
+              serverId: canonicalDraftScope.serverId, fresh: true, hydrateMessages: false,
+            });
+          });
+          await picker.update(findAgentInput(screen).props.modelContentOverride);
+          expect(picker.root.findByType(SessionModelPicker).props.selected).toMatchObject({ modelId: 'vendor-review' });
+
+          await picker.pressByTestIdAsync(row('default'));
+          await vi.waitFor(() => expect(readSessionOwnerMetadataView(storage.getState().sessions.s1)
+            ?.modelSelectionIntentV1?.selection?.modelId).toBe('default'));
+          await picker.update(findAgentInput(screen).props.modelContentOverride);
+          expect(picker.findByTestId(row('vendor-review'))).not.toBeNull();
+
+          refusal = 'cursor_cloud_model_catalog_unavailable';
+          await picker.pressByTestIdAsync('model-picker-overlay-refresh');
+          await vi.waitFor(() => expect(picker.findByTestId('model-picker-overlay-probe-failure')).not.toBeNull());
+          expect(picker.findByTestId(row('vendor-review'))).not.toBeNull();
+          refusal = null;
+          await picker.pressByTestIdAsync('model-picker-overlay-refresh');
+          await vi.waitFor(() => expect(picker.findByTestId('model-picker-overlay-probe-failure')).toBeNull());
+          expect(picker.findByTestId(row('vendor-standard'))).not.toBeNull();
+        }
+      } finally {
+        await picker.unmount();
+      }
+    },
+  );
+
   it.each([
     { access: 'owner', settled: null },
     { access: 'owner', settled: { status: 404, error: 'not-found' } },

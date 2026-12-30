@@ -24,6 +24,7 @@ import {
 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { SESSION_CLOUD_ANSWER_SAVE_FAILED_TURN_ISSUE_CODE, SESSION_CLOUD_DISCONNECTED_TURN_ISSUE_CODE, SESSION_HOST_LOST_TURN_ISSUE_CODE } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
+import { isCloudRuntimeDescriptor, readRuntimeDescriptorV1FromMetadata } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor-compat';
 import {
     ProviderBrokerAdmissionFailureCodeV1Schema,
     type ProviderBrokerAdmissionFailureCodeV1,
@@ -37,6 +38,7 @@ import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogPr
 import { t } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
+import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { teamCredentialReconnectPresentation, teamCredentialShareRefusalForMember } from '@/components/settings/teams/credentials/sourceHealthPresentation';
 import { resourceStateLabel } from '@/components/settings/teams/credentials/readinessPresentation';
@@ -751,6 +753,23 @@ export function presentSessionContinuationFailure(
     return presentUnreachableConversation(issue?.code);
 }
 
+type SessionRuntimeIssueSession = Parameters<typeof readSessionOwnerMetadataView>[0];
+
+function presentCloudModelUnavailable(code: string | null | undefined, session?: SessionRuntimeIssueSession | null): string | null {
+    let agentId: string;
+    if (code === 'cursor_cloud_model_unavailable') {
+        agentId = 'cursor';
+    } else if (code === 'model_unavailable' && session) {
+        // An unqualified model refusal needs the actual Cloud Session's Agent name.
+        const descriptor = readRuntimeDescriptorV1FromMetadata(readSessionOwnerMetadataView(session));
+        if (!descriptor || !isCloudRuntimeDescriptor(descriptor)) return null;
+        agentId = descriptor.agentId;
+    } else {
+        return null;
+    }
+    return t('session.runtimeFailure.cloudModelUnavailable', { agent: resolveAgentCatalogTitle(agentId) });
+}
+
 /**
  * The single message and next action for input blocked because its Session could not start.
  * The composer's status line renders it; the blocked row and the quota meter add nothing.
@@ -759,8 +778,11 @@ export function presentSessionContinuationFailure(
 export function presentSessionActivationFailure(
     details: PendingActivationFailureDetailsV1 | null | undefined,
     runtimeIssue?: SessionRuntimeIssueV1,
+    session?: SessionRuntimeIssueSession | null,
 ): SessionActivationFailurePresentation {
     const reason = runtimeIssue?.code ?? details?.runtimeReason;
+    const cloudModelUnavailable = presentCloudModelUnavailable(reason, session);
+    if (cloudModelUnavailable) return { message: cloudModelUnavailable, recovery: 'choose_model' };
     const startupRecovery = presentSessionStartupFailureRecovery([reason]);
     if (startupRecovery?.recovery === 'choose_account') return { message: startupRecovery.message, recovery: startupRecovery.recovery };
     const unreachableConversation = presentUnreachableConversation(reason);
@@ -960,6 +982,7 @@ export function describeSessionLastTurnFailure(issue: SessionRuntimeIssueV1 | nu
 }
 
 export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null | undefined, context?: Readonly<{
+    session?: SessionRuntimeIssueSession | null;
     /** The surface's own failure text that wraps this issue (a worker's result), when it has one. */
     failureText?: string | null;
     /** The runtime-applied owner binding, never a pending selection or catalog guess. */
@@ -1018,11 +1041,11 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         ? issue.failureCause?.failureReason : null;
     const rejectedTurnModel = issue?.failureCause?.phase === 'turn'
         && issue.failureCause.failureReason === 'model_selection_invalid';
-    const turnModelUnavailable = rejectedTurnModel
+    const turnModelUnavailable = presentCloudModelUnavailable(issue?.code, context?.session) ?? (rejectedTurnModel
         ? t(issue.failureCause.providerErrorCode === 'provider.no-route'
             ? 'session.runtimeFailure.openCodeRouteUnavailable' : 'session.startFailure.modelUnavailable')
-        : null;
-    const recoveryAction = rejectedTurnModel || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
+        : null);
+    const recoveryAction = turnModelUnavailable !== null || providerRecovery === 'choose_model' || providerRecovery === 'review_compatibility'
         || (issue && PROVIDER_REFUSAL_RECOVERIES[issue.code] === 'choose_model')
         || issue?.code === 'team_credential_model_selection_required'
         || (issue?.usageLimit?.limitCategory === 'plan_invalid' && issue.usageLimit.quotaScope === 'model')

@@ -409,7 +409,7 @@ export function getPendingDeliveryBlockedReasonPresentation(
         ? presentProjectRequesterSignInFailure(message.pendingDeliveryRuntimeIssue?.code, message.pendingDeliveryRuntimeIssue?.failureCause)
         : null;
     const providerRefusal = reason === 'provider_rejected_before_acceptance' || reason === 'provider_unavailable_before_acceptance'
-        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue) : null;
+        ? presentSessionRuntimeIssue(message.pendingDeliveryRuntimeIssue, { session }) : null;
     const modelRefusal = reason === 'provider_unavailable_before_acceptance' && !startupIssue && !requesterSignIn
         && providerRefusal?.recoveryAction === 'choose_model' ? providerRefusal.summary : null;
     const runDeliveryRefusalCode = reason === 'provider_unavailable_before_acceptance'

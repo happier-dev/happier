@@ -10584,6 +10584,7 @@ localTailscale: {
       cursorProviderConnectionReset: "回答が完了する前に Cursor の接続が切れました。もう一度お試しください。",
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",
       providerCreditExhausted: "このアカウントのクレジットは使い切られました。",
+      cloudModelUnavailable: ({ agent }: { agent: string }) => `${agent} では、お使いのアカウントでこのモデルを利用できません。別のモデルを選んでください。`,
       providerCreditRecovery: "クレジットを追加してセッションを再開するか、別のアカウントを使用してください。",
       openCodeRouteUnavailable: "OpenCode はこのモデルまたは推論レベルを使用できませんでした。別のモデルや推論レベルを選ぶか、OpenCode のプロバイダー設定を確認してください。",
       providerPlanEnded: "プロバイダーのプランが終了していないか、支払いが遅れていないかを確認してください。",

@@ -10954,6 +10954,7 @@ const enSession = {
     cursorProviderConnectionReset: 'Cursor lost its connection before finishing the answer. Try again.',
     providerCreditRequired: "The provider refused this for billing. Add credit there, or choose another model.",
     providerCreditExhausted: "This account has used up its credit.",
+    cloudModelUnavailable: ({ agent }: { agent: string }) => `${agent} doesn't offer this model for your account. Choose another one.`,
     providerCreditRecovery: "Add credit, then Resume, or use another account.",
     openCodeRouteUnavailable: "OpenCode couldn’t use this model or reasoning level. Choose a different model or reasoning level, or check OpenCode’s provider settings.",
     providerPlanEnded: "Check whether your provider plan has ended or a payment is overdue.",

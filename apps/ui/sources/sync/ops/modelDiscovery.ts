@@ -72,7 +72,7 @@ export async function discoverHomeCloudModels(params: Readonly<{
         const { executeAccountHomeCloudModelsList } = await import('@/sync/api/externalActionAccountTransport');
         const action = await executeAccountHomeCloudModelsList({ ...params, signal });
         if (!action.ok) {
-            if (action.errorCode === 'cloud_credential_missing' || action.errorCode === CLOUD_MODEL_CATALOG_NOT_PUBLISHED) {
+            if (action.errorCode === CLOUD_MODEL_CATALOG_NOT_PUBLISHED) {
                 return { supported: true, response: { ok: true, result: {
                     source: 'static', availableModels: [], supportsFreeform: true, cacheable: false,
                     failureCause: { phase: 'client_start', code: CLOUD_MODEL_CATALOG_NOT_PUBLISHED, failureReason: 'unknown', retryable: false },

@@ -8701,6 +8701,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             cursorProviderConnectionReset: 'Cursor 在回答完成前中斷了連線。請再試一次。',
             providerCreditRequired: "提供者因帳單問題拒絕了此請求。請在提供者處儲值，或選擇其他模型。",
             providerCreditExhausted: "此帳號的額度已用完。",
+            cloudModelUnavailable: ({ agent }: { agent: string }) => `${agent} 未向你的帳號提供此模型。請選擇其他模型。`,
             providerCreditRecovery: "儲值後繼續工作階段，或使用其他帳號。",
             openCodeRouteUnavailable: "OpenCode 無法使用此模型或推理等級。請選擇其他模型或推理等級，或檢查 OpenCode 的供應商設定。",
             providerPlanEnded: "請檢查你在提供者處的方案是否已結束，或是否有逾期付款。",

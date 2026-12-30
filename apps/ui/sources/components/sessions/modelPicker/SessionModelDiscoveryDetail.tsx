@@ -29,22 +29,22 @@ export function SessionModelDiscoveryDetail(props: Readonly<{
 }>) {
     const settings = useAgentUiSettings({ agentIds: [props.agentId], machineId: props.machineId, accountScope: props.accountScope, domain: 'runtime' });
     const discovery = React.useMemo(() => props.discovery(settings), [props.discovery, settings]);
-    const { preflightModels, preflightModelsTargetKey, connectedAccountSelected, probe } = useNewSessionPreflightModelsState(discovery);
+    const { preflightModels, preflightModelsTargetKey, connectedAccountSelected, probe, usesHostedCatalog } = useNewSessionPreflightModelsState(discovery);
     const currentTargetKey = discovery.backendTargetKey ?? (discovery.backendTarget ? resolveBackendTargetKeyV2(discovery.backendTarget) : null);
     const modelOptionsContext = React.useMemo<SessionModelOptionsContext>(() => ({
-        connectedAccountSelected: discovery.homeCloudModels !== undefined || connectedAccountSelected,
+        hostedCatalog: usesHostedCatalog,
+        connectedAccountSelected,
         preflight: preflightModels,
         preflightUpdatedAt: probe.refreshedAt,
         preflightTargetKey: preflightModelsTargetKey,
         currentTargetKey,
         selectedModelId: props.selectedModelId,
-    }), [discovery.homeCloudModels, connectedAccountSelected, preflightModels, preflightModelsTargetKey, currentTargetKey, probe.refreshedAt, props.selectedModelId]);
-    const modelMetadata = discovery.homeCloudModels ? null : props.composerOptionsInput;
-    const modelOptions = React.useMemo(() => getModelOptionsForSession(props.agentId, modelMetadata, modelOptionsContext),
-        [props.agentId, modelMetadata, modelOptionsContext]);
+    }), [usesHostedCatalog, connectedAccountSelected, preflightModels, preflightModelsTargetKey, currentTargetKey, probe.refreshedAt, props.selectedModelId]);
+    const modelOptions = React.useMemo(() => getModelOptionsForSession(props.agentId, props.composerOptionsInput, modelOptionsContext),
+        [props.agentId, props.composerOptionsInput, modelOptionsContext]);
     return props.renderDetail({
         connectedServices: discovery.probeContext?.capabilityParams?.connectedServices ?? null,
         modelOptions, modelOptionsContext, probe,
-        canEnterCustomModel: supportsFreeformModelSelectionForSession(props.agentId, modelMetadata, modelOptionsContext),
+        canEnterCustomModel: supportsFreeformModelSelectionForSession(props.agentId, props.composerOptionsInput, modelOptionsContext),
     });
 }

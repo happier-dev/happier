@@ -9964,6 +9964,7 @@ export const zhHans: TranslationStructure = {
       cursorProviderConnectionReset: "Cursor 在回答完成前断开了连接。请重试。",
       providerCreditRequired: "提供商因账单问题拒绝了此请求。请在提供商处充值，或选择其他模型。",
       providerCreditExhausted: "此账号的额度已用完。",
+      cloudModelUnavailable: ({ agent }: { agent: string }) => `${agent} 未向你的账号提供此模型。请选择其他模型。`,
       providerCreditRecovery: "充值后继续会话，或使用其他账号。",
       openCodeRouteUnavailable: "OpenCode 无法使用此模型或推理级别。请选择其他模型或推理级别，或检查 OpenCode 的提供商设置。",
       providerPlanEnded: "请检查你在提供商处的套餐是否已结束，或是否有逾期付款。",

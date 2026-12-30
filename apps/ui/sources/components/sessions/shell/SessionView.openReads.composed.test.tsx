@@ -69,6 +69,17 @@ vi.mock('react-native-safe-area-context', async () => ({
 const reads: string[] = [];
 const httpRequests: string[] = [];
 const pendingReadPaths: string[] = [];
+const cloudModelRefusals = [
+    { id: 'pending-open-cloud-model-local', agentId: 'cursor', name: 'Cursor', code: 'cursor_cloud_model_unavailable', reason: 'runtime_config_blocked' },
+    { id: 'pending-open-cloud-model-broker', agentId: 'cursor', name: 'Cursor', code: 'cursor_cloud_model_unavailable', reason: 'provider_rejected_before_acceptance' },
+    { id: 'pending-open-cloud-kilo-model', agentId: 'kilo', name: 'Kilo', code: 'model_unavailable', reason: 'provider_rejected_before_acceptance' },
+] as const;
+
+function cloudModelRefusalMetadata(agentId: 'cursor' | 'kilo') {
+    return { path: '/Users/tester/project', host: 'tester.local', runtimeDescriptorV1: {
+        v: 1 as const, agentId, agent: { source: 'cloud' as const },
+    } };
+}
 const otherPendingHomeUrl = 'https://other-pending-home.test';
 const otherPendingHome = createHomeGovernanceHarness();
 let recoveringDetails: { id: string; readable: boolean } | null = null;
@@ -245,11 +256,15 @@ const runtime = installSessionPaneRuntimeTestHarness({
             return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
         }
         const pendingSessionId = /^\/v[12]\/sessions\/(pending-open-[^/]+)/.exec(url.pathname)?.[1];
+        const cloudModelRefusal = cloudModelRefusals.find(refusal => refusal.id === pendingSessionId);
         if (pendingSessionId && url.pathname === `/v2/sessions/${pendingSessionId}`) {
             const queued = ['pending-open-queued', 'pending-open-partial', 'pending-open-invalidated'].includes(pendingSessionId)
+                || cloudModelRefusal !== undefined
                 || (pendingSessionId === 'pending-open-send' && !sentPendingInput);
             const discarded = pendingSessionId === 'pending-open-recovery' || (pendingSessionId === 'pending-open-send' && sentPendingInput);
-            return Response.json({ session: { ...createPlainSessionWithDisplayRecordFixture({ id: pendingSessionId, seq: 3 }),
+            return Response.json({ session: { ...createPlainSessionWithDisplayRecordFixture({ id: pendingSessionId, seq: 3,
+                ...(cloudModelRefusal ? { metadata: cloudModelRefusalMetadata(cloudModelRefusal.agentId) } : {}),
+            }),
                 pendingCount: pendingSessionId === 'pending-open-partial' ? 2 : queued ? 1 : 0, pendingVersion: discarded ? 2 : queued ? 1 : 0,
             } });
         }
@@ -258,6 +273,17 @@ const runtime = installSessionPaneRuntimeTestHarness({
         }
         if (pendingSessionId && url.pathname.endsWith('/pending')) {
             if ((init?.method ?? 'GET') === 'GET') pendingReadPaths.push(url.pathname);
+            if (cloudModelRefusal) {
+                return Response.json({ pendingVersion: 1, pending: [{
+                    localId: 'refused-input', status: 'queued', deliveryState: 'blocked',
+                    deliveryBlockedReason: cloudModelRefusal.reason, position: 0, createdAt: 1, updatedAt: 2,
+                    content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep my model-refused input' } } },
+                    deliveryStatus: { status: 'blocked', reason: cloudModelRefusal.reason, runtimeIssueV1: {
+                        v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
+                        code: cloudModelRefusal.code, occurredAt: 2,
+                    } },
+                }] });
+            }
             if (pendingSessionId === 'pending-open-partial' || pendingSessionId === 'pending-open-invalidated') {
                 if (pendingRecoveryPhase === 'unavailable') throw new Error('Pending read unavailable');
                 const row = { localId: 'input-1', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
@@ -669,6 +695,27 @@ it.each([
             await reopened?.unmount();
             vi.useRealTimers();
         }
+    }
+});
+
+it.each(cloudModelRefusals)('renders a cloud model refusal from $id', async ({ id, agentId, name, reason, code }) => {
+    const previousViewport = legendViewport.renderAllRows;
+    legendViewport.renderAllRows = true;
+    storage.getState().applySessions([createSessionFixture({ id, serverId: runtime.serverId, pendingCount: 1, pendingVersion: 1,
+        metadata: cloudModelRefusalMetadata(agentId),
+    })]);
+    const screen = await mountPendingSession(id);
+    try {
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Keep my model-refused input'));
+        expect(storage.getState().sessionPending[id]?.messages[0]).toMatchObject({
+            pendingDeliveryBlockedReason: reason,
+            pendingDeliveryRuntimeIssue: { code },
+        });
+        expect(screen.getTextContent()).toContain(`${name} doesn't offer this model for your account. Choose another one.`);
+        expect(screen.getTextContent()).not.toContain(code);
+    } finally {
+        await screen.unmount();
+        legendViewport.renderAllRows = previousViewport;
     }
 });
 
