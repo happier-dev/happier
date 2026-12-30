@@ -281,7 +281,6 @@ function createWorkMapStyles(theme: HappierWorkTheme, density: HappierWorkMapDen
     },
     // A header of two lines fills its height, so it keeps its own room before the frame's first content.
     headerRowDetailed: { paddingBottom: theme.spacing.small },
-    rowDecorated: { overflow: 'hidden' },
     laneCaption: {
       flexDirection: 'row',
       alignItems: 'center',

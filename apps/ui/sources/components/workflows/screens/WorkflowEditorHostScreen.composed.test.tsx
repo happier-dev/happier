@@ -3506,6 +3506,44 @@ describe('WorkflowEditorHostScreen composition', () => {
             .toMatchObject({ ok: true, result: { status: 'available', drafts: [{ draftId: snapshot.draftId }] } });
     });
 
+    it('offers the last agent edit with its Undo and Redo until the person edits the draft', async () => {
+        const boundary = await serveMountedDraftActionHome();
+        const { createMountedCurrentUiContextWrapper } = await import('@/dev/testkit/harness/mountedCurrentUiContext');
+        const { useOptionalCurrentUiContextReader } = await import('@/components/appShell/currentUiContext/CurrentUiContextProvider');
+        let reader: ReturnType<typeof useOptionalCurrentUiContextReader> = null;
+        function ReaderObserver() { reader = useOptionalCurrentUiContextReader(); return null; }
+        const screen = await renderScreen(<><ReaderObserver /><WorkflowEditorHostScreen
+            source={{ kind: 'saved', definitionId: SAVED_TRIGGER_WORKFLOW_ID }} /></>, { wrapper: await createMountedCurrentUiContextWrapper() });
+        const offered = () => reader!.readAgentEdit!(undefined, boundary.scope);
+        const original = readBodyProps()!.draftStore.get()!;
+        const blockId = original.blocks[0]!.id;
+        expect(offered()).toBeNull();
+        const edit = (text: string, sessionId: string) => act(async () => {
+            const actions = readBodyProps()!.mountedDraftActions!;
+            expect(await actions.execute('workflow.authoring.draft.edit', { scope: boundary.scope, draftId: original.draftId,
+                expectedDraftRevision: actions.getSnapshot()!.draftRevision, ops: [{ kind: 'set_step_prompt', blockId, text }],
+            }, undefined, { surface: 'agent', authority: 'account_automation',
+                actionCaller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } })).toMatchObject({ status: 'applied' });
+        });
+        await edit('Written by the agent', 'session-agent');
+        expect(offered()).toMatchObject({ sessionId: 'session-agent', state: 'applied' });
+
+        await act(async () => { expect(await offered()!.undo()).toBe('done'); });
+        expect(readBodyProps()!.draftStore.get()).toEqual(original);
+        expect(offered()).toMatchObject({ sessionId: 'session-agent', state: 'undone' });
+        await act(async () => { expect(await offered()!.redo()).toBe('done'); });
+        expect(readBodyProps()!.draftStore.get()!.blocks[0]).toMatchObject({ document: { text: 'Written by the agent' } });
+        expect(readBodyProps()!.highlightedBlockIds).toEqual([blockId]);
+
+        const first = offered()!;
+        await act(async () => readBodyProps()!.onChange({ ...readBodyProps()!.draftStore.get()!, name: 'My own name' }));
+        expect(offered()).toBeNull();
+        // A bar still showing it must not take the person's newer edit back.
+        await act(async () => { expect(await first.undo()).toBe('stale'); });
+        expect(readBodyProps()!.draftStore.get()!.name).toBe('My own name');
+        await screen.unmount();
+    });
+
     it.each([
         { source: 'new', width: 1280 },
         { source: 'saved', width: 1280 },

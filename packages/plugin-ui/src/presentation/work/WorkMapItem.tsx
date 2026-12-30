@@ -168,7 +168,6 @@ function WorkMapItemView<TNode extends HappierWorkMapNode>(props: Omit<WorkMapIt
         presentation.muted ? styles.cardMuted : null,
         selected ? appearance === 'card' ? selectedCardRing({ ...theme.colors, surface: surfaceColor }, tone) : styles.rowSelected : null,
         pressed && !disabled && !editingLabel ? styles.rowPressed : null,
-        props.rowDecoration ? styles.rowDecorated : null,
         graph === undefined ? null : {
           height: graph.height,
           ...(graph.footHeight === undefined ? {} : { paddingBottom: graph.footHeight }),

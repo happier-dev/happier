@@ -266,7 +266,7 @@ export function WorkflowEditorCanvas(props: Props): React.ReactElement {
   );
   const renderRowDecoration = React.useCallback((node: WorkflowFlowNode) => (
     highlightedIds?.has(node.blockId) && ownBlock(node) !== null
-      ? <WorkflowAgentChangeTint blockId={node.blockId} />
+      ? <WorkflowAgentChangeTint blockId={node.blockId} onCard />
       : null
   ), [highlightedIds, ownBlock]);
   const handleRequestPromptFocus = useEventCallback((blockId: string) =>

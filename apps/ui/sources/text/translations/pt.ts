@@ -23839,10 +23839,13 @@ settingsSession: {
      togglePlacement: "Ancorar ou flutuar o chat lateral",
      findSessionOrBot: "Encontrar uma sessão ou um bot",
      screenNotShared: "Ecrã não partilhado",
+     followsScreen: "Segue o ecrã",
      onlyYourTurns: "Só os seus turnos o leem",
      notOnScreen: "fora do ecrã",
      contextUnavailable: "Contexto indisponível",
      agentEdit: {
+       changed: "Alterado",
+       stepsChanged: ({ count }: { count: number }) => count === 1 ? "1 passo alterado" : `${count} passos alterados`,
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 linha alterada" : `${count} linhas alteradas`,
        readDraft: "Ler rascunho",
        inYourDraft: "No teu rascunho · Guarda quando quiseres",

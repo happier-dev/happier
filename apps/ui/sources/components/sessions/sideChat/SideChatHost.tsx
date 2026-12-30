@@ -1079,15 +1079,15 @@ const SideChatWindowHeader = React.memo(function SideChatWindowHeader(props: Rea
         testID="side-chat-window-header">
         <SideChatWindowTitle address={props.address} serverId={props.serverId} draftIdentity={props.draftIdentity}
             note={props.pageTookSeat ? t('sideChat.composerOnPage') : null} compact={props.collapsed} renderSettled={renderSettled} />
-        {!props.collapsed ? <IconButton iconName="caret-down" variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
+        {!props.collapsed ? <IconButton iconName="caret-down" iconSize={ICON_SIZE.xs} variant="plain" accessibilityLabel={t('sideChat.openSwitcher')}
             hasPopup="dialog" testID="side-chat-window-switcher"
             onPress={props.openWindowSwitcher} /> : null}
         {props.desktop && !props.collapsed ? <IconButton iconName={props.placement === 'floating' ? 'sidebar-right-open' : 'arrow-square-out'}
-            variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
+            iconSize={ICON_SIZE.sm} variant="plain" accessibilityLabel={t(props.placement === 'floating' ? 'sideChat.dock' : 'sideChat.float')}
             onPress={props.changePlacement} /> : null}
-        {props.canCollapse && !props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} variant="plain"
+        {props.canCollapse && !props.pageTookSeat ? <IconButton iconName={props.collapsed ? 'caret-up' : 'minus'} iconSize={ICON_SIZE.sm} variant="plain"
             accessibilityLabel={t(props.collapsed ? 'sideChat.restore' : 'sideChat.minimize')} onPress={props.collapsed ? props.restore : props.collapse} /> : null}
-        <IconButton iconName="x" variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
+        <IconButton iconName="x" iconSize={ICON_SIZE.sm} variant="plain" accessibilityLabel={t('common.close')} onPress={props.close} />
     </View>;
 });
 

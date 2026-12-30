@@ -23558,10 +23558,13 @@ settingsSession: {
      togglePlacement: "Zadokuj lub odepnij czat boczny",
      findSessionOrBot: "Znajdź sesję lub bota",
      screenNotShared: "Ekran nie jest udostępniany",
+     followsScreen: "Podąża za ekranem",
      onlyYourTurns: "Czytają go tylko Twoje tury",
      notOnScreen: "poza ekranem",
      contextUnavailable: "Kontekst niedostępny",
      agentEdit: {
+       changed: "Zmieniono",
+       stepsChanged: ({ count }: { count: number }) => count === 1 ? "Zmieniono 1 krok" : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20)) ? `Zmieniono ${count} kroki` : `Zmieniono ${count} kroków`,
        linesChanged: ({ count }: { count: number }) => count === 1 ? "Zmieniono 1 wiersz" : (count % 10 >= 2 && count % 10 <= 4 && (count % 100 < 10 || count % 100 >= 20)) ? `Zmieniono ${count} wiersze` : `Zmieniono ${count} wierszy`,
        readDraft: "Odczytaj szkic",
        inYourDraft: "W Twoim szkicu · Zapisz, gdy zechcesz",

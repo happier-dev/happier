@@ -23369,10 +23369,13 @@ settingsSession: {
      togglePlacement: "停靠或浮动侧边聊天",
      findSessionOrBot: "查找会话或机器人",
      screenNotShared: "未共享屏幕",
+     followsScreen: "跟随屏幕",
      onlyYourTurns: "只有你的回合会读取",
      notOnScreen: "不在屏幕上",
      contextUnavailable: "上下文不可用",
      agentEdit: {
+       changed: "已更改",
+       stepsChanged: ({ count }: { count: number }) => `已更改 ${count} 个步骤`,
        linesChanged: ({ count }: { count: number }) => `已更改 ${count} 行`,
        readDraft: "读取草稿",
        inYourDraft: "在你的草稿中 · 满意后保存",

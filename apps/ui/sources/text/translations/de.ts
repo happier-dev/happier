@@ -23862,10 +23862,13 @@ settingsSession: {
      togglePlacement: "Nebenchat andocken oder schweben lassen",
      findSessionOrBot: "Session oder Bot finden",
      screenNotShared: "Bildschirm nicht geteilt",
+     followsScreen: "Folgt dem Bildschirm",
      onlyYourTurns: "Nur deine Züge lesen ihn",
      notOnScreen: "nicht auf dem Bildschirm",
      contextUnavailable: "Kontext nicht verfügbar",
      agentEdit: {
+       changed: "Geändert",
+       stepsChanged: ({ count }: { count: number }) => count === 1 ? "1 Schritt geändert" : `${count} Schritte geändert`,
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 Zeile geändert" : `${count} Zeilen geändert`,
        readDraft: "Entwurf lesen",
        inYourDraft: "In deinem Entwurf · Speichere, wenn es passt",

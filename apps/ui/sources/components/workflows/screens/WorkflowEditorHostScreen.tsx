@@ -146,7 +146,7 @@ import { useWorkflowAuthoringFacts, useWorkflowAuthoringHost } from './useWorkfl
 import { useWorkflowDraftComparison, type WorkflowSaveConflict, type WorkflowSaveStatusState } from '../editor/WorkflowSaveStatus';
 import type { PageHeaderMenuAction } from '@/components/ui/layout/PageHeaderEntityParts';
 import { WorkflowMissingDefinitionState } from './WorkflowMissingDefinitionState';
-import { WorkflowEditorCurrentContext } from './WorkflowEditorCurrentContext';
+import { WorkflowEditorCurrentContext, type WorkflowEditorAgentEdit } from './WorkflowEditorCurrentContext';
 import { WorkflowExamplesSection } from '../library/WorkflowExamplesSection';
 import { WorkflowTriggerSection } from '../triggers/WorkflowTriggerSection';
 import { useWorkflowTriggerEditing, type WorkflowTriggerSaveFailure } from '../triggers/useWorkflowTriggerEditing';
@@ -499,6 +499,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [agentSeedState.seed]);
     const [highlightedBlockIds, setHighlightedBlockIds] = React.useState<readonly string[]>(NO_HIGHLIGHTED_BLOCKS);
     const [savedByAgent, setSavedByAgent] = React.useState(false);
+    const [agentEdit, setAgentEdit] = React.useState<WorkflowEditorAgentEdit | null>(null);
     const observedAgentRevisionRef = React.useRef<string | null>(null);
 
     const reviewedRunSeedId = newSource?.reviewedRunSeedId ?? null;
@@ -3067,7 +3068,11 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
                 const changesTriggers = parsed.data.settings?.triggers !== undefined || parsed.data.triggerEdit !== undefined;
                 const label = changesTriggers && !parsed.data.ops?.length
                     ? t('workflows.editor.history.triggers') : t('workflows.editor.history.agent');
-                return editMountedDraft(parsed.data, label);
+                const result = editMountedDraft(parsed.data, label);
+                if (result.status === 'applied' && caller?.actionCaller?.kind === 'session') setAgentEdit({ draftId: current.draft.draftId,
+                    sessionId: caller.actionCaller.sessionId, state: 'applied', revision: history.getRevision(),
+                    changedBlockIds: result.changedBlockIds ?? [] });
+                return result;
             }
             if (!canEditDefinition) return { status: 'refused', reason: 'workflow_draft_read_only' };
             try {
@@ -3081,6 +3086,17 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             return { status: history.getRevision() === revision ? 'unchanged' : 'applied', draftRevision: history.getRevision() };
         },
     };
+    const isLatestEdit = (edit: WorkflowEditorAgentEdit) => edit.draftId === snapshotRef.current?.draft.draftId
+        && edit.revision === history.getRevision();
+    const settleAgentEdit = useEventCallback(async (edit: WorkflowEditorAgentEdit, direction: 'undo' | 'redo') => {
+        if (!isLatestEdit(edit)) return 'stale' as const;
+        const result = await mountedDraftActions.execute(
+            direction === 'undo' ? WORKFLOW_AUTHORING_ACTION_ID.draftUndo : WORKFLOW_AUTHORING_ACTION_ID.draftRedo, {});
+        if (!('status' in result) || result.status !== 'applied') return 'unavailable' as const;
+        setAgentEdit({ ...edit, state: direction === 'undo' ? 'undone' : 'applied', revision: history.getRevision() });
+        if (direction === 'redo') setHighlightedBlockIds(edit.changedBlockIds);
+        return 'done' as const;
+    });
     /** The name the menu shares, read when chosen: a rename does not rebuild the menu. */
     const readShareName = React.useCallback(() => draftStore.get()?.name.trim() ?? '', [draftStore]);
     const editWithAgent = React.useCallback(async () => {
@@ -3543,7 +3559,9 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         <WorkflowEventValueContext.Provider value={eventValueContext}>
         <View style={styles.root}>
             {presented ? <WorkflowEditorCurrentContext draftStore={bodyDraftStore} scope={authoringHost.sessionBindingScope}
-                workflowId={saved?.definitionId} view={view} selectedBlockId={selection.selectedBlockId} /> : null}
+                workflowId={saved?.definitionId} view={view} selectedBlockId={selection.selectedBlockId}
+                agentEdit={agentEdit !== null && isLatestEdit(agentEdit) && (agentEdit.state === 'undone' || routeDraftDirty) ? agentEdit : null}
+                settleAgentEdit={settleAgentEdit} /> : null}
             {deletePending ? <SurfaceStateCard testID="workflow-editor-deleting" size="line" kind="loading"
                 title={t('status.working')} reason={t('workflows.page.deleteWorkflow')} accessibilitySemantics="status" /> : null}
             {deviceDraft.failed || warnPrivateRecovery || triggerRecoveryIssue !== null ? <SurfaceStateCard

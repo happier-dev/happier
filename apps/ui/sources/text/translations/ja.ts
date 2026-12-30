@@ -23658,10 +23658,13 @@ settingsSession: {
      togglePlacement: "サイドチャットをドック／フロート",
      findSessionOrBot: "セッションまたはボットを検索",
      screenNotShared: "画面は共有されていません",
+     followsScreen: "画面に追従",
      onlyYourTurns: "あなたのターンだけが読み取ります",
      notOnScreen: "画面に表示されていません",
      contextUnavailable: "コンテキストを利用できません",
      agentEdit: {
+       changed: "変更あり",
+       stepsChanged: ({ count }: { count: number }) => `${count} 件のステップを変更`,
        linesChanged: ({ count }: { count: number }) => `${count} 行を変更`,
        readDraft: "下書きを読む",
        inYourDraft: "下書き内 · 問題なければ保存してください",

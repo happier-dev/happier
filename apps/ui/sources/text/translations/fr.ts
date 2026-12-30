@@ -23621,10 +23621,13 @@ settingsSession: {
      togglePlacement: "Ancrer ou faire flotter la discussion latérale",
      findSessionOrBot: "Trouver une session ou un bot",
      screenNotShared: "Écran non partagé",
+     followsScreen: "Suit l’écran",
      onlyYourTurns: "Seuls vos tours le lisent",
      notOnScreen: "pas à l’écran",
      contextUnavailable: "Contexte indisponible",
      agentEdit: {
+       changed: "Modifiée",
+       stepsChanged: ({ count }: { count: number }) => count === 1 ? "1 étape modifiée" : `${count} étapes modifiées`,
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 ligne modifiée" : `${count} lignes modifiées`,
        readDraft: "Lire le brouillon",
        inYourDraft: "Dans ton brouillon · Enregistre quand tu veux",

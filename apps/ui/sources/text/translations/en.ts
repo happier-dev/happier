@@ -412,10 +412,13 @@ const enSideChat = {
   togglePlacement: "Dock or float Side Chat",
   findSessionOrBot: "Find a Session or Bot",
   screenNotShared: "Screen not shared",
+  followsScreen: "Follows screen",
   onlyYourTurns: "Only your turns read it",
   notOnScreen: "not on screen",
   contextUnavailable: "Context unavailable",
   agentEdit: {
+    changed: "Changed",
+    stepsChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'step', plural: 'steps' })} changed`,
     linesChanged: ({ count }: { count: number }) => `${count} ${plural({ count, singular: 'line', plural: 'lines' })} changed`,
     readDraft: "Read draft",
     inYourDraft: "In your draft · Save when you’re happy",

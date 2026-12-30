@@ -286,6 +286,7 @@ describe('workflow canvas authoring', () => {
     expect(changed).not.toBeNull();
     expect(screen.findHostByTestId('canvas-node-post')).not.toBeNull();
     expect(changed!.findAll((node) => node.props.testID === 'workflow-agent-change:fetch').length).toBeGreaterThan(0);
+    expect(screen.getTextContent()).toContain('sideChat.agentEdit.changed');
     expect(screen.findHostByTestId('workflow-agent-change:post')).toBeNull();
   });
 

@@ -467,7 +467,7 @@ export const SideChatContextChip = React.memo(function SideChatContextChip(props
     <View style={styles.contextRow}>
       <View style={[styles.contextChip, recordPin ? styles.pinnedChip : null]} testID="side-chat-window-context">
         <Icon name={recordPin ? 'push-pin' : 'eye'} color={recordPin ? theme.colors.state.info.border : theme.colors.text.secondary} size={13} />
-        {recordPin ? <Text variant="meta" emphasis="medium" style={styles.title}>{t('projects.groups.pinned')}</Text> : null}
+        <Text variant="meta" emphasis="medium" style={styles.title}>{t(recordPin ? 'projects.groups.pinned' : 'sideChat.followsScreen')}</Text>
         {detail ? <Text variant="meta" numberOfLines={1} style={styles.contextDetail}>{detail}</Text> : null}
       </View>
       {reach === 'othersTurn'

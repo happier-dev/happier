@@ -23744,10 +23744,13 @@ settingsSession: {
      togglePlacement: "Aggancia o rendi mobile la chat laterale",
      findSessionOrBot: "Trova una sessione o un bot",
      screenNotShared: "Schermo non condiviso",
+     followsScreen: "Segue lo schermo",
      onlyYourTurns: "Solo i tuoi turni lo leggono",
      notOnScreen: "non sullo schermo",
      contextUnavailable: "Contesto non disponibile",
      agentEdit: {
+       changed: "Modificato",
+       stepsChanged: ({ count }: { count: number }) => count === 1 ? "1 passaggio modificato" : `${count} passaggi modificati`,
        linesChanged: ({ count }: { count: number }) => count === 1 ? "1 riga modificata" : `${count} righe modificate`,
        readDraft: "Leggi bozza",
        inYourDraft: "Nella tua bozza · Salva quando vuoi",

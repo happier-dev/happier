@@ -18157,10 +18157,13 @@ settingsSession: {
     togglePlacement: "停靠或浮動側邊聊天",
     findSessionOrBot: "尋找工作階段或機器人",
     screenNotShared: "未共用螢幕",
+    followsScreen: "跟隨螢幕",
     onlyYourTurns: "只有你的回合會讀取",
     notOnScreen: "不在螢幕上",
     contextUnavailable: "無法使用上下文",
     agentEdit: {
+      changed: "已變更",
+      stepsChanged: ({ count }: { count: number }) => `已變更 ${count} 個步驟`,
       linesChanged: ({ count }: { count: number }) => `已變更 ${count} 行`,
       readDraft: "讀取草稿",
       inYourDraft: "在你的草稿中 · 滿意後儲存",
