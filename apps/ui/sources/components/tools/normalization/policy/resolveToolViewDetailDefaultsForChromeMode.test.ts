@@ -34,6 +34,14 @@ describe('resolveToolViewDetailDefaultsForChromeMode', () => {
         }
     });
 
+    it('shows a plan without a press in every chrome, also in Compact density', () => {
+        for (const chromeMode of ['cards', 'activity_feed'] as const) {
+            for (const setting of ['default', 'title'] as const) {
+                expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting, toolName: 'ExitPlanMode' })).toBe('summary');
+            }
+        }
+    });
+
     it('shows a question and its answer without a press, unless the person chose titles only', () => {
         for (const chromeMode of ['cards', 'activity_feed'] as const) {
             expect(resolveToolViewDetailLevelDefaultForChromeMode({ chromeMode, setting: 'default', toolName: 'AskUserQuestion' })).toBe('summary');

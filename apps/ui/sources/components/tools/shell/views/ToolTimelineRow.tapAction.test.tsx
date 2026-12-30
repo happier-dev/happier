@@ -327,6 +327,19 @@ describe('ToolTimelineRow (tap action)', () => {
         expect(text).not.toContain('Check tablets too');
     });
 
+    // A phone draws tool rows at their title; a started plan still shows itself and the way to its Tasks.
+    it.each([390, 1440])('shows a started plan below its head without a press at %i wide', async width => {
+        const { Dimensions } = await import('react-native');
+        const window = vi.spyOn(Dimensions, 'get').mockReturnValue({ width, height: 844, scale: 1, fontScale: 1 });
+        settings = { ...settings, toolViewDetailLevelDefault: 'default' };
+        try {
+            const screen = await renderToolTimelineRow({ sessionId: 's1', messageId: 'm-plan-1', tool: {
+                name: 'ExitPlanMode', input: { plan: 'Check phones' }, permission: { id: 'perm-plan-1', status: 'approved' },
+            } });
+            expect(screen.findAllByType('SpecificToolView' as any).map(view => view.props.detailLevel)).toEqual(['summary']);
+        } finally { window.mockRestore(); }
+    });
+
     it('shows a header error indicator only for failed tool rows', async () => {
         const failedScreen = await renderToolTimelineRow({
             tool: {
