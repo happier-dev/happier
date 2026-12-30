@@ -1205,15 +1205,6 @@ export type DeploymentsActionInputById = {
                     id: 'a' | 'b' | 'c' | 'd';
                     entries: {
                         id: string;
-                        by: {
-                            kind: 'agent';
-                            sessionId: string;
-                            agentId: string;
-                            turnId: string;
-                        } | {
-                            kind: 'person';
-                            accountId?: string | undefined;
-                        };
                         hidden: boolean;
                         device: 'both' | 'computers' | 'phones';
                         partKind: 'box' | 'button' | 'form' | 'heading' | 'image' | 'link' | 'text' | null;
@@ -1279,6 +1270,15 @@ export type DeploymentsActionInputById = {
                         };
                         allMatches?: boolean | undefined;
                         allTarget?: undefined | ActionDtoShape_8ff2059ca9eb3a71 | ActionDtoShape_f9fa932b5f600867 | ActionDtoShape_6014d80f58e91103;
+                        by?: undefined | {
+                            kind: 'agent';
+                            sessionId: string;
+                            agentId: string;
+                            turnId: string;
+                        } | {
+                            kind: 'person';
+                            accountId?: string | undefined;
+                        };
                     }[];
                     name?: string | undefined;
                 }[];

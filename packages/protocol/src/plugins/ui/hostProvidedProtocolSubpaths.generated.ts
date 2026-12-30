@@ -970,6 +970,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/automations/pullRequestTrigger',
     '@happier-dev/protocol/automations/result-delivery',
     '@happier-dev/protocol/automations/run-cause',
+    '@happier-dev/protocol/automations/serviceDatabaseFindingEvidenceV1',
     '@happier-dev/protocol/backends',
     '@happier-dev/protocol/backends/index',
     '@happier-dev/protocol/backends/targets/backendTargetRef',
