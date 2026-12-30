@@ -915,8 +915,8 @@ describe("Automation Conversation admission database boundary", () => {
         installationRecipient.secretKey.fill(0);
         await db.machine.create({ data: {
             id: machineId, accountId: custodian.id, installationId,
-            installationPublicKey: tweetnacl.sign.keyPair().publicKey,
-            installationXWingPublicKey: installationRecipient.publicKey,
+            installationPublicKey: new Uint8Array(tweetnacl.sign.keyPair().publicKey),
+            installationXWingPublicKey: new Uint8Array(installationRecipient.publicKey),
             metadata: encodePlainMachineStoredContent({ host: "worker", platform: "linux", happyCliVersion: "0.3.0",
                 homeDir: "/home/worker", happyHomeDir: "/home/worker/.happier" }),
             dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64"),
@@ -925,17 +925,16 @@ describe("Automation Conversation admission database boundary", () => {
             accessClass: "restricted", createdByAccountId: custodian.id } });
         const source = createAutomationWorkflowRecipeFixture({ templateVersion: 4, directory: "/repo", prompt: "Answer the private message" });
         if (source.workflow.t !== "plain") throw new Error("Expected the Workflow definition before sealing");
-        const arming = {
-            mode: "e2ee" as const, armingGrantId: randomUUID(), keepStartContent: false,
+        const grant = await prepareAutomationKeptStartGrantV1({
+            mode: "e2ee", armingGrantId: randomUUID(), keepStartContent: false,
             computer: { homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, machineId, installationId,
                 installationXWingPublicKey: encodeBase64(installationRecipient.publicKey, "base64url") },
             contentRoot: material.contentRoot, runKeyCensus, randomBytes: tweetnacl.randomBytes,
             settings: { sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 2,
                 sessionAgentStartAllowListsV1: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1, actionsSettingsV1: DEFAULT_ACTIONS_SETTINGS_V1 },
-            start: { automationId: AUTOMATION_ID, templateVersion: 4, content: source.workflow.v, workflowCopy: { children: {} },
+            start: { automationId: AUTOMATION_ID, templateVersion: 4, content: AutomationStoredWorkflowDefinitionV2ReadSchema.parse(source.workflow.v), workflowCopy: { children: {} },
                 signIns: { accounts: [], defaultsByAgentTargetKey: {} } },
-        };
-        const grant = await prepareAutomationKeptStartGrantV1(arming);
+        });
         await updateAutomation({ accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, expectedTemplateVersion: 3, input: {
             workflowDefinitionId: "builtin:keep-going",
             executionRecipe: { ...source, workflow: { t: "encrypted", c: sealAccountScopedBlobCiphertext({
@@ -1019,7 +1018,7 @@ describe("Automation Conversation admission database boundary", () => {
                 resultDelivery: { kind: "finalResult", accountId: ACCOUNT_ID } },
             keptStart: { actorAccountId: ACCOUNT_ID, custodianAccountId: custodian.id, keptMaterial: { mode: "e2ee" } },
         });
-        if (!claim.run || !claim.keptStart) throw new Error("Expected the claimed encrypted kept Workflow");
+        if (!claim.run || claim.run.automationId === null || !claim.keptStart) throw new Error("Expected the claimed encrypted kept Workflow");
         const runScope = { homeId: SERVER_IDENTITY_ID, accountId: ACCOUNT_ID, automationId: AUTOMATION_ID, machineId, runId: claim.run.id };
         const opened = await openAutomationKeptStartMaterialV1({
             keptMaterial: claim.keptStart.keptMaterial,
@@ -1033,8 +1032,10 @@ describe("Automation Conversation admission database boundary", () => {
         keptSeed.fill(0);
         expect(matchesArmedWorkflowRunKeyV1(material.contentRoot, runScope, runKey)).toBe(true);
         runKey.fill(0);
-        expect(JSON.parse(claim.run.automationEvidenceEnvelope!)).toEqual(hostEvidence.triggerEvidenceEnvelope);
-        expect(claim.run.automationEvidenceEnvelope).not.toContain(text);
+        const evidenceEnvelope = claim.run.automationEvidenceEnvelope;
+        if (typeof evidenceEnvelope !== "string") throw new Error("Expected encrypted trigger evidence on the claimed Run");
+        expect(JSON.parse(evidenceEnvelope)).toEqual(hostEvidence.triggerEvidenceEnvelope);
+        expect(evidenceEnvelope).not.toContain(text);
         await expect(db.automationRun.findUniqueOrThrow({ where: { id: admitted.runId }, select: {
             replyHandoffState: true, replyHandoffTargetMachineId: true, replyHandoffTargetMachineInstallationId: true,
         } })).resolves.toEqual({
