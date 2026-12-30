@@ -1,5 +1,6 @@
 import { isLaunchUsable, whenLaunchUsable } from '@/boot/launchCurtain';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import type { ServedSessionKeyRow } from '@/sync/encryption/readTransferableSessionDataKey';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { createNotAuthenticatedError, isTerminalAuthError } from '@/sync/runtime/connectivity/authErrors';
@@ -136,7 +137,9 @@ export async function readSessionSnapshotForAuthority(params: Readonly<{
 }
 
 type SessionSnapshotResult =
-    | Readonly<{ ok: true; snapshot: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>> }>
+    | Readonly<{ ok: true; snapshot: Awaited<ReturnType<typeof readSessionSnapshotForAuthority>> & Readonly<{
+        questionCorrections?: readonly SessionQuestionCorrectionInputV1[];
+    }> }>
     | Readonly<{ ok: false; error: unknown }>;
 
 /** Batch only the transport; each result passes through the same currentness, access and crypto owner. */
@@ -152,6 +155,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
     includeTurns?: boolean;
     /** Caller consumes the opened owner metadata without publishing the partial Session. */
     ownerMetadataOnly?: true;
+    decisionHistory?: true;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     accountCurrentnessSource?: ReturnType<typeof createOperationAccountCurrentnessSource>;
@@ -175,7 +179,8 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
         : createTaskLimiter(params.processingConcurrencyLimit);
     const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.authority.scope.serverId);
     const open = async (sessionId: string, detail: SessionByIdPrefetchedRead['detail'] | undefined,
-        turns: SessionByIdPrefetchedRead['turns'], projectionVersion: 1 | undefined): Promise<readonly [string, SessionSnapshotResult]> => {
+        turns: SessionByIdPrefetchedRead['turns'], projectionVersion: 1 | undefined,
+        questionCorrections?: readonly SessionQuestionCorrectionInputV1[]): Promise<readonly [string, SessionSnapshotResult]> => {
         let result: SessionSnapshotResult;
         try {
             assertCurrent();
@@ -192,7 +197,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
                     ownerMetadataOnly: params.ownerMetadataOnly, detail, turns } });
             await currentness.ensureCurrent();
             assertCurrent();
-            result = { ok: true, snapshot };
+            result = { ok: true, snapshot: questionCorrections ? { ...snapshot, questionCorrections } : snapshot };
         } catch (error) { result = { ok: false, error }; }
         // Never disclose even a failure from a retired or cancelled borrower.
         if (!params.signal?.aborted && params.isCurrent?.() !== false && currentness.isCurrent()) {
@@ -204,7 +209,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
         const sessionIds = [...new Set(params.sessionIds)];
         for (const sessionId of sessionIds) {
             const seed = params.prefetched?.get(sessionId);
-            if (seed) {
+            if (seed && !params.decisionHistory) {
                 const pending = schedule(() => open(sessionId, seed.detail, seed.turns, seed.accessProjectionVersion));
                 opening.set(sessionId, pending);
                 void pending.catch(() => {});
@@ -214,7 +219,7 @@ export async function readSessionSnapshotsForAuthority(params: Readonly<{
             accessProjectionVersion, includeSnapshot: true,
             includeTurns: params.requireTurns ? true : params.includeTurns, includeMessages: false, assertCurrent,
             onResult: (sessionId, row) => {
-                const pending = schedule(() => open(sessionId, row.detail, row.turns, accessProjectionVersion));
+                const pending = schedule(() => open(sessionId, row.detail, row.turns, accessProjectionVersion, params.decisionHistory ? row.questionCorrections : undefined));
                 opening.set(sessionId, pending);
                 // Keep rejection custody until the physical reader settles.
                 void pending.catch(() => {});

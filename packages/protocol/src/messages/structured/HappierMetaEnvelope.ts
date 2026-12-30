@@ -5,6 +5,7 @@ import { PluginContributionReferenceV2Schema } from '../../plugins/contributions
 import { ConversationTurnOriginV1Schema } from './conversationTurnOriginV1.js';
 import { asProtocolZod } from "../../plugins/actions/internalProtocolZodAdapter.js";
 
+export const QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1 = 'question-correction-';
 export const QUESTION_CORRECTION_META_KIND_V1 = 'question_correction.v1';
 
 /**

@@ -9,7 +9,8 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent-ids';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
+import { questionCorrectionLocalId, questionCorrectionMessageMeta } from '@/sync/ops/questionCorrection/questionCorrection';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import {
     createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture,
@@ -174,6 +175,61 @@ it('turns the rule on from History, then reads the saved one again when it opens
     expect(screen.findByTestId('lead-answers.off')).toBeNull();
     await screen.pressByTestIdAsync('lead-answers.cancel');
     await vi.waitFor(() => expect(inForce()).toContain(t('inbox.work.lead.offer')));
+});
+
+it('shows the same delivered correction in the reloaded History and the rule preview', async () => {
+    const first = await openHistory();
+    await turnOn(first);
+    await first.unmount();
+
+    const sessionId = 'spelling';
+    const occurrence = { serverId, accountId, sessionId, requestId: sessionId, requestCreatedAt: requestedAt };
+    const row = { occurrence };
+    const question = 'Colour or color?';
+    const corrected = 'Color';
+    const draft = { answers: { [question]: [corrected] } };
+    const localId = questionCorrectionLocalId(row, draft);
+    decisions[sessionId] = {
+        ...asked(question, 'wording'),
+        arguments: { questions: [{ question, options: [{ label: 'Colour' }, { label: corrected }] }] },
+    };
+    const batchPath = '/v2/sessions/read-batch';
+    const projectionPath = batchPath + '?projection=decision-history';
+    const details = createDeferred<void>();
+    home.answer(serverId, 'POST ' + projectionPath, { select: input => ({ respondAfter: details.promise, body: {
+        results: SessionReadBatchRequestV1Schema.parse(input).sessionIds.map(id => ({
+            sessionId: id,
+            detail: { status: 200, body: {
+                ...createPlainSessionByIdResponseFixture(createSessionFixture({
+                    id, agentState: { requests: {}, completedRequests: { [id]: decisions[id] } } as never,
+                })),
+                observationCursor: 1,
+            } },
+            ...(id === sessionId ? { questionCorrections: [{
+                id: localId, localId, seq: 1, createdAt: 70, messageRole: 'user', turnStartWitnessId: 'turn',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: corrected },
+                    meta: questionCorrectionMessageMeta(row, draft) } },
+            }] } : {}),
+        })),
+    } }) });
+
+    const screen = await openHistory();
+    const rowId = `decision-history.row:${pendingRequestOccurrenceKey(occurrence)}`;
+    const sessionReads = () => home.requests.filter(request =>
+        request.path.startsWith(batchPath) || request.path.includes('/messages')).length;
+    let beforeOpening: number;
+    try {
+        await vi.waitFor(() => expect(home.requests.some(request => request.path === projectionPath)).toBe(true));
+        beforeOpening = sessionReads();
+        await screen.pressByTestIdAsync('lead-answers.open');
+        await vi.waitFor(() => expect(screen.findByTestId('lead-answers')).not.toBeNull());
+    } finally {
+        details.resolve();
+    }
+    const said = t('inbox.work.lead.youSaid', { answer: corrected });
+    await vi.waitFor(() => expect(textOf(screen, 'lead-answers.theirs')).toContain(said));
+    expect(textOf(screen, rowId)).toContain(corrected);
+    expect(sessionReads()).toBe(beforeOpening);
 });
 
 it('names no Agent for a role setting, because the asking Session may have its own', async () => {

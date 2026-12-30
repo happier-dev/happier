@@ -1,5 +1,7 @@
 import type { PendingRequestOccurrence } from '@happier-dev/session-core/pending';
 import type { AgentState } from '@happier-dev/session-core/state';
+import type { DeliveredQuestionCorrectionInput } from '@/sync/api/session/sessionMessageInvocationApi';
+import type { QuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrectionTypes';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { WorkflowAnsweredReviewV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -15,7 +17,7 @@ export type DecisionHistorySource = Readonly<{
     projectName?: string;
 }>;
 
-export type DecisionHistorySession = DecisionHistorySource & Readonly<{ session: Session }>;
+export type DecisionHistorySession = DecisionHistorySource & Readonly<{ session: Session; corrections?: readonly DeliveredQuestionCorrectionInput[] }>;
 
 export type DecisionHistoryWorkflowReview = Readonly<{
     review: WorkflowAnsweredReviewV1;
@@ -41,6 +43,7 @@ type DecisionHistoryRowFields = Readonly<{
         details?: unknown;
         described?: Readonly<Record<string, string>>;
     }>;
+    currentCorrection?: QuestionCorrection;
     status: CompletedRequest['status'];
     completedAt?: number;
     answeredBy?: CompletedRequest['answeredBy'];

@@ -1,3 +1,4 @@
+import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import {
     isPendingDeliveryArchivedUncertaintyReasonV1, isPendingDeliveryProviderEffectPossibleV1,
@@ -20,7 +21,7 @@ import { readStoredSessionMessage } from '@/sync/runtime/readStoredSessionConten
 import type { ServerAccountRequestAuthority } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import type { ServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 import type { Encryption } from '@/sync/encryption/encryption';
-import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
+import { SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { normalizeSessionTargetV1 } from '@happier-dev/protocol/actions/sessionTargetV1';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 
@@ -82,6 +83,39 @@ function projectPendingInputArrival(delivery: PendingDeliveryStatusV1 | null, ow
     return delivery || ownsTranscript ? { status: 'waiting_for_computer' as const } : { status: 'not_confirmed' as const };
 }
 
+function readSettledInputDelivery(
+    message: Pick<SessionQuestionCorrectionInputV1, 'notDelivered'>,
+    acceptedDelivery: unknown,
+    witness: unknown,
+    issue: SessionRuntimeIssueV1 | undefined,
+) {
+    if (issue || message.notDelivered) {
+        return { status: 'failed' as const, reason: issue?.code ?? message.notDelivered?.reason ?? 'not_delivered' };
+    }
+    if ((typeof witness === 'string' && witness.length > 0) || acceptedDelivery) return { status: 'arrived' as const };
+}
+
+export type DeliveredQuestionCorrectionInput = Readonly<{ localId: string; meta: unknown; at: number }>;
+
+export async function openDeliveredQuestionCorrectionInputs(
+    inputs: readonly SessionQuestionCorrectionInputV1[],
+    mode: SourceTranscriptContext['mode'],
+    encryption: SourceTranscriptContext['encryption'],
+    signal?: AbortSignal,
+): Promise<readonly DeliveredQuestionCorrectionInput[]> {
+    if (!inputs.length) return [];
+    const decrypted = mode === 'e2ee' && encryption
+        ? await encryption.decryptMessages([...inputs], { historicalSessionDemand: true, signal }) : [];
+    const opened = await Promise.all(inputs.map(async (message, index) => {
+        const input = await readStoredSessionMessage({ message, sessionEncryptionMode: mode,
+            decryptMessage: async () => decrypted[index] ?? null });
+        if (input?.content?.role !== 'user' || input.content.content.type !== 'text'
+            || readSettledInputDelivery(message, input.acceptedDelivery, message.turnStartWitnessId, message.inputDeliveryIssue)?.status !== 'arrived') return null;
+        return { localId: message.localId, meta: input.content.meta, at: message.createdAt };
+    }));
+    return opened.filter(row => row !== null);
+}
+
 export async function readAddressedSessionInputs(input: AddressedInputReadScope) {
     return withSourceTranscript(input, async context => {
         const { guard, authority } = context;
@@ -95,12 +129,9 @@ export async function readAddressedSessionInputs(input: AddressedInputReadScope)
             if (raw?.role !== 'user' || raw.content.type !== 'text') return null;
             const issue = wire && typeof wire === 'object' && 'inputDeliveryIssue' in wire
                 ? SessionRuntimeIssueV1Schema.safeParse(wire.inputDeliveryIssue).data : undefined;
-            const hasTurnWitness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire
-                && typeof wire.turnStartWitnessId === 'string' && wire.turnStartWitnessId.length > 0;
-            const delivery = issue || message.notDelivered
-                ? { status: 'failed' as const, reason: issue?.code ?? message.notDelivered?.reason ?? 'not_delivered' }
-                : hasTurnWitness || acceptedDelivery ? { status: 'arrived' as const }
-                : projectPendingInputArrival(pendingById.get(localId) ?? null, message.pendingOwnsTranscript === true);
+            const witness = wire && typeof wire === 'object' && 'turnStartWitnessId' in wire ? wire.turnStartWitnessId : undefined;
+            const delivery = readSettledInputDelivery(message, acceptedDelivery, witness, issue)
+                ?? projectPendingInputArrival(pendingById.get(localId) ?? null, message.pendingOwnsTranscript === true);
             return { localId, meta: raw.meta, at: message.createdAt, delivery };
         }))).filter(row => row !== null);
     });

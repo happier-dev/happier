@@ -11,6 +11,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { readSessionPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
 import { readSessionPresentationCompletedRequests } from '@/sync/domains/session/presentation/readSessionPresentationCompletedRequests';
 import { hasSessionAgentInputAccess, isSessionAccessOwner } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
+import { indexDeliveredQuestionCorrections, readLatestDeliveredQuestionCorrection } from '@/sync/ops/questionCorrection/questionCorrection';
 import { readSessionDisplayTitleField } from '@/sync/state/selectors';
 import type { DecisionHistoryRow, DecisionHistorySession, DecisionHistoryWorkflowReview, WorkflowDecisionHistoryRow } from './decisionHistoryTypes';
 
@@ -61,9 +62,10 @@ export function projectDecisionHistory(
     workflowReviews: readonly DecisionHistoryWorkflowReview[] = [],
 ): readonly DecisionHistoryRow[] {
     const rows: DecisionHistoryRow[] = workflowReviews.map(projectWorkflowReview);
-    for (const { scope, sessionId, session, projectId, projectName } of sessions) {
+    for (const { scope, sessionId, session, projectId, projectName, corrections } of sessions) {
         const completions = readSessionPresentationCompletedRequests(session);
         if (!completions) continue;
+        const correctionsByOccurrence = indexDeliveredQuestionCorrections(corrections);
         const owner = isSessionAccessOwner(session.access, session.accessLevel);
         const metadata = owner ? readSessionOwnerMetadataView(session) : null;
         const machineId = resolveSessionMachineId(metadata);
@@ -92,6 +94,8 @@ export function projectDecisionHistory(
             const run = readRunScopedExecutionPermissionRequestIdentity(requestId);
             const occurrence: PendingRequestOccurrence = { ...scope, ...(run ? { runId: run.runId } : { sessionId }), requestId,
                 ...pendingRequestOccurrenceFacts(completion) };
+            const currentCorrection = questionInput && !questionInput.questions.some(question => question.isSecret)
+                ? readLatestDeliveredQuestionCorrection(occurrence, correctionsByOccurrence) : undefined;
             const approvalSubject = !isQuestion
                 ? describeAgentRequestSubject(buildAgentRequestSemanticSummary({ kind, toolName: completion.tool, toolInput: completion.arguments }))
                 : null;
@@ -113,6 +117,7 @@ export function projectDecisionHistory(
                 ...(questionInput ? { questions: questionInput.questions } : {}),
                 ...(isQuestion && (values || details != null) ? { answer: { ...(values ? { values } : {}),
                     ...(details != null ? { details } : {}), ...(described ? { described } : {}) } } : {}),
+                ...(currentCorrection ? { currentCorrection } : {}),
                 ...(typeof completion.completedAt === 'number' ? { completedAt: completion.completedAt } : {}),
                 ...(completion.answeredBy ? { answeredBy: completion.answeredBy } : {}),
                 ...(actor?.kind === 'automation' && actor.triggerId ? { answeredThrough: { triggerId: actor.triggerId,

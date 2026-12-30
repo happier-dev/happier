@@ -28,11 +28,23 @@ export function LeadAnswerRead(props: Props) {
 
 function AccountRead({ scope, decisions, questionsLoading, children }: Props) {
     const { lead, reading, readAgain, reader } = useSavedLeadAnswers(scope);
+    const displayed = React.useRef<{ id: string; known: LeadAnswers } | null>(null);
+    const questions = React.useMemo(() => decisions.filter(row => row.kind === 'question' && !row.workflowReview
+        && row.source.scope.serverId === scope.serverId && row.source.scope.accountId === scope.accountId),
+        [decisions, scope.accountId, scope.serverId]);
+    const onClosed = React.useCallback(() => {
+        displayed.current = null;
+        readAgain();
+    }, [readAgain]);
+    React.useEffect(() => {
+        if (!displayed.current) return;
+        const { id, known } = displayed.current;
+        Modal.update<WindowProps & CustomModalInjectedProps>(id, { scope, known, questions, questionsLoading, onClosed });
+    }, [onClosed, questions, questionsLoading, scope]);
     const open = lead ? () => {
-        const questions = decisions.filter(row => row.kind === 'question' && !row.workflowReview
-            && row.source.scope.serverId === scope.serverId && row.source.scope.accountId === scope.accountId);
-        Modal.show({ component: SavedLeadAnswerWindow, chrome: LEAD_ANSWER_WINDOW_CHROME,
-            props: { scope, known: lead, questions, questionsLoading, onClosed: readAgain } });
+        const id = Modal.show({ component: SavedLeadAnswerWindow, chrome: LEAD_ANSWER_WINDOW_CHROME,
+            props: { scope, known: lead, questions, questionsLoading, onClosed } });
+        displayed.current = { id, known: lead };
     } : undefined;
     return <>{reader}{children({ lead, reading, open, readAgain })}</>;
 }

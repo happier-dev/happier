@@ -1,3 +1,5 @@
+import { isStructuredAgentQuestion } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { useCallback, useEffect, useMemo, useReducer, useRef } from 'react';
 import { readSessionContentAvailability, isSessionContentReadable } from '@/sync/domains/session/encryptedContentAvailability';
 import { isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
@@ -75,7 +77,11 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
         const demand = new Map<string, { scope: ServerAccountScope; sessionId: string; binding: ServerCredentialAccountScopeBinding }>();
         displayed.forEach(({ scope, sessionId }, index) => {
             const binding = bindings.get(normalizeCredentialScopeServerId(scope.serverId))?.binding;
-            if (held[index] || !binding?.isCurrent() || !areServerAccountScopesEqual(scope, binding.scope)) return;
+            const existing = held[index];
+            if (existing && (isSessionAccessRecipient(existing.access, existing.accessLevel)
+                || !Object.values(existing.agentState?.completedRequests ?? {}).some(request =>
+                    isStructuredAgentQuestion({ toolName: request.tool, requestKind: request.kind, questionV1: request.questionV1 })))) return;
+            if (!binding?.isCurrent() || !areServerAccountScopesEqual(scope, binding.scope)) return;
             if (activeScope?.serverId === scope.serverId && activeScope.accountId !== scope.accountId) return;
             demand.set(keys[index]!, { scope, sessionId, binding });
         });
@@ -104,7 +110,7 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
                 retained.set(key, { binding, group: controller, result: retained.get(key)?.result, pending: true, refresh: refreshVersion,
                     arrival: arrivals.get(binding.scope.serverId) ?? 0 });
             }
-            void readSessionPresentationSnapshotsBySessionId(binding.scope, group.map(item => item.sessionId), { signal: controller.signal })
+            void readSessionPresentationSnapshotsBySessionId(binding.scope, group.map(item => item.sessionId), { signal: controller.signal, decisionHistory: true })
                 .then(results => {
                     if (controller.signal.aborted || !binding.isCurrent()) return;
                     for (const { key, sessionId } of group) {
@@ -130,12 +136,13 @@ export function useDecisionHistory({ enabled, page }: DecisionHistoryInput): Dec
             const activeMatches = activeScope?.serverId !== source.scope.serverId || activeScope.accountId === source.scope.accountId;
             const entry = activeMatches && binding?.isCurrent() ? entryFor(entries.current, keys[index]!, binding) : undefined;
             const heldSession = activeMatches ? held[index] : null;
+            const corrections = entry?.result?.kind === 'available' ? entry.result.corrections : undefined;
             if (heldSession) {
                 const availability = readSessionContentAvailability(heldSession);
-                if (isSessionContentReadable(availability)) sessions.push({ ...source, session: heldSession });
+                if (isSessionContentReadable(availability)) sessions.push({ ...source, session: heldSession, corrections });
                 else unavailable.push({ source, reason: availability ?? 'content_unavailable' });
             } else if (entry?.result?.kind === 'available') {
-                sessions.push({ ...source, session: entry.result.session });
+                sessions.push({ ...source, session: entry.result.session, corrections });
             } else if (entry?.result?.kind === 'unavailable') {
                 unavailable.push({ source, reason: entry.result.reason });
             } else if (!activeMatches || (state?.resolution.kind === 'bound' && !areServerAccountScopesEqual(state.resolution.scope, source.scope))) {

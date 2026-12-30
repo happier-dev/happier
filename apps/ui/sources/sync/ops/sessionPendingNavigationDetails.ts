@@ -1,3 +1,5 @@
+import { openDeliveredQuestionCorrectionInputs, type DeliveredQuestionCorrectionInput } from '@/sync/api/session/sessionMessageInvocationApi';
+import type { SessionQuestionCorrectionInputV1 } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 import { isSessionProcessLost } from '@/sync/domains/session/control/sessionStopHold';
 import { withRequestsHeldByAwayMachine } from '@/sync/domains/session/pending/listPendingSessionRequests';
 import { readPendingRequestMachineReachability } from '@/sync/domains/session/pending/readPendingRequestMachineReachability';
@@ -24,10 +26,10 @@ export type PendingNavigationDetailsResult =
     | Readonly<{ kind: 'unavailable'; reason: string }>;
 
 export type SessionPresentationSnapshotResult =
-    | Readonly<{ kind: 'available'; session: Session }>
+    | Readonly<{ kind: 'available'; session: Session; corrections?: readonly DeliveredQuestionCorrectionInput[] }>
     | Extract<PendingNavigationDetailsResult, { kind: 'unavailable' }>;
 
-type SessionDetailsOptions = Readonly<{ signal?: AbortSignal; isCurrent?: () => boolean }>;
+type SessionDetailsOptions = Readonly<{ signal?: AbortSignal; isCurrent?: () => boolean; decisionHistory?: true }>;
 
 /** Reuses a caller's admitted batched snapshot without a second Session read. */
 export async function readPendingNavigationDetailsForAuthority(
@@ -191,11 +193,13 @@ export function readSessionPresentationSnapshotsBySessionId(
     sessionIds: readonly string[],
     options: SessionDetailsOptions = {},
 ): Promise<ReadonlyMap<string, SessionPresentationSnapshotResult>> {
-    return readSessionDetailsBySessionId(scope.serverId, sessionIds, scope, options, false, (_authority, session) => {
+    return readSessionDetailsBySessionId(scope.serverId, sessionIds, scope, options, false, async (authority, session, _isCurrent, inputs) => {
         const availability = readSessionContentAvailability(session);
-        return isSessionContentReadable(availability)
-            ? { kind: 'available', session }
-            : { kind: 'unavailable', reason: availability ?? 'content_unavailable' };
+        if (!isSessionContentReadable(availability)) return { kind: 'unavailable', reason: availability ?? 'content_unavailable' };
+        const corrections = inputs ? await openDeliveredQuestionCorrectionInputs(inputs,
+            session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
+            authority.context.encryption?.getSessionEncryption(session.id) ?? null, options.signal) : undefined;
+        return { kind: 'available', session, corrections };
     });
 }
 
@@ -205,7 +209,8 @@ async function readSessionDetailsBySessionId<Result extends SessionPresentationS
     expectedScope: ServerAccountScope | undefined,
     options: SessionDetailsOptions,
     includeTurns: false | undefined,
-    materialize: (authority: ServerAccountRequestAuthority, session: Session, isCurrent: () => boolean) => Result | Promise<Result>,
+    materialize: (authority: ServerAccountRequestAuthority, session: Session, isCurrent: () => boolean,
+        questionCorrections?: readonly SessionQuestionCorrectionInputV1[]) => Result | Promise<Result>,
 ): Promise<ReadonlyMap<string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>>> {
     const unavailable = (reason: string) => new Map(sessionIds.map(id => [id, { kind: 'unavailable' as const, reason }]));
     if (options.signal?.aborted) return unavailable('cancelled');
@@ -231,13 +236,13 @@ async function readSessionDetailsBySessionId<Result extends SessionPresentationS
             const scopedAuthority = { ...authority, request };
             const snapshots = await readSessionSnapshotsForAuthority({
                 authority: scopedAuthority, sessionIds, isCurrent, isHistoricalSessionDemandCurrent: isCurrent, signal: options.signal,
-                includeMetadataTupleMutationSnapshot: false, ...(includeTurns === false ? { includeTurns } : {}),
+                decisionHistory: options.decisionHistory, includeMetadataTupleMutationSnapshot: false, ...(includeTurns === false ? { includeTurns } : {}),
             });
             if (!isCurrent()) return unavailable(unavailableReason());
             const details = await Promise.all([...snapshots].map(async ([id, result]): Promise<readonly [string, Result | Extract<SessionPresentationSnapshotResult, { kind: 'unavailable' }>]> => {
                 try {
                     if (!result.ok) throw result.error;
-                    return [id, await materialize(scopedAuthority, result.snapshot.session, isCurrent)];
+                    return [id, await materialize(scopedAuthority, result.snapshot.session, isCurrent, result.snapshot.questionCorrections)];
                 } catch (error) {
                     return [id, { kind: 'unavailable', reason: error instanceof SessionSnapshotReadError ? error.errorCode : 'details_unavailable' }];
                 }

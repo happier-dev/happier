@@ -107,7 +107,9 @@ it('keeps More across an empty page, publishes each Home independently and prese
         expect(hook.getCurrent().unavailable).toMatchObject([{ source: { scope, sessionId: 'denied' }, reason: 'forbidden' }]);
     } finally { slow.resolve(); }
     await expect.poll(() => hook.getCurrent().rows.map(row => row.completedAt)).toEqual([42, 30, 25]);
-    expect(batchReads().flatMap(batch => batch.sessionIds)).not.toContain('held');
+    const correctionRead = home.requests.find(request => request.path === '/v2/sessions/read-batch'
+        && SessionReadBatchRequestV1Schema.parse(request.body).sessionIds.includes('held'));
+    expect(correctionRead?.url.searchParams.get('projection')).toBe('decision-history');
     expect(new Set(hook.getCurrent().rows.map(row => row.key)).size).toBe(3);
 });
 
@@ -143,7 +145,7 @@ it('does not disclose held private completions for a shared Session and follows 
     expect(rows[0]?.key).not.toBe(first?.key);
     expect(rows[0]).toMatchObject({ occurrence: { requestCreatedAt: 30 }, answeringClientCategory: 'ios' });
     expect(rows[0]).not.toHaveProperty('questionV1');
-    expect(batchReads()).toHaveLength(0);
+    expect(batchReads().map(batch => batch.sessionIds)).toEqual([['held']]);
 });
 
 it('reports locked E2EE content as incomplete while a plaintext Home can still show its rows', async () => {

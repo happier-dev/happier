@@ -5,14 +5,14 @@ import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { QUESTION_CORRECTION_META_KIND_V1, readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
+import { QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1, QUESTION_CORRECTION_META_KIND_V1, readStoredHappierMetaEnvelope } from '@happier-dev/protocol/messages/structured/HappierMetaEnvelope';
 import { readSessionComposerMessageAdmission } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { StructuredQuestionAnswerDetailsV1Schema } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import type { DecisionHistoryRow, SessionDecisionHistoryRow } from '@/activity/history/decisionHistoryTypes';
 import { readDecisionRunTranscript } from '@/activity/history/readDecisionRunTranscript';
 import { describeRecordedAnswers, isRecord } from '@/components/tools/renderers/workflow/askUserQuestionContent';
-import { readAddressedSessionInputs } from '@/sync/api/session/sessionMessageInvocationApi';
+import { readAddressedSessionInputs, type DeliveredQuestionCorrectionInput } from '@/sync/api/session/sessionMessageInvocationApi';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeCredentialScopeServerId, useServerCredentialAccountScopeStates } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -30,6 +30,9 @@ const NO_HOMES: readonly string[] = [];
 const known = new Map<string, Readonly<{ home: string; corrections: readonly QuestionCorrection[]; runEnded?: boolean }>>();
 const observers = new Map<string, Set<() => void>>();
 
+const compareCorrections = (a: Pick<QuestionCorrection, 'at' | 'localId'>, b: Pick<QuestionCorrection, 'at' | 'localId'>) =>
+    a.at - b.at || a.localId.localeCompare(b.localId);
+
 function publish(key: string, home: string, updates: readonly QuestionCorrection[], runEnded?: boolean) {
     const saved = known.get(key);
     const current = saved?.corrections ?? EMPTY;
@@ -45,7 +48,7 @@ function publish(key: string, home: string, updates: readonly QuestionCorrection
         changed = true;
     }
     if (!changed && terminal === saved?.runEnded) return;
-    const corrections = changed ? [...merged.values()].sort((a, b) => a.at - b.at || a.localId.localeCompare(b.localId)) : current;
+    const corrections = changed ? [...merged.values()].sort(compareCorrections) : current;
     known.set(key, { home, corrections, runEnded: terminal });
     observers.get(key)?.forEach(listener => listener());
 }
@@ -58,11 +61,11 @@ subscribeHomeCredentialChange(({ serverId }) => {
     }
 });
 
-const keyFor = (row: DecisionHistoryRow) => pendingRequestOccurrenceKey(row.occurrence);
+const keyFor = (row: Pick<DecisionHistoryRow, 'occurrence'>) => pendingRequestOccurrenceKey(row.occurrence);
 const digest = (value: string) => bytesToHex(sha256(utf8ToBytes(value)));
-const prefixFor = (key: string) => `question-correction-${digest(key)}-`;
+const prefixFor = (key: string) => `${QUESTION_CORRECTION_LOCAL_ID_PREFIX_V1}${digest(key)}-`;
 
-export function questionCorrectionLocalId(row: DecisionHistoryRow, draft: QuestionCorrectionDraft): string {
+export function questionCorrectionLocalId(row: Pick<DecisionHistoryRow, 'occurrence'>, draft: QuestionCorrectionDraft): string {
     return prefixFor(keyFor(row)) + digest(stableJsonStringify(draft));
 }
 
@@ -98,7 +101,7 @@ export function describeQuestionCorrection(
     });
 }
 
-export function questionCorrectionMessageMeta(row: DecisionHistoryRow, draft: QuestionCorrectionDraft) {
+export function questionCorrectionMessageMeta(row: Pick<DecisionHistoryRow, 'occurrence'>, draft: QuestionCorrectionDraft) {
     return { happier: { kind: QUESTION_CORRECTION_META_KIND_V1, payload: { occurrence: row.occurrence, draft } } };
 }
 
@@ -119,6 +122,37 @@ export function readQuestionCorrectionDraft(row: Pick<DecisionHistoryRow, 'occur
     return details.success ? { answers, answerDetails: details.data } : undefined;
 }
 
+export function indexDeliveredQuestionCorrections(inputs?: readonly DeliveredQuestionCorrectionInput[]) {
+    if (!inputs?.length) return undefined;
+    const byPrefix = new Map<string, DeliveredQuestionCorrectionInput[]>();
+    for (const input of inputs) {
+        const prefix = input.localId.slice(0, input.localId.lastIndexOf('-') + 1);
+        const items = byPrefix.get(prefix);
+        if (items) items.push(input);
+        else byPrefix.set(prefix, [input]);
+    }
+    return byPrefix;
+}
+
+export function readLatestDeliveredQuestionCorrection(
+    occurrence: DecisionHistoryRow['occurrence'],
+    byPrefix: ReadonlyMap<string, readonly DeliveredQuestionCorrectionInput[]> | undefined,
+): QuestionCorrection | undefined {
+    const inputs = byPrefix?.get(prefixFor(pendingRequestOccurrenceKey(occurrence)));
+    let latest: QuestionCorrection | undefined;
+    for (const input of inputs ?? []) {
+        if (latest && compareCorrections(input, latest) <= 0) continue;
+        const draft = readQuestionCorrectionDraft({ occurrence }, input.meta);
+        if (draft) latest = { status: 'arrived', draft, localId: input.localId, at: input.at };
+    }
+    return latest;
+}
+
+function laterCorrection(a?: QuestionCorrection, b?: QuestionCorrection) {
+    if (!a || (b && compareCorrections(a, b) <= 0)) return b;
+    return a;
+}
+
 function lastMatchingCorrection(corrections: readonly QuestionCorrection[], matches: (entry: QuestionCorrection) => boolean) {
     for (let index = corrections.length - 1; index >= 0; index--) {
         const entry = corrections[index];
@@ -136,9 +170,11 @@ export const send: SendQuestionCorrection = async (row, draft) => {
     const home = normalizeCredentialScopeServerId(scope.serverId);
     if (!home || !sessionId) return failure({ kind: 'refusal', code: 'source_unknown' });
     const corrections = known.get(key)?.corrections ?? EMPTY;
-    const same = corrections.find(entry => entry.localId === localId);
+    const same = corrections.find(entry => entry.localId === localId)
+        ?? (row.currentCorrection?.localId === localId ? row.currentCorrection : undefined);
     if (same && (same.status === 'sending' || same.status === 'waiting_for_computer' || same.status === 'arrived')) return same;
-    const previous = lastMatchingCorrection(corrections, entry => entry.status === 'arrived' || entry.status === 'waiting_for_computer');
+    const previous = laterCorrection(lastMatchingCorrection(corrections,
+        entry => entry.status === 'arrived' || entry.status === 'waiting_for_computer'), row.currentCorrection);
     const messages = describeQuestionCorrection(row, draft, previous?.draft);
     if (messages.length === 0) return failure({ kind: 'unchanged', code: 'answer_unchanged' });
     const message = messages.map(params => t('inbox.work.history.correctionMessage', params)).join('\n\n');
@@ -190,7 +226,8 @@ function useKnownCorrections(key: string): readonly QuestionCorrection[] {
 }
 
 export const useLatestQuestionCorrection: UseLatestQuestionCorrection = row =>
-    lastMatchingCorrection(useKnownCorrections(!row.workflowReview && row.kind === 'question' ? keyFor(row) : ''), entry => entry.status !== 'failed');
+    laterCorrection(lastMatchingCorrection(useKnownCorrections(!row.workflowReview && row.kind === 'question' ? keyFor(row) : ''),
+        entry => entry.status === 'arrived'), row.currentCorrection);
 
 export function useQuestionCorrections(row: SessionDecisionHistoryRow, enabled = true): QuestionCorrectionsResult {
     const { scope, sessionId } = row.source;
@@ -253,8 +290,10 @@ export function useQuestionCorrections(row: SessionDecisionHistoryRow, enabled =
         });
         return () => controller.abort();
     }, [currentScope, home, key, prefix, readRevision, rowRef, sending, sessionId, throughAt]);
+    const fromHistory = row.currentCorrection;
     return {
-        corrections,
+        corrections: fromHistory && !corrections.some(entry => entry.localId === fromHistory.localId)
+            ? [...corrections, fromHistory].sort(compareCorrections) : corrections,
         eligibility: canCorrect(row),
         pending: Boolean(currentScope && (settled?.key !== key || settled.binding !== currentScope)),
     };

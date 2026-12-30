@@ -4,14 +4,22 @@ import { exactAnswerPart } from '../../json/storedReadSchema.js';
 import { AnyClientUpgradeRequiredV1Schema, type AnyClientUpgradeRequiredV1 } from '../../clientCompatibility/upgradeRequiredV1.js';
 import { OperationUpdateRequiredV1Schema, type OperationUpdateRequiredV1 } from '../../compat/operationUpdateRequiredV1.js';
 import { V2SessionByIdResponseSchema, type V2SessionByIdResponse } from '../control/contract.js';
-import { SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
-import { SessionRuntimeIssueSourceV1Schema, type SessionRuntimeIssueSourceV1 } from '../control/runtimeIssueV1.js';
+import { SessionMessageV1Schema, SessionMessagesPageV1Schema, type SessionMessagesPageV1 } from '../messages/sessionMessagesPageV1.js';
+import { SessionRuntimeIssueV1Schema, SessionRuntimeIssueSourceV1Schema, type SessionRuntimeIssueSourceV1 } from '../control/runtimeIssueV1.js';
 import { SessionTurnsProjectionV1Schema, type SessionTurnsProjectionV1, type SessionTurnV1 } from '../turns/sessionTurnV1.js';
 import { SESSION_HOST_LOST_TURN_ISSUE_CODE, SessionTurnInitiatorV1Schema } from '../turns/sessionTurnMutationV1.js';
 import { SessionTurnLifecycleStatusV1Schema, type SessionTurnLifecycleStatusV1 } from '../turns/sessionTurnLifecycleStatusV1.js';
 
 /** Old Homes ignore the query preference and send ordinary admitted Session detail. */
 export const SESSION_READ_BATCH_OWNER_METADATA_PROJECTION = 'owner-metadata';
+export const SESSION_READ_BATCH_DECISION_HISTORY_PROJECTION = 'decision-history';
+
+const SessionQuestionCorrectionInputV1Schema = lazyZodSchema(() => z.extend(SessionMessageV1Schema, {
+  localId: z.string().check(z.minLength(1)),
+  turnStartWitnessId: z.optional(z.string().check(z.minLength(1))),
+  inputDeliveryIssue: z.optional(SessionRuntimeIssueV1Schema),
+}));
+export type SessionQuestionCorrectionInputV1 = z.infer<typeof SessionQuestionCorrectionInputV1Schema>;
 
 export type SessionReadBatchRequestV1 = {
   sessionIds: string[];
@@ -104,6 +112,7 @@ export type SessionReadBatchResultV1 = {
   detail?: SessionReadBatchDetailV1;
   turns?: SessionReadBatchTurnsV1;
   messages?: SessionReadBatchMessagesV1;
+  questionCorrections?: SessionQuestionCorrectionInputV1[];
 };
 export type SessionReadBatchResponseV1 = { results: SessionReadBatchResultV1[] };
 
@@ -114,11 +123,13 @@ export const SessionReadBatchResultV1Schema: z.ZodMiniObject<{
   detail: z.ZodMiniOptional<typeof SessionReadBatchDetailV1Schema>;
   turns: z.ZodMiniOptional<typeof SessionReadBatchTurnsV1Schema>;
   messages: z.ZodMiniOptional<typeof SessionReadBatchMessagesV1Schema>;
+  questionCorrections: z.ZodMiniOptional<z.ZodMiniArray<typeof SessionQuestionCorrectionInputV1Schema>>;
 }, z.core.$strict> = lazyZodSchema(() => z.strictObject({
   sessionId: z.string().check(z.minLength(1)),
   detail: z.optional(SessionReadBatchDetailV1Schema),
   turns: z.optional(SessionReadBatchTurnsV1Schema),
   messages: z.optional(SessionReadBatchMessagesV1Schema),
+  questionCorrections: z.optional(z.array(SessionQuestionCorrectionInputV1Schema)),
 })) satisfies z.ZodMiniType<SessionReadBatchResultV1>;
 export const SessionReadBatchResponseV1Schema: z.ZodMiniObject<{
   results: z.ZodMiniArray<typeof SessionReadBatchResultV1Schema>;

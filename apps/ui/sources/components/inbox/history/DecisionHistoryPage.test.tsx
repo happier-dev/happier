@@ -1,7 +1,7 @@
 import React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
-import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
+import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -9,11 +9,15 @@ import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, 
 import { pendingRequestOccurrenceKey } from '@happier-dev/session-core/pending';
 import { SessionReadBatchRequestV1Schema } from '@happier-dev/protocol/sessions/read/sessionReadBatchV1';
 
+import { questionCorrectionLocalId, questionCorrectionMessageMeta } from '@/sync/ops/questionCorrection/questionCorrection';
 import type { DecisionHistoryResult } from '@/activity/history/decisionHistoryTypes';
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { encodeBase64 } from '@/encryption/base64';
+import { Encryption } from '@/sync/encryption/encryption';
+import type { SessionEncryption } from '@/sync/encryption/sessionEncryption';
+import { createServedHomeAccountToken, serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import {
-    createPlainSessionByIdResponseFixture, createSessionFixture, createSessionListRenderableSessionFixture,
+    createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionListRenderableSessionFixture,
 } from '@/dev/testkit/fixtures/sessionFixtures';
 import { storage } from '@/sync/domains/state/storage';
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
@@ -76,13 +80,22 @@ async function withRenderedHistory(
     check: (screen: Awaited<ReturnType<typeof renderScreen>>, key: (id: string) => string) => Promise<void>,
     isAway: () => boolean = () => false,
     runList?: (request: unknown) => Response,
+    correctionInputs?: (serverId: string, sessionId: string, cipher?: SessionEncryption) => Promise<readonly unknown[]>,
+    encrypted = false,
 ) {
     const original = storage.getState();
     let workspaceRefs: readonly WorkspaceRefV1[] = [];
+    const secret = new Uint8Array(32).fill(61);
+    const encryption = encrypted ? await Encryption.create(secret) : undefined;
+    if (encryption) await encryption.initializeSessions(new Map(Object.keys(recorded).map(id => [id, null])));
     const home = await serveAccountHomes({
         homes: [{ key: 'main', serverUrl: 'https://history-page.test', accountId: homeAccount,
-            encryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture }],
-        route(request) {
+            ...(encrypted ? {
+                accountMode: 'e2ee' as const,
+                credentials: { token: createServedHomeAccountToken(homeAccount), secret: encodeBase64(secret, 'base64url') },
+                encryptionCurrentness: () => createLegacyAccountEncryptionCurrentnessFixture({ secret }),
+            } : { encryptionCurrentness: createPlainAccountEncryptionCurrentnessFixture }) }],
+        async route(request) {
             if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') {
                 return Response.json(createRootLayoutFeaturesResponse({ features: { workflows: { enabled: !!runList } } }));
             }
@@ -96,17 +109,36 @@ async function withRenderedHistory(
                 }] });
             }
             if (request.path === '/v1/account/project-rows/list') {
-                return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs }));
+                return Response.json(encrypted ? { status: 'listed', rows: [], coverage: 'complete' }
+                    : createPlainProjectAccountRowListFixture({ workspaceRefs }));
             }
             if (request.path !== '/v2/sessions/read-batch') return undefined;
             if (isAway()) return new Response('', { status: 502 });
             const { sessionIds } = SessionReadBatchRequestV1Schema.parse(request.body);
-            return Response.json({ results: sessionIds.map(sessionId => ({
-                sessionId, detail: sessionId === 'inaccessible' ? { status: 403, body: { error: 'forbidden' } }
-                    : { status: 200, body: { session: createPlainSessionByIdResponseFixture(createSessionFixture({
-                        id: sessionId, agentState: { requests: {}, completedRequests: { [sessionId]: recorded[sessionId as keyof typeof recorded] } },
-                    })).session, observationCursor: 1 } },
-            })) });
+            const results = await Promise.all(sessionIds.map(async sessionId => {
+                if (sessionId === 'inaccessible') return { sessionId, detail: { status: 403, body: { error: 'forbidden' } } };
+                const cipher = encryption?.getSessionEncryption(sessionId) ?? undefined;
+                const completion = correctionInputs && sessionId === 'own'
+                    ? { ...own, arguments: { questions: [{ question: 'Where should it go?', options: [{ label: 'Mug' }, { label: 'Cup' }] }] },
+                        answers: { 'Where should it go?': ['Mug'] } } : recorded[sessionId as keyof typeof recorded];
+                const state = { requests: {}, completedRequests: { [sessionId]: completion } };
+                const base = createSessionFixture({ id: sessionId, agentState: state });
+                const { role: _ownerRole, ...ownerAccess } = createSessionAccessFixture('owner');
+                const session = cipher ? {
+                    id: sessionId, createdAt: base.createdAt, updatedAt: base.updatedAt, seq: base.seq,
+                    active: base.active, activeAt: base.activeAt, encryptionMode: 'e2ee', metadataLayoutVersion: 0,
+                    metadata: await cipher.encryptMetadata({ ...base.metadata!, name: sessionId }),
+                    share: null, effectiveAccess: { v: 1, ...ownerAccess, sources: [] },
+                    metadataVersion: base.metadataVersion, agentState: await cipher.encryptAgentState(state),
+                    agentStateVersion: base.agentStateVersion, dataEncryptionKey: null,
+                    responsibleAccountId: null, responsibleAccount: null,
+                } : createPlainSessionByIdResponseFixture(base).session;
+                const corrections = correctionInputs && request.url.searchParams.get('projection') === 'decision-history'
+                    ? await correctionInputs(home.homes.main!.id, sessionId, cipher) : undefined;
+                return { sessionId, ...(corrections ? { questionCorrections: corrections } : {}),
+                    detail: { status: 200, body: { session, observationCursor: 1 } } };
+            }));
+            return Response.json({ results });
         },
     });
     try {
@@ -132,10 +164,12 @@ async function withRenderedHistory(
         const { DecisionHistoryPage } = await import('./DecisionHistoryPage');
         const screen = await renderScreen(<DecisionHistoryPage />);
         await check(screen, key);
+        if (correctionInputs) expect(home.requests.filter(request => request.path.includes('/messages'))).toEqual([]);
         expect(home.requests.some(request => request.path === '/v2/sessions/read-batch')).toBe(true);
     } finally {
         standardCleanup();
         await home.dispose();
+        encryption?.retireAccountMaterial();
         storage.setState({
             projectAccountRows: original.projectAccountRows, profileScope: original.profileScope, sessions: original.sessions, socketStatus: original.socketStatus,
             ordinarySessionListMembershipByServerId: original.ordinarySessionListMembershipByServerId,
@@ -324,4 +358,30 @@ it('keeps Workflow reviews to their Project and out of the History of one Sessio
         expect(screen.findByTestId('decision-history.partial')).not.toBeNull();
         expect(screen.getTextContent()).not.toContain(sessionQuestion);
     }, () => false, () => runList(true));
+});
+
+
+it.each(['plain', 'e2ee'] as const)('rebuilds the %s list from delivered inputs and ignores a newer failed correction', async mode => {
+    await withRenderedHistory(() => ({}), async screen => {
+        await expect.poll(() => screen.getTextContent()).toContain('Cup');
+        expect(screen.getTextContent()).not.toContain('Failed correction');
+        expect(route.push).not.toHaveBeenCalled();
+    }, undefined, undefined, async (serverId, sessionId, cipher) => {
+        if (sessionId !== 'own') return [];
+        const occurrence = { serverId, accountId: homeAccount, sessionId, requestId: sessionId, requestCreatedAt: requestedAt };
+        const row = { occurrence };
+        const message = async (answer: string, seq: number, failed: boolean) => {
+            const draft = { answers: { 'Where should it go?': [answer] } };
+            const id = questionCorrectionLocalId(row, draft);
+            const raw = { role: 'user' as const, content: { type: 'text' as const, text: answer },
+                meta: questionCorrectionMessageMeta(row, draft) };
+            return {
+                id, localId: id, seq, createdAt: completedAt + seq, updatedAt: completedAt + seq,
+                messageRole: 'user', turnStartWitnessId: 'witness',
+                ...(failed ? { notDelivered: { reason: 'abort' } } : {}),
+                content: cipher ? { t: 'encrypted', c: await cipher.encryptRawRecord(raw) } : { t: 'plain', v: raw },
+            };
+        };
+        return Promise.all([message('Cup', 1, false), message('Failed correction', 2, true)]);
+    }, mode === 'e2ee');
 });
