@@ -2,7 +2,7 @@ import { SESSION_MODEL_SET_ACTION_ID_V1, SESSION_PERMISSION_MODE_SET_ACTION_ID_V
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import type { WorkspaceSyncRequestRowsV1 } from '@happier-dev/protocol/workspaces/workspaceSyncRequestRowsV1';
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readPlainForeignApiTokenSessionSnapshotTargetV1, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
@@ -1677,6 +1677,7 @@ function isForeignRetainedSessionAction(binding: ExternalActionExecutionAuthoriz
 /** Eligibility for an exact retained requester without a transported Account box. */
 export function isRetainedSessionAccountActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
   return isOriginalSessionInputAccountActionCustody(binding)
+    || readPlainForeignApiTokenSessionSnapshotTargetV1(binding) !== undefined
     || isForeignRetainedSessionAction(binding) && readRetainedSessionActionCustodyIdV1(binding) !== null;
 }
 
@@ -2062,7 +2063,8 @@ async function prepareRequesterAccountActionContextWithCustody(
         dispose: sessionRequester.release,
       };
     }
-    if (input.purpose.kind === 'external_action' && isGuestApiTokenActionCustody(binding)) {
+    const snapshotTarget = readPlainForeignApiTokenSessionSnapshotTargetV1(binding);
+    if (input.purpose.kind === 'external_action' && (snapshotTarget || isGuestApiTokenActionCustody(binding))) {
       if (!input.createApiTokenSessionExecutor || custody || root.data.requesterAccountContext) return refused('requester_token_custody');
       if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
       const credentials: TokenOnlyCredentials = { token: root.data.token, encryption: null };
@@ -2070,8 +2072,13 @@ async function prepareRequesterAccountActionContextWithCustody(
         authorization: root.data,
         executor: input.createApiTokenSessionExecutor(credentials),
         actionsSettings: createWithheldRequesterAccountSettings(credentials, 0).settings.actionsSettingsV1,
-        resolveTarget: async ({ target, currentMachineId, signal }) => signal?.aborted || target?.kind !== 'machine'
-          || target.machineId !== binding.machineId || currentMachineId !== binding.machineId ? null : target,
+        resolveTarget: async ({ target, currentMachineId, onAdmittedSessionMachine, signal }) => {
+          if (signal?.aborted || currentMachineId !== binding.machineId) return null;
+          if (!snapshotTarget) return target?.kind === 'machine' && target.machineId === binding.machineId ? target : null;
+          if (target?.kind !== 'session' || target.sessionId !== snapshotTarget.sessionId) return null;
+          onAdmittedSessionMachine?.(binding.machineId);
+          return target;
+        },
         dispose: async () => {},
       };
     }

@@ -1390,7 +1390,7 @@ export function registerExternalActionRoutes(
                 : await resolveExternalActionExecutionMachineAdmissionInTx(db, { actorAccountId: principal.accountId,
                     machineId: receivingMachineId, actionId: actionId.data, envelope: body.data.envelope, carrier: 'select',
                     ...(selection.success && actionId.data === SESSION_STATUS_GET_ACTION_ID_V1
-                        ? { exactTokenSessionStatusPlacement: true as const } : {}),
+                        ? { exactTokenSessionReadPlacement: true as const } : {}),
                     ...(reviewCountTarget && ownSessionPlacement ? { ownSessionReviewCountInstallationId: ownSessionPlacement.installationId } : {}),
                     ...(requesterStart ? { requesterStart } : {}),
                     ...(drivesReceivingMachine ? { driveCallerMachineId } : {}),

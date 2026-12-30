@@ -1,4 +1,4 @@
-import { readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isExactApiTokenSessionSnapshotV1, readForeignRetainedSessionTranscriptTargetV1, readRestrictedSessionShellTargetV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { randomUUID } from "node:crypto";
 import { ActionExecuteFailureSchema, ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
@@ -171,6 +171,7 @@ type ResolveMachine = (params: Readonly<{
     capturedMachineAdmission?: SocketRpcMachineAdmissionContextV1;
     envelope?: ExternalActionRequestEnvelope;
     requesterStart?: Extract<MachineAdmissionInput['requesterStart'], { kind: 'session' }>;
+    exactTokenSessionReadPlacement?: true;
     requiredExternalActionExecutionAuthorization?: true;
     requiredSessionInputAdmissionProtocolVersion?: 2;
     /** Delivery of a root this dispatch already admitted and minted: prove only its exact installation. */
@@ -474,6 +475,7 @@ async function resolveMachineFromServer(params: Parameters<ResolveMachine>[0]): 
                     capturedMachineAdmission: params.capturedMachineAdmission,
                     envelope: params.envelope,
                     requesterStart: params.requesterStart,
+                    exactTokenSessionReadPlacement: params.exactTokenSessionReadPlacement,
                     requireOnline: false,
                 })
                 : await resolveMachineAdmission({ actorAccountId: params.accountId,
@@ -1105,6 +1107,10 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     : { onAdmission: (admission: ExternalActionDispatchMachineAdmission) => { capturedMachineAdmission = admission; } }),
                 onRunnerAdmission: () => { runnerAdmission = true; },
                 ...(apiTokenStart ? { requesterStart: { kind: 'session' as const, signIn: 'api_token' as const } } : {}),
+                ...(request.envelope.v === 1 && !request.homeMcp && !executionAuthorization
+                    && !request.workflowAdmission && !request.sessionActionSource && 'grant' in request.principal
+                    && isExactApiTokenSessionSnapshotV1(request.actionId, target, request.principal.grant)
+                    ? { exactTokenSessionReadPlacement: true as const } : {}),
                 actionId: request.actionId,
                 ...requesterContext,
                 ...(request.workflowAdmission ? { workflowAdmission: request.workflowAdmission } : {}),

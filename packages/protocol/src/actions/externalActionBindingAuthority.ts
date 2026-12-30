@@ -1,8 +1,9 @@
 import { isSessionShellTargetV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readRetainedSessionActionRpcMethodV1 } from '../rpc/socketSessionAuthorization.js';
-import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, ACTION_SPEC_GET_ACTION_ID_V1, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID, SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedActionId.js';
 import { isOwnSessionReviewCountActionV1 } from './contributedActionMachineAdmissionV1.js';
+import { isApiTokenGrantTargetMemberV1, type ApiTokenGrantV1 } from '../auth/apiTokenGrantSchemaV1.js';
 import type { ExternalActionExecutionAuthorizationBindingV1 } from './externalActionApi.js';
 
 export function isRetainedSessionTranscriptActionIdV1(actionId: string): actionId is
@@ -160,6 +161,20 @@ export function readProtectedForeignApiTokenSessionStatusTargetV1(binding: Exter
   if (binding.actionId === SESSION_STATUS_GET_ACTION_ID_V1 && binding.target.kind === 'session'
     && 'credentialId' in binding
     && isOriginalSessionInputAccountActionCustody(binding)) return binding.target;
+}
+
+/** Select stored reads on a Session named in the token's grant. */
+export function isExactApiTokenSessionSnapshotV1(actionId: string,
+  target: ExternalActionExecutionAuthorizationBindingV1['target'], grant: ApiTokenGrantV1): boolean {
+  return target.kind === 'session' && grant.targets !== null && isApiTokenGrantTargetMemberV1(grant, target)
+    && (actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1);
+}
+
+export function readPlainForeignApiTokenSessionSnapshotTargetV1(binding: ExternalActionExecutionAuthorizationBindingV1) {
+  if ('credentialId' in binding && binding.target.kind === 'session' && binding.accountEncryptionMode === 'plain'
+    && binding.accountId !== binding.custodianAccountId && binding.restrictedTarget !== true && !binding.homeMcp
+    && isOriginalExternalActionCustody(binding)
+    && isExactApiTokenSessionSnapshotV1(binding.actionId, binding.target, binding.grant)) return binding.target;
 }
 
 /** Somebody else's computer cannot read this person's Automation index, so the Home answers for the one signed Session. */

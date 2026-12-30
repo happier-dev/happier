@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { expect, it, beforeEach, vi } from 'vitest';
 import { SESSION_INPUT_RESULT_GET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
-    SESSION_STATUS_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+    SESSION_STATUS_GET_ACTION_ID_V1, SESSION_TRANSCRIPT_GET_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { bindExternalActionExecutionAuthorizationHttpPathV1, EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
@@ -227,8 +227,8 @@ it.each([
             const unrelated = await mintToken(stranger.accountId, [sharedSession], actionId);
             const envelope = (sessionId: string, localId: string) => ({ v: 1 as const, requestId: randomUUID(),
                 target: { kind: 'session' as const, sessionId }, input: { sessionId, localId, message: 'Keep my work moving', requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none' } });
-            const post = (path: string, bearer: string, body: unknown) => fetch(server.baseUrl + path, { method: 'POST',
-                headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+            const post = (path: string, bearer: string, body: unknown, signal?: AbortSignal) => fetch(server.baseUrl + path, { method: 'POST',
+                headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json' }, body: JSON.stringify(body), signal });
             const verify = (machine: typeof shared) =>
                 (request: Omit<Parameters<typeof verifyExternalActionExecutionAuthorizationCurrent>[0], 'privateKey' | 'installationId' | 'serverHttpBaseUrl'>) =>
                     verifyExternalActionExecutionAuthorizationCurrent({ ...request, privateKey: machine.keys.secretKey,
@@ -450,6 +450,16 @@ it.each([
                 expect(accepted).toEqual([]);
 
                 if (encryption) {
+                    // This token and share permit the exact Session. An encrypted Account
+                    // still gets a typed refusal at once: no key for its Transcript travels here.
+                    const transcriptToken = await mintToken(guest.id, [sharedSession], SESSION_TRANSCRIPT_GET_ACTION_ID_V1);
+                    const requestId = randomUUID();
+                    const transcript = await post('/v1/actions/' + SESSION_TRANSCRIPT_GET_ACTION_ID_V1, transcriptToken.token, {
+                        v: 1, requestId, target: { kind: 'session', sessionId: sharedSession }, input: { sessionId: sharedSession },
+                    }, AbortSignal.timeout(5_000));
+                    const refusal = await transcript.json();
+                    expect(refusal).toMatchObject({ requestId, execution: { ok: false, errorCode: 'requester_account_context_unavailable' } });
+
                     const replyAction = SESSION_INPUT_RESULT_GET_ACTION_ID_V1;
                     const replyToken = await mintToken(guest.id, [ownSession, sharedSession], replyAction);
                     const localId = 'protected-exact-ask';
@@ -933,7 +943,44 @@ it.each([
                 expect.soft(deniedResult).toMatchObject({ error: 'credential_scope_denied', requestId: outOfGrantReply.requestId,
                     diagnostic: { admissionStage: 'execution_authorization', grantReason: 'target_not_granted' } });
 
+                const readAction = async (id: typeof SESSION_STATUS_GET_ACTION_ID_V1 | typeof SESSION_TRANSCRIPT_GET_ACTION_ID_V1,
+                    bearer: string, sessionId: string) => {
+                    const response = await post('/v1/actions/' + id, bearer, { v: 1, requestId: randomUUID(),
+                        target: { kind: 'session', sessionId }, input: { sessionId } });
+                    return { status: response.status, body: await response.json() };
+                };
+                // These are the Home reads the signed-in guest's CLI uses.
+                const ownSessionUrl = server.baseUrl + '/v2/sessions/' + sharedSession;
+                const ownMessagesUrl = server.baseUrl + '/v1/sessions/' + sharedSession + '/messages';
+                const signInHeaders = { ...currentAccountStoredContentCompatibilityHeaders, authorization: `Bearer ${credentials.token}` };
+                for (const url of [ownSessionUrl, ownMessagesUrl]) {
+                    const response = await fetch(url, { headers: signInHeaders });
+                    expect(response.status, `${url}: ${await response.text()}`).toBe(200);
+                }
+
+                const statusToken = await mintToken(guest.id, [sharedSession], SESSION_STATUS_GET_ACTION_ID_V1);
+                const transcriptToken = await mintToken(guest.id, [sharedSession], SESSION_TRANSCRIPT_GET_ACTION_ID_V1);
+                const reads = [
+                    { id: SESSION_STATUS_GET_ACTION_ID_V1, bearer: statusToken.token, otherBearer: transcriptToken.token,
+                        result: { ok: true, session: { id: sharedSession } } },
+                    { id: SESSION_TRANSCRIPT_GET_ACTION_ID_V1, bearer: transcriptToken.token, otherBearer: statusToken.token,
+                        result: { ok: true, sessionId: sharedSession,
+                            items: expect.arrayContaining([expect.objectContaining({ text: 'Keep my work moving' })]) } },
+                ] as const;
+                for (const { id, bearer, otherBearer, result } of reads) {
+                    const ownRead = await readAction(id, bearer, sharedSession);
+                    expect.soft(ownRead.body, `${id}: ${JSON.stringify(ownRead)}`).toMatchObject({ execution: { ok: true, result } });
+                    const wrongTarget = await readAction(id, bearer, wrongSession);
+                    expect.soft(wrongTarget.status === 403 && wrongTarget.body.error === 'credential_scope_denied'
+                        || wrongTarget.body.execution?.errorCode === 'target_unavailable', JSON.stringify(wrongTarget)).toBe(true);
+                    expect.soft(await readAction(id, otherBearer, sharedSession)).toMatchObject({ status: 403, body: { error: 'credential_scope_denied' } });
+                }
+
                 await inTx(tx => removeMachineAccessGrantInTx(tx, access));
+                for (const { id, bearer } of reads) {
+                    const afterWithdrawal = await readAction(id, bearer, sharedSession);
+                    expect.soft(afterWithdrawal, `${id} after withdrawal`).toMatchObject({ body: { execution: { ok: false, errorCode: 'target_unavailable' } } });
+                }
                 const withdrawn = await send(token.token, sharedSession, 'withdrawn');
                 expect(withdrawn.status >= 400 || withdrawn.body.execution?.ok === false).toBe(true);
                 expect(accepted).toEqual(['shared', 'own', 'own-mcp', 'shared-mcp', 'shared-sdk']);
