@@ -914,9 +914,11 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       }
     }
 
-    const expectedInputs = waiting.length === 0
-      ? ['Continue where you left off', ...waitingBehindContinuation.map(row => row.text)]
-      : waiting.map(row => row.text);
+    const expectedInputs = [
+      'Continue where you left off',
+      ...waiting.map(row => row.text),
+      ...waitingBehindContinuation.map(row => row.text),
+    ];
     await waitFor(async () => (await providerInputs()).filter(event => event.account === 'b').length >= expectedInputs.length
       && (await readSession()).latestTurnStatus === 'completed'
       && (await listPendingQueueV2(query)).data.pending?.length === 0,
@@ -936,7 +938,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       expect(transcript.filter(row => row.localId === id)).toHaveLength(1);
     }
     expect(transcript.filter(row => row.localId?.startsWith('connected-service-continuation:')))
-      .toHaveLength(waiting.length === 0 ? 1 : 0);
+      .toHaveLength(1);
     expect((await listPendingQueueV2(query)).data.pending).toEqual([]);
   }
 
