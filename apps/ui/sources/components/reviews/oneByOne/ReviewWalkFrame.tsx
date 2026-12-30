@@ -1,8 +1,10 @@
 import * as React from 'react';
-import { Platform, Pressable, ScrollView, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, Pressable, ScrollView, View, type ColorValue, type LayoutChangeEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
+import { useAppStackUsesCustomHeader } from '@/components/navigation/createAppStackScreenOptions';
+import { HeaderTitleStack, NavigationHeaderTitle } from '@/components/navigation/Header';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { NavigationChromeTitle, useNavigationTitleChromeShowsTitle } from '@/components/ui/layout/navigationTitleChrome';
@@ -56,6 +58,12 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
     const narrow = phone || narrowPage;
     const height = useWindowHeight();
     const chromeShowsTitle = useNavigationTitleChromeShowsTitle();
+    const barHasSubtitle = useAppStackUsesCustomHeader();
+    // A phone's route leaves its bar unnamed, so the walk names it itself.
+    const barOptions = React.useMemo(() => barHasSubtitle ? { headerTitle: props.title, headerSubtitle: props.line }
+        : { headerTitle: ({ tintColor }: Readonly<{ tintColor?: ColorValue }>) =>
+            <HeaderTitleStack title={<NavigationHeaderTitle title={props.title} tintColor={tintColor} />} subtitle={props.line} /> },
+    [barHasSubtitle, props.line, props.title]);
     const undo = props.undo ? <IconButton testID="review-one:undo" iconName="arrow-arc-left" variant="plain" accessibilityLabel={t('reviewOneByOne.undo')}
         tooltip={t('reviewOneByOne.undo')} disabled={props.undo.disabled} onPress={props.undo.onPress} /> : null;
     const answers = props.question ?? <WalkAnswers answers={props.answers} narrow={narrow} />;
@@ -67,7 +75,7 @@ export function ReviewWalkFrame(props: React.PropsWithChildren<Readonly<{
         <View testID="review-one" onLayout={onLayout} style={[styles.page, phone ? styles.phonePage : null]}>
             {chromeShowsTitle ? <>
                 <PageHeader title={props.title} alwaysShowBack navigationTrailing={undo} testID="review-one:header" />
-                <Stack.Screen options={{ headerSubtitle: props.line } as React.ComponentProps<typeof Stack.Screen>['options']} />
+                <Stack.Screen options={barOptions as React.ComponentProps<typeof Stack.Screen>['options']} />
             </> : <>
                 <NavigationChromeTitle title={props.title} pageTitle={props.title} />
                 <View testID="review-one:header" style={[styles.head, narrow ? styles.headNarrow : [styles.column, { paddingTop: Math.min(64, Math.max(18, height * 0.06)) }]]}>

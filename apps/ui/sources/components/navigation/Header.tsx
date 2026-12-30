@@ -1,6 +1,6 @@
 import * as React from 'react';
 import { t } from '@/text';
-import { View, Platform, StatusBar, type ColorValue, type StyleProp, type ViewStyle } from 'react-native';
+import { View, Platform, StatusBar, type ColorValue, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import type { NativeStackHeaderProps } from 'expo-router/build/react-navigation/native-stack/index';
 import { useLayoutMaxWidth } from '../ui/layout/layout';
 import { useHeaderHeight } from '@/utils/platform/responsive';
@@ -82,10 +82,6 @@ export const Header = React.memo((props: HeaderProps) => {
         headerStyle,
     ];
 
-    const subtitleStyle = [
-        styles.subtitle,
-        headerSubtitleStyle,
-    ];
     const leading = headerLeft ? headerLeft() : null;
     const hasLeading = leading !== null && leading !== undefined && leading !== false;
 
@@ -119,12 +115,7 @@ export const Header = React.memo((props: HeaderProps) => {
                         pointerEvents="box-none"
                         style={[styles.centerContainer, !hasLeading && styles.centerContainerAtPageEdge]}
                     >
-                        {subtitle ? (
-                            <View testID="desktop-route-header-title-stack" style={styles.titleStack}>
-                                {title}
-                                <Text style={subtitleStyle} numberOfLines={1}>{subtitle}</Text>
-                            </View>
-                        ) : title}
+                        {subtitle ? <HeaderTitleStack title={title} subtitle={subtitle} subtitleStyle={headerSubtitleStyle} /> : title}
                     </View>
 
                     <View pointerEvents="box-none" style={[styles.rightContainer, title ? null : styles.rightContainerUntitled,
@@ -136,6 +127,15 @@ export const Header = React.memo((props: HeaderProps) => {
         </View>
     );
 });
+
+/** A bar's name over its quiet second line; the iPhone's own bar takes it as its `headerTitle`, having no subtitle. */
+export function HeaderTitleStack(props: Readonly<{ title: React.ReactNode; subtitle: string; subtitleStyle?: StyleProp<TextStyle> }>) {
+    const styles = stylesheet;
+    return <View testID="desktop-route-header-title-stack" style={styles.titleStack}>
+        {props.title}
+        <Text style={[styles.subtitle, props.subtitleStyle]} numberOfLines={1}>{props.subtitle}</Text>
+    </View>;
+}
 
 // Extended navigation options to support subtitle
 interface ExtendedNavigationOptions extends Partial<NativeStackHeaderProps['options']> {

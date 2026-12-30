@@ -237,7 +237,7 @@ export function ReviewOneByOne(props: Props): React.ReactElement {
                 should={groups.should.filter(row => open(row))} small={groups.small.filter(row => open(row)).length} onGo={setStepKey} />
                 : step.kind === 'small' ? <ScrollView contentContainerStyle={styles.small}>
                     <ItemGroup testID="review-one:small" title={t('reviewOneByOne.smallTitle', { count: groups.small.length })} description={groups.small.length > 1 ? t('reviewOneByOne.smallHint') : undefined}>
-                        {groups.small.map(row => <Item key={row.rowId} testID={`review-one:small:${row.rowId}`} title={row.finding.title} titleLines={1}
+                        {groups.small.map(row => <Item key={row.rowId} testID={`review-one:small:${row.rowId}`} title={row.finding.title} titleLines={2}
                             detail={open(row) || row.decision === null ? undefined : reviewFindingDecisionLabel(row.decision)}
                             onPress={() => props.onOpenFinding(row.rowId)} />)}
                     </ItemGroup>
