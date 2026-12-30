@@ -29,13 +29,16 @@ import { WorkflowAddBlockMenu, type WorkflowAddTestRepository } from '../editor/
 import { WorkflowBlockActionsMenu, type WorkflowBlockAction } from '../editor/WorkflowBlockActionsMenu';
 import { removeWorkflowBlockAction, type WorkflowBlockEditActionContext } from '../editor/workflowBlockEditActions';
 import { useWorkflowEditorSelector, type WorkflowEditorDraftStore } from '../editor/workflowEditorDraftStore';
+import type { WorkflowRunWindow } from '../library/workflowLibraryReads';
 import { WORKFLOW_BLOCK_KIND_GLYPH } from '../presentation/workflowBlockKindGlyph';
 import { useCalledWorkflowNames } from '../presentation/useCalledWorkflowNames';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { useWorkflowReferenceTitleRead } from '../presentation/workflowReferenceOptions';
 import { countWorkflowSuiteTests, describeWorkflowSuiteTestStatus, formatWorkflowSuiteCounts } from '../run/workflowSuiteResult';
 import { nameWorkflowTests } from '../run/workflowTestChoice';
-import { foldSuiteTestLines, projectSuiteTestLines, readSuiteRunTests, readSuiteTestEdits, type SuiteTestLine } from './workflowSuitePage';
+import type { WorkflowSuiteRunResults } from './useWorkflowSuiteRunResults';
+import { formatRunMoment } from './WorkflowSuiteLastRuns';
+import { foldSuiteTestLines, projectSuiteTestLines, readLatestSuiteTestResults, readSuiteRunTests, readSuiteTestEdits, type SuiteTestLine } from './workflowSuitePage';
 
 const readWholeDraft = (draft: WorkflowEditorDraft) => draft;
 const INDENT_PX = 24;
@@ -56,7 +59,7 @@ function RowMenu(props: Readonly<{ label: string; actions: readonly WorkflowBloc
     );
 }
 
-/** What the last finished Run said about one test; a repeated test says how many of its rows came to what. */
+/** What one Run said about one test; a repeated test says how many of its rows came to what. */
 function describeTestResult(results: readonly WorkflowSuiteMemberResultV1[]): Readonly<{ words: string | undefined; failed: boolean }> {
     const tests = readSuiteRunTests(results);
     if (tests.length !== 1) return { words: formatWorkflowSuiteCounts(countWorkflowSuiteTests(tests)), failed: tests.some((test) => test.status === 'failed') };
@@ -73,8 +76,9 @@ export function WorkflowSuiteTests(props: Readonly<{
     onOpenStep: (blockId: string, anchorRef: React.RefObject<View | null>) => void;
     onEditSteps: () => void;
     editable: boolean;
-    /** What the newest finished Run said, by test. */
-    lastResults: readonly WorkflowSuiteMemberResultV1[] | null;
+    /** The suite's Runs, newest first, and what the tests of the finished ones came to. */
+    runs: readonly Pick<WorkflowRunWindow['rows'][number], 'id' | 'summary'>[];
+    results: WorkflowSuiteRunResults;
     /** What a step still needs, once the page says so. */
     issues: ReadonlyMap<string, string>;
     composerScope: AuthoringComposerScope;
@@ -96,11 +100,13 @@ export function WorkflowSuiteTests(props: Readonly<{
     const names = React.useMemo(() => nameWorkflowTests(draft, calledNames), [calledNames, draft]);
     const [expanded, setExpanded] = React.useState(false);
     const listRef = React.useRef<View | null>(null);
-    const byTest = React.useMemo(() => {
-        const results = new Map<string, WorkflowSuiteMemberResultV1[]>();
-        for (const result of props.lastResults ?? []) results.set(result.blockId, [...results.get(result.blockId) ?? [], result]);
-        return results;
-    }, [props.lastResults]);
+    const latest = React.useMemo(() => readLatestSuiteTestResults(props.runs.map((run) => run.id), props.results), [props.results, props.runs]);
+    const newestRunId = props.runs.find((run) => props.results.has(run.id))?.id;
+    /** When a result was made that isn't the newest Run's. */
+    const olderMoment = (runId: string): string | null => {
+        const summary = runId === newestRunId ? null : props.runs.find((run) => run.id === runId)?.summary ?? null;
+        return summary === null ? null : formatRunMoment(Date.parse(summary.createdAt), Date.now());
+    };
 
     // A suite whose tests stand inside other steps (one repeated per item) is arranged in its steps' editor.
     const { adds, arranges } = React.useMemo(() => readSuiteTestEdits(draft), [draft]);
@@ -140,7 +146,8 @@ export function WorkflowSuiteTests(props: Readonly<{
         const name = lost && !block.name?.trim() ? t('workflowSuites.page.testUnavailable')
             : test ? names.get(block.id) ?? workflowBlockCardName(block, calledNames[block.id]) : workflowBlockCardName(block, calledNames[block.id]);
         const issue = props.issues.get(block.id);
-        const read = test ? byTest.get(block.id) : undefined;
+        const own = test ? latest.get(block.id) : undefined;
+        const read = own?.results;
         const result = read === undefined ? null : describeTestResult(read);
         const only = read?.length === 1 ? read[0]!.outcome : null;
         const mark = read === undefined ? null : describeWorkflowSuiteTestStatus(only ?? (result?.failed ? 'failed' : read.every((row) => row.outcome === 'passed') ? 'passed' : 'not_run'));
@@ -164,7 +171,7 @@ export function WorkflowSuiteTests(props: Readonly<{
                     : <Icon name={lost ? 'warning-circle' : test ? 'circle' : WORKFLOW_BLOCK_KIND_GLYPH[block.kind]} size={ICON_SIZE.sm} color={theme.colors.text.tertiary} />}
                 detail={result?.words}
                 detailStyle={result?.failed ? { color: theme.colors.state.danger.textForeground } : undefined}
-                accessibilityLabel={[name, subtitle, mark?.label ?? null].filter(Boolean).join(' · ')}
+                accessibilityLabel={[name, subtitle, mark?.label ?? null, own === undefined ? null : olderMoment(own.runId)].filter(Boolean).join(' · ')}
                 {...(props.editable ? {
                     rightElementOutsidePressable: true,
                     rightElement: <RowMenu label={name} actions={actionsOf(entry)} testID={`${props.testIDPrefix}-line-${block.id}-menu`} />,

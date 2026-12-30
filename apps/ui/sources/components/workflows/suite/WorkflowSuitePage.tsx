@@ -24,6 +24,7 @@ import { WorkflowSuiteStartingSteps } from './WorkflowSuiteStartingSteps';
 import { WorkflowSuiteTests } from './WorkflowSuiteTests';
 
 const NO_ISSUES: ReadonlyMap<string, string> = new Map();
+const NO_RUNS: WorkflowRunWindow['rows'] = [];
 const readPosts = (draft: WorkflowEditorDraft) => readWorkflowPullRequestPolicyV1(draft.pullRequests).posts;
 const readRepairs = (draft: WorkflowEditorDraft) => draft.automaticLocatorRepair !== false;
 const sameEntries = (left: ReadonlyMap<string, string>, right: ReadonlyMap<string, string>) => left.size === right.size
@@ -91,7 +92,7 @@ export function WorkflowSuitePage(props: Readonly<{
                 {/* A suite nobody saved yet has no Runs to speak of. */}
                 {runs === null ? null : <WorkflowSuiteLastRuns runs={runs} results={results} expanded={allRuns} onChangeExpanded={setAllRuns} testIDPrefix={prefix} />}
                 <WorkflowSuiteTests draftStore={draftStore} onChange={props.onChange} onBlockRemoved={props.onBlockRemoved} onSelect={props.onSelectBlock}
-                    onOpenStep={props.onOpenStep} onEditSteps={props.onEditSteps} editable={props.editable} lastResults={newest === undefined ? null : results.get(newest) ?? null}
+                    onOpenStep={props.onOpenStep} onEditSteps={props.onEditSteps} editable={props.editable} runs={runs?.rows ?? NO_RUNS} results={results}
                     issues={issues} composerScope={props.composerScope} currentWorkflowRef={currentWorkflowRef} accountLifetime={accountLifetime} testIDPrefix={`${prefix}-tests`}
                     {...(props.repository === undefined ? {} : { repository: props.repository })} />
                 <WorkflowSuiteStartingSteps draftStore={draftStore} issues={issues} onOpenStep={props.onOpenStep} testIDPrefix={`${prefix}-starting`} />

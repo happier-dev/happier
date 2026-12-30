@@ -23,7 +23,7 @@ import { readSuiteRunTests } from './workflowSuitePage';
 export const SHOWN_SUITE_RUNS = 3;
 
 /** "Today 02:00", "Yesterday 02:00", then the date with its time. */
-function formatRunMoment(at: number, now: number): string {
+export function formatRunMoment(at: number, now: number): string {
     const days = countCalendarDaysAgo(at, now);
     if (days > 1) return formatWithCachedDateTimeFormatter(at, undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
     return `${t(days <= 0 ? 'sessionHistory.today' : 'sessionHistory.yesterday')} ${formatWithCachedDateTimeFormatter(at, undefined, { timeStyle: 'short' })}`;

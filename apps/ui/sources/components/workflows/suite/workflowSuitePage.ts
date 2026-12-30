@@ -88,6 +88,29 @@ export function foldSuiteTestLines(lines: readonly SuiteTestLine[]): Readonly<{ 
     return { first: lines.slice(0, cut), rest: lines.slice(cut), tests };
 }
 
+/** Whether the test was up in that Run at all, rather than left out of it or never reached. */
+const cameUp = ({ outcome }: WorkflowSuiteMemberResultV1) => outcome !== 'skipped' && outcome !== 'not_run';
+
+export type SuiteTestLatest = Readonly<{ runId: string; results: readonly WorkflowSuiteMemberResultV1[] }>;
+
+/**
+ * Each test's own latest result, by test: what the newest Run it was up in said about it. A Run that left it out, or
+ * stopped before it, says nothing about it. `runIds` go from the newest Run to the oldest.
+ */
+export function readLatestSuiteTestResults(
+    runIds: readonly string[],
+    resultsByRun: ReadonlyMap<string, readonly WorkflowSuiteMemberResultV1[]>,
+): ReadonlyMap<string, SuiteTestLatest> {
+    const latest = new Map<string, SuiteTestLatest>();
+    for (const runId of runIds) {
+        const results = resultsByRun.get(runId) ?? [];
+        for (const blockId of new Set(results.filter(cameUp).map((result) => result.blockId))) {
+            if (!latest.has(blockId)) latest.set(blockId, { runId, results: results.filter((result) => result.blockId === blockId) });
+        }
+    }
+    return latest;
+}
+
 /** A finished Run's outcomes in the shape the shared counts and words read. */
 export function readSuiteRunTests(results: readonly WorkflowSuiteMemberResultV1[]): readonly WorkflowSuiteTest[] {
     return results.map((result, index) => ({

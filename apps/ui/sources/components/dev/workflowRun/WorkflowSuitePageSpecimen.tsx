@@ -47,14 +47,14 @@ function blocksOf(scene: Scene): WorkflowBlock[] {
 }
 
 const HOUR = 3_600_000;
-/** Finished Runs with their outcomes, and one that goes on: only the list and the rows, since their reads need a Home. */
+/** Finished Runs with their outcomes, one that ran the failed tests again, and one that goes on: only the list and the rows, since their reads need a Home. */
 function RunsScene() {
     const [expanded, setExpanded] = React.useState(false);
     const [draft, setDraft] = React.useState(() => ({ ...createWorkflowEditorDraft({ draftId: 'suite-runs', name: 'Shop tests', blocks: blocksOf('nightly') }), purpose: 'suite' as const }));
     const draftStore = useControlledWorkflowEditorDraftStore(draft);
     const { rows, results } = React.useMemo(() => {
-        const made = ([['r0', 'running', []], ['r1', 'failed', ['failed', 'not_set_up']], ['r2', 'succeeded', []], ['r3', 'failed', ['not_set_up', 'not_set_up']], ['r4', 'cancelled', ['not_run', 'not_run', 'not_run']]] as const).map(([id, state, odd], index) => {
-            const run = createWorkflowSuiteRunFixture({ id, state, tests: NAMES.map((name, at) => ({ id: `t${at}`, name, outcome: odd[at] ?? (at === 5 && id === 'r1' ? 'flaky' : 'passed') })) });
+        const made = ([['r0', 'running', []], ['again', 'failed', ['passed', 'not_set_up']], ['r1', 'failed', ['failed', 'not_set_up']], ['r2', 'succeeded', []], ['r3', 'failed', ['not_set_up', 'not_set_up']], ['r4', 'cancelled', ['not_run', 'not_run', 'not_run']]] as const).map(([id, state, odd], index) => {
+            const run = createWorkflowSuiteRunFixture({ id, state, tests: NAMES.map((name, at) => ({ id: `t${at}`, name, outcome: odd[at] ?? (id === 'again' ? 'not_chosen' : at === 5 && id === 'r1' ? 'flaky' : 'passed') })) });
             const createdAt = new Date(Date.now() - (index * 21 + 1) * HOUR);
             return { id, results: run.memberResults, summary: { ...run.run, createdAt: createdAt.toISOString(),
                 finishedAt: state === 'running' ? null : new Date(createdAt.getTime() + 108_000).toISOString() } };
@@ -69,7 +69,7 @@ function RunsScene() {
                 <ListPresentationProvider value="page" pageInsets="contained">
                     <WorkflowSuiteLastRuns runs={runs} results={results} expanded={expanded} onChangeExpanded={setExpanded} testIDPrefix="suite" />
                     <WorkflowSuiteTests draftStore={draftStore} onChange={(next) => setDraft(next as never)} onBlockRemoved={undefined} onSelect={() => {}} onOpenStep={() => {}} onEditSteps={() => {}}
-                        editable lastResults={results.get('r1')!} issues={new Map()} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
+                        editable runs={rows} results={results} issues={new Map()} composerScope={{ kind: 'machine', machineId: MACHINE.id }}
                         currentWorkflowRef={null} accountLifetime={null} testIDPrefix="suite-tests" />
                 </ListPresentationProvider>
             </View>
