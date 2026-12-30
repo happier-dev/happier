@@ -1546,12 +1546,12 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         if (placed?.refreshFailures) refreshFailures.push(...placed.refreshFailures);
         if (sendReadUpdate && !operationLifetime.signal?.aborted
             && (projected.groups.length || projected.hiddenSources.length || refreshFailures.length)) {
-          const update: Extract<DaemonProviderModelProjectionResponseV1, { status: 'success' }> = {
+          const update = DaemonProviderModelProjectionResponseV1Schema.parse({
             status: 'success', agentTargetKey: request.agentTargetKey,
             groups: projected.groups,
             ...(projected.hiddenSources.length ? { hiddenSources: projected.hiddenSources } : {}),
             ...(refreshFailures.length ? { refreshFailures } : {}),
-          };
+          });
           // The terminal projection remains authoritative if a continuation is lost.
           void sendReadUpdate(update).catch(() => {});
         }
