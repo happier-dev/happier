@@ -516,7 +516,7 @@ export async function buildArtifactDirective(params: Readonly<{
             artifactId: row.id, header: opened.header, revision: expectedRevision,
         }) ? retargetWorkflowDefinitionArtifactHeaderV1({
             artifactId: row.id, header: opened.header, expectedRevision,
-            nextRevision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 },
+            nextRevision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion },
         }) : opened.header;
         const binaryBodies = [body, ...revisions.map(revision => revision.body)]
             .map(body => body.body).filter(body => body !== null && typeof body === 'object');
@@ -609,8 +609,6 @@ export async function buildArtifactDirective(params: Readonly<{
                 expectedProvenance: row.provenance ?? null,
                 expectedProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
                 provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
-                    mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance }),
-                retainedHeadProvenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                     mode: 'plain', artifactId: row.id, bodyVersion: row.bodyVersion, provenance: opened.provenance }),
                 provenanceDataEncryptionKey: null,
                 recipientKeyEnvelopes: [],
@@ -659,8 +657,6 @@ export async function buildArtifactDirective(params: Readonly<{
             expectedProvenance: row.provenance ?? null,
             expectedProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey ?? null,
             provenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
-                mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion + 1, provenance: opened.provenance, dataKey: provenanceDataKey }),
-            retainedHeadProvenance: opened.provenance === undefined ? null : await sealArtifactPrivateRevisionMetadata({
                 mode: 'e2ee', artifactId: row.id, bodyVersion: row.bodyVersion, provenance: opened.provenance, dataKey: provenanceDataKey }),
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
             recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({

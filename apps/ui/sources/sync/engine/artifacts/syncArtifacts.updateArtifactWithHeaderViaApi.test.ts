@@ -30,6 +30,52 @@ const homes = createHomeGovernanceHarness();
 afterEach(() => homes.reset());
 
 describe('updateArtifactWithHeaderViaApi', () => {
+  it('seals a body-only edit with the recovered Artifact key and the matching header and body versions', async () => {
+    const artifactId = 'a786219c-cffc-4d35-9bc5-cd52dd4ef5e1';
+    const encryption = await Encryption.create(new Uint8Array(32).fill(81));
+    const previousKey = new Uint8Array(32).fill(82);
+    const currentKey = new Uint8Array(32).fill(83);
+    const wrap = async (key: Uint8Array) => encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'artifact' }));
+    const previousEnvelope = await wrap(previousKey);
+    const codec = new ArtifactEncryption(currentKey);
+    const currentEnvelope = await wrap(currentKey);
+    const excerpt = 'a'.repeat(600);
+    const header = { title: 'Document', excerpt };
+    const previousBody = `${excerpt}Before`;
+    const body = `${excerpt}After`;
+    const current: DecryptedArtifact = {
+      id: artifactId, title: header.title, header, rawHeader: header, body: previousBody,
+      ownerAccountId: 'owner', access: 'owner', storageMode: 'e2ee', isDecrypted: true,
+      headerVersion: 5, seq: 1, createdAt: 1, updatedAt: 1,
+      storageIdentity: { contentKeyEnvelope: previousEnvelope, provenanceKeyEnvelope: null },
+    };
+    const retainedHeader = { ...header, title: 'Renamed' };
+    const storedHeader = await codec.encryptHeader(retainedHeader);
+    const storedBody = await codec.encryptBody({ body: previousBody });
+    const artifactDataKeys: ArtifactDataKeyCache = new Map([[artifactId, { envelope: previousEnvelope, dataKey: previousKey }]]);
+    const request = async (path: string) => {
+      expect(path).toBe(`/v1/artifacts/${artifactId}`);
+      return Response.json({ id: artifactId, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
+        dataEncryptionKey: currentEnvelope, header: storedHeader, body: storedBody,
+        headerVersion: 7, bodyVersion: 3, seq: 1, createdAt: 1, updatedAt: 1 });
+    };
+    const submitUpdate = vi.fn(async (_write: ArtifactUpdateRequest) => ({ success: true as const, bodyVersion: 4 }));
+    const publish = vi.fn();
+    const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
+    await updateArtifactWithHeaderViaApi({
+      credentials: { token: createAccountTokenForTests('owner') }, artifactId, header, body, savedBy: null,
+      encryption, artifactDataKeys, request, submitUpdate, getArtifact: () => current, updateArtifact: publish,
+    });
+    expect(submitUpdate).toHaveBeenCalledOnce();
+    const [write] = submitUpdate.mock.calls[0]!;
+    expect(write.header).toBeUndefined();
+    expect(write).toMatchObject({ expectedHeaderVersion: 7, expectedBodyVersion: 3 });
+    await expect(codec.decryptBody(write.body!)).resolves.toMatchObject({ body });
+    expect(publish.mock.calls[0]?.[0]).toMatchObject({
+      headerVersion: 7, bodyVersion: 4, title: retainedHeader.title, rawHeader: retainedHeader,
+      storageIdentity: { contentKeyEnvelope: currentEnvelope, header: storedHeader },
+    });
+  });
   it('refuses private pins with only an active public link and preserves safe writes when its audience cannot be observed', async () => {
     const surface = { serverId: 'home', accountId: 'owner', owner: { kind: 'workBoard', boardId: 'board' } } as const;
     const instance = { v: 1, id: 'copy', definition: { kind: 'artifact', artifactId: 'private-definition' }, bindings: {} } as const;
@@ -257,7 +303,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const source = { machineId: 'laptop', sha: 'a'.repeat(64), sessionId: 'maker', path: 'sale/index.html' };
     let current: DecryptedArtifact = { id: artifactId, ownerAccountId: 'owner', access: 'owner', title: 'Sale page', rawHeader: { title: 'Sale page' },
       header: { title: 'Sale page' }, body: 'Before', provenance: { savedBy: maker, source }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      storageMode: mode, isDecrypted: true };
+      storageMode: mode, isDecrypted: true,
+      ...(mode === 'e2ee' && { storageIdentity: { contentKeyEnvelope: 'own-copy', provenanceKeyEnvelope: 'own-details-copy' } }),
+    };
     const writes: ArtifactUpdateRequest[] = [];
     const { updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
     const save = (input: Pick<Parameters<typeof updateArtifactWithHeaderViaApi>[0], 'body' | 'checks' | 'savedBy'>) => updateArtifactWithHeaderViaApi({
@@ -327,6 +375,7 @@ describe('updateArtifactWithHeaderViaApi', () => {
       updatedAt: 1,
       storageMode: 'e2ee',
       isDecrypted: true,
+      storageIdentity: { contentKeyEnvelope: ownerEnvelope, provenanceKeyEnvelope: null },
     };
     const calls: string[] = [];
     let lastWrite: ArtifactUpdateRequest | undefined;
@@ -362,7 +411,9 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const artifactDataKeys: ArtifactDataKeyCache = new Map(mode === 'e2ee'
       ? [['document', { envelope: 'cached-key', dataKey }]] : []);
     let current: DecryptedArtifact = { id: 'document', title: 'File', header: { title: 'File' }, rawHeader: { title: 'File' },
-      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true };
+      body: fileReference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1, storageMode: mode, isDecrypted: true,
+      ...(mode === 'e2ee' && { storageIdentity: { contentKeyEnvelope: 'cached-key', provenanceKeyEnvelope: null } }),
+    };
     const writes: Readonly<{ path: string; request: ArtifactUpdateRequest }>[] = [];
     let storedFile = true;
     // Captured HTTP models the required binary-head admission contract, not verified current server behavior.
@@ -421,12 +472,15 @@ describe('updateArtifactWithHeaderViaApi', () => {
     const dataKey = mode === 'e2ee' ? ArtifactEncryption.generateDataEncryptionKey() : null;
     const artifactDataKeys: ArtifactDataKeyCache = new Map();
     const artifactId = 'document';
-    if (dataKey && encryption) artifactDataKeys.set(artifactId, { envelope: encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })), dataKey });
+    const keyEnvelope = dataKey && encryption ? encodeBase64(await encryption.encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact' })) : undefined;
+    if (dataKey && keyEnvelope) artifactDataKeys.set(artifactId, { envelope: keyEnvelope, dataKey });
     const reference: ArtifactBlobReferenceV1 = { blobId: 'b6a4bb92-8b93-4b18-b8b4-230041388a62',
       mime: 'application/zip', sizeBytes: 3, sha256: hashArtifactBinaryContent(new Uint8Array([1, 2, 3])) };
     const current: DecryptedArtifact = { id: artifactId, header: { title: 'File' }, rawHeader: { title: 'File' },
       title: 'File', body: reference, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
-      storageMode: mode, isDecrypted: true };
+      storageMode: mode, isDecrypted: true,
+      ...(keyEnvelope && { storageIdentity: { contentKeyEnvelope: keyEnvelope, provenanceKeyEnvelope: null } }),
+    };
     const updated: DecryptedArtifact[] = [];
     const request = async (path: string, init?: RequestInit) => {
       expect(path).toBe(`/v1/artifacts/${artifactId}/content/binary`);
@@ -497,6 +551,8 @@ describe('updateArtifactWithHeaderViaApi', () => {
       createdAt: 0,
       updatedAt: 0,
       isDecrypted: true,
+      storageMode: 'e2ee',
+      storageIdentity: { contentKeyEnvelope: 'envelope-a1', provenanceKeyEnvelope: null },
     };
 
     const updated: DecryptedArtifact[] = [];

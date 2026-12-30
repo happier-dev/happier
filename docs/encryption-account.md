@@ -2856,16 +2856,15 @@ switch until the queue drains.
 
 Account mode changes go through `POST /v1/account/encryption/migrate`.
 The Account encryption PATCH accepts only key enrollment operations.
-In 0.3 development, the Artifact conversion advances the header and body
-versions so existing readers refresh and pre-switch edits conflict. The same
-transaction retains the former head with the converted body, the original
-writer and timestamp, and provenance sealed for that version. This adds a
-history entry and charges its body and provenance bytes to the existing storage
-budget. Both versions use the same converted blob. A switch keeps all available
-versions even at the configured retention count. An ordinary save or trim
-applies the existing retention policy. The mode-switch App producer and Home
-schema ship together so the request includes the former head’s provenance when
-present. The converted Artifact head keeps its last edit time.
+In 0.3 development, a mode switch converts Artifact heads and saved versions
+in place. It advances the header version so readers refresh and pre-switch
+edits conflict. Each body keeps its version number, writer, and edit time.
+Provenance stays bound to its own body version. History and retention are
+unchanged. The existing storage budget applies to the converted bytes, including
+any change from sealing the content.
+Hosted Data View consent is withdrawn by the switch. New consent can publish
+from the same body version. An edit still requires consent for the newer body
+version.
 In 0.3 development, the Account holding a Deployment Version converts its
 stored content even after the author loses deploy access or the Environment is
 deleted. When switching to E2EE, the App requests the Version's current
@@ -2875,7 +2874,9 @@ Ordinary reads and recipient census keep their deploy access rules.
 A mode switch uses the existing pending Deploy cancellation in the same
 transaction for Environments owned by the Account. A waiting intent uses the
 Environment's Artifact content mode, so a new Deploy captures the intent again
-after the switch. Team Environments keep their own custody. The switch also
+after the switch. When the Environment's content head moves, its revision also
+advances so a Hosted Events body prepared under the old key conflicts. Team
+Environments keep their own custody. The switch also
 withdraws the Account's hosted Workflow arms through the existing withdrawal
 owner.
 

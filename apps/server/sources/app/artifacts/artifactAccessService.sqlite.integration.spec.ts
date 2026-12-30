@@ -2148,6 +2148,7 @@ describe("Artifact document grants (real SQLite)", () => {
             const provenance = privacyKit.encodeBase64(await sealSessionDataKeyBundleV0(privateMetadata, privateKey));
             const save = await app.inject({ method: "POST", url, headers, payload: {
                 body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ prompt: "After" }, contentKey)),
+                expectedHeaderVersion: 1,
                 expectedBodyVersion: bodyVersion - 1, provenance,
             } });
             expect(save.statusCode, save.body).toBe(200);
@@ -2311,12 +2312,10 @@ describe("Artifact document grants (real SQLite)", () => {
         expect(await db.accountChange.count({ where: { accountId: recipients[1]!.id, kind: 'artifact', entityId: artifact.id } })).toBe(1);
         expect(await db.accountChange.count({ where: { accountId: recipients[2]!.id, kind: 'artifact', entityId: artifact.id } })).toBe(0);
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "plain", directive: {
-            action: "migrate", items: [{ artifactId: artifact.id, expectedHeaderVersion: 2, expectedBodyVersion: 2,
+            action: "migrate", items: [{ artifactId: artifact.id, expectedHeaderVersion: 2, expectedBodyVersion: 1,
                 expectedDataEncryptionKey: directive.items[0]!.dataEncryptionKey,
                 header: encodePlainArtifactStoredContent({ title: 'Shared' }), body: encodePlainArtifactStoredContent({ body: 'Content' }),
-                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [],
-                revisions: [{ bodyVersion: 1, expectedBody: directive.items[0]!.body,
-                    body: encodePlainArtifactStoredContent({ body: 'Content' }) }] }],
+                dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], blobs: [], revisions: [] }],
         } }))).toEqual({ status: "applied" });
         expect(await bodyWriter()).toBe(recipients[0]!.id);
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);

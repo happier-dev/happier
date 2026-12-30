@@ -1243,7 +1243,7 @@ describe("account encryption migration .7 SQLite matrix", () => {
         }
     });
 
-    it.each(['text', 'binary'] as const)("preserves retained Artifact %s bodies through plain to E2EE to plain transitions and exact replay", async kind => {
+    it.each(['text', 'binary'] as const)("preserves retained Artifact %s bodies through repeated Account mode changes and exact replay", async kind => {
         harness.resetEnv({
             HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
             HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT: "1",
@@ -1267,11 +1267,21 @@ describe("account encryption migration .7 SQLite matrix", () => {
         const sealPlain = (field: "header" | "body", value: string) => storePlainArtifactDbBytes({
             accountId: account.id, artifactId, field, content: Buffer.from(value, "base64"),
         })!;
+        const writtenAt = new Date(2345);
+        const storedPlainHeader = sealPlain("header", plainHeader);
+        const storedPlainBody = sealPlain("body", plainBody);
+        const storedPlainRevision = sealPlain("body", plainRevision);
+        const textBytes = storedPlainHeader.byteLength + storedPlainBody.byteLength + storedPlainRevision.byteLength;
+        if (kind === 'text') {
+            const textLimit = textBytes + Math.floor(storedPlainBody.byteLength / 2);
+            process.env.HAPPIER_ARTIFACT_DOCUMENT_LIMIT_BYTES = String(textLimit);
+            process.env.HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES = String(textLimit);
+        }
         await db.artifact.create({ data: { id: artifactId, accountId: account.id,
-            header: sealPlain("header", plainHeader), body: sealPlain("body", plainBody),
+            header: storedPlainHeader, body: storedPlainBody, bodyWrittenBy: account.id, updatedAt: writtenAt,
             headerVersion: 1, bodyVersion: 3, dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),
             currentBlobId: kind === 'binary' ? privateBlobs[0]!.blobId : null,
-            revisions: { create: [{ bodyVersion: 1, body: sealPlain("body", plainRevision), createdAt: new Date(1234),
+            revisions: { create: [{ bodyVersion: 1, body: storedPlainRevision, createdAt: new Date(1234),
                 blobId: kind === 'binary' ? privateBlobs[1]!.blobId : null }] },
         } });
         if (kind === 'binary') for (const blob of privateBlobs) {
@@ -1287,12 +1297,19 @@ describe("account encryption migration .7 SQLite matrix", () => {
             purpose: 'artifact', dataKey: new Uint8Array(32).fill(27), randomBytes: retained.randomBytes,
             recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(retained.enrollment.binding) },
         })).encryptedDataKey;
-        const encryptedHeader = privacyKit.encodeBase64(new Uint8Array([2, 11, 12]));
-        const encryptedBody = privacyKit.encodeBase64(new Uint8Array([2, 21, 22]));
-        const encryptedRevision = privacyKit.encodeBase64(new Uint8Array([2, 31, 32]));
+        // In either encoding the text Artifact uses more than half its budget
+        // with enough space for only half a copy of the current body.
+        const opaqueVersion = (marker: number, storedPlainSize: number) => {
+            const bytes = new Uint8Array(kind === 'text' ? storedPlainSize : 3).fill(marker);
+            bytes[0] = 2;
+            return privacyKit.encodeBase64(bytes);
+        };
+        const encryptedHeader = opaqueVersion(11, storedPlainHeader.byteLength);
+        const encryptedBody = opaqueVersion(21, storedPlainBody.byteLength);
+        const encryptedRevision = opaqueVersion(31, storedPlainRevision.byteLength);
         const app = createTestApp();
         try {
-            for (const toMode of ["e2ee", "plain"] as const) {
+            for (const toMode of ["e2ee", "plain", "e2ee"] as const) {
                 const sourceAccount = await db.account.findUniqueOrThrow({ where: { id: account.id } });
                 const source = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { revisions: true } });
                 const fingerprints = deriveAccountEncryptionMigrationKeyFingerprints(sourceAccount);
@@ -1332,7 +1349,16 @@ describe("account encryption migration .7 SQLite matrix", () => {
                 expect(response.statusCode, response.body).toBe(200);
                 const committed = await db.artifact.findUniqueOrThrow({ where: { id: artifactId }, include: { revisions: true } });
                 expect(committed.revisions).toHaveLength(1);
+                expect(committed).toMatchObject({
+                    headerVersion: source.headerVersion + 1, bodyVersion: 3, updatedAt: writtenAt, bodyWrittenBy: account.id,
+                });
+                expect(privacyKit.encodeBase64(openArtifactStoredContentBytes({ accountId: account.id, artifactId,
+                    mode: toMode, field: "body", dataEncryptionKey: committed.dataEncryptionKey, content: committed.body })!))
+                    .toBe(toMode === "plain" ? plainBody : encryptedBody);
                 const revision = committed.revisions[0]!;
+                if (kind === 'text') {
+                    expect(committed.header.byteLength + committed.body.byteLength + revision.body.byteLength).toBe(textBytes);
+                }
                 expect(revision.bodyVersion).toBe(1);
                 expect(revision.createdAt).toEqual(new Date(1234));
                 expect(privacyKit.encodeBase64(openArtifactStoredContentBytes({ accountId: account.id, artifactId,

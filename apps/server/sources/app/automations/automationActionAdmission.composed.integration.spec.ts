@@ -126,7 +126,7 @@ describe("Action occurrence admission through the real router", () => {
             const rejected = await write(stale);
             expect(rejected.statusCode, rejected.body).toBe(409);
             expect(await db.automationTrigger.count({ where: { automationId } })).toBe(0);
-            const admitted = await write({ t: 'workflow', revision: { headerVersion: 2, bodyVersion: 2 }, content: { t: 'encrypted', c: 'sealed-with-current-workflow-key' } });
+            const admitted = await write({ t: 'workflow', revision: { headerVersion: 2, bodyVersion: 1 }, content: { t: 'encrypted', c: 'sealed-with-current-workflow-key' } });
             expect(admitted.statusCode, admitted.body).toBe(200);
         } finally { await app.close(); }
     });

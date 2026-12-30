@@ -2363,6 +2363,12 @@ function stableStringifyJsonValue(value: unknown): string {
     return `{${keys.map((k) => `${JSON.stringify(k)}:${stableStringifyJsonValue(obj[k])}`).join(',')}}`;
 }
 
+function artifactUpdateVersionMismatch(writeUncommitted: boolean) {
+    return Object.assign(new Error('Artifact was modified by another client. Please refresh and try again.'), {
+        code: 'version_mismatch', ...(writeUncommitted ? { writeCommitted: false as const } : {}),
+    });
+}
+
 export async function updateArtifactWithHeaderViaApi(params: {
     approvalProfileRulesChange?: ApprovalProfileRulesChangeV1;
     authorityCeiling?: 'account_automation';
@@ -2412,17 +2418,19 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const needsPrivateMetadata = currentArtifact.body === undefined && !Object.hasOwn(currentArtifact, 'provenance');
     let recoveredArtifact: Artifact | undefined;
 
-    // Get the data encryption key from memory for encrypted artifacts only.
-    let dataEncryptionKey = artifactDataKeys.get(artifactId)?.dataKey;
+    const cachedDataKey = artifactDataKeys.get(artifactId);
+    let dataEncryptionKey = cachedDataKey?.envelope === currentArtifact.storageIdentity?.contentKeyEnvelope
+        ? cachedDataKey?.dataKey : undefined;
     let storageMode = currentArtifact.storageMode ?? (dataEncryptionKey ? 'e2ee' : undefined);
-
-    // Determine current versions
-    let headerVersion = params.expectedRevision?.headerVersion ?? currentArtifact.headerVersion;
-    let bodyVersion = params.expectedRevision?.bodyVersion ?? currentArtifact.bodyVersion;
+    let headerVersion = currentArtifact.headerVersion;
+    let bodyVersion = currentArtifact.bodyVersion;
+    const matchesExpectedRevision = () => !params.expectedRevision
+        || (headerVersion === params.expectedRevision.headerVersion && bodyVersion === params.expectedRevision.bodyVersion);
 
     if (
         headerVersion === undefined
         || bodyVersion === undefined
+        || !matchesExpectedRevision()
         || storageMode === undefined
         || (storageMode === 'e2ee' && !dataEncryptionKey)
         || needsPrivateMetadata
@@ -2430,29 +2438,19 @@ export async function updateArtifactWithHeaderViaApi(params: {
         const fullArtifact = await fetchArtifactApi(credentials, artifactId, { request: params.request,
             readTransport: params.readTransport, signal: params.signal, fresh: true });
         recoveredArtifact = fullArtifact;
-        // Key recovery must never rebase the full CAS token supplied by the caller.
-        if (!params.expectedRevision) {
-            headerVersion = fullArtifact.headerVersion;
-            bodyVersion = fullArtifact.bodyVersion;
+        headerVersion = fullArtifact.headerVersion;
+        bodyVersion = fullArtifact.bodyVersion;
+        if (!matchesExpectedRevision()) {
+            throw artifactUpdateVersionMismatch(true);
         }
         storageMode = isPlainArtifactDataKeyMarker(fullArtifact.dataEncryptionKey) ? 'plain' : 'e2ee';
-
-        if (storageMode === 'plain') {
-            await resolveArtifactDataKey({ artifact: fullArtifact, credentials, encryption, artifactDataKeys,
-                workClass: 'interactive' });
-        }
-        // Decrypt and store the data encryption key if we don't have it
+        dataEncryptionKey = await resolveArtifactDataKey({
+            artifact: fullArtifact, credentials,
+            encryption: storageMode === 'e2ee' ? requireArtifactEncryption(encryption) : encryption,
+            artifactDataKeys, workClass: 'interactive',
+        }) ?? undefined;
         if (storageMode === 'e2ee' && !dataEncryptionKey) {
-            const decryptedKey = await resolveArtifactDataKey({
-                artifact: fullArtifact,
-                encryption: requireArtifactEncryption(encryption),
-                artifactDataKeys,
-                workClass: 'interactive',
-            });
-            if (!decryptedKey) {
-                throw new Error('Failed to decrypt encryption key');
-            }
-            dataEncryptionKey = decryptedKey;
+            throw new Error('Failed to decrypt encryption key');
         }
         if (needsPrivateMetadata) currentProvenance = await openArtifactProvenance({ ...params,
             artifact: fullArtifact, mode: storageMode });
@@ -2461,9 +2459,19 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (!storageMode) {
         throw new Error('Artifact storage mode is unavailable');
     }
-    const restoredFromBodyVersion = readArtifactUpdateRestoreSourceV1(currentArtifact.rawHeader?.kind, rawHeader.kind, params.restoredFromBodyVersion);
+    // A caller-supplied replacement is authoritative even when an old cache lacks raw metadata.
+    const writesHeader = params.expectedRevision !== undefined || !currentArtifact.rawHeader
+        || stableStringifyJsonValue(rawHeader) !== stableStringifyJsonValue(currentArtifact.rawHeader);
+    const retainedHeader = recoveredArtifact && !writesHeader
+        ? dataEncryptionKey
+            ? await openArtifactListHeader({ artifact: recoveredArtifact, dataKey: dataEncryptionKey, artifactDataKeys })
+            : decodePlainArtifactHeaderRaw(recoveredArtifact.header)
+        : rawHeader;
+    if (!retainedHeader) throw new HappyError('Artifact header is unavailable', false, { code: 'content_unavailable' });
+    const normalizedHeader = projectArtifactHeaderForDisplay(retainedHeader);
+    const restoredFromBodyVersion = readArtifactUpdateRestoreSourceV1(currentArtifact.rawHeader?.kind, retainedHeader.kind, params.restoredFromBodyVersion);
     const written = artifactRevisionProvenance(credentials, params.savedBy, restoredFromBodyVersion, currentProvenance?.source, params.checks);
-    const provenance = preserveSkillCreatorV1({ header: rawHeader, isCreate: false, currentProvenance, provenance: written });
+    const provenance = preserveSkillCreatorV1({ header: retainedHeader, isCreate: false, currentProvenance, provenance: written });
     // A header save leaves the version as it is; only what its maker checked since is added to its private details.
     const checkedProvenance = headerOnly && params.checks && currentProvenance && written
         ? recordArtifactVersionChecksV1(currentProvenance, params.checks, written.savedBy, Date.now()) : undefined;
@@ -2485,13 +2493,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     const updateRequest: ArtifactUpdateRequest = {};
     let privateMetadata: Awaited<ReturnType<typeof prepareArtifactProvenanceWrite>> | undefined;
 
-    const normalizedHeader = projectArtifactHeaderForDisplay(rawHeader);
-    // A complete caller-supplied replacement is authoritative even when an old
-    // cache lacks raw metadata. Presentation normalization cannot prove a no-op.
-    const shouldUpdateHeader = !currentArtifact.rawHeader
-        || stableStringifyJsonValue(rawHeader) !== stableStringifyJsonValue(currentArtifact.rawHeader);
-
-    if (params.expectedRevision || shouldUpdateHeader) {
+    if (writesHeader) {
         updateRequest.header = storageMode === 'plain'
             ? encodePlainArtifactStoredContent(rawHeader)
             : await sealArtifactHeader(artifactEncryption!, artifactId, rawHeader, await readStoredSealedFor(artifactEncryption!, currentArtifact,
@@ -2523,6 +2525,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         updateRequest.body = storageMode === 'plain'
             ? encodePlainArtifactStoredContent(envelope)
             : await artifactEncryption!.encryptBody(envelope);
+        updateRequest.expectedHeaderVersion = headerVersion;
         updateRequest.expectedBodyVersion = bodyVersion;
         if (body !== null && typeof body === 'object') {
             updateRequest.blob = { blobId: body.blobId,
@@ -2547,7 +2550,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         const publication = readApprovalTranscriptVisualPublicationV1({ artifactId, approval });
         if (publication) updateRequest.transcriptVisualPublication = publication;
     }
-    const kind = tryDeriveArtifactStoredKindV1(rawHeader);
+    const kind = tryDeriveArtifactStoredKindV1(retainedHeader);
     if (kind !== undefined) updateRequest.kind = kind;
     if (params.memoryDecisionSource) updateRequest.memoryDecisionSource = params.memoryDecisionSource;
     throwIfAborted(params.signal);
@@ -2559,9 +2562,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     if (!response.success) {
         // Handle version mismatch
         if (response.error === 'version-mismatch') {
-            throw Object.assign(new Error('Artifact was modified by another client. Please refresh and try again.'), {
-                code: 'version_mismatch', ...(response.writeCommitted === false ? { writeCommitted: false as const } : {}),
-            });
+            throw artifactUpdateVersionMismatch(response.writeCommitted === false);
         }
         throw new Error('Failed to update artifact');
     }
@@ -2572,6 +2573,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
     // grant projection can change while the write is in flight.
     const published = getArtifact(artifactId);
     const grantProjection = published?.access === undefined ? currentArtifact : published;
+    const storageIdentity = recoveredArtifact ? artifactStorageIdentity(recoveredArtifact) : currentArtifact.storageIdentity;
     const updatedArtifact: DecryptedArtifact = {
         ...currentArtifact,
         access: grantProjection.access,
@@ -2585,9 +2587,9 @@ export async function updateArtifactWithHeaderViaApi(params: {
         sharedWithOthers: (published ?? currentArtifact).sharedWithOthers,
         hasOpenDesignPreviewLink: grantProjection.hasOpenDesignPreviewLink,
         hasOpenLinkedPublication: grantProjection.hasOpenLinkedPublication,
-        ...deriveArtifactKindV1(rawHeader),
+        ...deriveArtifactKindV1(retainedHeader),
         header: normalizedHeader,
-        rawHeader,
+        rawHeader: retainedHeader,
         title: normalizedHeader.title,
         sessions: normalizedHeader.sessions,
         draft: normalizedHeader.draft,
@@ -2600,8 +2602,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         isDecrypted: true,
         availability: { kind: 'available' },
         storageMode,
-        ...(updateRequest.header !== undefined && currentArtifact.storageIdentity
-            ? { storageIdentity: { ...currentArtifact.storageIdentity, header: updateRequest.header } } : {}),
+        ...(storageIdentity && { storageIdentity: { ...storageIdentity, header: updateRequest.header ?? storageIdentity.header } }),
     };
 
     updateArtifact(updatedArtifact, response);

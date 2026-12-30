@@ -596,8 +596,6 @@ const AccountEncryptionMigrateArtifactItemSchema = lazyZodSchema(() => z.strictO
     expectedProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     expectedProvenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     provenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
-    // The converted body is shared with the new head. Provenance is bound to the former body version.
-    retainedHeadProvenance: z.optional(z.nullable(z.string().check(z.minLength(1)))),
     provenanceDataEncryptionKey: z.optional(z.nullable(z.string().check(z.minLength(1), z.maxLength(16_384)))),
     recipientKeyEnvelopes: ArtifactRecipientKeyEnvelopesV1Schema,
     blobs: z.array(z.strictObject({

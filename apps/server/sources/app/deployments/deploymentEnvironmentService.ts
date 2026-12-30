@@ -1013,7 +1013,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         const telemetryFunnel = applyDeploymentTelemetryFunnelPatchV1(content.content.telemetryFunnel, hostedFunnel);
         if (!telemetryFunnel) return deploymentFailure('deployment_conflict');
         const updated = await updateDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission, reference, {
-            expectedBodyVersion: reference.contentBodyVersion,
+            expectedHeaderVersion: reference.contentHeaderVersion, expectedBodyVersion: reference.contentBodyVersion,
             body: encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(
                 JSON.stringify({ ...content.content, telemetryFunnel }), content.artifactOwner,
                 deploymentContentSavedBy(actorAccountId, authentication),
@@ -1115,7 +1115,8 @@ export async function setDeploymentHostedTelemetryInTx(tx: Tx, actorAccountId: s
         deploymentContentSavedBy(actorAccountId, authentication),
     )) : sealed!.body;
     const update = await updateDeploymentStoredContentInTx(tx, actorAccountId, admission, row, {
-        expectedBodyVersion: row.contentBodyVersion, body,
+        // The admitted Environment revision identifies the Artifact reference used by the hosted Events preparer.
+        expectedHeaderVersion: row.contentHeaderVersion, expectedBodyVersion: row.contentBodyVersion, body,
     }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, [], undefined, content.content ? true : undefined);
     if (!update.ok) return update;
     const changed = await tx.deploymentEnvironment.updateMany({ where: { id: row.id, revision: row.revision }, data: {

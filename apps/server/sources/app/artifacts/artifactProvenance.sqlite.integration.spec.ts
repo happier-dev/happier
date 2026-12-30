@@ -81,23 +81,22 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const item = { artifactId: id, expectedHeaderVersion: 1, expectedBodyVersion: 1,
             expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, expectedProvenance: additive,
             expectedProvenanceDataEncryptionKey: null, header, body, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-            provenance: encodePlainArtifactStoredContent(metadata(2)), provenanceDataEncryptionKey: null,
-            retainedHeadProvenance: encodePlainArtifactStoredContent(metadata(1)),
+            provenance: encodePlainArtifactStoredContent(metadata(1)), provenanceDataEncryptionKey: null,
             revisions: [], recipientKeyEnvelopes: [], blobs: [] };
         const directive = { action: 'migrate', items: [item] } satisfies AccountEncryptionMigrateArtifactsDirective;
         const invalidDirective = { ...directive, items: [{ ...item,
-            provenance: encodePlainArtifactStoredContent({ ...metadata(2), future: true }) }] };
+            provenance: encodePlainArtifactStoredContent({ ...metadata(1), future: true }) }] };
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
             fromMode: 'plain', toMode: 'plain', directive: invalidDirective }))).toEqual({ status: 'invalid_content' });
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
-            fromMode: 'plain', toMode: 'plain', directive: { ...directive, items: [{ ...item, retainedHeadProvenance: item.provenance }] },
+            fromMode: 'plain', toMode: 'plain', directive: { ...directive, items: [{ ...item, provenance: encodePlainArtifactStoredContent(metadata(2)) }] },
         }))).toEqual({ status: 'invalid_content' });
         expect((await db.artifact.findUniqueOrThrow({ where: { id } })).bodyVersion).toBe(1);
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id,
             fromMode: 'plain', toMode: 'plain', directive }))).toEqual({ status: 'applied' });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id,
             toMode: 'plain', directive }))).toEqual({ status: 'matched' });
-        const persisted = encodePlainArtifactStoredContent({ ...metadata(2), future: true });
+        const persisted = encodePlainArtifactStoredContent({ ...metadata(1), future: true });
         await db.artifact.update({ where: { id }, data: { provenance: sealed(persisted) } });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id,
             toMode: 'plain', directive }))).toEqual({ status: 'mismatch' });
@@ -155,8 +154,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
         const item = { artifactId: id, expectedHeaderVersion: 1, expectedBodyVersion: 2, expectedDataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
             expectedProvenance: plainPrivate2, expectedProvenanceDataEncryptionKey: null,
             header: await encode({ title: 'Transition' }, contentKey), body: await encode({ body: 'Second' }, contentKey),
-            dataEncryptionKey: await wrap(contentKey, 'artifact'), provenance: await encode(metadata(3), privateKey), provenanceDataEncryptionKey: await wrap(privateKey, 'artifact-provenance'),
-            retainedHeadProvenance: await encode(metadata(2), privateKey),
+            dataEncryptionKey: await wrap(contentKey, 'artifact'), provenance: await encode(metadata(2), privateKey), provenanceDataEncryptionKey: await wrap(privateKey, 'artifact-provenance'),
             revisions: [{ bodyVersion: 1, expectedBody: plainBody1, body: await encode({ body: 'First' }, contentKey),
                 expectedProvenance: plainPrivate1, provenance: await encode(metadata(1), privateKey) }],
             recipientKeyEnvelopes: [peerEnvelope, otherEnvelope], blobs: [] };
@@ -172,8 +170,13 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             return result;
         })).toEqual({ status: 'applied' });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, toMode: 'e2ee', directive }))).toEqual({ status: 'matched' });
-        const converted = await db.artifact.findUniqueOrThrow({ where: { id } });
-        expect(privacyKit.encodeBase64(new Uint8Array(converted.provenance!))).toBe(item.provenance);
+        const converted = await db.artifact.findUniqueOrThrow({ where: { id }, include: { revisions: true } });
+        expect(converted).toMatchObject({ headerVersion: 2, bodyVersion: 2, bodyWrittenBy: owner.id });
+        expect(converted.revisions.map(revision => revision.bodyVersion)).toEqual([1]);
+        expect(await openSessionDataKeyBundleV0(new Uint8Array(converted.provenance!), privateKey))
+            .toEqual({ status: 'authenticated', value: metadata(2) });
+        expect(await openSessionDataKeyBundleV0(new Uint8Array(converted.revisions[0]!.provenance!), privateKey))
+            .toEqual({ status: 'authenticated', value: metadata(1) });
         expect(privacyKit.encodeBase64(new Uint8Array(converted.provenanceDataEncryptionKey!))).toBe(item.provenanceDataEncryptionKey);
         const stored = await db.artifactKeyEnvelope.findUniqueOrThrow({ where: { artifactId_recipientAccountId: {
             artifactId: id, recipientAccountId: peerEnvelope.recipientAccountId,
@@ -202,7 +205,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect(summary.sqlFingerprints.filter(query => query.verb === 'SELECT' && query.table === 'ArtifactKeyEnvelope')
                 .reduce((count, query) => count + query.count, 0)).toBe(1);
         });
-        await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 2 } }, data: { provenance: privacyKit.decodeBase64(item.provenance) } });
+        await db.artifactRevision.update({ where: { artifactId_bodyVersion: { artifactId: id, bodyVersion: 1 } }, data: { provenance: privacyKit.decodeBase64(item.provenance) } });
         expect(await inTx(tx => matchArtifactAccountEncryptionMigrationPostStateInTx({ tx, accountId: owner.id, toMode: 'e2ee', directive }))).toEqual({ status: 'mismatch' });
     });
 
@@ -695,10 +698,10 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
             expect((await save(at(2, 1))).json()).toMatchObject({ success: true, headerVersion: 3 });
             expect(await read()).toMatchObject({ provenance: checked });
             const second = await details(2);
-            expect((await save({ body, expectedBodyVersion: 1, provenance: second })).json()).toMatchObject({ success: true, bodyVersion: 2 });
+            expect((await save({ body, expectedHeaderVersion: 3, expectedBodyVersion: 1, provenance: second })).json()).toMatchObject({ success: true, bodyVersion: 2 });
             // Saved in between: what was checked on version 1 reaches neither version.
             expect((await save({ ...at(3, 1), provenance: await details(1, 'Too late') })).json()).toMatchObject({ success: false, error: 'version-mismatch' });
-            expect((await save({ body, expectedBodyVersion: 2, provenance: await details(3) })).json()).toMatchObject({ success: true, bodyVersion: 3 });
+            expect((await save({ body, expectedHeaderVersion: 3, expectedBodyVersion: 2, provenance: await details(3) })).json()).toMatchObject({ success: true, bodyVersion: 3 });
             expect((await read('/revisions')).revisions).toMatchObject([{ bodyVersion: 2, provenance: second }, { bodyVersion: 1, provenance: checked }]);
         });
     });
@@ -745,7 +748,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 event.userId === owner.id && event.payload.body.t === 'new-artifact');
             expect(createdEvent?.payload.body).toMatchObject({ provenance: private1, provenanceDataEncryptionKey: ownerPrivateWrap ?? null });
             const refused = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.id), payload: {
-                body: await encode({ body: 'Refused' }, contentKey), expectedBodyVersion: 1,
+                body: await encode({ body: 'Refused' }, contentKey), expectedHeaderVersion: 1, expectedBodyVersion: 1,
                 provenance: mode === 'plain' ? await encode(provenance(99), privateKey) : private2,
                 provenanceDataEncryptionKey: ownerRecipient ? await ownerRecipient.seal(tweetnacl.randomBytes(32), 'artifact-provenance')
                     : sealLegacyArtifactKey(privateKey, tweetnacl.box.keyPair().publicKey), ...ownerFacts,
@@ -780,7 +783,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 expect(committed.statusCode, committed.body).toBe(200);
             }
             const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.id), payload: {
-                body: await encode({ body: 'Second' }, contentKey), expectedBodyVersion: 1, provenance: private2,
+                body: await encode({ body: 'Second' }, contentKey), expectedHeaderVersion: 1, expectedBodyVersion: 1, provenance: private2,
             } });
             expect(updated.statusCode, updated.body).toBe(200);
             for (const account of [owner, recipient]) {
@@ -880,7 +883,7 @@ describe('Artifact private provenance (real SQLite and HTTP)', () => {
                 expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(recipient.id) })).json()).toMatchObject({ provenance: restoredPrivate, provenanceDataEncryptionKey: repaired.encryptedProvenanceDataKey });
             }
             expect((await app.inject({ method: 'POST', url: `/v1/artifacts/${id}`, headers: headers(owner.id), payload: {
-                body: await encode({ body: 'Legacy untracked save' }, contentKey), expectedBodyVersion: 3,
+                body: await encode({ body: 'Untracked save' }, contentKey), expectedHeaderVersion: 2, expectedBodyVersion: 3,
             } })).statusCode).toBe(200);
             expect((await app.inject({ method: 'GET', url: `/v1/artifacts/${id}`, headers: headers(owner.id) })).json()).toMatchObject({ provenance: null });
         });

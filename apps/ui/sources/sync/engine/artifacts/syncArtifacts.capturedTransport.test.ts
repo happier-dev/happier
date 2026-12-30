@@ -72,8 +72,8 @@ describe('artifact captured Home transport', () => {
         artifactDataKeys.clear();
         await expect(updateArtifactWithHeaderViaApi({ ...common, artifactId: 'caller-id', expectedRevision: { headerVersion: 1, bodyVersion: 1 },
             header: { title: 'Stale overwrite' }, body: 'stale body', getArtifact: () => projected,
-            updateArtifact: (artifact) => { projected = artifact; } })).rejects.toMatchObject({ code: 'version_mismatch' });
-        expect(updates[1]).toMatchObject({ expectedHeaderVersion: 1, expectedBodyVersion: 1 });
+            updateArtifact: (artifact) => { projected = artifact; } })).rejects.toMatchObject({ code: 'version_mismatch', writeCommitted: false });
+        expect(updates).toHaveLength(1);
         expect(projected?.title).toBe('Changed');
     });
     it.each(['plain', 'e2ee'] as const)('creates, fetches and updates %s artifacts on B while A is focused', async (mode) => {

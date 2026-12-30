@@ -150,7 +150,7 @@ async function prepareHomeVariablesWrite(tx: Tx, input: Extract<Input, { variabl
             const body = encodePlainArtifactStoredContent(createArtifactBodyEnvelopeV1(JSON.stringify(settledContent), previous.artifactOwner,
                 deploymentContentSavedBy(accountId, authentication)));
             const stored = await updateDeploymentStoredContentInTx(settlement, accountId, loaded.admission, loaded.row,
-                { expectedBodyVersion: loaded.row.contentBodyVersion!, body }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+                { expectedHeaderVersion: loaded.row.contentHeaderVersion!, expectedBodyVersion: loaded.row.contentBodyVersion!, body }, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
                 [], undefined, true);
             return stored.ok ? { ...stored, candidate: { ...previous, content: settledContent },
                 referencedSavedSecretRevisions: retainPrevious.size

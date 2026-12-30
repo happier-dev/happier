@@ -367,6 +367,54 @@ describe('hosted Data View publication', () => {
             .toMatchObject({ ok: true, view: { revision: 2, status: 'active' } });
     });
 
+    it.each([
+        { marker: 1, expected: { ok: true, revision: 1 } },
+        { marker: null, expected: { ok: false, code: 'data_view_revision_conflict' } },
+    ])('renews an invalidated hosted copy at the unchanged artifact revision only for a matching marker ($marker)', async ({ marker, expected }) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifact = await viewArtifact(owner.id);
+        const input = {
+            actorAccountId: owner.id, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'analytics_view' as const, definition: { operation: 'trend', input: { metric: 'checkout' } } },
+            consent: { cloudMayReadSource: true },
+        };
+        expect(await publishHostedDataView(input)).toMatchObject({ ok: true, revision: 1 });
+        // Conversion records the unchanged revision. Saved Query invalidation leaves the marker unset.
+        await db.dataView.update({ where: { id: input.id }, data: { invalidatedAt: new Date(), invalidatedForViewRevision: marker } });
+
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1 })).toMatchObject(expected);
+        expect(await readHostedDataView({ actorAccountId: owner.id, id: input.id }))
+            .toMatchObject({ ok: true, view: { revision: 1, status: expected.ok ? 'active' : 'invalidated' } });
+    });
+
+    it('advances a same-revision invalidation before the next artifact edit', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            kind: 'fixture', headerVersion: 1, bodyVersion: 1,
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: 'data-view.v1' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'original' })),
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const input = {
+            actorAccountId: owner.id, id: randomUUID(), viewArtifactId: artifact.id, viewRevision: 1,
+            source: { kind: 'analytics_view' as const, definition: { operation: 'trend', input: { metric: 'checkout' } } },
+            consent: { cloudMayReadSource: true },
+        };
+        expect(await publishHostedDataView(input)).toMatchObject({ ok: true, revision: 1 });
+        await db.dataView.update({ where: { id: input.id }, data: { invalidatedAt: new Date(), invalidatedForViewRevision: 1 } });
+
+        const invalidateForEdit = () => invalidateHostedDataView({ hostedDataViewId: input.id, viewRevision: 2, requesterAccountId: owner.id });
+        expect(await invalidateForEdit()).toEqual({ ok: true, status: 'invalidated' });
+        expect(await invalidateForEdit()).toEqual({ ok: true, status: 'already_invalidated' });
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1 }))
+            .toEqual({ ok: false, code: 'data_view_revision_conflict' });
+
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: artifact.id,
+            body: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: 'Edited query' })),
+                expectedVersion: 1 } }))).toMatchObject({ ok: true });
+        expect(await publishHostedDataView({ ...input, expectedRevision: 1, viewRevision: 2 }))
+            .toEqual({ ok: true, id: input.id, revision: 2 });
+    });
+
     it('serves Team metadata through the authenticated route without disclosing sealed source', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

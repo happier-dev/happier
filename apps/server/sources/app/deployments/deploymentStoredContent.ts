@@ -272,12 +272,13 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
     if (!hasDeploymentArtifactContentV1(reference)) return deploymentFailure('deployment_content_unavailable');
     const failure = await admitDeploymentStoredContentInTx(tx, actorAccountId, custody.owner, reference, expectedStoredKind);
     if (failure) return failure;
+    const { header, body, expectedHeaderVersion, expectedBodyVersion } = input;
     if ((input.kind !== undefined && input.kind !== expectedStoredKind)
-        || (input.header === undefined && input.body === undefined)
-        || (input.header !== undefined && input.expectedHeaderVersion !== reference.contentHeaderVersion)
-        || (input.body !== undefined && input.expectedBodyVersion !== reference.contentBodyVersion)
-        || (input.expectedHeaderVersion !== undefined && input.expectedHeaderVersion !== reference.contentHeaderVersion)
-        || (input.expectedBodyVersion !== undefined && input.expectedBodyVersion !== reference.contentBodyVersion)) {
+        || (header === undefined && body === undefined)
+        || (header !== undefined && expectedHeaderVersion === undefined)
+        || (body !== undefined && expectedBodyVersion === undefined)
+        || (expectedHeaderVersion !== undefined && expectedHeaderVersion !== reference.contentHeaderVersion)
+        || (expectedBodyVersion !== undefined && expectedBodyVersion !== reference.contentBodyVersion)) {
         return deploymentFailure('deployment_conflict');
     }
     const result = await updateArtifactTx(tx, {
@@ -288,15 +289,15 @@ export async function updateDeploymentStoredContentInTx(tx: Tx, actorAccountId: 
             ...(knownSourceAccountIds ?? await resolveProjectSourceAudienceInTx(tx, [custody.source])),
             ...otherPublicationAccountIds,
         ],
-        expectedRevision: { headerVersion: reference.contentHeaderVersion, bodyVersion: reference.contentBodyVersion },
-        // The admitted deployment row fixes the kind even when an opaque writer omits its query hint.
-        expectedHeaderVersion: input.expectedHeaderVersion, kind: expectedStoredKind,
+        expectedHeaderVersion, kind: expectedStoredKind,
         approvalState: input.approvalState, approvalSessionId: input.approvalSessionId,
-        ...(input.header === undefined ? {} : { header: { bytes: privacyKit.decodeBase64(input.header), expectedVersion: reference.contentHeaderVersion } }),
-        ...(input.body === undefined ? {} : { body: { bytes: privacyKit.decodeBase64(input.body), expectedVersion: reference.contentBodyVersion } }),
+        ...(header !== undefined && expectedHeaderVersion !== undefined
+            ? { header: { bytes: privacyKit.decodeBase64(header), expectedVersion: expectedHeaderVersion } } : {}),
+        ...(body !== undefined && expectedBodyVersion !== undefined
+            ? { body: { bytes: privacyKit.decodeBase64(body), expectedVersion: expectedBodyVersion } } : {}),
         provenance: input.provenance == null ? undefined : privacyKit.decodeBase64(input.provenance),
         provenanceDataEncryptionKey: input.provenanceDataEncryptionKey == null ? undefined : privacyKit.decodeBase64(input.provenanceDataEncryptionKey),
-    });
+    }, { headerVersion: reference.contentHeaderVersion, bodyVersion: reference.contentBodyVersion });
     if (!result.ok) {
         if (result.error === 'quota_exceeded') return result;
         return deploymentFailure(result.error === 'version-mismatch' ? 'deployment_conflict' : 'deployment_content_unavailable');

@@ -2443,7 +2443,7 @@ it('keeps returned editions through repeated Account encryption switches', async
     const { openArtifactStoredContentBytes } = await import('../../../../../server/sources/app/artifacts/artifactStoredContent');
     const { openArtifactBlobBytes } = await import('../../../../../server/sources/app/artifacts/artifactBlobService');
     const { isPlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
-    const { fetchArtifacts } = await import('@/sync/api/artifacts/apiArtifacts');
+    const { fetchArtifactRevisionHeaders, fetchArtifacts } = await import('@/sync/api/artifacts/apiArtifacts');
     const { readArtifactViewThroughAction } = await import('@/sync/ops/actions/defaultActionExecutor');
     const { readArtifactPicture } = await import('@/components/artifacts/readArtifactPicture');
     const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
@@ -2628,8 +2628,15 @@ it('keeps returned editions through repeated Account encryption switches', async
             const returnedIds = new Set(before.flatMap(report => report.artifactIds));
             const readLastEdits = async (credentials: AuthCredentials) => (await fetchArtifacts(credentials, {
                 serverId, browserListed: true, fresh: true,
-            })).filter(({ id }) => returnedIds.has(id)).map(({ id, updatedAt }) => ({ id, updatedAt }));
+            })).filter(({ id }) => returnedIds.has(id)).map(({ id, updatedAt, headerVersion, bodyVersion }) =>
+                ({ id, updatedAt, headerVersion, bodyVersion }));
+            const readHistory = (credentials: AuthCredentials) => Promise.all(Array.from(returnedIds, async id => {
+                const { revisions } = await fetchArtifactRevisionHeaders(credentials, id, { serverId });
+                return { id, revisions: revisions.map(({ bodyVersion, createdAt }) => ({ bodyVersion, createdAt })) };
+            }));
             const lastEdits = await readLastEdits(fixture.credentials);
+            const history = await readHistory(fixture.credentials);
+            expect(history.every(({ revisions }) => revisions.length === 1)).toBe(true);
             expect(new Set(lastEdits.map(({ id }) => id))).toEqual(returnedIds);
             expect(new Set(lastEdits.map(({ updatedAt }) => updatedAt)).size).toBeGreaterThan(1);
             await withEncryptionSettings(fixture, async (toggle) => {
@@ -2639,7 +2646,9 @@ it('keeps returned editions through repeated Account encryption switches', async
                     const mode = enabled ? 'e2ee' : 'plain';
                     const credentials = await savedCredentials();
                     const stage = `after switch ${index + 1} to ${mode}`;
-                    expect.soft(await readLastEdits(credentials), `Last edits and list order ${stage}`).toEqual(lastEdits);
+                    expect.soft(await readLastEdits(credentials), `List and head revision ${stage}`).toEqual(lastEdits.map(row =>
+                        ({ ...row, headerVersion: row.headerVersion + index + 1 })));
+                    expect.soft(await readHistory(credentials), `History ${stage}`).toEqual(history);
                     await reopen(terminal(credentials, mode), before, stage);
                     if (enabled) await assertSealed(before, index === 0 ? plainBlobs : []);
                     else expect((await homeStorage(before)).blobs.every(blob => blob.encryptionMode === 'plain')).toBe(true);

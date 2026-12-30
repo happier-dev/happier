@@ -1,16 +1,21 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
+import { sealEncryptedDataKeyEnvelopeV1, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol';
+import { projectVerifiedOtherResourceRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { readHomeDomainConfirmedRollbackV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { readAccountPqModeConversionBindingInTx } from '@/app/encryption/accountContentKeyAdmission';
+import { createAccountPqMigrationRecipient, createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createArtifact, createArtifactTx, deleteArtifact, updateArtifact } from './artifactWriteService';
+import { createArtifact, createArtifactTx, deleteArtifact, updateArtifact, updateArtifactTx } from './artifactWriteService';
 
 const plain = (value: unknown) => new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent(value)));
 const plainKey = new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER));
@@ -80,6 +85,108 @@ describe('Artifact writer (SQLite)', () => {
         expect(winner).toMatchObject({ headerVersion: 2, bodyVersion: 1 });
         const lost = results.find(result => !result.ok);
         expect(lost).toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 2, header: winner.header } });
+    });
+
+    it('requires the matching header version for a body-only write to the Account PQ head', async () => {
+        const owner = await createAccountPqMigrationRecipient('plain', 61);
+        const input = { ...content(), actorUserId: owner.id };
+        expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: true });
+        const app = createAuthenticatedTestApp();
+        artifactsRoutes(app);
+        try {
+            const post = (body: string, expectedBodyVersion: number, expectedHeaderVersion?: number) => app.inject({
+                method: 'POST', url: `/v1/artifacts/${input.artifactId}`, headers: { 'x-test-user-id': owner.id },
+                payload: { body, expectedBodyVersion, ...(expectedHeaderVersion === undefined ? {} : { expectedHeaderVersion }) },
+            });
+            const plainWrite = await post(encodePlainArtifactStoredContent({ body: 'Plain edit' }), 1);
+            expect(plainWrite.statusCode, plainWrite.body).toBe(200);
+            expect(plainWrite.json()).toMatchObject({ success: true, bodyVersion: 2 });
+
+            const dataKey = randomBytes(32);
+            const binding = await inTx(tx => readAccountPqModeConversionBindingInTx(tx, owner.id, owner.enrollment));
+            if (!binding) throw new Error('Missing fixture recipient');
+            const { encryptedDataKey } = await sealAccountRecipientDataKey({
+                recipient: { kind: 'other', recipient: projectVerifiedOtherResourceRecipientV1(binding.binding) },
+                purpose: 'artifact', dataKey, randomBytes,
+            });
+            const seal = async (value: unknown) => Buffer.from(await sealSessionDataKeyBundleV0(value, dataKey));
+            // Model the committed head selected by the conversion test: a different header and key with the same body version.
+            await db.account.update({ where: { id: owner.id }, data: { encryptionMode: 'e2ee' } });
+            const encryptedHead = await db.artifact.update({ where: { id: input.artifactId }, data: {
+                header: await seal({ title: 'Title' }), headerVersion: 2, body: await seal({ body: 'Plain edit' }),
+                dataEncryptionKey: Buffer.from(encryptedDataKey, 'base64'), lastUpdateOperation: null,
+            } });
+            const sealedEdit = await seal({ body: 'Encrypted edit' });
+            const encryptedEdit = sealedEdit.toString('base64');
+            const selectedHead = { headerVersion: 2, bodyVersion: 2 };
+            expect(await inTx(tx => updateArtifactTx(tx, {
+                actorUserId: owner.id, artifactId: input.artifactId, body: { bytes: sealedEdit, expectedVersion: 2 },
+            }, selectedHead))).toMatchObject({ ok: false, error: 'version-mismatch', current: selectedHead });
+            for (const [body, basis] of [
+                [encodePlainArtifactStoredContent({ body: 'Stale plain edit' }), undefined],
+                [encodePlainArtifactStoredContent({ body: 'Stale plain edit' }), 1],
+                [encryptedEdit, undefined],
+            ] as const) {
+                const stale = await post(body, 2, basis);
+                expect(stale.statusCode, stale.body).toBe(200);
+                expect(stale.json()).toMatchObject({ success: false, error: 'version-mismatch', currentBodyVersion: 2 });
+                expect(await read(input.artifactId)).toEqual(encryptedHead);
+            }
+            const accepted = await post(encryptedEdit, 2, 2);
+            expect(accepted.statusCode, accepted.body).toBe(200);
+            expect(accepted.json()).toMatchObject({ success: true, bodyVersion: 3 });
+            const saved = await read(input.artifactId);
+            expect([saved.headerVersion, saved.bodyVersion, Buffer.from(saved.body)]).toEqual([2, 3, Buffer.from(encryptedEdit, 'base64')]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('preserves a header-free body-only HTTP write on the retained legacy key envelope', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'e2ee', ...createSignedAccountContentBinding() } });
+        const dataKey = randomBytes(32);
+        const dataEncryptionKey = sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy',
+            dataKey, recipientPublicKey: owner.contentPublicKey!, randomBytes });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
+            header: await sealSessionDataKeyBundleV0({ title: 'Title' }, dataKey),
+            body: await sealSessionDataKeyBundleV0({ body: 'Original' }, dataKey), dataEncryptionKey,
+            headerVersion: 2, bodyVersion: 3,
+        } });
+        const app = createAuthenticatedTestApp();
+        artifactsRoutes(app);
+        try {
+            const body = Buffer.from(await sealSessionDataKeyBundleV0({ body: 'Legacy edit' }, dataKey));
+            const saved = await app.inject({ method: 'POST', url: `/v1/artifacts/${artifact.id}`,
+                headers: { 'x-test-user-id': owner.id }, payload: { body: body.toString('base64'), expectedBodyVersion: 3 } });
+            expect(saved.statusCode, saved.body).toBe(200);
+            expect(saved.json()).toMatchObject({ success: true, bodyVersion: 4 });
+            const row = await read(artifact.id);
+            expect([row.headerVersion, row.bodyVersion, Buffer.from(row.body)]).toEqual([2, 4, body]);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it('checks a linked Artifact reference after an independent header edit', async () => {
+        const kind = DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1;
+        const header = (title: string) => plain({ kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title });
+        const input = { ...content(), kind, header: header('Original') };
+        expect(await createArtifact(input)).toMatchObject({ ok: true, didWrite: true });
+        const admittedReference = { headerVersion: 1, bodyVersion: 1 };
+
+        const independent = await updateArtifact({ actorUserId, artifactId: input.artifactId,
+            header: { bytes: header('Changed'), expectedVersion: admittedReference.headerVersion } });
+        expect(independent).toMatchObject({ ok: true, header: { version: 2 } });
+        const afterHeaderEdit = await read(input.artifactId);
+        const write = { actorUserId, artifactId: input.artifactId, kind,
+            body: { bytes: plain({ body: 'Replacement' }), expectedVersion: admittedReference.bodyVersion } };
+        expect(await inTx(tx => updateArtifactTx(tx, write, admittedReference)))
+            .toMatchObject({ ok: false, error: 'version-mismatch', current: { headerVersion: 2, bodyVersion: 1 } });
+        expect(await read(input.artifactId)).toEqual(afterHeaderEdit);
+
+        expect(await inTx(tx => updateArtifactTx(tx, write, { headerVersion: 2, bodyVersion: 1 })))
+            .toMatchObject({ ok: true, body: { version: 2 } });
+        expect(await read(input.artifactId)).toMatchObject({ kind, header: afterHeaderEdit.header, headerVersion: 2, bodyVersion: 2 });
     });
 
     it('deletes once', async () => {

@@ -982,7 +982,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             const failure = hostedOutcome && 'error' in hostedOutcome ? { phase: 'observe', code: hostedOutcome.error, failureCause: hostedOutcome.failureCause }
                 : failureCause || input.state === 'failed' ? { phase: 'observe', code: failureCause?.errorCode ?? 'deployment_failed', failureCause }
                 : undefined;
-            contentUpdate = { expectedBodyVersion: nextContent.contentBodyVersion,
+            contentUpdate = { expectedHeaderVersion: nextContent.contentHeaderVersion, expectedBodyVersion: nextContent.contentBodyVersion,
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify({ ...content, failure,
                     steps: result?.steps ?? content.steps, platform: { ...content.platform, observation } }) }) };
         }

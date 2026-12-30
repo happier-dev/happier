@@ -1146,19 +1146,17 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const privateKey = await targetEncryption.decryptEncryptionKey(item.provenanceDataEncryptionKey!, { dataKeyPurpose: 'artifact-provenance' });
         expect(privateKey).not.toBeNull();
         expect(privateKey).not.toEqual(ownerKey);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3,
             provenance: item.provenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 3,
-            provenance: item.retainedHeadProvenance, dataKey: privateKey })).resolves.toEqual(headProvenance);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'e2ee', artifactId, bodyVersion: 4,
             provenance: item.provenance, dataKey: ownerKey })).rejects.toThrow();
         const [storedHeader] = await new AES256Encryption(ownerKey!).decrypt([new Uint8Array(Buffer.from(item.header, 'base64'))]);
         const { sealedFor, ...encryptedHeader } = storedHeader as Record<string, unknown>;
         expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
         const targetHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse(encryptedHeader);
-        expect(encryptedHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 2, bodyVersion: 4 } });
+        expect(encryptedHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 2, bodyVersion: 3 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: targetHeader,
-            revision: { headerVersion: 2, bodyVersion: 4 } })).toBe(true);
+            revision: { headerVersion: 2, bodyVersion: 3 } })).toBe(true);
         expect(item.revisions).toHaveLength(1);
         expect(item.revisions[0]).toMatchObject({ bodyVersion: 1, expectedBody: rows[0]!.revisions[0]!.body });
         await expect(new ArtifactEncryption(ownerKey!).decryptBody(item.revisions[0]!.body))
@@ -1181,11 +1179,10 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             sourceEncryption: targetEncryption, targetEncryption: null, sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
             artifacts: [{ ...rows[0]!, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
                 provenance: item.provenance, provenanceDataEncryptionKey: item.provenanceDataEncryptionKey,
-                headerVersion: 2, bodyVersion: 4,
-                revisions: [
-                    ...item.revisions.map(revision => ({ bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance })),
-                    { bodyVersion: 3, body: item.body, provenance: item.retainedHeadProvenance },
-                ] }],
+                headerVersion: 2, bodyVersion: 3,
+                revisions: item.revisions.map(revision => ({
+                    bodyVersion: revision.bodyVersion, body: revision.body, provenance: revision.provenance,
+                })) }],
             readArtifactRecipients: async () => { throw new Error('Plain targets must not discover recipients'); },
         });
         expect(plain.artifacts).toMatchObject({ action: 'migrate', items: [{ dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER }] });
@@ -1197,20 +1194,17 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             recipientKeyEnvelopes: [],
             revisions: [{ bodyVersion: 1, expectedBody: item.revisions[0]!.body,
                 expectedProvenance: item.revisions[0]!.provenance,
-                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) },
-            { bodyVersion: 3, expectedBody: item.body, expectedProvenance: item.retainedHeadProvenance }],
+                body: encodePlainArtifactStoredContent({ body: 'Retained private content' }) }],
         });
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 5,
+        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 3,
             provenance: plain.artifacts.items[0]!.provenance })).resolves.toEqual(headProvenance);
-        await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 4,
-            provenance: plain.artifacts.items[0]!.retainedHeadProvenance })).resolves.toEqual(headProvenance);
         await expect(openArtifactPrivateRevisionMetadata({ mode: 'plain', artifactId, bodyVersion: 1,
             provenance: plain.artifacts.items[0]!.revisions[0]!.provenance })).resolves.toEqual(retainedProvenance);
         const plainStoredHeader = decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header);
         const plainHeader = WorkflowDefinitionArtifactHeaderV1Schema.parse(plainStoredHeader);
-        expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 5 } });
+        expect(plainStoredHeader).toEqual({ ...expectedWorkflowHeader, revision: { headerVersion: 3, bodyVersion: 3 } });
         expect(workflowDefinitionArtifactSharingAdapterV1.canShare({ artifactId, header: plainHeader,
-            revision: { headerVersion: 3, bodyVersion: 5 } })).toBe(true);
+            revision: { headerVersion: 3, bodyVersion: 3 } })).toBe(true);
     });
 
     it('starts the record of shared Artifacts with what the Plain Account shares, so a later member still gets a key', async () => {
@@ -1359,8 +1353,8 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         const openedBody = await encryption.decryptBody(item.body);
         if (!openedHeader || !openedBody) throw new Error('Missing opened Environment content');
         expect(readDeploymentEnvironmentArtifactV1({ ...environment, contentHeaderVersion: row.headerVersion + 1,
-            contentBodyVersion: row.bodyVersion + 1 }, { artifactId, header: openedHeader,
-            body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 } }))
+            contentBodyVersion: row.bodyVersion }, { artifactId, header: openedHeader,
+            body: openedBody.body, revision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion } }))
             .toMatchObject({ ok: true, content });
     });
 
@@ -1449,18 +1443,18 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
             const { sealedFor, ...storedHeader } = sealedHeader as Record<string, unknown>;
             expect(sealedFor).toEqual({ artifactId, ownerAccountId: 'account-a' });
             const canonicalHeader = readable ? { kind: 'workflow-definition.v1', definitionId: artifactId,
-                revision: { headerVersion: 2, bodyVersion: 4 }, metadata: header.metadata } : header;
+                revision: { headerVersion: 2, bodyVersion: 3 }, metadata: header.metadata } : header;
             expect(storedHeader).toEqual(canonicalHeader);
             expect(WorkflowDefinitionArtifactHeaderV1Schema.safeParse(storedHeader).success).toBe(readable);
             const plain = await buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
                 fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
                 sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
                 artifacts: [{ ...row, header: item.header, body: item.body, dataEncryptionKey: item.dataEncryptionKey,
-                    headerVersion: 2, bodyVersion: 4 }],
+                    headerVersion: 2, bodyVersion: 3 }],
             });
             if (plain.artifacts.action !== 'migrate') throw new Error('Missing plain Artifact directive');
             expect(decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).toEqual(readable
-                ? { ...canonicalHeader, revision: { headerVersion: 3, bodyVersion: 5 } } : header);
+                ? { ...canonicalHeader, revision: { headerVersion: 3, bodyVersion: 3 } } : header);
             expect(WorkflowDefinitionArtifactHeaderV1Schema.safeParse(
                 decodePlainArtifactStoredContent(plain.artifacts.items[0]!.header)).success).toBe(readable);
         }

@@ -21,7 +21,8 @@ export async function moveDeploymentContentHeadInTx(tx: Tx, artifact: Readonly<{
         case PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1:
             return (await tx.projectDeploymentDefaults.updateMany({ where, data })).count > 0;
         case DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1:
-            return (await tx.deploymentEnvironment.updateMany({ where, data })).count > 0;
+            // The caller's Environment revision is the write basis for sealed Hosted Events content.
+            return (await tx.deploymentEnvironment.updateMany({ where, data: { ...data, revision: { increment: 1 } } })).count > 0;
         case DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1:
             return (await tx.deploymentTargetLink.updateMany({ where, data })).count > 0;
         case DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1:
