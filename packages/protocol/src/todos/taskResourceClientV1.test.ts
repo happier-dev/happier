@@ -267,8 +267,12 @@ describe('resource-aware task operations', () => {
     const source = { pluginId: 'happier.triage', localId: 'internal' };
     const parent = { source, kindId: 'task', collisionScope: 'account:viewer', entryId: 'parent' };
     const rows = new Map<string, { value: unknown; version: number }>();
+    let creating = true;
     const port = { read: async (key: string) => rows.get(key) ?? { value: null, version: -1 },
-      list: async () => { throw new Error('A write cannot open unrelated Task bodies'); },
+      list: async () => {
+        if (creating) throw new Error('A new Task cannot open unrelated Task bodies');
+        return [...rows].map(([key, row]) => ({ key, ...row }));
+      },
       mutate: async (mutations: readonly { key: string; value: unknown; version: number }[]) => {
         for (const row of mutations) rows.set(row.key, { value: row.value, version: row.version + 1 });
         return { success: true as const, results: mutations.map(row => ({ key: row.key, version: row.version + 1 })) };
@@ -280,9 +284,18 @@ describe('resource-aware task operations', () => {
     } })).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', state: state ?? 'unstarted', done,
       ...(done ? { completedAt: expect.any(Number) } : {}) } });
     expect(rows.get('todo.index')?.value).toEqual({ undoneOrder: done ? [] : ['created'], completedOrder: done ? ['created'] : [] });
-    expect(await executeInternalTaskAction({ ...host, actionId: 'tasks.internal.edit', input: {
+    creating = false;
+    const stored = rows.get('todo.created');
+    const edited = await executeInternalTaskAction({ ...host, actionId: 'tasks.internal.edit', input: {
       ownerAccountId: scope.accountId, taskId: 'created', fields: { parentId: { ...parent, collisionScope: 'personal' }, blockedBy: [parent] },
-    } })).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', blockedBy: ['parent'] } });
+    } });
+    if (done || state === 'started') {
+      // Work that has begun takes no new condition.
+      expect(edited).toEqual({ status: 'refused', reason: 'task_blocker_added_after_start' });
+      expect(rows.get('todo.created')).toEqual(stored);
+      return;
+    }
+    expect(edited).toMatchObject({ status: 'applied', scope, todo: { createdBy: 'original-author', parentId: 'parent', blockedBy: ['parent'] } });
     expect(rows.get('todo.created')?.value).toMatchObject({ parentId: 'parent', blockedBy: ['parent'], createdBy: 'original-author' });
   });
   it('uses authenticated write scope and normalizes owner-relative relations without opening an inventory', async () => {
