@@ -48,9 +48,14 @@ const BrowserRequestServiceV1Schema = lazyZodSchema(() => z.strictObject({
     name: IdSchema,
     origins: z.array(z.string()).check(z.minLength(1)),
     mode: z.enum(['answers', 'block', 'passThrough']),
+    unanswered: z.optional(z.literal('pass')),
     answers: z.optional(z.array(BrowserPreparedAnswerV1Schema)),
     recordingFile: z.optional(z.string().check(z.refine(isPortableRelativePath))),
-}));
+}).check(z.superRefine((service, context) => {
+    if (service.unanswered !== undefined && service.mode !== 'answers') {
+        context.addIssue({ code: 'custom', path: ['unanswered'], message: 'Unanswered requests can pass only in answers mode' });
+    }
+})));
 export type BrowserRequestServiceV1 = z.infer<typeof BrowserRequestServiceV1Schema>;
 
 export const BrowserRequestRulesV1Schema = lazyZodSchema(() => z.strictObject({
@@ -74,7 +79,7 @@ export const BrowserRequestRulesV1Schema = lazyZodSchema(() => z.strictObject({
 })));
 export type BrowserRequestRulesV1 = z.infer<typeof BrowserRequestRulesV1Schema>;
 
-export function hasSealedBrowserRequestOriginsV1(rules: BrowserRequestRulesV1): boolean {
+export function hasBrowserRequestRulesV1(rules: BrowserRequestRulesV1): boolean {
     return rules.services.some(service => service.mode !== 'passThrough');
 }
 

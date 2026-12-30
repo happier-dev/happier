@@ -68,9 +68,9 @@ export function createBrowserRequestRulesOwner(input: {
             const entry = policies.get(browserSessionId);
             return entry && 'read' in entry ? entry.read() : entry ?? { services: [], unanswered: [] };
         },
-        sealed(browserSessionId: string, expectedRules?: BrowserRequestRulesV1) {
+        forBrowser(browserSessionId: string, expectedRules?: BrowserRequestRulesV1) {
             const policy = active(browserSessionId);
-            return policy?.hasSealedOrigins && (!expectedRules || policy.matchesRules(expectedRules)) ? policy : undefined;
+            return policy?.hasRules && (!expectedRules || policy.matchesRules(expectedRules)) ? policy : undefined;
         },
         remove(browserSessionId: string) {
             policies.delete(browserSessionId);

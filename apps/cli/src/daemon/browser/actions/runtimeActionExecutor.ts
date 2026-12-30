@@ -453,7 +453,7 @@ export function createBrowserDaemonRuntimeActionExecutor(
     }
 
     const preparedRules = args.context.preparedBrowserRules;
-    if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.sealed(browserSessionId, preparedRules))) {
+    if (preparedRules && (typeof browserSessionId !== 'string' || !control?.requestRules?.forBrowser(browserSessionId, preparedRules))) {
       const errorCode = 'browser_request_rules_unsupported';
       return { ok: false, errorCode, error: readWorkflowOperationProblemCopyV1(errorCode).text, effectAttempted: false };
     }

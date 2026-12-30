@@ -66,7 +66,7 @@ export function createBrowserDaemonControlRoutes(input: Readonly<{
 }>): BrowserDaemonControlRoutes {
   async function dispatchToBroker(command: BrowserCommandV1, context?: Parameters<BrowserDaemonControlRoutes['dispatchCommand']>[1]): Promise<BrowserCommandDispatchResultV1> {
     if ((command.kind === 'openView' || command.kind === 'setTarget') && command.engineOverride === 'userBrowser'
-      && input.requestRules?.sealed(command.browserSessionId)) {
+      && input.requestRules?.forBrowser(command.browserSessionId)) {
       return browserCommandDispatchFailure({ commandId: command.commandId, code: 'browser_request_rules_unsupported',
         message: 'Prepared request rules require a managed Session Browser.', completion: 'known' });
     }

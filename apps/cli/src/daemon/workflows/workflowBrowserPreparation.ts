@@ -1,6 +1,6 @@
 import { BROWSER_REQUEST_RULES_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { projectExternalActionBrowserSessionIdV1 } from '@happier-dev/protocol/actions/executor/browser';
-import { BrowserRequestRulesV1Schema, hasSealedBrowserRequestOriginsV1, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
+import { BrowserRequestRulesV1Schema, hasBrowserRequestRulesV1, type BrowserRequestRulesV1 } from '@happier-dev/protocol/browser/requestRules/v1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { WorkflowAcceptedSnapshotV1, WorkflowMaterializedLeafV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { isTerminalWorkflowInvocationLifecycleV1, type WorkflowInvocationPathV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -55,5 +55,5 @@ export async function readExecutedBrowserPreparation(
   }
   if (!latest) return undefined;
   const rules = latest.rules === null ? null : BrowserRequestRulesV1Schema.parse(latest.rules);
-  return { recordId: latest.row.recordId, rules: rules && hasSealedBrowserRequestOriginsV1(rules) ? rules : null };
+  return { recordId: latest.row.recordId, rules: rules && hasBrowserRequestRulesV1(rules) ? rules : null };
 }

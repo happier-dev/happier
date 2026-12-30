@@ -255,7 +255,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
         async function retainOpenPage(sessionId: string, commandId: string, preferredViewId: string | undefined, forgetWhenEmpty: boolean) {
             // The page can only reopen with the prepared answers, which belong to this launch.
             const session = sessions.get(sessionId);
-            if (!session || requestRules.sealed(sessionId)) return;
+            if (!session || requestRules.forBrowser(sessionId)) return;
             try {
                 const page = readOpenPage(sessionId, commandId, preferredViewId);
                 if (!page && !forgetWhenEmpty) return;
@@ -295,7 +295,7 @@ export function createProductBrowserSidecarControlAdapterFactory(params: Readonl
             }
             const occupied = profileAdmitted ? undefined : occupiedProfileFailure(sessionId, requestedProfileId);
             if (occupied) return occupied;
-            const preparedRequests = requestRules.sealed(sessionId);
+            const preparedRequests = requestRules.forBrowser(sessionId);
             if (preparedRequests && requestedProfileId) {
                 return unavailable('browser_request_rules_unsupported', 'Prepared request rules require a managed Session Browser.');
             }

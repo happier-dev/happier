@@ -1,7 +1,7 @@
 import {
     BrowserPreparedAnswerV1Schema,
     compileBrowserRequestOriginDecisionV1,
-    hasSealedBrowserRequestOriginsV1,
+    hasBrowserRequestRulesV1,
     type BrowserPreparedAnswerV1,
     type BrowserRequestRulesV1,
     type BrowserUnansweredRequestV1,
@@ -81,7 +81,9 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
     const sequences = new Map(rules.services.map(service => {
         const exact = new Map<string, AnswerSequence>();
         const masked = new Map<string, Map<string, { query: RecordedQuery; sequence: AnswerSequence }>>();
+        const preparedPaths = service.unanswered === 'pass' ? new Set<string>() : undefined;
         for (const { recordedQuery, ...answer } of service.answers ?? []) {
+            preparedPaths?.add(answer.path);
             if (recordedQuery) {
                 const route = JSON.stringify([answer.method, answer.path]);
                 const patterns = masked.get(route) ?? new Map();
@@ -97,8 +99,11 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
                 else exact.set(key, { answers: [answer], index: 0 });
             }
         }
-        return [service.id, { exact, masked }] as const;
+        return [service.id, { exact, masked, preparedPaths }] as const;
     }));
+    function blocksUnanswered(service: Service, path: string | undefined): boolean {
+        return service.unanswered !== 'pass' || (path !== undefined && sequences.get(service.id)?.preparedPaths?.has(path) === true);
+    }
     const unanswered = new Map<string, BrowserUnansweredRequestV1>();
     const read = () => ({ services: [...stats.values()].map(item => ({ ...item })), unanswered: [...unanswered.values()] });
     const assignUnanswered = (serviceId: string, method: string, url: URL) => {
@@ -109,13 +114,16 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
     };
     return {
         read,
-        hasSealedOrigins: hasSealedBrowserRequestOriginsV1(rules),
+        hasRules: hasBrowserRequestRulesV1(rules),
         /** Guard the network even when no CDP target received the request. */
         stopAtNetworkBoundary(request: Request): boolean {
             const service = originDecision(request.address);
             if (!service || service.mode === 'passThrough') return false;
+            const url = service.mode === 'answers' ? new URL(request.address) : undefined;
+            // CONNECT exposes only the TLS tunnel's origin. Chromium checks the request path.
+            if (!blocksUnanswered(service, request.method === 'CONNECT' ? undefined : url?.pathname)) return false;
             stats.get(service.id)!.blockedCount += 1;
-            if (service.mode === 'answers') assignUnanswered(service.id, request.method, new URL(request.address));
+            if (url) assignUnanswered(service.id, request.method, url);
             return true;
         },
         answerRequest(request: Request): Decision {
@@ -166,6 +174,7 @@ export function createPreparedBrowserRequests(rules: MaterializedRules) {
                     ...cors,
                 } } };
             }
+            if (!blocksUnanswered(service, url.pathname)) return { kind: 'pass' };
             counts.blockedCount += 1;
             assignUnanswered(service.id, request.method, url);
             return { kind: 'block' };

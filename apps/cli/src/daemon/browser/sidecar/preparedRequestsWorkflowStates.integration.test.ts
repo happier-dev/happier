@@ -39,16 +39,17 @@ import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
+import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
 
 function actionContext(surface: 'agent' | 'cli', browserRequestRulesRun?: RuntimeActionExecuteArgs['context']['browserRequestRulesRun']) {
   return { surface, browserRequestRulesRun };
 }
 
-describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browser actions across Workflow dispatches', () => {
+describe.skipIf(!hasPreparedRequestsChromium)('prepared Browser actions across Workflow dispatches', () => {
   async function setup(approvalDeps?: Partial<ActionExecutorDeps>) {
     const root = await mkdtemp(join(tmpdir(), 'happier-probe-'));
-    vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME);
+    if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
     const leaked: string[] = [];
     const sealed = createServer((q, r) => { leaked.push(q.url ?? ''); r.end('real service'); });
     sealed.listen(0, '0.0.0.0'); await once(sealed, 'listening');
@@ -56,9 +57,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
     const profileStore = createBrowserProfileStore({ storageRootDirectory: root, partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
     let chromium: ReturnType<typeof spawn> | undefined;
     const startRuntime = () => createProductBrowserSidecarControlAdapterFactory({ profileStore,
+      resolveManagedCandidate: resolvePreparedRequestsChromium,
       createLaunchOwnerFactory: options => createBrowserSidecarLaunchOwnerControlAdapterFactory({ ...options,
         spawnProcess: (file, args) => {
-          chromium = spawn(file, [...args, '--no-sandbox'], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+          chromium = spawn(file, [...args], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
           return chromium;
         } }),
     })({ machineId: 'machine' });
@@ -177,7 +179,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
     ['decide', 'prepared'], ['replay', 'prepared'], ['replay', 'default id'], ['replay', 'sibling'],
     ['replay', 'different id'], ['replay', 'pass through'], ['replay', 'cleared'],
     ['replay', 'replacement policy'], ['replay', 'no Set and rows unavailable'],
-    ['replay', 'live answers'], ['replay', 'ended'], ['replay', 'rows unavailable'], ['decide', 'ordinary Session'],
+    ['replay', 'live answers'], ['replay', 'live pass-only answers'], ['replay', 'ended'], ['replay', 'rows unavailable'], ['decide', 'ordinary Session'],
   ] as const)('settles an approved Browser Open through %s (%s)', async (entrance, mode) => {
     const runId = randomUUID();
     const rootId = randomUUID();
@@ -256,8 +258,10 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
       const open = mode === 'default id' ? automatic.open : t.leaf('open', 'browser.view.open',
         { ...t.open(), ...(mode === 'different id' ? { browserSessionId: 'another' } : {}) });
       const passThrough = { ...t.rules, services: [{ id: 'outside', name: 'Payments', mode: 'passThrough', origins: [t.address] }] };
+      const passOnly = { ...t.rules, services: t.rules.services.map(service => ({ ...service, unanswered: 'pass' })) };
       const blocks = mode === 'default id' ? [automatic.set, open]
         : mode === 'pass through' ? [t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: passThrough }), open]
+          : mode === 'live pass-only answers' ? [t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: passOnly }), open]
           : mode === 'cleared' ? [t.set, t.leaf('clear', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules: null }), open]
             : mode === 'no Set and rows unavailable' ? [t.msg('before'), open] : [t.set, open];
       const siblingId = randomUUID();
@@ -285,7 +289,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
         origin: { kind: 'direct' as const, authenticatedStarterV1: {
           requestRef: 'start', requester: { serverId: 'home', accountId },
         } } };
-      if (mode === 'live answers') {
+      if (mode === 'live answers' || mode === 'live pass-only answers') {
         const waiting = Promise.withResolvers<void>();
         const approvalSettled = Promise.withResolvers<void>();
         const running = t.coordinator(store, rootId, async () => {
@@ -298,12 +302,14 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
         try {
           expect(await Promise.race([running, waiting.promise])).toBeUndefined();
           expect(await approve()).toMatchObject({ ok: true });
+          expect(request && buildActionExecuteResultFromRecordedApprovalExecution(request)).toMatchObject({ ok: true });
           await t.readBody('b', 'v', 'prepared');
           expect(t.leaked).toEqual([]);
         } finally {
           approvalSettled.resolve();
-          expect(await running).toMatchObject({ state: 'succeeded' });
+          await running;
         }
+        expect(await running).toMatchObject({ state: 'succeeded' });
         return;
       }
       expect(await t.coordinator(store, rootId).run(run)).toMatchObject({ state: 'paused', reason: 'approval_required' });
@@ -317,7 +323,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
         otherOrigin.hostname = '127.0.0.1';
         const rules = { ...t.rules, services: t.rules.services.map(service => ({ ...service, origins: [otherOrigin.origin] })) };
         expect(await act(t, BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules })).toMatchObject({ ok: true });
-        expect(t.runtime.requestRules.sealed('b')).toBeDefined();
+        expect(t.runtime.requestRules.forBrowser('b')).toBeDefined();
       }
       rowsUnavailable = mode === 'rows unavailable' || mode === 'no Set and rows unavailable';
       const decided = await approve();
@@ -374,7 +380,7 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
       expect(finishes).toHaveLength(1);
       await finishes[0]!();
       expect(t.runtime.requestRules.read('b').services).toHaveLength(1);
-      expect(t.runtime.requestRules.sealed('b')).toBeUndefined();
+      expect(t.runtime.requestRules.forBrowser('b')).toBeUndefined();
       const unprepared = await t.execute({ actionId: 'browser.view.open', context: actionContext('agent'),
         input: t.open('unprepared', 'v3') });
       expect(unprepared).toMatchObject({ status: 'dispatched' });
@@ -398,6 +404,30 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared Browse
       const result = await t.coordinator().run({ ...run, observesRunFromStart: false });
       expect({ result, open: t.store.list().find(row => row.blockId === 'open')?.reason, leaked: t.leaked, sent: t.sent })
         .toMatchObject({ result: { state: 'failed' }, open: 'browser_request_rules_unsupported', leaked: [], sent: ['cleanup'] });
+    } finally { await t.close(); }
+  });
+
+  it.each(['same runtime', 'restarted runtime'])('refuses to reopen a preview after its answers are gone (%s)', async kind => {
+    const t = await setup();
+    try {
+      const rules = { ...t.rules, services: t.rules.services.map(service => ({ ...service, unanswered: 'pass' })) };
+      const run = { ...await t.accept(t.def([
+        t.leaf('prepare', BROWSER_REQUEST_RULES_ACTION_IDS_V1.set, { browserSessionId: 'b', rules }),
+        t.leaf('firstOpen', 'browser.view.open', t.open('first')),
+        t.wait,
+        t.leaf('reopen', 'browser.view.open', t.open('reopen')),
+      ], { purpose: 'test' })), runId: randomUUID(), observesRunFromStart: true };
+      expect((await t.coordinator().run(run)).state).toBe('waiting_for_review');
+      expect(t.store.list().find(row => row.blockId === 'firstOpen')).toMatchObject({ lifecycle: 'completed' });
+      if (kind === 'restarted runtime') await t.restart();
+      await t.answer();
+      expect(await t.coordinator().run({ ...run, observesRunFromStart: false })).toMatchObject({
+        state: 'failed', reason: 'workflow_not_set_up',
+      });
+      expect(t.store.list().find(row => row.blockId === 'reopen')).toMatchObject({
+        lifecycle: 'failed', reason: 'browser_request_rules_unsupported',
+      });
+      expect(t.leaked).toEqual([]);
     } finally { await t.close(); }
   });
 

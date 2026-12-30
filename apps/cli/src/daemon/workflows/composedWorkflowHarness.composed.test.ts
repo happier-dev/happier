@@ -5998,7 +5998,7 @@ it.each(['mixed', 'setup only', 'loop', 'parallel', 'shared', 'thrown', 'standal
         const id = label === 'missing-check' ? browserIds.missing : label === 'both-check' ? browserIds.both
           : label === 'shared-request' ? browserIds.shared : undefined;
         if (!id) return;
-        const policy = rules.sealed(id);
+        const policy = rules.forBrowser(id);
         expect(policy).toBeDefined();
         open.add(id);
         if (scenario === 'parallel') {

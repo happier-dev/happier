@@ -20,4 +20,16 @@ describe('prepared Browser answers Action', () => {
       { id: 'duplicate', name: 'Duplicate', origins: ['https://BILLING.test:8443'], mode: 'passThrough' },
     ] } }).success).toBe(false);
   });
+  it('accepts unanswered pass only on a service with answers mode', () => {
+    const schema = Reflect.get(BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS, 'browser.requestRules.set');
+    const parse = (mode: string) => schema.safeParse({ ...valid, rules: { ...valid.rules, services: [
+      { ...valid.rules.services[0], mode, unanswered: 'pass' },
+    ] } });
+    expect(parse('answers')).toMatchObject({ success: true, data: { rules: { services: [{ unanswered: 'pass' }] } } });
+    for (const mode of ['block', 'passThrough']) {
+      expect(parse(mode)).toMatchObject({ success: false, error: {
+        issues: expect.arrayContaining([expect.objectContaining({ path: ['rules', 'services', 0, 'unanswered'] })]),
+      } });
+    }
+  });
 });

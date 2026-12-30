@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto';
-import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -35,12 +34,13 @@ import { createBrowserProfileStore } from '../profiles/store';
 import { createBrowserStoragePartitionOwner } from '../storage/partitions';
 import { createBrowserSidecarLaunchOwnerControlAdapterFactory } from './launchOwner';
 import { createProductBrowserSidecarControlAdapterFactory } from './productSource';
+import { hasPreparedRequestsChromium, managedBrowserRuntimeHome, resolvePreparedRequestsChromium } from './preparedRequestsChromium.testkit';
 
-describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared requests in managed Chromium', () => {
+describe.skipIf(!hasPreparedRequestsChromium)('prepared requests in managed Chromium', () => {
     it.each(['first navigation and workers', 'pause and resume', 'pause and restart', 'stop and reuse', 'cleanup error', 'mixed suite', 'mixed suite reversed'] as const)(
         'settles prepared requests through %s', async scenario => {
         const root = await mkdtemp(join(tmpdir(), 'happier-browser-answers-'));
-        vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME);
+        if (managedBrowserRuntimeHome) vi.stubEnv('HAPPIER_MANAGED_TOOLS_ROOT', managedBrowserRuntimeHome);
         const leaked: string[] = [];
         const sealed = createServer((request, response) => {
             leaked.push(request.url ?? '');
@@ -76,15 +76,9 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('prepared reques
             partitionOwner: createBrowserStoragePartitionOwner({ storageRootDirectory: root }) });
         const createRuntime = createProductBrowserSidecarControlAdapterFactory({
             profileStore,
+            resolveManagedCandidate: resolvePreparedRequestsChromium,
             createLaunchOwnerFactory: options => {
-                const launch = createBrowserSidecarLaunchOwnerControlAdapterFactory({
-                    ...options,
-                    ...(process.env.HAPPIER_TEST_FINITE_RENDER_NO_SANDBOX === '1' ? {
-                        spawnProcess: (file, args) => spawn(file, [...args, '--no-sandbox'], {
-                            stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'],
-                        }),
-                    } : {}),
-                });
+                const launch = createBrowserSidecarLaunchOwnerControlAdapterFactory(options);
                 return async input => {
                     const launched = await launch(input);
                     if (scenario !== 'cleanup error' || !launched.ok) return launched;
