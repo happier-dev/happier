@@ -24,7 +24,7 @@ import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pa
 import type { ExecutionRunResumeHandle } from '@happier-dev/protocol';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SessionUpdatePostInputV1Schema, workerDeliverableResultMaxLengthV1, workerDeliverablesBelongToSessionV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
-import { keepReportFiles } from '@/session/services/keepReportFiles';
+import { keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import {
   createExecutionRunTranscriptCustodyError,
@@ -195,10 +195,11 @@ export async function finishExecutionRun(args: Readonly<{
   toolResult = projected.toolResult;
   structuredMeta = projected.structuredMeta;
 
-  if (args.reportArtifacts && !reusesPublishedResult) {
+  if (args.reportArtifacts && !reusesPublishedResult && next.status !== 'cancelled') {
     const delegate = structuredMeta?.kind === 'delegate_output.v1' ? parseDelegateOutputV1(structuredMeta.payload) : null;
     const report = delegate?.workerReport ?? SessionUpdatePostInputV1Schema.safeParse(toolResult.output).data;
-    if (report && workerDeliverablesBelongToSessionV1(report.deliverables, existing.sessionId)) {
+    if (report && reportHasFilesToKeep(report.deliverables)
+      && workerDeliverablesBelongToSessionV1(report.deliverables, existing.sessionId)) {
       const turnId = inputTurns?.current?.turnId ?? inputTurns?.last?.turnId ?? existing.callId;
       const origin = existing.launch?.launchOrigin;
       const { report: kept, eventId } = await keepReportFiles({
@@ -208,9 +209,9 @@ export async function finishExecutionRun(args: Readonly<{
         publicationSignal: args.reportPublicationSignal,
         ...args.reportArtifacts(existing),
       });
+      // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
+      if (args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
       if (kept !== report) {
-        // Explicit Stop owns the unfinished file report. Session disposal retains the answer.
-        if (args.reportPublicationSignal?.reason === explicitExecutionRunReportStop) return false;
         terminalEventId = eventId ?? terminalEventId;
         const keptReport = { ...kept, summary: kept.summary.slice(0, workerDeliverableResultMaxLengthV1(kept.deliverables, kept)) };
         if (delegate?.workerReport) {

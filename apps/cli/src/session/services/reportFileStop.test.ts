@@ -12,6 +12,7 @@ import { ARTIFACT_UPLOAD_PATH_V1 } from '@happier-dev/transfers';
 
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
+import { awaitHomeUntilExecutionRunEnds } from '@/agent/runtime/bridges/executionRun/executionRunTranscriptPublisher';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
 import type { ExecutionRunBackendController, ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { settleExecutionRunController } from '@/agent/runtime/bridges/executionRun/settleExecutionRunController';
@@ -43,6 +44,18 @@ const filePaths = ['first.txt', 'second.txt', 'third.txt'];
 const report = {
   summary: 'The files are ready.',
   deliverables: filePaths.map(path => ({ kind: 'workspace_file' as const, sessionId, path, title: path })),
+};
+
+function checksFor(path: string) {
+  return [
+    { name: `Opened ${path}`, outcome: 'passed' as const },
+    { name: `Compared ${path} with the inputs`, outcome: 'failed' as const },
+  ];
+}
+
+const reportWithChecks = {
+  ...report,
+  deliverables: report.deliverables.map(file => ({ ...file, checks: checksFor(file.path) })),
 };
 
 describe('Stop while keeping a worker report', () => {
@@ -135,7 +148,11 @@ describe('Stop while keeping a worker report', () => {
     });
   }
 
-  function startRunReport(hostWork?: Promise<void>) {
+  function startRunReport(
+    hostWork?: Promise<void>,
+    answerReport: SessionUpdatePostInputV1 = report,
+    homeReply?: Promise<void>,
+  ) {
     const terminalRows: unknown[] = [];
     const stopping = Promise.withResolvers<void>();
     const bridge = new ExecutionRunHostBridge({
@@ -160,7 +177,7 @@ describe('Stop while keeping a worker report', () => {
     };
     const runs = Reflect.get(bridge, 'runs') as Map<string, ExecutionRunState>;
     runs.set(runId, run);
-    const rawText = JSON.stringify({ summary: report.summary, deliverables: [], evidence: report.deliverables });
+    const rawText = JSON.stringify({ summary: answerReport.summary, deliverables: [], evidence: answerReport.deliverables });
     const answer = DelegateProfile.onBoundedComplete({ start: run, finishedAtMs: 2, rawText });
     const finish = Reflect.get(bridge, 'finishRun') as import('@/agent/runtime/bridges/executionRun/executionRunFinishRun').FinishExecutionRun;
     const { runtime } = createTestExecutionRunHostRuntime();
@@ -190,15 +207,22 @@ describe('Stop while keeping a worker report', () => {
     const controllers = Reflect.get(bridge, 'controllers') as Map<string, ExecutionRunController>;
     controllers.set(runId, controller);
     if (hostWork) controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(controller, hostWork);
-    const settled = finish.call(bridge, runId, { status: 'succeeded', finishedAtMs: 2, summary: answer.summary },
-      { output: answer.toolResultOutput }, answer.structuredMeta).finally(async () => {
+    const settled = (async () => {
+      if (homeReply) await awaitHomeUntilExecutionRunEnds(controller, homeReply);
+      await finish.call(bridge, runId, { status: 'succeeded', finishedAtMs: 2, summary: answer.summary },
+        { output: answer.toolResultOutput }, answer.structuredMeta);
+    })().finally(async () => {
       finishedAnswer.settled.resolve();
       await settleExecutionRunController({ runId, controller, controllers });
     });
     return { bridge, terminalRows, settled, stopping: stopping.promise, runs, controllers };
   }
 
-  async function expectStored(accepted: number, kind: 'session' | 'execution_run') {
+  async function expectStored(
+    accepted: number,
+    kind: 'session' | 'execution_run',
+    workerChecks?: typeof checksFor,
+  ) {
     expect(home.rows.size).toBe(accepted);
     const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
       getAccountEncryptionMode: async () => 'plain' });
@@ -213,6 +237,10 @@ describe('Stop while keeping a worker report', () => {
       expect(readArtifactReturnedV1(header)).toMatchObject({
         by: { kind, id: kind === 'session' ? sessionId : runId }, forSessionId: leadId,
       });
+      if (workerChecks) {
+        expect(item.revision.headerVersion).toBe(1);
+        expect(item.provenance?.checks?.items).toEqual(workerChecks(title));
+      }
       titles.push(title);
     }
     expect(titles.sort()).toEqual(filePaths.slice(0, accepted).sort());
@@ -285,7 +313,7 @@ describe('Stop while keeping a worker report', () => {
 
   it.each([0, 1, 3])('stops the attached Run with %i files accepted and no report admission', async accepted => {
     const network = setupHome(accepted);
-    const { bridge, settled, terminalRows } = startRunReport();
+    const { bridge, settled, terminalRows } = startRunReport(undefined, reportWithChecks);
     const restarted = new ExecutionRunHostBridge({ parentProvider: 'codex', cwd: directory, happyHomeDir: directory,
       sendAcp: async (_provider, body, options) => { if (body.type === 'tool-result') terminalRows.push(options?.meta?.happier); } });
     try {
@@ -299,7 +327,7 @@ describe('Stop while keeping a worker report', () => {
       expect(updates).toMatchObject([{ update: { ownerState: 'cancelled' } }]);
       expect(updates[0]?.update.deliverables).toBeUndefined();
       expect(terminalRows).toHaveLength(1);
-      await expectStored(accepted, 'execution_run');
+      await expectStored(accepted, 'execution_run', checksFor);
     } finally {
       await network.close();
       await settled;
@@ -308,8 +336,72 @@ describe('Stop while keeping a worker report', () => {
     }
   });
 
+  it('stops an attached Run while recording an existing edition', async () => {
+    const store = createAccountArtifactStore({ credentials: home.credentials, serverIdentityId: homeId,
+      getAccountEncryptionMode: async () => 'plain' });
+    const { artifactId } = await runWithServerHttpBaseUrl(homeUrl, () =>
+      store.create({ header: { title: 'Existing result' }, body: 'Already saved', savedBy: { kind: 'person', accountId } }));
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const readHome = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation(async (url, config) => {
+      if (new URL(url).pathname === `/v1/artifacts/${artifactId}`) {
+        arrived.resolve();
+        await release.promise;
+      }
+      return readHome(url, config);
+    });
+
+    const { bridge, settled } = startRunReport(undefined, { summary: report.summary,
+      deliverables: [{ kind: 'artifact', artifactId, bodyVersion: 1, checks: checksFor('Existing result') }] });
+    try {
+      expect(await Promise.race([arrived.promise.then(() => 'held'), settled.then(() => 'finished')])).toBe('held');
+      await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'cancelled' });
+      await settled;
+      expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: { ownerState: 'cancelled' } }]);
+      release.resolve();
+      const entry = await runWithServerHttpBaseUrl(homeUrl, () =>
+        store.read(artifactId, { includeSharedAudience: false, prepareRecipients: false }));
+      if (!entry?.header) throw new Error('The saved Artifact has no header');
+      expect(entry).toMatchObject({
+        body: 'Already saved',
+        revision: { headerVersion: 1, bodyVersion: 1 },
+        provenance: { savedBy: { kind: 'person', accountId } },
+      });
+      expect(entry.provenance?.checks).toBeUndefined();
+      expect(readArtifactReturnedV1(entry.header)).toBeNull();
+      expect(home.rows.size).toBe(1);
+    } finally {
+      release.resolve();
+      await settled;
+      await bridge.dispose();
+    }
+  });
+
+  it('keeps a completed pull request answer when Stop ends the wait for Home', async () => {
+    const homeReply = Promise.withResolvers<void>();
+    const pullRequest = { kind: 'pull_request' as const, url: 'https://example.test/pulls/42' };
+    const { bridge, settled, runs } = startRunReport(undefined, {
+      summary: 'The pull request is ready.', deliverables: [pullRequest],
+    }, homeReply.promise);
+    try {
+      expect(runs.get(runId)?.status).toBe('running');
+      await expect(bridge.stop(runId)).resolves.toMatchObject({
+        ok: true, status: 'succeeded', outcome: 'already_finished',
+      });
+      await settled;
+      expect(await readPendingExecutionRunWorkerUpdates()).toMatchObject([{ update: {
+        ownerState: 'succeeded', deliverables: [pullRequest],
+      } }]);
+    } finally {
+      homeReply.resolve();
+      await settled;
+      await bridge.dispose();
+    }
+  });
+
   it('keeps all three editions when Stop arrives after the Run report is finished', async () => {
-    const { bridge, settled } = startRunReport();
+    const { bridge, settled } = startRunReport(undefined, reportWithChecks);
     try {
       await settled;
       await expect(bridge.stop(runId)).resolves.toMatchObject({ ok: true, status: 'succeeded', outcome: 'already_finished' });
@@ -320,7 +412,7 @@ describe('Stop while keeping a worker report', () => {
       })));
       expect(updates[0]?.update.deliverables?.map(item => item.kind === 'artifact' && home.rows.has(item.artifactId)))
         .toEqual([true, true, true]);
-      await expectStored(3, 'execution_run');
+      await expectStored(3, 'execution_run', checksFor);
     } finally {
       await bridge.dispose();
     }

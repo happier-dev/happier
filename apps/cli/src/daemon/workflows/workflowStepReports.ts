@@ -15,7 +15,7 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionProjectKeyProjection';
-import { isVersionedArtifact, keepReportFiles } from '@/session/services/keepReportFiles';
+import { isVersionedArtifact, keepReportFiles, reportHasFilesToKeep } from '@/session/services/keepReportFiles';
 import { logger } from '@/ui/logger';
 import { resolveWorkflowAuthorizedSession } from './authorizedSession';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
@@ -204,9 +204,7 @@ export function createWorkflowStepReportPreparation(openPublication: OpenPublica
     const report = parsed.data;
     // In a text step, a JSON object without the report's list is ordinary JSON.
     if (!report.deliverables) return { result };
-    const hasEffects = report.deliverables.some(item =>
-      item.kind === 'workspace_file' || isVersionedArtifact(item));
-    if (!hasEffects) return { result: storeText(renderReport(report)) };
+    if (!reportHasFilesToKeep(report.deliverables)) return { result: storeText(renderReport(report)) };
     if (!workerDeliverablesBelongToSessionV1(report.deliverables, sessionId)) {
       return { result: storeText(renderReport(report, { failureCode: 'permission_denied' })) };
     }

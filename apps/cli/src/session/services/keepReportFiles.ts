@@ -24,6 +24,12 @@ type WorkspaceFile = Extract<WorkerDeliverableReferenceV1, { kind: 'workspace_fi
 type FileNotKept = NonNullable<SessionUpdatePostOutputV1['filesNotKept']>[number];
 type KeptReference = Readonly<{ reference: WorkerDeliverableReferenceV1; failure?: FileNotKept }>;
 
+export function reportHasFilesToKeep(
+  deliverables: readonly WorkerDeliverableReferenceV1[] | undefined,
+): deliverables is readonly WorkerDeliverableReferenceV1[] {
+  return deliverables?.some(item => item.kind === 'workspace_file' || isVersionedArtifact(item)) ?? false;
+}
+
 /**
  * Keeps the files a report lists, before the host commits that report, so they open after the worker,
  * its folder and its computer are gone. A file that can't be kept stays in the report with the owner's code.
@@ -46,7 +52,7 @@ export async function keepReportFiles<Report extends Readonly<{ deliverables?: r
 }>): Promise<Readonly<{ report: Report; eventId?: string; filesNotKept?: FileNotKept[]; artifactReturnFailures?: ReadonlyMap<number, string> }>> {
   const { report } = params;
   const { deliverables } = report;
-  if (!deliverables?.some(item => item.kind === 'workspace_file' || isVersionedArtifact(item))) return { report, eventId: params.eventId };
+  if (!reportHasFilesToKeep(deliverables)) return { report, eventId: params.eventId };
   const returned: ArtifactReturnedV1 = { v: 1, at: Date.now(), by: params.by,
     ...(params.forSessionId ? { forSessionId: params.forSessionId } : {}) };
   const hasFiles = deliverables.some(item => item.kind === 'workspace_file');
