@@ -32,10 +32,11 @@ import { PLUGIN_MANIFEST } from '../manifest.js';
 
 import { context, instance, record } from '../testing/exceptionSourceFixture.js';
 
-function memberWithUnavailablePersonalIssues() {
+function memberWithUnavailablePersonalIssues(sharedCollectionAvailable = false) {
   const { fingerprint: _fingerprint, ...issue } = record('collector-issue', 'open', 40);
   const account = context({
     sharedWithMe: async () => {
+      if (sharedCollectionAvailable) return { rows: [] };
       throw new PluginError({ code: 'collection_unavailable' });
     },
   }, async () => {
@@ -76,7 +77,7 @@ describe('built-in Happier exceptions Triage source', () => {
   });
 
   it('reads an admitted Environment issue when the member has no personal Collection', async () => {
-    const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues();
+    const { issue, invocation, withdraw } = memberWithUnavailablePersonalIssues(true);
     const scanned = TriageScanResultV1Schema.parse(await scanTelemetryExceptions(
       { v: 1, instance, page: { kind: 'initial', limit: 5 } }, invocation,
     ));
@@ -84,7 +85,7 @@ describe('built-in Happier exceptions Triage source', () => {
     expect(scanned).toMatchObject({
       kind: 'complete',
       observations: [{ kind: 'present', localRef: expectedRef, snapshot: { scopeUnitId: issue.environmentId } }],
-      evidence: { kind: 'partial' },
+      evidence: { kind: 'partial', reason: 'sharedIssuesUnavailable', failure: { code: 'collection_unavailable' } },
     });
     const [entry] = scanned.kind === 'complete' ? scanned.observations : [];
     if (!entry || entry.kind !== 'present') throw new Error('Expected the exact admitted issue');
@@ -134,7 +135,7 @@ describe('built-in Happier exceptions Triage source', () => {
   it('keeps healthy exception rows and gives an admitted member verification after a collector recovers', async () => {
     const { fingerprint: _fingerprint, ...resolved } = record('fixed', 'resolved', 40);
     const issue = { ...resolved, resolution: { ...resolved.resolution!, version: 'build-2' } };
-    const account = context();
+    const account = context({ sharedWithMe: async () => ({ rows: [] }) });
     const environments = [
       { id: 'production', serverId: 'home', telemetryMachineId: 'healthy' },
       { id: 'staging', serverId: 'home', telemetryMachineId: 'recovering' },
@@ -153,7 +154,7 @@ describe('built-in Happier exceptions Triage source', () => {
             return { status: 'verification', fixVerification: { status: 'verified', requestCount: 6, window: { since: 40, until: 60 } } };
           }
           if (input.environmentId === 'staging') {
-            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable' });
+            if (!recovered) throw new PluginError({ code: 'telemetry_collector_unavailable', retryable: true });
             return { kind: 'page', items: [{ ...issue, id: 'staging-issue', environmentId: 'staging' }], changeCursor: 3 };
           }
           return input.selection === 'exact' ? { kind: 'present', item: issue } : { kind: 'page', items: [issue], changeCursor: 3 };
@@ -164,7 +165,7 @@ describe('built-in Happier exceptions Triage source', () => {
     const partial = await scan();
     expect(partial).toMatchObject({ kind: 'complete', evidence: {
       kind: 'partial', reason: 'sharedIssuesUnavailable',
-      failure: { class: 'transient', code: 'exceptionIssuesUnavailable' },
+      failure: { class: 'transient', code: 'telemetry_collector_unavailable' },
     },
       observations: expect.arrayContaining([expect.objectContaining({ localRef: expect.objectContaining({ entryId: issue.id }) })]) });
     const entry = partial.kind === 'complete' ? partial.observations.find(row => row.localRef.entryId === issue.id) : undefined;
