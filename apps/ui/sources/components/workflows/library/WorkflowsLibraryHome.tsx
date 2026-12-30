@@ -71,6 +71,7 @@ import { WorkflowsLibraryHeaderActions } from './WorkflowsLibraryHeaderActions';
 import { workflowLibraryProjectAxis } from './workflowLibraryProjectGroups';
 import { WorkflowExamplesSection } from './WorkflowExamplesSection';
 import { WorkflowsWaitingDates } from './WorkflowsWaitingDates';
+import { findRepeatResultSchedules } from '../repeat/repeatResult';
 import { WorkflowBuiltinsSection } from './WorkflowBuiltinsSection';
 import { WorkflowRepositorySection } from './WorkflowRepositorySection';
 import { showWorkflowRepositoryCopySheet } from './WorkflowRepositoryCopySheet';
@@ -195,12 +196,14 @@ export function WorkflowsLibraryHome(): React.ReactElement {
         return () => dismissWorkflowLibraryDeletionReceipt(definitionId);
     }, [focused, library.deletedDefinitionId]);
     const { libraryIsEmpty } = libraryView;
+    const repeatSchedules = React.useMemo(() => findRepeatResultSchedules(libraryView.accountWorkflows.sets), [libraryView.accountWorkflows.sets]);
     const homeUnavailable = useActiveHomeUnavailable();
     const params = useGlobalSearchParams<{ trigger?: string; serverId?: string | string[] }>();
     const addressedHome = readSessionRouteServerId(params);
     const deleted = library.deletedDefinitionId !== null;
     const firstVisitEligible = !(addressedHome && typeof params.trigger === 'string')
         && libraryIsEmpty
+        && repeatSchedules.length === 0
         && !deleted
         && !libraryView.hasActiveFilter;
     // Only a presented, eligible empty library needs history to distinguish first visit from returning to it.
@@ -468,7 +471,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
                             <WorkflowsFirstVisit onNewWorkflow={newWorkflow} onCreateWithAgent={createWithAgent} />
                         ) : <>
                             {header}
-                            <WorkflowsWaitingDates demanded={presented && hasSchedule} editor={accountEditor} />
+                            <WorkflowsWaitingDates demanded={presented && hasSchedule} editor={accountEditor} repeatSchedules={repeatSchedules} />
                             {libraryStateBesideRows ? empty : null}
                             <Collection<LibraryRow>
                                 testID="workflows-home:collection"

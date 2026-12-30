@@ -116,17 +116,19 @@ export function createRepeatResultForm(input: Readonly<{
     };
 }
 
-export function findRepeatResultSchedules(sets: readonly WorkflowTriggerSetV1[], sessionId: string): RepeatResultSchedule[] {
+export function findRepeatResultSchedules(sets: readonly WorkflowTriggerSetV1[], sessionId?: string): RepeatResultSchedule[] {
     const found: RepeatResultSchedule[] = [];
     for (const set of sets) {
-        if (set.scopeSessionId !== sessionId || set.health !== 'available' || set.target?.kind !== 'inline'
+        const scopeSessionId = set.scopeSessionId;
+        if (!scopeSessionId || (sessionId !== undefined && scopeSessionId !== sessionId)
+            || set.health !== 'available' || set.target?.kind !== 'inline'
             || set.context?.executionTarget?.kind === 'detached_run') continue;
         const { definition } = set.target;
         const step = readPromptStep(definition);
         if (!step || (step.id !== REPEAT_STEP_ID && !definition.inputs.some(isCalendarPeriod))) continue;
         const conversation = step.execution?.conversation ?? definition.defaults.conversation;
         if (conversation?.kind !== 'origin_session'
-            && !(conversation?.kind === 'existing_session' && conversation.sessionId === sessionId)) continue;
+            && !(conversation?.kind === 'existing_session' && conversation.sessionId === scopeSessionId)) continue;
         for (const trigger of set.triggers) {
             if (trigger.kind === 'schedule') found.push({ set, trigger });
         }

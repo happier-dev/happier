@@ -9,6 +9,7 @@ import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { describeRepeatEdition } from '@/components/workflows/repeat/repeatDates';
+import type { RepeatResultSchedule } from '@/components/workflows/repeat/repeatResult';
 import { DATE_LEAF_WIDTH_PX, DateLeaf } from '@/components/workflows/run/DateLeaf';
 import { useScheduleDateName } from '@/components/workflows/run/useScheduleDateName';
 import { useWaitingDates } from '@/components/workflows/run/useWaitingDates';
@@ -20,14 +21,16 @@ import type { WorkflowRunRow } from '@/sync/store/domains/workflowRuns';
 import { useWorkflowRunRows } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { describeAccountWorkflowLibraryRecord } from './workflowLibraryCollection';
+
 type Editor = Pick<ReturnType<typeof useAccountWorkflowEditor>, 'open' | 'toggle' | 'pending'>;
 
-/**
- * The schedules with a date that waits for a computer that is off: each with its next date, and the waiting one under it
- * with its ways on. A date that was taken up stays in sight here until it is done. Absent when none waits.
- */
-export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(props: Readonly<{ demanded: boolean; editor: Editor }>) {
-    const { dates, serverId, accountLifetime } = useWaitingDates({ demanded: props.demanded });
+/** Chat Repeats and schedules with a waiting occurrence. An occurrence that was taken up stays in sight until it is done. */
+export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(props: Readonly<{
+    demanded: boolean; editor: Editor; repeatSchedules: readonly RepeatResultSchedule[];
+}>) {
+    const { demanded, editor, repeatSchedules } = props;
+    const { dates, serverId, accountLifetime } = useWaitingDates({ demanded });
     const seen = React.useRef<Readonly<{ lifetime: ServerAccountScopeLifetime | null; ids: readonly string[] }>>({ lifetime: null, ids: [] });
     const ids = React.useMemo(() => {
         const before = seen.current.lifetime === accountLifetime ? seen.current.ids : [];
@@ -39,22 +42,32 @@ export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(p
     const rows = useWorkflowRunRows(ids, accountLifetime?.scope ?? null);
     const groups = React.useMemo(() => {
         const waiting = new Set(dates.map(({ row }) => row.id));
-        const bySchedule = new Map<string, WorkflowRunRow[]>();
+        const bySchedule = new Map<string, { repeat?: RepeatResultSchedule; occurrences: WorkflowRunRow[] }>();
+        // Each inline Repeat add owns its own automation. Its held occurrences belong to the same parent row.
+        for (const repeat of repeatSchedules) bySchedule.set(repeat.set.automationId, { repeat, occurrences: [] });
         for (const row of rows) {
             const summary = row.summary;
             if (summary?.origin.kind !== 'automation') continue;
             if (!waiting.has(row.id) && summary.state !== 'queued' && summary.state !== 'claimed' && summary.state !== 'running' && !isDateWithoutItsProject(summary)) continue;
-            bySchedule.set(summary.origin.automationId, [...bySchedule.get(summary.origin.automationId) ?? [], row]);
+            const { automationId } = summary.origin;
+            const saved = bySchedule.get(automationId);
+            if (saved) saved.occurrences.push(row);
+            else bySchedule.set(automationId, { occurrences: [row] });
         }
         return [...bySchedule];
-    }, [dates, rows]);
-    const scheduleIds = React.useMemo(() => groups.map(([automationId]) => automationId), [groups]);
-    const sets = useHeldWorkflowTriggerSets(scheduleIds, accountLifetime, props.demanded);
+    }, [dates, repeatSchedules, rows]);
+    const scheduleIds = React.useMemo(() => groups.flatMap(([automationId, group]) => group.repeat ? [] : [automationId]), [groups]);
+    const sets = useHeldWorkflowTriggerSets(scheduleIds, accountLifetime, demanded);
     if (groups.length === 0 || serverId === null) return null;
-    return <ItemGroup testID="workflows-home:waiting-dates" title={t('workflows.waiting.sectionTitle')} surface="none">
-        {groups.flatMap(([automationId, group]) => [
-            <WaitingScheduleRow key={automationId} automationId={automationId} row={group[0]!} set={sets.get(automationId)} accountLifetime={accountLifetime} editor={props.editor} />,
-            ...group.map(row => <WorkflowRunItemBody key={row.id} kind="workflow_run" runId={row.id} serverId={serverId}
+    return <ItemGroup testID="workflows-home:waiting-dates"
+        title={t(repeatSchedules.length > 0 ? 'workflows.triggers.section.title' : 'workflows.waiting.sectionTitle')} surface="none">
+        {groups.flatMap(([automationId, { repeat, occurrences }]) => [
+            repeat
+                ? <ScheduleRow key={automationId} automationId={automationId} name={describeAccountWorkflowLibraryRecord(repeat.set).name}
+                    set={repeat.set} schedule={repeat.trigger} triggerId={repeat.trigger.id} editor={editor} />
+                : <WaitingScheduleRow key={automationId} automationId={automationId} row={occurrences[0]!} set={sets.get(automationId)}
+                    accountLifetime={accountLifetime} editor={editor} />,
+            ...occurrences.map(row => <WorkflowRunItemBody key={row.id} kind="workflow_run" runId={row.id} serverId={serverId}
                 accountLifetime={accountLifetime} offersWaitingChoices />),
         ])}
     </ItemGroup>;
@@ -63,13 +76,18 @@ export const WorkflowsWaitingDates = React.memo(function WorkflowsWaitingDates(p
 /** The schedule itself: its next date, and its switch. */
 export function WaitingScheduleRow(props: Readonly<{ automationId: string; row: WorkflowRunRow; set: WorkflowTriggerSetV1 | undefined;
     accountLifetime: ServerAccountScopeLifetime | null; editor: Editor }>) {
-    const { automationId, set, editor } = props;
     const name = useScheduleDateName(props.row, true, props.accountLifetime);
-    const anchor = React.useRef<View>(null);
     const origin = props.row.summary?.origin;
     const triggerId = origin?.kind === 'automation' && origin.cause?.kind === 'trigger' ? origin.cause.triggerId : null;
-    const trigger = set?.triggers.find(candidate => candidate.id === triggerId);
-    const schedule = trigger?.kind === 'schedule' ? trigger : null;
+    const trigger = props.set?.triggers.find(candidate => candidate.id === triggerId);
+    return <ScheduleRow automationId={props.automationId} name={name} set={props.set}
+        schedule={trigger?.kind === 'schedule' ? trigger : null} triggerId={triggerId} editor={props.editor} />;
+}
+
+function ScheduleRow(props: Readonly<{ automationId: string; name: string; set: WorkflowTriggerSetV1 | undefined;
+    schedule: RepeatResultSchedule['trigger'] | null; triggerId: RepeatResultSchedule['trigger']['id'] | null; editor: Editor }>) {
+    const { automationId, name, set, schedule, triggerId, editor } = props;
+    const anchor = React.useRef<View>(null);
     const enabled = set?.enabled === true && schedule?.enabled === true;
     const nextRunAt = enabled ? schedule?.nextRunAt ?? null : null;
     const zone = schedule && schedule.schedule.kind !== 'once' ? schedule.schedule.timezone ?? undefined : undefined;

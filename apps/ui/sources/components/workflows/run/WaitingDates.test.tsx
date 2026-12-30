@@ -4,6 +4,7 @@ import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/aut
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/automationRunCause';
 import type { WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -215,18 +216,33 @@ it('a time that has come is said once, by the date that waits for it', async () 
     expect(waits.getTextContent()).not.toContain('Next run pending');
 });
 
-it('the Workflows page shows each schedule with its next date over the one that waits, a chat’s own too', async () => {
+it.each(['account', 'chat Repeat'] as const)('Workflows keeps one next date above its waiting occurrence (%s)', async (scope) => {
     const { WorkflowsWaitingDates } = await import('@/components/workflows/library/WorkflowsWaitingDates');
+    const { buildRepeatResultWrite, createRepeatResultForm, findRepeatResultSchedules } =
+        await import('@/components/workflows/repeat/repeatResult');
     const { PresentationNoticeHost: Notices } = await import('@/components/sessions/presentation/PresentationNoticeHost');
     const waitsSince = Date.now() - 2 * DAY;
     const next = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 9);
-    runs = [queuedDate(waitsSince, { automationScopeSessionId: 'chat' })];
+    const chat = scope === 'chat Repeat';
+    const scopeSessionId = chat ? 'chat' : null;
+    runs = [queuedDate(waitsSince, { automationScopeSessionId: scopeSessionId })];
     await publishMachines(machine('shop', 'Shop computer', false));
-    storage.setState({ workflowTriggerSetsById: { report: { automationId: 'report', name: 'Monthly report', revision: 1, enabled: true, health: 'available', target: { kind: 'inline', definition: { blocks: [], inputs: [] } },
-        triggers: [{ id: triggerId, kind: 'schedule', enabled: true, revision: 1, nextRunAt: next, schedule: { kind: 'cron', scheduleExpr: '0 9 * * 1#1', everyMs: null, timezone: 'UTC' } }] } } as never });
+    const artifact = { id: 'report', title: 'Monthly report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+    const form = createRepeatResultForm({
+        result: { artifact, serverId, returnedVersion: 1, returned: { v: 1, at: 1, by: { kind: 'session', id: 'chat' } } },
+        timezone: 'UTC',
+    });
+    const saved = buildRepeatResultWrite({ ...form, then: { ...form.then, prompt: 'Prepare the report' } }, { artifact }, 'chat');
+    if (saved?.kind !== 'add') throw new Error('Expected the Repeat form to build a schedule');
+    const { display, target, trigger } = saved.request;
+    const set = WorkflowTriggerSetV1Schema.parse({ name: display?.name, automationId: 'report', scopeSessionId, revision: 1, enabled: true,
+        health: 'available', target, triggers: [{ ...trigger, id: triggerId, revision: 1, nextRunAt: next,
+            createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: null }] });
+    storage.setState({ workflowTriggerSetsById: { report: set } });
+    const repeatSchedules = findRepeatResultSchedules([set]);
     const toggle = vi.fn(async () => {});
     const editor = { open: vi.fn(async () => {}), toggle, pending: new Set<string>() } as never;
-    const screen = await renderScreen(<><WorkflowsWaitingDates demanded editor={editor} /><Notices /></>);
+    const screen = await renderScreen(<><WorkflowsWaitingDates demanded editor={editor} repeatSchedules={repeatSchedules} /><Notices /></>);
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('waiting-occurrence:date-1:skip')).not.toBeNull());
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toMatch(/Next: .*4 May|Next: .*May 4/));
     const text = screen.getTextContent();
@@ -236,12 +252,15 @@ it('the Workflows page shows each schedule with its next date over the one that 
     covered.setUTCDate(0);
     const month = covered.toLocaleDateString('en', { month: 'long', timeZone: 'UTC' });
     expect(text).toContain(`Since ${weekday(waitsSince)}, about ${month}`);
+    expect(screen.getTextContent().split('Next: ')).toHaveLength(2);
+    expect(screen.findHostByTestId('workflows-home:schedule:report')).not.toBeNull();
     // The Home refuses to move a chat's own date.
+    if (!chat) return;
     expect(screen.findHostByTestId('waiting-occurrence:date-1:move')).toBeNull();
 
     home.answer(serverId, route, { select: async input => {
         if ((input as { operation?: string }).operation === 'cancel') {
-            runs = [{ ...queuedDate(waitsSince, { automationScopeSessionId: 'chat', state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
+            runs = [{ ...queuedDate(waitsSince, { automationScopeSessionId: scopeSessionId, state: 'cancelled', revision: 6, availability: { cancel: false }, finishedAt: new Date().toISOString() }), wasTaken: false }];
             return { body: { intent: 'cancelled' } };
         }
         return { body: { runs, acceptedEnvelopesByRunId: {}, keyCensusByRunId: {}, rootProgressByRunId: {} } };
@@ -249,6 +268,7 @@ it('the Workflows page shows each schedule with its next date over the one that 
     await screen.pressByTestIdAsync('waiting-occurrence:date-1:skip');
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('Skipped. The next one is on'));
     await waitForHomeGovernance(() => expect(screen.findHostByTestId('workflow-run-row:date-1')).toBeNull());
+    expect(screen.findHostByTestId('workflows-home:schedule:report')).not.toBeNull();
 });
 
 const undoSkipPath = '/v3/automations/runs/date-1/undo-skip';

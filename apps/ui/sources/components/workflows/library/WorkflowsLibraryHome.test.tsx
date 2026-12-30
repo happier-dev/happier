@@ -2019,6 +2019,58 @@ describe('workflow library page anatomy', () => {
         // The rows' own Library section is the only one: no second titled placeholder section above it.
         expect(screen.findHostByTestId('workflows-home:collection:skeleton-row')).toBeNull();
     });
+    it('shows a saved chat Repeat and its next date before any run is held', async () => {
+        const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =
+            await import('@happier-dev/protocol/automations/automationApiV3');
+        const { buildRepeatResultWrite, createRepeatResultForm } = await import('../repeat/repeatResult');
+        const sessionId = 'result-session';
+        const automationId = 'shop-report-repeat';
+        const artifact = { id: 'report', title: 'Shop report', isDecrypted: true, headerVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const form = createRepeatResultForm({
+            result: { artifact, serverId: httpBoundary!.serverId, returnedVersion: 1,
+                returned: { v: 1, at: 1, by: { kind: 'session', id: sessionId } } },
+            timezone: 'Europe/Amsterdam',
+        });
+        const saved = buildRepeatResultWrite({ ...form, then: { ...form.then, prompt: 'Prepare the monthly shop report' } }, { artifact }, sessionId);
+        if (saved?.kind !== 'add' || saved.request.target.kind !== 'inline') throw new Error('Expected the Repeat form to build an inline schedule');
+        const { display, target, trigger } = saved.request;
+        const nextRunAt = Date.UTC(new Date().getUTCFullYear() + 1, 4, 4, 7);
+        const detail = AutomationDefinitionDetailSchema.parse({
+            id: automationId, ...display, enabled: true, workflowDefinitionId: null, scopeSessionId: sessionId,
+            targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null, createdAt: 1, updatedAt: 1,
+            assignments: [{ machineId: 'm1', enabled: true, priority: 0, updatedAt: 1 }],
+            executionRecipe: { v: 2, templateVersion: 1, triggerEvidence: null,
+                workflow: { t: 'plain', v: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
+                    display, inlineDefinition: target.definition } } },
+            triggers: [{ ...trigger, id: 'repeat-date', revision: 1, createdAt: 1, updatedAt: 1, nextRunAt,
+                triggerDefinitionEnvelope: null }],
+        });
+        const { executionRecipe: _privateRecipe, triggers, ...listItem } = detail;
+        const list = AutomationDefinitionListResponseSchema.parse({ automations: [{ ...listItem,
+            triggers: triggers.map(({ triggerDefinitionEnvelope: _privateEnvelope, ...schedule }) => schedule) }], nextCursor: null });
+        automationDefinitionResponse = async (url, init) => {
+            if (url.pathname === '/v3/automations/query' && init?.method === 'POST') {
+                const query = AutomationDefinitionDetailsRequestSchema.parse(JSON.parse(String(init.body)));
+                return Response.json({ automations: query.scope === 'account_saved' ? [] : [detail], nextCursor: null });
+            }
+            return url.pathname === '/v3/automations' ? Response.json(list)
+                : url.pathname === `/v3/automations/${automationId}` ? Response.json(detail) : undefined;
+        };
+        execute.mockImplementation(async (actionId: string) => {
+            if (actionId === 'workflow.definition.list') return { ok: true, result: { definitions: [] } };
+            if (actionId === 'workflow.run.list') return { ok: true, result: { runs: [], metadataByRunId: {} } };
+            return { ok: false, errorCode: 'unexpected', error: 'Unexpected Action' };
+        });
+
+        const screen = await renderScreen(<WorkflowsLibraryHome />, { wrapper: Wrapper });
+        await vi.waitFor(() => expect(storage.getState().workflowTriggerSetsById[automationId]).toMatchObject({
+            scopeSessionId: sessionId, health: 'available', triggers: [{ nextRunAt }],
+        }));
+        await vi.waitFor(() => expect(screen.findHostByTestId(`workflows-home:schedule:${automationId}`)).not.toBeNull());
+        expect(screen.getTextContent()).toContain('Shop report');
+        expect(screen.getTextContent()).toMatch(/repeatResult\.nextLine\(date=.*(?:4 May|May 4).*9:00/);
+        expect(screen.findHostByTestId('workflows-home:firstVisit')).toBeNull();
+    });
     it('says why a 0.2 schedule for a still encrypted Session waits after encryption was turned off', async () => {
         const { AutomationDefinitionDetailSchema, AutomationDefinitionDetailsRequestSchema, AutomationDefinitionListResponseSchema } =
             await import('@happier-dev/protocol/automations/automationApiV3');
