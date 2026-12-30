@@ -402,6 +402,204 @@ async fn home_tunnel_reacquires_closed_quic_on_next_local_connection() {
     assert_eq!(retained_origin, origin);
 }
 
+/// The child runs the same native acceptor as a Home process. The parent kills
+/// it without calling shutdown, so the client sees no QUIC close frame.
+struct RestartHomeProcess {
+    child: std::process::Child,
+    id: String,
+    direct: SocketAddr,
+}
+
+impl Drop for RestartHomeProcess {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+const RESTART_HOME_PORT: &str = "HAPPIER_TEST_RESTART_HOME_UDP_PORT";
+
+impl RestartHomeProcess {
+    async fn start(port: u16) -> Self {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "home_tunnel_tests::home_tunnel_shares_failed_redial_after_abrupt_home_restart",
+                "--nocapture",
+            ])
+            .env(RESTART_HOME_PORT, port.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("start the test Home process");
+        let stdout = child.stdout.take().unwrap();
+        let mut home = Self {
+            child,
+            id: String::new(),
+            direct: "127.0.0.1:0".parse().unwrap(),
+        };
+        let ready = tokio::task::spawn_blocking(move || {
+            let mut stdout = BufReader::new(stdout);
+            let ready = (&mut stdout)
+                .lines()
+                .map_while(Result::ok)
+                .find_map(|line| line.strip_prefix("restart-home-ready ").map(str::to_owned));
+            (ready, stdout.into_inner())
+        });
+        let (ready, stdout) = tokio::time::timeout(Duration::from_secs(15), ready)
+            .await
+            .expect("the replacement Home must start")
+            .unwrap();
+        home.child.stdout = Some(stdout);
+        let ready = ready.expect("the test Home must publish its direct address");
+        let (id, direct) = ready.split_once(' ').unwrap();
+        home.id = id.to_owned();
+        home.direct = direct.parse().unwrap();
+        home
+    }
+}
+
+async fn run_restart_home_child(port: u16) {
+    use std::io::Write;
+    let (target, _echo, _accepted) = spawn_echo_target().await;
+    let server = IrohEndpoint::bind(&crate::EndpointConfig {
+        key_seed: Some(crate::EndpointSeed::from_bytes([61; 32])),
+        preferred_udp_port: Some(port),
+        ..direct_endpoint_config()
+    })
+    .await
+    .expect("bind the test Home endpoint");
+    let direct = server
+        .endpoint()
+        .addr()
+        .ip_addrs()
+        .find(|addr| addr.is_ipv4())
+        .copied()
+        .expect("the test Home must publish its IPv4 address");
+    let _acceptor = HomeAcceptor::start(&server, HomeAcceptorConfig { target }).unwrap();
+    println!("restart-home-ready {} {direct}", server.id());
+    std::io::stdout().flush().unwrap();
+    std::future::pending::<()>().await;
+}
+
+#[tokio::test]
+async fn home_tunnel_shares_failed_redial_after_abrupt_home_restart() {
+    if let Ok(port) = std::env::var(RESTART_HOME_PORT) {
+        run_restart_home_child(port.parse().unwrap()).await;
+        return;
+    }
+
+    let original = RestartHomeProcess::start(0).await;
+    let id = original.id.clone();
+    let direct = original.direct;
+    let client = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
+    let tunnel = HomeTunnel::start(&client, home_tunnel_config(id.clone(), direct))
+        .await
+        .unwrap();
+    let origin = tunnel.local_origin().unwrap();
+    let local = loopback_target_of_origin(&origin);
+    let mut in_use = Vec::new();
+    for _ in 0..4 {
+        let mut stream = TcpStream::connect(local).await.unwrap();
+        stream.write_all(b"busy").await.unwrap();
+        let mut echo = [0; 4];
+        stream.read_exact(&mut echo).await.unwrap();
+        assert_eq!(&echo, b"busy");
+        in_use.push(stream);
+    }
+
+    let stopped_at = std::time::Instant::now();
+    drop(original);
+    // Keep the abandoned port bound so the stale path has no peer and the
+    // restart cannot accidentally receive the same ephemeral UDP port.
+    let old_address = std::net::UdpSocket::bind(("0.0.0.0", direct.port())).unwrap();
+    let replacement = RestartHomeProcess::start(0).await;
+    assert_eq!(replacement.id, id);
+    assert_ne!(replacement.direct.port(), direct.port());
+    // An independent endpoint proves that the same Home is already serving at
+    // the new address without teaching the incumbent dialer that address.
+    let fresh_client = IrohEndpoint::bind(&direct_endpoint_config()).await.unwrap();
+    let fresh = HomeTunnel::start(
+        &fresh_client,
+        home_tunnel_config(id.clone(), replacement.direct),
+    )
+    .await
+    .unwrap();
+    echo_over_tunnel(&fresh.local_origin().unwrap(), b"replacement-is-serving").await;
+
+    assert!(
+        wait_for(Duration::from_secs(75), || !tunnel
+            .status()
+            .connection_active)
+        .await,
+        "the incumbent QUIC connection must notice the abrupt stop under load",
+    );
+    println!("incumbent QUIC closed after {:?}", stopped_at.elapsed());
+    for mut stream in in_use {
+        assert!(
+            !matches!(
+                tokio::time::timeout(Duration::from_secs(3), stream.read(&mut [0])).await,
+                Ok(Ok(1)) | Err(_)
+            ),
+            "incumbent local streams must terminate on QUIC loss",
+        );
+    }
+
+    let dial_started = std::time::Instant::now();
+    let mut queued = tokio::task::JoinSet::new();
+    for _ in 0..4 {
+        queued.spawn(async move {
+            let mut socket = TcpStream::connect(local).await.unwrap();
+            socket.write_all(b"waiting-for-home").await.unwrap();
+            socket.read(&mut [0]).await
+        });
+    }
+    let first = tokio::time::timeout(Duration::from_secs(75), queued.join_next())
+        .await
+        .expect("first redial should have failed")
+        .unwrap()
+        .unwrap();
+    assert!(
+        !matches!(first, Ok(1)),
+        "the obsolete address cannot serve a response"
+    );
+    println!(
+        "first stale-address redial failed after {:?}",
+        dial_started.elapsed()
+    );
+    let cohort = tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(outcome) = queued.join_next().await {
+            assert!(
+                !matches!(outcome.unwrap(), Ok(1)),
+                "all waiters must observe the failed dial"
+            );
+        }
+    })
+    .await;
+    assert!(
+        cohort.is_ok(),
+        "concurrent requests must share one failed redial before any new request"
+    );
+
+    fresh.stop_and_wait().await;
+    fresh_client.shutdown().await;
+    drop(replacement);
+    drop(old_address);
+    let restored = RestartHomeProcess::start(direct.port()).await;
+    assert_eq!(restored.id, id);
+    assert_eq!(restored.direct.port(), direct.port());
+    tokio::time::timeout(
+        Duration::from_secs(10),
+        echo_over_tunnel(&origin, b"later-request-redials"),
+    )
+    .await
+    .expect("a new request should redial after the earlier failure");
+    tunnel.stop_and_wait().await;
+    client.shutdown().await;
+}
+
 /// Directional EOF from the QUIC initiator must shut down the fixed target's
 /// TCP write half immediately. Waiting for the reverse direction would
 /// deadlock targets that reply only after request EOF.

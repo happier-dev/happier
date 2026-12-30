@@ -11,6 +11,7 @@ client.write('unfinished-request-body');
 // Rust retains stdin until native streams_finished proves caller abandonment.
 const nativeFinished = new Promise(resolve => process.stdin.once('end', resolve));
 process.stdin.once('data', () => client.destroy());
+process.stdout.write('ready\n');
 await new Promise(resolve => client.once('close', resolve));
 await nativeFinished;
 await carrier.release();
