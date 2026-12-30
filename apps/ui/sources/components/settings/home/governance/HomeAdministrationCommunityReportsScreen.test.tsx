@@ -377,11 +377,20 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     harness.answer(home, path, { body: { ok: true } });
     const screen = await renderReports(home);
     await openReport(screen, 'report-notice');
+    // Removing the listing for good is the rare decision: it stands in the menu, not beside Restrict and Dismiss.
+    await waitForHomeGovernance(() => expect(screen.findByTestId('home-community-report-more')).not.toBeNull());
+    expect(screen.findByTestId('home-community-report-purge')).toBeNull();
+    const { ItemRowActions } = await import('@/components/ui/lists/ItemRowActions');
+    const choosePurge = async () => {
+      const purge = screen.findAllByType(ItemRowActions).flatMap((menu) => menu.props.actions)
+        .find((action: { id: string }) => action.id === 'home-community-report-purge');
+      await act(async () => { purge.onPress(); });
+    };
     modalState.promptResult = null;
-    await screen.pressByTestIdAsync('home-community-report-purge');
+    await choosePurge();
     expect(harness.requestsFor(path)).toHaveLength(0);
     modalState.promptResult = 'Court ordered removal';
-    await screen.pressByTestIdAsync('home-community-report-purge');
+    await choosePurge();
     await waitForHomeGovernance(() => {
       expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
       expect(harness.requestsFor(path)).toHaveLength(1);
@@ -839,7 +848,7 @@ describe('HomeAdministrationCommunityReportsScreen', () => {
     const actions = collectRenderedTestIds(screen.tree.toJSON());
     expect(actions).not.toContain('home-community-report-restore');
     expect(actions).not.toContain('home-community-report-restrict');
-    expect(actions).toContain('home-community-report-purge');
+    expect(actions).toContain('home-community-report-more');
     modalState.promptResult = 'Report names no problem';
 
     await screen.pressByTestIdAsync('home-community-report-dismiss');

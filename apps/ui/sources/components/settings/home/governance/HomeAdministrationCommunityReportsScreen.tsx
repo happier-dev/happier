@@ -13,6 +13,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ItemList } from '@/components/ui/lists/ItemList';
+import { ItemRowActions } from '@/components/ui/lists/ItemRowActions';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 import { SectionButtonRow } from '@/components/ui/lists/SectionButtonRow';
 import { VirtualizedItemList } from '@/components/ui/lists/VirtualizedItemList';
@@ -236,6 +237,17 @@ function CommunityReportPane(
             result={reportedListing} retry={retryReportedListing} refreshIfVersionChanged={refreshIfVersionChanged} /> : null}
         </>
       ) : null}
+      <ItemGroup>
+        <Item
+          testID="home-community-report-triage"
+          icon={<Icon name="sparkle" />}
+          title={t('homeGovernance.communityReports.triage')}
+          subtitle={t('homeGovernance.communityReports.triageDescription')}
+          onPress={() => {
+            void triage();
+          }}
+        />
+      </ItemGroup>
       <ItemGroup
         title={t('homeGovernance.communityReports.decision')}
         surface="none"
@@ -272,7 +284,7 @@ function CommunityReportPane(
               <RoundButton
                 testID="home-community-report-restrict"
                 size="small"
-                display="quietDestructive"
+                display="default"
                 title={t('homeGovernance.communityReports.restrict')}
                 disabled={busy}
                 loading={pending === 'restrict'}
@@ -285,15 +297,6 @@ function CommunityReportPane(
                 }
               />
             ) : null}
-            <RoundButton
-              testID="home-community-report-purge"
-              size="small"
-              display="quietDestructive"
-              title={t('homeGovernance.communityReports.purge')}
-              disabled={busy}
-              loading={pending === 'purge'}
-              onPress={busy ? undefined : () => { void decide('purge'); }}
-            />
             <RoundButton
               testID="home-community-report-dismiss"
               size="small"
@@ -309,6 +312,19 @@ function CommunityReportPane(
                     }
               }
             />
+            <ItemRowActions
+              title={report.title || report.slug}
+              overflowOnly
+              overflowTriggerTestID="home-community-report-more"
+              actions={[{
+                id: 'home-community-report-purge',
+                title: t('homeGovernance.communityReports.purge'),
+                icon: 'trash',
+                destructive: true,
+                disabled: busy,
+                onPress: () => { void decide('purge'); },
+              }]}
+            />
           </SectionButtonRow>
         ) : (
           <SurfaceStateCard
@@ -320,17 +336,6 @@ function CommunityReportPane(
             action={decisionFailure?.retryable && !listingOpen ? { label: t('common.retry'), onPress: retryReportedListing } : undefined}
           />
         )}
-      </ItemGroup>
-      <ItemGroup>
-        <Item
-          testID="home-community-report-triage"
-          icon={<Icon name="sparkle" />}
-          title={t('homeGovernance.communityReports.triage')}
-          subtitle={t('homeGovernance.communityReports.triageDescription')}
-          onPress={() => {
-            void triage();
-          }}
-        />
       </ItemGroup>
     </>
   );
