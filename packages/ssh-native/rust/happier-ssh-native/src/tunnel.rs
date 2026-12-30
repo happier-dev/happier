@@ -160,6 +160,7 @@ async fn run_tunnel(
             NativeSshError::new("engine-internal", "Native SSH tunnel start result failed.")
         })?;
 
+    let session = Arc::new(session);
     loop {
         tokio::select! {
             _ = wait_for_cancellation(&mut cancellation_receiver) => break,
@@ -168,18 +169,19 @@ async fn run_tunnel(
                 let (mut socket, origin) = accepted
                     .map_err(|_| NativeSshError::new("connection-failed", "Native SSH loopback accept failed."))?;
                 let origin_port = origin_port(origin);
-                let channel = match session.channel_open_direct_tcpip(
-                    request.destination_host.clone(),
-                    u32::from(request.destination_port),
-                    "127.0.0.1",
-                    u32::from(origin_port),
-                ).await {
-                    Ok(channel) => channel,
-                    Err(_) => {
-                        continue;
-                    }
-                };
+                let session = Arc::clone(&session);
+                let destination_host = request.destination_host.clone();
+                let destination_port = request.destination_port;
+                // The tunnel runtime drops pending opens and active copies when this loop exits.
                 tokio::spawn(async move {
+                    let Ok(channel) = session.channel_open_direct_tcpip(
+                        destination_host,
+                        u32::from(destination_port),
+                        "127.0.0.1",
+                        u32::from(origin_port),
+                    ).await else {
+                        return;
+                    };
                     let mut stream = channel.into_stream();
                     let _ = copy_bidirectional(&mut socket, &mut stream).await;
                 });
