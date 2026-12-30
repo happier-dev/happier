@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -16,7 +16,7 @@ function loadInstallActionSteps() {
   return YAML.parse(raw).runs.steps;
 }
 
-test('dependency cache retains downloads rather than installed native trees and ignores version-only manifests', () => {
+test('dependency cache retains downloads and ignores version-only manifests', () => {
   const steps = loadInstallActionSteps();
   const cache = steps.find((step) => step.id === 'dependencies');
   assert.equal(cache.with.path, '.yarn-cache');
@@ -28,8 +28,61 @@ test('dependency cache retains downloads rather than installed native trees and 
   assert.match(locate.run, /YARN_CACHE_FOLDER/);
   const install = steps.find((step) => /yarn-install-with-retry/.test(step.run ?? ''));
   assert.ok(install);
-  assert.equal(install.if, "inputs.restore-only != 'true'");
-  assert.doesNotMatch(JSON.stringify(steps), /node_modules|--offline/);
+  assert.equal(install.if, "inputs.restore-only != 'true' && steps.installed.outputs.cache-hit != 'true'");
+  assert.equal(cache.if, "steps.installed.outputs.cache-hit != 'true'");
+});
+
+test('installed packages are reused only by jobs that opt in, for one exact install', () => {
+  const steps = loadInstallActionSteps();
+  const script = steps.find((step) => step.name === 'Locate Yarn downloads').run;
+  const checkout = mkdtempSync(join(tmpdir(), 'yarn-installed-key-'));
+  const output = join(checkout, 'outputs');
+  try {
+    const git = (...args) => execFileSync('git', args, { cwd: checkout, stdio: 'pipe' });
+    git('init', '-q');
+    const write = (file, text) => { mkdirSync(dirname(join(checkout, file)), { recursive: true }); writeFileSync(join(checkout, file), text); git('add', file); };
+    write('yarn.lock', 'first dependency\n');
+    write('apps/ui/package.json', '{"version":"1.0.0"}');
+    write('apps/ui/patches/react-native.patch', 'first patch\n');
+    const readKey = (env = {}) => {
+      writeFileSync(output, '');
+      execFileSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
+        cwd: checkout,
+        env: { PATH: process.env.PATH, GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output,
+          RUNNER_OS: 'Linux', RUNNER_ARCH: 'X64', RESTORE_ONLY: 'false', INSTALL_ARGS: '--frozen-lockfile',
+          HAPPIER_CI_REUSE_INSTALLED_PACKAGES: '1', ...env },
+      });
+      return readFileSync(output, 'utf8').match(/^installed-key=(.+)$/m)?.[1];
+    };
+    const first = readKey();
+    assert.match(first, /^yarn-installed-v1-[a-f0-9]{40,64}$/);
+    for (const env of [{ HAPPIER_CI_REUSE_INSTALLED_PACKAGES: '' }, { RESTORE_ONLY: 'true' }, { RUNNER_OS: 'macOS' },
+      { RUNNER_ARCH: 'ARM64' }, { HAPPIER_INSTALL_SCOPE: 'cli' }, { INSTALL_ARGS: '--frozen-lockfile --ignore-platform' }]) {
+      assert.equal(readKey(env), undefined, JSON.stringify(env));
+    }
+    assert.notEqual(readKey({ HAPPIER_UI_VENDOR_WEB_ASSETS: '0' }), first);
+    write('apps/ui/patches/react-native.patch', 'second patch\n');
+    const patched = readKey();
+    assert.notEqual(patched, first);
+    write('apps/ui/package.json', '{"version":"1.0.1"}');
+    assert.notEqual(readKey(), patched);
+  } finally {
+    rmSync(checkout, { recursive: true, force: true });
+  }
+  // Yarn skips every workspace postinstall for reused folders, so the step runs each of them.
+  const prepare = steps.find((step) => step.name === 'Prepare the workspaces of reused packages').run;
+  const calls = execFileSync('bash', ['-c', `yarn() { [ "$1" = --cwd ] && echo "$2"; return 0; }\n${prepare.replaceAll('${{ inputs.args }}', '')}`], { encoding: 'utf8' });
+  const withPostinstall = ['apps', 'packages'].flatMap((parent) => readdirSync(join(repoRoot, parent), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory()).map((entry) => `${parent}/${entry.name}`))
+    .filter((workspace) => existsSync(join(repoRoot, workspace, 'package.json'))
+      && JSON.parse(readFileSync(join(repoRoot, workspace, 'package.json'), 'utf8')).scripts?.postinstall);
+  assert.deepEqual(calls.trim().split('\n').sort(), withPostinstall.filter((workspace) => workspace !== 'apps/ui').sort());
+  const save = steps.find((step) => step.name === 'Save installed packages');
+  assert.match(save.if, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/dev'/);
+  assert.equal(save.with.path, steps.find((step) => step.id === 'installed').with.path);
+  const optedIn = readdirSync(join(repoRoot, '.github/workflows')).filter((file) => /\.ya?ml$/.test(file)
+    && readFileSync(join(repoRoot, '.github/workflows', file), 'utf8').includes('HAPPIER_CI_REUSE_INSTALLED_PACKAGES'));
+  assert.deepEqual(optedIn, ['tests.yml'], 'jobs that publish or build a release install fresh');
 });
 
 test('Yarn download keys survive checkout line endings and change for a new tracked lockfile', () => {
@@ -47,7 +100,7 @@ test('Yarn download keys survive checkout line endings and change for a new trac
       writeFileSync(output, '');
       execFileSync('bash', ['-e', '-o', 'pipefail', '-c', script], {
         cwd: checkout,
-        env: { ...process.env, GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output },
+        env: { ...process.env, HAPPIER_CI_REUSE_INSTALLED_PACKAGES: '', GITHUB_WORKSPACE: checkout, GITHUB_ENV: output, GITHUB_OUTPUT: output },
       });
       return readFileSync(output, 'utf8').match(/^key=(.+)$/m)?.[1];
     };

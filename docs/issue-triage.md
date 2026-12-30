@@ -257,16 +257,13 @@ Start with context and bounded excerpts. Download larger artifacts only when nee
 
 Raw private diagnostics never belong in public GitHub output. Follow the privacy boundary in `.agents/skills/happier-diagnose/references/reporting.md`.
 
-## Automated context workflows
+## Automated context workflow
 
-Two permission-gated GitHub workflows remain as evidence infrastructure:
+One permission-gated GitHub workflow remains as evidence infrastructure: `.github/workflows/issue-triage.yml` runs after an authorized `/triage` comment or `ai-triage` label and posts a sanitized context summary. For an explicitly selected issue, a maintainer runs `hmaint issue context` on their own computer.
 
-- `.github/workflows/issue-triage.yml` runs after an authorized `/triage` comment or `ai-triage` label and posts a sanitized context summary.
-- `.github/workflows/issue-triage-manual.yml` retrieves a private issue-context artifact for an explicitly selected issue.
+It does not diagnose, classify, execute a local reviewer, generate model prompts, assign a coding agent, or close issues. A maintainer invokes the issue skills separately for actual triage and diagnosis.
 
-They do not diagnose, classify, execute a local reviewer, generate model prompts, assign a coding agent, or close issues. A maintainer invokes the issue skills separately for actual triage and diagnosis.
-
-Both workflows check out private maintainer tools through a short-lived GitHub App token, build the CLI, and call `hmaint issue context`.
+The workflow checks out private maintainer tools through a short-lived GitHub App token, builds the CLI, and calls `hmaint issue context`.
 
 ## Workflow authorization and configuration
 

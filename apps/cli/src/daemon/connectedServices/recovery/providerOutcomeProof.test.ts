@@ -10,10 +10,10 @@ import {
 describe('providerOutcomeProof shared contract', () => {
   const recoveredKinds: ProviderOutcomeProofKind[] = [
     'provider_activity',
-    'quota_probe_fresh',
   ];
   const intermediateKinds: ProviderOutcomeProofKind[] = [
     'fresh_candidate_selected',
+    'quota_probe_fresh',
   ];
   const terminalKinds: ProviderOutcomeProofKind[] = [
     'terminal_action_required',
@@ -34,7 +34,7 @@ describe('providerOutcomeProof shared contract', () => {
     }
   });
 
-  it('keeps candidate-selection evidence as intermediate (not recovered, not terminal)', () => {
+  it('keeps account selection and quota readiness intermediate for continuations', () => {
     for (const kind of intermediateKinds) {
       expect(isRecoveredProviderOutcomeProof(kind)).toBe(false);
       expect(isTerminalProviderOutcomeProof(kind)).toBe(false);

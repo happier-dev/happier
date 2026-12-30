@@ -453,7 +453,8 @@ export function buildClaudeUnifiedDialogQuestion(
     };
   }
   const feedback = dialog.kind === 'native' ? dialog.permissionPresentation?.feedback : undefined;
-  const questionOptions = options.filter((_, index) => index !== feedback?.optionIndex).map((entryOption) => ({
+  const feedbackOption = feedback ? dialog.options[feedback.optionIndex] : undefined;
+  const questionOptions = options.filter((entryOption) => entryOption !== feedbackOption).map((entryOption) => ({
     choice: entryOption.choice,
     label: entryOption.label,
     description: entryOption.description,
@@ -470,7 +471,10 @@ export function buildClaudeUnifiedDialogQuestion(
           secondaryAction: 'open_terminal',
         }
         : { kind: 'unrecognized', mode: 'notice', dialogId: dialog.dialogId, action: 'open_terminal' }
-      : { kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal' },
+      : {
+        kind: 'recognized', dialogId: dialog.dialogId, secondaryAction: 'open_terminal',
+        ...(options.length < dialog.options.length ? { hasTerminalOnlyOptions: true } : {}),
+      },
     questions: [{
       id: dialog.questionId,
       header: dialog.header,

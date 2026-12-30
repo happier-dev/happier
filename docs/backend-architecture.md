@@ -388,6 +388,7 @@ cursors. These writers use it with Read Committed:
 - transcript creation;
 - pending queue writes, including delivery acceptance and blocking;
 - turn status, metadata, agent state, and read cursor updates;
+- existing-session draft saves;
 - Runtime Activity, ready projection, and publisher registration, reactivation, close,
   disconnect, and timeout.
 
@@ -397,6 +398,12 @@ that waited behind another session's commit is aborted and replayed, and a busy 
 exhaust the retry budget. Session deletion takes the same Session lock but stays Serializable.
 Session creation, archive, organization, Agent transition, share, and account-level mutations
 also stay Serializable.
+
+New-session draft saves use Read Committed on PostgreSQL. They compare and set the
+draft revision in the KV write, then advance the Account cursor in the same transaction.
+Account-mode migration uses the same draft-before-Account order. Before committing,
+a save of draft content rechecks the Account mode while holding the cursor lock so a
+concurrent migration cannot leave a draft in the previous storage mode.
 
 Share mutations use the same Session lock. Collaborator writes also lock the existing
 share grant while verifying access, so downgrades and revocations from older servers

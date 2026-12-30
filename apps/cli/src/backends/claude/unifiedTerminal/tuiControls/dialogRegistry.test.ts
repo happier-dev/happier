@@ -247,6 +247,26 @@ describe('Claude unified recognized dialog registry', () => {
     });
   });
 
+  it('asks for the terminal instead of offering a choice that could never be sent', () => {
+    // Without numbers, choices are matched by label. Here Claude's confirm label is not one we know.
+    const dialog = resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState([
+      'Change effort level?',
+      'Switching to high means the full history gets re-read before Claude can continue.',
+      '❯ Use high from now on',
+      '  Leave it as it is',
+      '',
+      'Enter to confirm · Esc to cancel',
+    ].join('\n')));
+    expect(dialog).toMatchObject({
+      dialogId: 'effort_change',
+      options: [{ choice: 'confirm', answer: { kind: 'unavailable' } }, { choice: 'cancel', answer: { kind: 'unavailable' } }],
+    });
+    expect(buildClaudeUnifiedDialogQuestion(dialog!).input).toMatchObject({
+      happierDialog: { kind: 'unrecognized', mode: 'notice', action: 'open_terminal' },
+      questions: [{ options: [] }],
+    });
+  });
+
   it('requires an explicit trust-or-exit decision for Claude pre-hook workspace trust', () => {
     expect(resolveClaudeUnifiedVisibleDialog(parseClaudeScreenState(TRUST_FOLDER_DIALOG))).toMatchObject({
       kind: 'recognized',

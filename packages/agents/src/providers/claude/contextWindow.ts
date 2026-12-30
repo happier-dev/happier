@@ -7,36 +7,26 @@
  * Agent SDK `model` option.
  *
  * Capability facts (per the official model-config docs):
- * - 1M-capable: Fable 5 and later, Opus 4.6 and later, Sonnet 5 and later, Sonnet 4.6.
- * - Always-1M on the API (no opt-in needed): Opus 5 and later, Sonnet 5 and later, Fable 5 and later, Opus 4.8, Opus 4.7 — the explicit
- *   `[1m]` toggle is only meaningful where 1M is opt-in (Sonnet 4.6, Opus 4.6).
+ * - Always-1M (no opt-in needed): Fable models, Sonnet 5 and later, Haiku 5.5, Opus 4.7 and later.
+ * - Opt-in through the `[1m]` variant: Opus 4.6 and Sonnet 4.6.
  */
 
 export const CLAUDE_1M_SUFFIX = '[1m]';
 
-const CLAUDE_1M_CONTEXT_MODEL_IDS: ReadonlySet<string> = new Set([
-  'claude-fable-5-1',
-  'claude-opus-5-5',
-  'claude-sonnet-5-5',
-  'claude-opus-5',
-  'claude-sonnet-5',
-  'claude-fable-5',
-  'claude-opus-4-8',
-  'claude-opus-4-7',
+const CLAUDE_1M_OPT_IN_MODEL_IDS: ReadonlySet<string> = new Set([
   'claude-opus-4-6',
   'claude-sonnet-4-6',
 ]);
 
-const CLAUDE_1M_ALWAYS_ON_MODEL_IDS: ReadonlySet<string> = new Set([
-  'claude-fable-5-1',
-  'claude-opus-5-5',
-  'claude-sonnet-5-5',
-  'claude-opus-5',
-  'claude-sonnet-5',
-  'claude-fable-5',
-  'claude-opus-4-8',
-  'claude-opus-4-7',
-]);
+/** First `[major, minor]` release of each family that always runs 1M, so a new release needs no edit here. */
+const CLAUDE_1M_ALWAYS_ON_SINCE: Readonly<Record<string, readonly [major: number, minor: number]>> = {
+  fable: [5, 0],
+  opus: [4, 7],
+  sonnet: [5, 0],
+};
+
+/** `claude-<family>-<major>[-<minor>][-<yyyymmdd>]`; a snapshot date is never read as the minor version. */
+const CLAUDE_VERSIONED_MODEL_ID = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/u;
 
 function normalizeForLookup(raw: unknown): string {
   const value = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
@@ -62,17 +52,22 @@ export function toClaude1mModelId(modelIdRaw: string): string {
 
 /** True when the underlying model supports a 1M context window (`[1m]`-tolerant). */
 export function isClaude1mContextSupportedModelId(modelIdRaw: unknown): boolean {
-  return CLAUDE_1M_CONTEXT_MODEL_IDS.has(normalizeForLookup(modelIdRaw));
+  return isClaude1mAlwaysOnModelId(modelIdRaw) || isClaude1mContextOptInModelId(modelIdRaw);
 }
 
 /** True when the model ALWAYS runs 1M on the API, so an opt-in toggle is meaningless. */
 export function isClaude1mAlwaysOnModelId(modelIdRaw: unknown): boolean {
-  return CLAUDE_1M_ALWAYS_ON_MODEL_IDS.has(normalizeForLookup(modelIdRaw));
+  const match = CLAUDE_VERSIONED_MODEL_ID.exec(normalizeForLookup(modelIdRaw));
+  if (!match) return false;
+  if (match[1] === 'haiku') return match[2] === '5' && match[3] === '5';
+  const [sinceMajor, sinceMinor] = CLAUDE_1M_ALWAYS_ON_SINCE[match[1]];
+  const major = Number(match[2]);
+  return major > sinceMajor || (major === sinceMajor && Number(match[3] ?? 0) >= sinceMinor);
 }
 
 /** True when 1M is genuinely opt-in for the model (supported but not always-on). */
 export function isClaude1mContextOptInModelId(modelIdRaw: unknown): boolean {
-  return isClaude1mContextSupportedModelId(modelIdRaw) && !isClaude1mAlwaysOnModelId(modelIdRaw);
+  return CLAUDE_1M_OPT_IN_MODEL_IDS.has(normalizeForLookup(modelIdRaw));
 }
 
 // --- Lane U8 additions: context-window token resolution + observed-usage evidence bump ---

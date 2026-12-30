@@ -15,6 +15,7 @@ import { createMachineBoundSessionScopedSocketCollector } from '../../src/testki
 import { createSession, fetchAllMessages } from '../../src/testkit/sessions';
 import {
   createMachineScopedSocketCollector,
+  createSessionScopedSocketCollector,
   createUserScopedSocketCollector,
   type SocketCollector,
 } from '../../src/testkit/socketClient';
@@ -144,10 +145,13 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     });
     const session = boundSession.socket;
     const machineSocket = createMachineScopedSocketCollector(stableUrl, auth.token, machine.machineId);
-    sockets.push(user, session, machineSocket);
+    // Only the runtime that owns a session may write through a machine-bound socket.
+    const writer = createSessionScopedSocketCollector(stableUrl, auth.token, sessionId);
+    sockets.push(user, session, machineSocket, writer);
     user.connect();
     session.connect();
     machineSocket.connect();
+    writer.connect();
     await waitFor(() => sockets.every((socket) => socket.isConnected()), { timeoutMs: 25_000, context: 'old socket connections' });
     const removeRpcHandler = session.onRpcRequest(({ params }) => params);
     const rpcMethod = `${sessionId}:overlap-echo`;
@@ -158,11 +162,11 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     });
 
     const preCutoverLocalId = randomUUID();
-    await session.emitWithAck('message', {
+    expect(await writer.emitWithAck('message', {
       sid: sessionId,
       message: Buffer.from('before-cutover', 'utf8').toString('base64'),
       localId: preCutoverLocalId,
-    });
+    })).toMatchObject({ ok: true });
     await waitFor(() => hasNewMessageUpdateWithLocalId(user.getEvents(), preCutoverLocalId), { timeoutMs: 20_000 });
 
     const dbPath = join(oldServer.dataDir, 'happier-server-light.sqlite');
@@ -270,7 +274,7 @@ describe('core e2e: server-light SQLite atomic blue-green overlap', () => {
     });
 
     const postCutoverLocalId = randomUUID();
-    await session.emitWithAck('message', {
+    await writer.emitWithAck('message', {
       sid: sessionId,
       message: Buffer.from('after-cutover', 'utf8').toString('base64'),
       localId: postCutoverLocalId,

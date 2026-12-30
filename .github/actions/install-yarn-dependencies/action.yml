@@ -18,14 +18,38 @@ runs:
     - name: Locate Yarn downloads
       id: downloads
       shell: bash
+      env:
+        RESTORE_ONLY: ${{ inputs.restore-only }}
+        INSTALL_ARGS: ${{ inputs.args }}
       run: |
         set -euo pipefail
         printf 'YARN_CACHE_FOLDER=%s/.yarn-cache\n' "$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
         # Git uses the same blob IDs on every runner, including CRLF checkouts.
         inputs_digest=$(git ls-files -s -z -- yarn.lock '.yarnrc*' | git hash-object --stdin)
         printf 'key=yarn-downloads-v3-%s\n' "$inputs_digest" >> "$GITHUB_OUTPUT"
+        # The installed folders are smaller than the downloads and unpack in seconds, so jobs that opt in
+        # (test jobs only) reuse them. Every input of the install and of the package patches is in the key.
+        if [ "${HAPPIER_CI_REUSE_INSTALLED_PACKAGES:-}" = 1 ] && [ "$RESTORE_ONLY" != true ] \
+          && [ "$RUNNER_OS-$RUNNER_ARCH" = Linux-X64 ] && [ -z "${HAPPIER_INSTALL_SCOPE:-}" ] \
+          && [[ "$INSTALL_ARGS" != *--ignore-platform* ]]; then
+          installed_digest=$({ git ls-files -s -z -- yarn.lock '.yarnrc*' .npmrc .node-version package.json 'apps/*/package.json' \
+            'packages/*/package.json' apps/ui/patches apps/ui/tools scripts/postinstall scripts/pipeline/expo/eas-postinstall.mjs \
+            .github/actions/install-yarn-dependencies; printf '%s' "${HAPPIER_UI_VENDOR_WEB_ASSETS:-}-${ImageOS:-}"; } | git hash-object --stdin)
+          printf 'installed-key=yarn-installed-v1-%s\n' "$installed_digest" >> "$GITHUB_OUTPUT"
+        fi
+    - name: Restore installed packages
+      id: installed
+      if: steps.downloads.outputs.installed-key != ''
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+        key: ${{ steps.downloads.outputs.installed-key }}
     - name: Restore dependency downloads
       id: dependencies
+      if: steps.installed.outputs.cache-hit != 'true'
       uses: actions/cache/restore@v4
       with:
         path: .yarn-cache
@@ -35,8 +59,20 @@ runs:
         key: ${{ steps.downloads.outputs.key }}
         # Read-only consumers can use the latest snapshot while the Linux writer seeds an updated one.
         restore-keys: ${{ (inputs.restore-only == 'true' || runner.os != 'Linux') && 'yarn-downloads-v3-' || '' }}
+    - name: Prepare the workspaces of reused packages
+      if: steps.installed.outputs.cache-hit == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        # Yarn compares the folders with the lockfile and stops there. It then skips the workspaces' own
+        # postinstall, whose results are built from this commit and never cached. The App's only changes node_modules.
+        yarn install ${{ inputs.args }} --prefer-offline --non-interactive
+        # Packages first, each after the packages it uses.
+        for workspace in packages/{protocol,release-runtime,connection-supervisor,agents,transfers,cli-common} apps/{cli,server,docs}; do
+          yarn --cwd "$workspace" -s postinstall
+        done
     - name: Install dependencies with retry
-      if: inputs.restore-only != 'true'
+      if: inputs.restore-only != 'true' && steps.installed.outputs.cache-hit != 'true'
       shell: bash
       run: |
         set -euo pipefail
@@ -44,7 +80,7 @@ runs:
     - name: Drop duplicate package tarballs
       # Yarn installs from the extracted copy; the original tarballs only double the saved cache.
       if: >-
-        ${{ inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true'
+        ${{ inputs.restore-only != 'true' && steps.installed.outputs.cache-hit != 'true' && steps.dependencies.outputs.cache-hit != 'true'
         && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         && runner.os == 'Linux' && env.HAPPIER_INSTALL_SCOPE == '' }}
       shell: bash
@@ -52,7 +88,7 @@ runs:
     - name: Save dependency downloads
       # Scoped tooling installs consume the shared downloads without creating more entries.
       if: >-
-        ${{ inputs.restore-only != 'true' && steps.dependencies.outputs.cache-hit != 'true'
+        ${{ inputs.restore-only != 'true' && steps.installed.outputs.cache-hit != 'true' && steps.dependencies.outputs.cache-hit != 'true'
         && github.event_name == 'push' && github.ref == 'refs/heads/dev'
         && runner.os == 'Linux' && env.HAPPIER_INSTALL_SCOPE == '' }}
       uses: actions/cache/save@v4
@@ -60,3 +96,14 @@ runs:
         path: .yarn-cache
         enableCrossOsArchive: true
         key: ${{ steps.dependencies.outputs.cache-primary-key }}
+    - name: Save installed packages
+      if: >-
+        ${{ steps.downloads.outputs.installed-key != '' && steps.installed.outputs.cache-hit != 'true'
+        && github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+      uses: actions/cache/save@v4
+      with:
+        path: |
+          node_modules
+          apps/*/node_modules
+          packages/*/node_modules
+        key: ${{ steps.downloads.outputs.installed-key }}

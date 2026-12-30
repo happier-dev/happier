@@ -384,6 +384,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         serviceId: currentSessions[0]!.serviceId,
         groupId: currentSessions[0]!.groupId,
         unavailableReason: group ? 'active_profile_missing' : 'group_missing',
+        executionAuthority: params.executionAuthority,
         sessions: currentSessions.map((session) => ({
           sessionId: session.sessionId,
           activity: 'live',
@@ -472,6 +473,7 @@ async function reconcileKnownConnectedServiceAuthGroupScopes(params: Readonly<{
         groupId: committedGeneration.decisionCommittedTarget.groupId,
         generation: committedGeneration.decisionCommittedTarget.generation,
         credentialRevision: credentialBoundary.credentialRevision,
+        executionAuthority: params.executionAuthority,
         sessions: sessionsRequiringCurrentTruthNotification.map((session) => ({
           sessionId: session.sessionId,
           activity: 'live',

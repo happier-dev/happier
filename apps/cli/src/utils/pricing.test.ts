@@ -22,6 +22,8 @@ describe('calculateCost', () => {
         ['claude-opus-4-8', 5, 25, 0.5],
         ['claude-opus-5', 5, 25, 0.5],
         ['claude-opus-5-5', 4, 20, 0.2],
+        ['claude-opus-5-6', 4, 20, 0.2],
+        ['claude-opus-5-6[1m]', 4, 20, 0.2],
         ['claude-5.5-opus', 4, 20, 0.2],
     ])('prices %s at the published standard API rates', (model, input, output, cacheRead) => {
         expect(calculateCost({ ...oneMillionEach, cache_read_input_tokens: 1_000_000 }, model)).toEqual({

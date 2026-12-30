@@ -79,7 +79,7 @@ function installSigningDependencies(profile) {
     devDependencies: Object.fromEntries(['typescript', '@typescript/native'].map(name => [name, workspace.devDependencies[name]])),
   }));
   copyFileSync(path.join(root, 'yarn.lock'), path.join(prefix, 'yarn.lock'));
-  execFileSync('yarn', ['install', '--cwd', prefix, '--frozen-lockfile', '--ignore-scripts', '--ignore-engines', '--non-interactive'], { stdio: 'inherit' });
+  execFileSync('bash', [fileURLToPath(new URL('../../ci/yarn-install-with-retry.sh', import.meta.url)), '--cwd', prefix, '--frozen-lockfile', '--ignore-scripts', '--ignore-engines', '--non-interactive'], { stdio: 'inherit' });
   symlinkSync(path.join(prefix, 'node_modules'), path.join(root, 'node_modules'), 'dir');
   for (const [name, { dir }] of selected) {
     const target = path.join(prefix, 'node_modules', name);

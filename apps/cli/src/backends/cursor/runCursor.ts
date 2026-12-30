@@ -6,26 +6,6 @@ import { runStandardAcpProvider, type StandardAcpProviderRunOptions } from '@/ag
 import type { Credentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 
-function buildCursorRuntimeEnv(params: Readonly<{
-  cursorBinaryPath?: string;
-  cursorAgentFallbackEnabled?: boolean;
-  cursorApiEndpoint?: string;
-}>): NodeJS.ProcessEnv | undefined {
-  const env: NodeJS.ProcessEnv = {};
-  const cursorBinaryPath = typeof params.cursorBinaryPath === 'string' ? params.cursorBinaryPath.trim() : '';
-  if (cursorBinaryPath) {
-    env.HAPPIER_CURSOR_PATH = cursorBinaryPath;
-  }
-  if (params.cursorAgentFallbackEnabled === false) {
-    env.HAPPIER_CURSOR_AGENT_FALLBACK_ENABLED = '0';
-  }
-  const cursorApiEndpoint = typeof params.cursorApiEndpoint === 'string' ? params.cursorApiEndpoint.trim() : '';
-  if (cursorApiEndpoint) {
-    env.HAPPIER_CURSOR_API_ENDPOINT = cursorApiEndpoint;
-  }
-  return Object.keys(env).length > 0 ? env : undefined;
-}
-
 export async function runCursor(opts: StandardAcpProviderRunOptions & {
   credentials: Credentials;
   permissionMode?: PermissionMode;
@@ -33,8 +13,6 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
   cursorAgentFallbackEnabled?: boolean;
   cursorApiEndpoint?: string;
 }): Promise<void> {
-  const runtimeEnv = buildCursorRuntimeEnv(opts);
-
   await runStandardAcpProvider(opts, {
     flavor: 'cursor',
     backendDisplayName: 'Cursor',
@@ -58,7 +36,12 @@ export async function runCursor(opts: StandardAcpProviderRunOptions & {
       onThinkingChange: setThinking,
       memoryRecallGuidanceEnabled,
       getPermissionMode,
-      env: { ...processEnv, ...runtimeEnv },
+      env: processEnv,
+      cursorSettings: {
+        cursorBinaryPath: opts.cursorBinaryPath,
+        cursorAgentFallbackEnabled: opts.cursorAgentFallbackEnabled,
+        cursorApiEndpoint: opts.cursorApiEndpoint,
+      },
       startupOverrides,
       providerInputConsumer,
     }),

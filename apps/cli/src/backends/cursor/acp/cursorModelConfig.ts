@@ -1,3 +1,10 @@
+import type { CatalogAcpRuntimeSessionModelAdapter } from '@/backends/types';
+
+import {
+  resolveCursorSessionConfigOptionUpdate,
+  resolveCursorSessionModelConfigUpdate,
+} from './cursorModelConfigUpdates';
+
 export type {
   CursorSessionConfigOptionUpdate,
   CursorSessionModelConfigUpdate,
@@ -11,4 +18,11 @@ export {
 export {
   resolveCursorSessionConfigOptionUpdate,
   resolveCursorSessionModelConfigUpdate,
-} from './cursorModelConfigUpdates';
+};
+
+export const cursorAcpRuntimeSessionModelAdapter = {
+  // CursorAcpBackend alone publishes the merged standard/proprietary catalog.
+  deriveSessionModelsFromConfigOptions: () => null,
+  resolveSessionModelConfigUpdate: resolveCursorSessionModelConfigUpdate,
+  resolveSessionConfigOptionUpdate: resolveCursorSessionConfigOptionUpdate,
+} satisfies CatalogAcpRuntimeSessionModelAdapter;

@@ -8,7 +8,8 @@ import { isPermissionMode } from '@/api/types';
  * Map them onto the canonical PermissionMode surface used by ACP backends.
  */
 export function permissionModeForExecutionRunPolicy(raw: string): PermissionMode {
-  const mode = String(raw ?? '').trim().toLowerCase();
+  const trimmed = String(raw ?? '').trim();
+  const mode = trimmed.toLowerCase();
   if (!mode) return 'default';
 
   if (mode === 'read_only' || mode === 'no_tools') {
@@ -19,6 +20,14 @@ export function permissionModeForExecutionRunPolicy(raw: string): PermissionMode
     // Execution runs default delegate intent policy to workspace-write. Map it to the closest
     // canonical PermissionMode understood by ACP backends.
     return 'safe-yolo';
+  }
+
+  if (mode === 'full_access' || mode === 'full-access') {
+    return 'yolo';
+  }
+
+  if (isPermissionMode(trimmed)) {
+    return trimmed;
   }
 
   return isPermissionMode(mode) ? mode : 'default';

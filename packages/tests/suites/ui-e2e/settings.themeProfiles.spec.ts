@@ -189,6 +189,9 @@ test.describe('ui e2e: custom theme profiles', () => {
     await (await expectVisibleTestId(page, 'dropdown-option-light')).click();
     await (await expectVisibleTestId(page, 'settings-theme-selector-trigger')).click();
     await (await expectVisibleTestId(page, `dropdown-option-${profileId}`)).click();
+    // The choice is stored asynchronously; a full navigation before that would drop it.
+    await expect(visibleTestId(page, 'settings-theme-selector-trigger').first())
+      .toContainText(JSON.parse(exportedJson).profile.name, { timeout: 60_000 });
     await openThemeProfiles({ page, uiBaseUrl });
     await (await expectVisibleTestId(page, `settings-theme-edit-${profileId}`)).click();
     await expectVisibleTestId(page, 'settings-theme-profile-deactivate');

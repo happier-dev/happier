@@ -2174,19 +2174,21 @@ export class RuntimeAuthRecoveryScheduler {
   private async clearSucceededByKey(
     recoveryKey: string,
     expectedAttemptId?: string,
+    proofApplies?: (current: RuntimeAuthRecoveryIntent) => boolean,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const intent = this.readByKey(recoveryKey);
     if (!intent) return null;
     if (expectedAttemptId && intent.attemptId !== expectedAttemptId) return null;
+    if (proofApplies && !proofApplies(intent)) return intent;
     if (intent.status === 'cancelled' || intent.status === 'exhausted' || intent.status === 'recovered') return intent;
     const recovered = buildRecoveredRuntimeAuthIntent(intent, this.deps.nowMs());
     const settlement = await this.scheduler.upsertSettledByKey({
       sessionId: recovered.sessionId,
       recoveryKey,
       intent: recovered,
-      expectedCurrent: (current) => expectedAttemptId
+      expectedCurrent: (current) => (!proofApplies || proofApplies(current)) && (expectedAttemptId
         ? current.attemptId === expectedAttemptId
-        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent),
+        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent)),
     });
     if (settlement.status === 'stale') return expectedAttemptId ? null : settlement.intent;
     this.record({
@@ -2218,16 +2220,17 @@ export class RuntimeAuthRecoveryScheduler {
   private async resolveDeadLetterByProviderOutcomeProof(
     recoveryKey: string,
     intent: RuntimeAuthRecoveryIntent,
-    expectedAttemptId?: string,
+    expectedAttemptId: string | undefined,
+    proofApplies: (current: RuntimeAuthRecoveryIntent) => boolean,
   ): Promise<RuntimeAuthRecoveryIntent | null> {
     const recovered = buildRecoveredRuntimeAuthIntent(intent, this.deps.nowMs());
     const settlement = await this.scheduler.upsertSettledByKey({
       sessionId: recovered.sessionId,
       recoveryKey,
       intent: recovered,
-      expectedCurrent: (current) => expectedAttemptId
+      expectedCurrent: (current) => proofApplies(current) && (expectedAttemptId
         ? current.attemptId === expectedAttemptId
-        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent),
+        : hasSameRuntimeAuthRecoverySettlementEpoch(current, intent)),
     });
     if (settlement.status === 'stale') return expectedAttemptId ? null : settlement.intent;
     const reason = 'dead_letter_resolved_by_provider_outcome_proof';
@@ -2260,24 +2263,25 @@ export class RuntimeAuthRecoveryScheduler {
     expectedAttemptId?: string;
     observedAtMs?: number;
   }>): Promise<RuntimeAuthRecoveryIntent | null> {
-    if (isRecoveredProviderOutcomeProof(input.proofKind)) {
-      const intent = this.readByKey(input.recoveryKey);
-      if (input.expectedAttemptId && intent?.attemptId !== input.expectedAttemptId) return null;
+    const intent = this.readByKey(input.recoveryKey);
+    if (input.expectedAttemptId && intent?.attemptId !== input.expectedAttemptId) return null;
+    const proofApplies = (current: RuntimeAuthRecoveryIntent) =>
+      isRecoveredProviderOutcomeProof(input.proofKind, current.resumePromptMode);
+    if (intent && proofApplies(intent)) {
       if (
-        intent
-        && typeof input.observedAtMs === 'number'
+        typeof input.observedAtMs === 'number'
         && Number.isFinite(input.observedAtMs)
         && input.observedAtMs < intent.armedAtMs
       ) return intent;
       if (
         input.proofKind === 'quota_probe_fresh'
-        && intent?.classification.kind !== 'usage_limit'
-        && intent?.classification.kind !== 'rate_limit'
+        && intent.classification.kind !== 'usage_limit'
+        && intent.classification.kind !== 'rate_limit'
       ) return intent;
-      if (intent?.status === 'exhausted') {
-        return await this.resolveDeadLetterByProviderOutcomeProof(input.recoveryKey, intent, input.expectedAttemptId);
+      if (intent.status === 'exhausted') {
+        return await this.resolveDeadLetterByProviderOutcomeProof(input.recoveryKey, intent, input.expectedAttemptId, proofApplies);
       }
-      return await this.clearSucceededByKey(input.recoveryKey, input.expectedAttemptId);
+      return await this.clearSucceededByKey(input.recoveryKey, input.expectedAttemptId, proofApplies);
     }
     if (isTerminalProviderOutcomeProof(input.proofKind)) {
       return await this.markTerminalByKey({

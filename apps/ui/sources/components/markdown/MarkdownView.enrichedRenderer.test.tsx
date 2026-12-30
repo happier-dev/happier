@@ -334,6 +334,7 @@ describe('MarkdownView (enriched renderer)', () => {
         { raw: './README.md', rendered: '[target](./README.md)', callbackUrl: './README.md' },
         { raw: 'mailto:test@example.com', rendered: '[target](mailto:test@example.com)', callbackUrl: 'mailto:test@example.com' },
         { raw: 'https://example.com/path', rendered: '[target](https://example.com/path)', callbackUrl: 'https://example.com/path' },
+        { raw: 'sandbox:/mnt/data/July%20report.md#L3', rendered: '[target](sandbox:/mnt/data/July%20report.md#L3)', callbackUrl: 'sandbox:/mnt/data/July%20report.md#L3' },
         { raw: 'http://example.com/path', rendered: '[target](http://example.com/path)', callbackUrl: 'http://example.com/path' },
     ])('validates $raw before exposing a destination to the renderer or callback', async ({ raw, rendered, callbackUrl }) => {
         const { MarkdownView } = await import('./MarkdownView');
