@@ -124,7 +124,7 @@ export async function reviewVoiceQuestions({
         const admittedScope = areServerProfileIdentifiersEquivalent(member.address.serverId, scope.serverId)
             ? scope : model.source.audienceScopes?.get(member.address.serverId);
         if (!admittedScope) return [];
-        const key = resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, answerTarget(member), admittedScope);
+        const key = resolveVoiceSpokenDecisionRequestKey(SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, answerTarget(member), member.address.serverId);
         if (!key || sent.has(key) || waiting.has(key)) return [];
         const source = areServerAccountScopesEqual(scope, admittedScope)
             ? state.settings

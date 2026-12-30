@@ -3983,6 +3983,13 @@ describe('voice tool handlers', () => {
     expect(JSON.stringify(first)).not.toContain('Other Home private text?');
     expect(JSON.stringify(first)).toContain('First question?');
     ledger.markReadoutFinished();
+    const aroundReview = await createVoiceToolHandlers({ resolveSessionId: () => 's1', currentServerId: homeA, decisionLedger: ledger })
+      .answerUserActionRequest!({ requestId: 'first',
+      answers: [{ question: 'First question?', values: ['Blue'] }] },
+    { serverId: homeA, callId: 'around-review', turnOrigin: 'person', personTurnSeq: ledger.beginPersonTurn() });
+    expect(JSON.parse(aroundReview)).toMatchObject({ ok: false, errorCode: 'spoken_decision_required' });
+    expect(aroundReview).toContain('reviewMyQuestions');
+    expect(daemonRpc).not.toHaveBeenCalled();
     await expect(review({ operation: 'propose', answers: [{ question: 'First question?', values: ['Blue'] }] }))
       .resolves.toMatchObject({ ok: true, result: { status: 'confirmation' } });
     expect(daemonRpc).not.toHaveBeenCalled();
