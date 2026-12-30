@@ -6,6 +6,7 @@ import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { deriveAccountMachineKeyFromRecoverySecret, sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema, openExternalActionRequestV2, prepareExternalActionResponseV2, verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions';
+import { SESSION_PERMISSION_RESPOND_ACTION_ID_V1, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
@@ -22,7 +23,7 @@ import { decryptSessionPayload, encryptSessionPayload } from '@/session/transpor
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 import { createCliActionDeps } from './createCliActionDeps';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
-import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { bindExternalActionExecutionAuthorizationVerifyHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { prepareApiTokenDeploymentAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { createSessionTranscriptFollowLeaseRegistry } from '@/api/session/followSessionTranscript';
 import { createExternalMcpServer } from '@/mcp/createExternalMcpServer';
@@ -43,6 +44,8 @@ import { authorizedDispatch, testAccountActionCustody } from '@/rpc/handlers/ext
 import { buildChildExitBeforeWebhookFailure } from '@/daemon/spawn/childStderrDiagnostic';
 import { BasePermissionHandler } from '@/agent/permissions/BasePermissionHandler';
 import { createRpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { createSessionRpcAuthorization } from '@/api/session/client/sessionRpcAuthorization';
+import * as installationStore from '@/daemon/identity/store';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
 
@@ -546,10 +549,13 @@ describe('original CLI Session Action delivery', () => {
         });
     });
 
-    it('applies a scoped token permission response on the encrypted Session host with automation attribution', async () => {
+    it.each([
+        { actionId: SESSION_PERMISSION_RESPOND_ACTION_ID_V1, requestKind: 'permission' },
+        { actionId: SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, requestKind: 'question' },
+    ] as const)('applies a scoped token $requestKind response on the encrypted Session host', async ({ actionId, requestKind }) => {
         await withConfiguredDaemonTestHome({ prefix: 'happier-cli-token-permission-' }, async () => {
-            const actionId = 'session.permission.respond';
-            const requestId = 'permission-request';
+            const requestId = `${requestKind}-request`;
+            const answerText = 'fixture-answer';
             const sessionId = 'c123456789012345678901234';
             const otherSessionId = 'c223456789012345678901234';
             const target = { kind: 'session' as const, sessionId };
@@ -579,7 +585,7 @@ describe('original CLI Session Action delivery', () => {
                 dataEncryptionKey: Buffer.from(sealEncryptedDataKeyEnvelopeV1({ purpose: 'session', suite: 'legacy',
                     dataKey: otherKey, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(length).fill(25) })).toString('base64') };
             const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [actionId] },
-                targets: { sessions: [sessionId], machines: [] } };
+                targets: { sessions: [sessionId], machines: [] }, approve: requestKind === 'permission' };
             const authorize = () => Object.defineProperty(
                 ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-token', binding: {
                     accountId, principalId: accountId, custodianAccountId, serverIdentityId, accountEncryptionMode: 'e2ee',
@@ -589,7 +595,19 @@ describe('original CLI Session Action delivery', () => {
                     serverHttpBaseUrl: 'https://home.test', accountEncryptionMode: 'e2ee' as const,
                     isCurrent: async () => true, createRequestHeaders: async () => ({ authorization: 'Bearer admitted-token' }) } },
             );
-            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } }, capabilities: {} }));
+            vi.stubGlobal('fetch', async () => Response.json({ features: { sessions: { enabled: true } },
+                capabilities: { serverIdentity: { serverIdentityId } } }));
+            const authorization = authorize();
+            vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({
+                version: 1, installationId, createdAt: 1,
+                publicKey: Buffer.from(installation.publicKey).toString('base64url'),
+                privateKey: Buffer.from(installation.secretKey).toString('base64url'),
+            });
+            vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+                expect(new URL(url).pathname).toBe(bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId));
+                expect(body.binding).toEqual(authorization.binding);
+                return { status: 200, data: { ok: true } };
+            });
             vi.spyOn(axios, 'get').mockImplementation(async url => {
                 const path = new URL(url).pathname;
                 if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
@@ -600,16 +618,30 @@ describe('original CLI Session Action delivery', () => {
                 throw new Error(`Unexpected Home read: ${url}`);
             });
             const rpcHandlerManager = createRpcHandlerManager({ scopeKind: 'session', scopePrefix: sessionId,
-                encryptionMode: 'e2ee', ...ctx, logger: () => {} });
-            const host = createMutableApiSessionClientFixture({ sessionId, overrides: { rpcHandlerManager } });
+                localMachineId: machineId, encryptionMode: 'e2ee', ...ctx, logger: () => {},
+                authorizeRequest: createSessionRpcAuthorization({ sessionId, localMachineId: machineId,
+                    serverUrl: 'https://home.test', isClosed: () => false, readHomeServerIdentityId: () => serverIdentityId }) });
+            const questionInput = { questions: [{ id: 'ordinary', question: 'Which value?', selection: 'text' }] };
+            const host = createMutableApiSessionClientFixture({
+                sessionId,
+                overrides: { rpcHandlerManager },
+                ...(requestKind === 'question' ? { agentState: { requests: { [requestId]: {
+                    tool: 'AskUserQuestion', arguments: questionInput, createdAt: Date.now(), kind: 'user_action',
+                    questionV1: { mode: 'wait', type: 'decision', lasting: false }, questionKind: 'wording',
+                    currentHandler: { kind: 'person' },
+                } } } } : {}),
+            });
             class PermissionHost extends BasePermissionHandler {
                 protected getLogPrefix(): string { return '[Token permission test]'; }
-                request(id: string) { return this.requestPermissionDecision(id, 'Edit', { file_path: '/fixture.txt' }); }
+                request(id: string) {
+                    return requestKind === 'permission'
+                        ? this.requestPermissionDecision(id, 'Edit', { file_path: '/fixture.txt' })
+                        : this.requestPermissionDecision(id, 'AskUserQuestion', questionInput);
+                }
             }
             const permissionHost = new PermissionHost(host);
             const pending = permissionHost.request(requestId);
             const settled = Promise.allSettled([pending]);
-            const authorization = authorize();
             const custody = await prepareApiTokenDeploymentAccountProjection(authorization, undefined, { metadataOnly: true, exactSessionKey: key });
             try {
                 expect(custody).not.toBeNull();
@@ -628,9 +660,14 @@ describe('original CLI Session Action delivery', () => {
                         installationId, event, method: packet.method, requestId: packet.requestId, params: packet.params,
                     })).toBe(true);
                     const result = await rpcHandlerManager.handleRequest({
-                        ...request, callerAuthority: 'account_automation',
-                        authorization: { kind: actionId, sessionId,
-                            actor: { kind: 'accountUser', accountId, relationship: 'sharedApprover' } },
+                        ...request, requestId: `rpc_${packet.requestId}`, callerAuthority: 'account_automation',
+                        ...(requestKind === 'permission' ? {
+                            authorization: { kind: SESSION_PERMISSION_RESPOND_ACTION_ID_V1, sessionId,
+                                actor: { kind: 'accountUser', accountId, relationship: 'sharedApprover' } },
+                        } : {
+                            // Home relays the unchanged authorization with its own correlation ID.
+                            callerInputAuthorization: execution.authorization,
+                        }),
                     }, undefined, 'authenticated_home_socket');
                     return { ok: true, result };
                 });
@@ -644,20 +681,27 @@ describe('original CLI Session Action delivery', () => {
                     externalActionMachineRequestPrivateKey: installation.secretKey,
                     actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) },
                 });
-                const respond = (authorization: ReturnType<typeof authorize>, id = sessionId) => deps.sessionPermissionRespond({
-                    sessionId: id, requestId, decision: 'deny', context: { surface: 'rpc', authority: 'account_automation',
-                        externalActionTarget: target, externalActionExecutionAuthorization: authorization },
-                });
+                const respond = (authorization: ReturnType<typeof authorize>, id = sessionId) => {
+                    const args = { sessionId: id, requestId, context: { surface: 'rpc' as const, authority: 'account_automation' as const,
+                        externalActionTarget: target, externalActionExecutionAuthorization: authorization } };
+                    return requestKind === 'permission'
+                        ? deps.sessionPermissionRespond({ ...args, decision: 'deny' })
+                        : deps.sessionUserActionAnswer({ ...args, answers: [{ question: 'ordinary', values: [answerText] }] });
+                };
                 await expect(respond(authorize())).rejects.toMatchObject({ errorCode: 'client_required' });
                 await expect(respond(authorization, otherSessionId)).rejects.toMatchObject({ errorCode: 'client_required' });
                 expect(relay).not.toHaveBeenCalled();
                 expect(host.getAgentStateSnapshot()?.requests?.[requestId]).toBeDefined();
                 const result = await respond(authorization);
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
-                await expect(pending).resolves.toMatchObject({ decision: 'denied' });
-                expect(host.getAgentStateSnapshot()?.completedRequests?.[requestId]).toMatchObject({
-                    status: 'denied', permissionDecisionActorV1: { kind: 'automation', accountId },
-                });
+                const completed = host.getAgentStateSnapshot()?.completedRequests?.[requestId];
+                if (requestKind === 'permission') {
+                    await expect(pending).resolves.toMatchObject({ decision: 'denied' });
+                    expect(completed).toMatchObject({ status: 'denied', permissionDecisionActorV1: { kind: 'automation', accountId } });
+                } else {
+                    await expect(pending).resolves.toMatchObject({ decision: 'approved', answers: { ordinary: [answerText] } });
+                    expect(completed).toMatchObject({ structuredAnswersV1: { ordinary: [answerText] } });
+                }
             } finally {
                 custody?.dispose();
                 await permissionHost.abortPendingRequestsAndFlush();

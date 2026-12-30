@@ -574,6 +574,7 @@ export function createCliPermissionActionDeps(
             idOrPrefix: sessionId,
             serverFeaturesSnapshot: await params.resolveServerFeaturesSnapshot?.(),
             resolveAuthorizationHeaders,
+            exactSessionMaterial: readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId),
             ...(signal ? { signal } : {}),
           })
         : await resolveTransportForSession(sessionId, signal);
