@@ -53,6 +53,8 @@ export type HappierReplyQuoteProps = Readonly<{
    * whole words, for something made from what several people said (a task from selected messages).
    */
   form?: 'reply' | 'passage' | 'full';
+  /** `full` only: the words rendered by the host's own Markdown owner; plain text without it. */
+  words?: ReactNode;
   /** `full` only: one control at the quote's end, such as leaving it out. */
   trailing?: ReactNode;
 }>;
@@ -78,7 +80,7 @@ export function HappierReplyQuote(props: HappierReplyQuoteProps): ReactElement {
     {props.leading}
     <View style={{ flex: 1, minWidth: 0, gap: space.s2 }}>
       <Text role="author" color={colors.text} numberOfLines={1}>{source.label}</Text>
-      <Text role="words" color={colors.text} testID={props.testID ? `${props.testID}.text` : undefined}>{source.text}</Text>
+      {props.words ?? <Text role="words" color={colors.text} testID={props.testID ? `${props.testID}.text` : undefined}>{source.text}</Text>}
       {source.detail ? <Text role="detail" color={colors.secondaryText}>{source.detail}</Text> : null}
     </View>
     {props.trailing}

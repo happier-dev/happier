@@ -4,7 +4,7 @@ import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiAc
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
   useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
   type ActionFormFieldHint, type PropertyNameTones,
@@ -315,7 +315,7 @@ export function TriageCreateTaskFields(props: Readonly<{
   </Stack>;
   // What was said, under who said it, stands between the title and the person's own notes, as it is saved.
   const discussionQuotes = originDiscussion === undefined ? null : <Stack gap="medium">
-    {keptQuotes.map(quote => <ReplyQuote key={quote.messageId} kind="message" form="full" leading={<Avatar name={quote.author} />}
+    {keptQuotes.map(quote => <ReplyQuote key={quote.messageId} kind="message" form="full"
       source={{ state: 'available', label: quote.author, text: quote.text }}
       trailing={<IconButton icon={<Icon name="close" size="small" tone="secondary" />} disabled={write.busy}
         accessibilityLabel={text('plugins.triage.tasks.draft.leaveOutQuote', 'Leave out what {author} said', { author: quote.author })}

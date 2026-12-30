@@ -28,10 +28,12 @@ import {
 import { SurfaceStateSizeProvider } from '@/components/ui/surfaces/surfaceStateSize';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
-import { PluginProjectionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
+import { PluginPortableReleaseManifestV1Schema } from '@happier-dev/protocol/plugins/availability/v1';
+import { projectPluginPortableUiDeclarationsV1 } from '@happier-dev/protocol/plugins/contributions/ui/declarationProjection';
 import { AppShellPluginUiProjectionValueProvider } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
-import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
+import { normalizePluginInstalledUiDeclarations } from '@/sync/domains/plugins/ui/projection';
 import type { SessionDiscussionDraftMutationAttempt } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionDraftMutateRequestV2Schema, SessionDraftMutateResponseV2Schema, type SessionDraftRecordV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
@@ -427,6 +429,7 @@ vi.mock(
     TranscriptListShell: (props: {
       data: readonly unknown[];
       renderItem: (input: { item: unknown }) => React.ReactNode;
+      footer?: React.ReactNode;
     }) => {
       transcriptProps.current = props;
       return (
@@ -436,6 +439,7 @@ vi.mock(
               {props.renderItem({ item })}
             </React.Fragment>
           ))}
+          {props.footer}
         </>
       );
     },
@@ -3356,15 +3360,8 @@ describe('DiscussionDetailsView selection', () => {
       content: { v: 1, parts: [{ t: 'text', text: 'Use the checklist' }] },
       mentionedAccountIds: [], createdAt: 3,
     }));
-    const pluginUiProjection = normalizePluginUiProjection(PluginProjectionV2Schema.parse({
-      v: 2, generation: 1, actionsById: { 'happier.triage/tasks/open-create-v1': {
-        id: 'tasks/open-create-v1', pluginId: 'happier.triage', occurrenceId: 'triage-one',
-        title: 'Create task', scopes: ['global'], surfaces: ['ui'], placementBindings: [],
-        dangerLevel: 'safe', execution: { target: 'client',
-          client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
-        available: true,
-      } },
-    }));
+    const pluginUiProjection = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(
+      PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST)), 'web');
     const screen = await renderScreen(
       <AppShellPluginUiProjectionValueProvider value={{
         pluginUiProjection, pluginBrowserProjection: null, phase: 'current', interactionEnabled: true,
@@ -3387,6 +3384,10 @@ describe('DiscussionDetailsView selection', () => {
     await press(screen, 'transcript-selection-copy');
     expect(clipboard).toHaveBeenLastCalledWith(expect.stringMatching(/Alice[\s\S]*Please look @Liam Reed[\s\S]*Bob[\s\S]*Use the checklist/u));
     expect(clipboard.mock.lastCall?.[0]).not.toContain('Agent result');
+    // The bar floats over the thread's end; what it covers is kept as end room, so the last message scrolls clear of it.
+    expect(screen.findByTestId('session-discussion-selection-room')).toBeNull();
+    act(() => { screen.findByTestId('session-discussion-selection-seat')!.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 600, height: 54 } } }); });
+    expect(screen.findByTestId('session-discussion-selection-room')!.props.style).toMatchObject({ height: 78 });
   });
 
   it('offers Ask Agent only while the Session can launch an interactive run', async () => {

@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Button, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
+import { Button, Stack, usePluginHostApi, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
 import type { TriageTaskFieldsV1 } from '@happier-dev/triage-protocol/v1';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
@@ -26,11 +26,11 @@ export function TriageTaskDiscussionLink({ discussion }: Readonly<{ discussion: 
     }).catch(() => undefined);
     return () => controller.abort();
   }, [host, discussionId, readable]);
-  return <Button variant="plain" size="small"
+  return <Stack align="flex-start"><Button variant="plain" size="small"
     title={title === null ? text('plugins.triage.tasks.fromADiscussion', 'From a discussion')
       : text('plugins.triage.tasks.draft.fromDiscussion', 'From {discussion}', { discussion: title })}
     onPress={async () => {
       try { await host.openResource({ kind: 'discussion', serverId, discussionId }); }
       catch (error: unknown) { await presentTriageMountedUiActionFailure(host, error, text); }
-    }} />;
+    }} /></Stack>;
 }

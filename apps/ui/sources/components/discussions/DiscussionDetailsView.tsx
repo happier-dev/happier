@@ -1,5 +1,4 @@
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { Modal } from '@/modal';
@@ -139,7 +138,7 @@ import { useDiscussionComposerSnapshot } from '@/sync/ops/discussions/useDiscuss
 import type { PaneScopeState } from '@/components/appShell/panes/model/appPaneReducer';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
-import { resolveAccountActorPresentation } from '@/sync/domains/account/accountActorPresentation';
+import { resolveAccountActorPresentation, resolveAccountActorWrittenName } from '@/sync/domains/account/accountActorPresentation';
 import { formatSessionPresenceViewerNames } from '@/components/sessions/collaboration/sessionPresenceNames';
 import { STALE_PRESENCE_OPACITY } from '@/components/sessions/collaboration/SessionViewerFacepile';
 import { useOptionalTranscriptSelectionRow } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
@@ -214,6 +213,8 @@ const NO_REACTIONS: NonNullable<DiscussionOpenedMessageV1['reactions']> = [];
 const NO_REACTIONS_PILLS: ReturnType<typeof useMessageReactionToggle>['pills'] = [];
 /** `HappierThreadMessage`'s selection edge (its left border), which offsets the face column. */
 const THREAD_ROW_SELECTION_EDGE_PX = 2;
+/** The floating selection bar's distance to the thread's edges, kept once more above it as end room. */
+const SELECTION_BAR_GAP = 12;
 const styles = StyleSheet.create((theme) => ({
     root: { flex: 1, minHeight: 0, minWidth: 0 },
     input: { minHeight: 46, borderWidth: 1, borderColor: theme.colors.border.default, borderRadius: 14, paddingHorizontal: 14, paddingVertical: theme.space.s10, backgroundColor: theme.colors.surface.inset, color: theme.colors.text.primary, fontSize: 16, fontWeight: '600' },
@@ -235,7 +236,7 @@ const styles = StyleSheet.create((theme) => ({
     // A body reads at the Session transcript's step (one reading size across conversations).
     messageText: { ...Typography.default(), color: theme.colors.text.primary },
     reference: { width: '100%', alignSelf: 'center', paddingRight: theme.space.s16, paddingTop: theme.space.s6 },
-    selectionToolbar: { position: 'absolute', left: 12, right: 12, bottom: 12 },
+    selectionToolbar: { position: 'absolute', left: SELECTION_BAR_GAP, right: SELECTION_BAR_GAP, bottom: SELECTION_BAR_GAP },
     meta: {  color: theme.colors.text.secondary, ...Typography.variant('meta') },
     timestamp: {  color: theme.colors.text.tertiary, ...Typography.variant('meta'), fontVariant: ['tabular-nums'] },
     selectAffordance: { alignSelf: 'center' },
@@ -277,7 +278,6 @@ const PRESENCE_FACE_LIMIT = 3;
 const STALE_PRESENCE_FACE_OPACITY = STALE_PRESENCE_OPACITY;
 /** Tasks opens its own draft; a Discussion only hands over what was said. */
 const makeDiscussionTaskAction = { pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: 'tasks/open-create-v1' } as const;
-const makeDiscussionTaskActionKey = buildQualifiedPluginContributionKey(makeDiscussionTaskAction);
 /** Pending rows render locally but have no committed message reference or selection authority. */
 type DiscussionDisplayMessage = Omit<DiscussionOpenedMessageV1, 'messageRef'> & Readonly<{ messageRef?: DiscussionOpenedMessageV1['messageRef'] }>;
 
@@ -1054,12 +1054,12 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const patternCaptureAnchorRef = React.useRef<View>(null);
     // What each Workflow Run published here: its answers, as the thread's committed replies carrying its provenance.
     const publishedByRun = React.useMemo(() => projectWorkflowRunPublishedAnswerIds(messages), [messages]);
-    const prepareSelection = React.useCallback((selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => discussionId ? prepareDiscussionSelectionHandoff({
+    const prepareSelection = React.useCallback((selected: ReadonlyArray<TranscriptSelectionToolbarMessage>, accountLabel = resolveAccountLabel) => discussionId ? prepareDiscussionSelectionHandoff({
         serverId: props.target.address.serverId,
         discussionId,
         selectedMessageIds: selected.map((message) => message.id),
         messages,
-        resolveAccountLabel,
+        resolveAccountLabel: accountLabel,
         resolveSessionLabel,
         format: transcriptBulkCopyFormat,
         roleLabels: { user: t('session.collaboration.discussion.collaborator'), assistant: t('voiceActivity.format.assistant') },
@@ -1492,12 +1492,20 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const canAskAgent = discussion?.capabilities.askAgent === true && props.source?.canLaunchExecutionRuns === true;
     const canMakeTask = useAppShellPluginUiProjection(view =>
         areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope)
-        && view.pluginUiProjection?.actionsById[makeDiscussionTaskActionKey] !== undefined,
+        // The draft opens in Tasks. Its own Action isn't in this projection: page-opening Actions load when they are used.
+        && view.destinationSurfacePlacements?.some(page =>
+            page.pluginId === makeDiscussionTaskAction.pluginId && page.descriptorId === 'tasks') === true,
     props.active && discussion !== null);
     const taskExecution = useMountedActionExecution(canMakeTask ? props.scope : null);
     const discussionTitleForDraft = discussion?.title;
+    // What the floating selection bar covers of the thread's end, kept as end room so the last message scrolls clear of it.
+    const [selectionBarRoom, setSelectionBarRoom] = React.useState(0);
     const makeTaskFromSelection = React.useCallback(async (selected: ReadonlyArray<TranscriptSelectionToolbarMessage>) => {
-        const prepared = prepareSelection(selected);
+        // The Task is read by others and by agents, where "You" would be somebody else: the writer stands there by name.
+        const prepared = prepareSelection(selected, (accountId) => {
+            const own = accountId === props.scope.accountId ? participantProfiles.accounts.get(accountId) : undefined;
+            return (own && resolveAccountActorWrittenName(own)) ?? resolveAccountLabel(accountId);
+        });
         if (!prepared) return false;
         try {
             const result = await taskExecution.execute('action.invoke', {
@@ -1516,7 +1524,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (taskExecution.isCurrent()) Modal.alert(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
         return false;
-    }, [discussionTitleForDraft, prepareSelection, taskExecution.execute, taskExecution.isCurrent]);
+    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskExecution.execute, taskExecution.isCurrent]);
     const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
         ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
         ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks', primary: true, onPress: makeTaskFromSelection }] : []),
@@ -2060,7 +2068,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                         ? <View testID="session-discussion-loading" style={[styles.loadingRows, threadColumn]}><SkeletonRows rows={4} /></View>
                         : <SurfaceStateCard testID="session-discussion-empty" kind="empty" title={t('session.collaboration.discussion.emptyActive')} /> : null}
                         {/* The composer floats over the thread on a phone; the last message scrolls clear of it. */}
-                        <ComposerKeyboardScrollInset onHeightChange={composerInsetChanged} /></>)}
+                        <ComposerKeyboardScrollInset onHeightChange={composerInsetChanged} />
+                        {selectionBarRoom > 0 ? <View testID="session-discussion-selection-room" style={{ height: selectionBarRoom }} /> : null}</>)}
                     renderItem={stableRenderTimelineItem}
                 />}
                 {/* The shared selection bar floats over the thread's foot (collab lab D1), so it never
@@ -2068,7 +2077,8 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                 <DiscussionPatternCapturePanel capture={patternCapture} anchorRef={patternCaptureAnchorRef}
                     discussionTitle={discussion.title ?? t('session.collaboration.discussion.encryptedTitle')}
                     messages={patternCaptureMessages} accountLifetime={props.accountLifetime} />
-                <View pointerEvents="box-none" style={styles.selectionToolbar}>
+                <View testID="session-discussion-selection-seat" pointerEvents="box-none" style={styles.selectionToolbar}
+                    onLayout={(event) => { const { height } = event.nativeEvent.layout; setSelectionBarRoom(height > 0 ? height + SELECTION_BAR_GAP * 2 : 0); }}>
                 <TranscriptSelectionToolbar selectableMessagesInOrder={selectableMessages} bulkCopyFormat={transcriptBulkCopyFormat} roleLabels={selectionRoleLabels} sendToSessionEnabled={discussion.capabilities.sendToSession && props.source?.canSendToSession === true} onSendToSession={sendSelectionToComposer} formatSelection={formatSelectionText} selectionUnavailableText={t('session.collaboration.discussion.contentUnavailable')} additionalActions={selectionActions} />
             </View>
             </View>
