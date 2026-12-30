@@ -84,7 +84,7 @@ export async function admitServiceCommandContainerForHost(input: Readonly<{
     const remove = async () => {
         const rows = await read();
         if (rows.some(row => !['created', 'exited', 'dead'].includes(String(row.State.Status)))) return refuse();
-        if (rows.length && (await native(['container', 'rm', nativeId!])).exitCode !== 0) return refuse();
+        if (rows.length && (await native(['container', 'rm', '--volumes', nativeId!])).exitCode !== 0) return refuse();
     };
     const stopNative = async () => {
         if (!construction) return;

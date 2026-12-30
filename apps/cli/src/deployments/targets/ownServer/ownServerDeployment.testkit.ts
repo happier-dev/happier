@@ -1188,8 +1188,11 @@ else if (args[0] === 'image' && args[1] === 'inspect') {
         process.stderr.write('Docker could not remove the candidate\n');
         process.exitCode = 1; return;
     }
-    if (args.includes('--volumes')) throw new Error('fixture_volume_removal_denied');
     const rmResult = withStateLock(current => {
+        if (args.includes('--volumes') && current.containers.some(row =>
+            args.includes(row.Id) && !row.Config?.Labels?.['happier.operation'])) {
+            throw new Error('fixture_volume_removal_denied');
+        }
         if (!args.includes('--force') && current.containers.some(row => args.includes(row.Id) && row.State.Status === 'running')) {
             return { blocked: true };
         }
