@@ -10,13 +10,15 @@ import { PieceGroupBoard, type PieceGroupBoardLayout, type PieceGroupBoardPart }
 import { describePieceGroup, pieceColumn } from '@/components/work/status/workStatusBuckets';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
+import { useDeviceType } from '@/utils/platform/responsive';
 
 import { presentWorkItem } from './WorkItemRow';
-import { groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
+import { canChooseWork, groupWorkForBoard, readWorkLeads, type WorkBoardEntry } from './workBoardEntries';
 import { describePieceForReaders, describePieceWork, useOpenWorkPiece, WorkPieceAgentMark, WorkPieceMarks } from './WorkPieceRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import { groupPiecesByFailure, type WorkPieceFilter } from './workPieces';
-import { renderWorkTime } from './workTime';
+import { useOptionalWorkSelection } from './workSelection';
+import { describeExactWorkTime, renderWorkTime } from './workTime';
 import type { WorkItem, WorkProjection } from './workProjection';
 
 type BoardEntry = WorkBoardEntry & Readonly<{ aside?: boolean }>;
@@ -55,7 +57,8 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         testID: ({ key }) => `session-work-board-card:${key}`,
         columnTitles: { title: '' },
         card: {
-            age: entry => renderWorkTime(entry.group, entry.item, entry.item === undefined ? entry.workers[0] : entry.item),
+            age: entry => renderWorkTime(entry.group, entry.item, entry.item === undefined ? entry.workers[0] : entry.item, true),
+            help: entry => describeExactWorkTime(entry.group, entry.item === undefined ? entry.workers[0] : entry.item),
             // The column says the state: the line says who is on it and what goes on, and a state's own word where that says more.
             facts: entry => {
                 if (entry.item === undefined) {
@@ -90,13 +93,18 @@ export const SessionWorkBoard = React.memo(function SessionWorkBoard(props: Read
         return groups.length === 0 ? undefined
             : { column: 'waiting' as const, keys: new Set(groups.flatMap(({ pieces }) => pieces.map(({ key }) => key))), content: <WorkFailureCards groups={groups} /> };
     }, [entries, projection.pieces]);
+    const selection = useOptionalWorkSelection();
+    const phone = useDeviceType() === 'phone';
+    const choosing = React.useMemo(() => selection === null ? undefined : { ...selection, canChoose: canChooseWork,
+        // On a phone, whoever chooses a part goes on choosing.
+        select: (keys: readonly string[]) => { selection.select(keys); if (phone) selection.chooseSeveral(); } }, [phone, selection]);
     const describeCount = React.useCallback((count: number) => t('sessionWork.board.agents', { count }), []);
     const openPiece = useOpenWorkPiece(onOpenItem);
     const open = React.useCallback((entry: WorkBoardEntry) => {
         if (entry.item === undefined) openPiece(entry.piece, entry.workers);
         else onOpenItem(entry.item);
     }, [onOpenItem, openPiece]);
-    return <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs} gathered={gathered}
+    return <PieceGroupBoard entries={cards} layout={props.layout} anatomy={anatomy} partOf={partOf} round={!beside} describeCount={describeCount} readAtMs={readAtMs} gathered={gathered} choosing={choosing}
         onOpen={open} testID="session-work-board" />;
 });
 

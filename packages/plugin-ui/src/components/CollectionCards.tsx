@@ -35,7 +35,7 @@ import { HAPPIER_WORK_STATUS_SEMANTIC_TONE } from '../presentation/work/workStat
 import { resolveHappierTypeRoleStyle } from '../presentation/text/typeRole.js';
 import { scaleTextStyleMetrics } from '../presentation/text/textStyleScale.js';
 import type { CollectionAnatomy, CollectionGroupAction, CollectionProps } from './Collection.js';
-import { ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
+import { ListItemOverlayActions, ListItemTrailingValue, useHappierListRowHovered } from '../presentation/collection/ListItemFrame.js';
 import { List, ListItemSelectionContext, useRowFocusRequest, type ItemProps } from './List.js';
 import { activateListItem, useListMultiSelectionRow, type ListMultiSelectionStore } from './ListMultiSelection.js';
 import { renderCollectionItemDestination } from './collectionItemDestination.js';
@@ -375,13 +375,21 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
   const facts = anatomy.card?.facts?.(item) ?? anatomy.description?.(item);
   const footer = anatomy.card?.footer?.render(item);
   const testID = anatomy.testID?.(item);
-  const card = <View {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
-    style={[denseCardStyle, { backgroundColor: hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
+  const choice = anatomy.card?.choice?.(item) ?? null;
+  const chosen = choice?.chosen === true;
+  const checkAtRest = choice?.atRest === true;
+  const onHovered = choice?.onHovered;
+  const renderHelp = useOptionalPluginUiPresentationHost()?.renderPassiveControlTooltip;
+  useEffect(() => { if (hovered) onHovered?.(); }, [hovered, onHovered]);
+  const cardRef = useRef<View>(null);
+  const help = hovered ? anatomy.card?.help?.(item) : undefined;
+  const card = <View ref={cardRef} {...(testID === undefined ? {} : { testID: `${testID}:chrome` })}
+    style={[denseCardStyle, { backgroundColor: chosen ? palette.navigationSelected : hovered ? palette.navigationHover : palette.sheet, borderColor: palette.sheetBorder },
       props.minHeight === undefined ? null : { minHeight: props.minHeight }]}>
-    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : null]}>
+    <View style={[denseTitleStyle, actionsAtRest ? { paddingEnd: actionsCorner?.height } : checkAtRest ? { paddingEnd: 28 } : null]}>
       {present(mark) ? <View style={[boardMarkStyle, { height: text.description }]}>{mark}</View> : null}
-      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={4} accessibilityRole="header" style={shrinkStyle}>{anatomy.title(item)}</HappierText>
-      {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }]}>
+      <HappierText variant="body" emphasis="medium" tone={titleTone(anatomy, item)} numberOfLines={4} accessibilityRole="header" style={denseNameStyle}>{anatomy.title(item)}</HappierText>
+      {!present(age) ? null : <View style={[boardMarkStyle, { height: text.description }, choice !== null && !checkAtRest && (chosen || hovered) ? { opacity: 0 } : null]}>
         {actionsCorner === null ? <Slot value={age} /> : <ListItemTrailingValue><Slot value={age} /></ListItemTrailingValue>}
       </View>}
     </View>
@@ -389,7 +397,9 @@ function DenseBoardCard<Item>(props: Readonly<{ item: Item; anatomy: CollectionA
       {typeof facts === 'string' ? <HappierText variant="meta" tone="secondary" numberOfLines={2} style={shrinkStyle}>{facts}</HappierText> : facts}
     </View>}
     {!present(footer) ? null : <View style={denseFooterStyle}>{footer}</View>}
-    {props.selected ? <View pointerEvents="none" style={[ringStyle, { borderRadius: DENSE.cardRadius + 1, borderColor: theme.colors.text, borderWidth: 1.5 }]} /> : null}
+    {choice === null ? null : <View style={denseCheckStyle}><ListItemOverlayActions held={chosen || checkAtRest} precisePointer>{choice.check}</ListItemOverlayActions></View>}
+    {help === undefined ? null : renderHelp?.({ anchorRef: cardRef, label: help, activationKey: 'hovered', hovered })}
+    {props.selected || chosen ? <View pointerEvents="none" style={[ringStyle, { borderRadius: DENSE.cardRadius + 1, borderColor: theme.colors.text, borderWidth: 1.5 }]} /> : null}
   </View>;
   if (anatomy.card?.stacked?.(item) !== true) return card;
   // The edges of the cards beneath it.
@@ -406,6 +416,9 @@ const denseCardStyle: HappierPortableStyle = { borderWidth: 1, borderRadius: DEN
 const denseFooterStyle: HappierPortableStyle = { flexDirection: 'row', paddingTop: 3, pointerEvents: HAPPIER_ROW_CONTENT_POINTER_EVENTS };
 /** A column's name with its mark and count, about: only decides how narrow an empty column may get. */
 const emptyColumnNameWidth = (title: string) => 70 + 7 * title.length;
+/** A name wraps between its words; one word too long for the card ends in "…". */
+const denseNameStyle: HappierPortableStyle = { flex: 1, minWidth: 0, ...(Platform.OS === 'web' ? { overflowWrap: 'normal', textOverflow: 'ellipsis' } as object : {}) };
+const denseCheckStyle: HappierPortableStyle = { position: 'absolute', top: 7, right: 7 };
 const denseItemStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX, paddingBottom: DENSE.cardGap };
 const densePagedStyle: HappierPortableStyle = { flex: 1, minHeight: 0, marginHorizontal: -DENSE.columnInsetX };
 const denseAboveStyle: HappierPortableStyle = { paddingHorizontal: DENSE.columnInsetX };

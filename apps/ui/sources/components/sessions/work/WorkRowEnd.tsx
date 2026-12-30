@@ -1,5 +1,4 @@
 import * as React from 'react';
-import { View } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
 
 import { isSessionReminderMenuItemId } from '@/components/reminders/laterMenu/handleSessionReminderMenuSelection';
@@ -8,7 +7,6 @@ import { bindSessionMenuReminder } from '@/components/sessions/actions/sessionTr
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { ListSelectionMark } from '@/components/ui/selection/SelectionCheckGlyph';
 import { resolveSessionReminderPresentation } from '@/sync/domains/session/organization/attentionStanding';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
 import { useStorage } from '@/sync/domains/state/storageStore';
@@ -52,8 +50,7 @@ function WorkQuietReminder(props: Readonly<{
 }
 
 /**
- * The end of a Work row: "…" with everything that can be done to this one helper, or its mark while several are
- * chosen. What a Stop ends and what goes on stands under the entry itself, so there is no second question.
+ * The end of a Work row: "…" with everything that can be done to this one helper. What a Stop ends and what goes on stands under the entry itself, so there is no second question.
  */
 export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; actions?: readonly WorkRowAction[]; onOpen?: () => void }>) {
     const { item } = props;
@@ -65,8 +62,7 @@ export function WorkRowEnd(props: Readonly<{ item: WorkItem; name?: string; acti
     const writeToLead = React.useContext(WriteToLeadContext);
     const [open, setOpen] = React.useState(false);
     const [later, setLater] = React.useState<QuietReminderChoice | null>(null);
-    const session = open && !selection?.selecting && lead ? readWorkSessionActionTarget(lead, item) : null;
-    if (selection?.selecting) return <View pointerEvents="none"><ListSelectionMark selected={selection.keys.has(item.key)} /></View>;
+    const session = open && lead ? readWorkSessionActionTarget(lead, item) : null;
     const icon = (iconName: IconName) => <Icon name={iconName} size={18} color={theme.colors.text.primary} />;
     const actions: WorkRowAction[] = [
         ...(props.onOpen ? [{ id: 'open', testID: `session-work-open:${item.key}`, title: t('common.open'), icon: icon('arrow-square-out'), onSelect: props.onOpen }] : []),

@@ -11,12 +11,13 @@ import { useWorkTheme } from '@/components/work/workTheme';
 import { describePieceGroup } from '@/components/work/status/workStatusBuckets';
 import { t } from '@/text';
 
-import { groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
+import { canChooseWork, groupWorkForBoard, indexWorkItems, readPieceWorkers, readWorkLeads } from './workBoardEntries';
 import { presentWorkItem } from './WorkItemRow';
 import { useOpenWorkPiece } from './WorkPieceRow';
 import { SessionWorkComputersLine } from './SessionWorkComputersLine';
 import { WORK_OVERVIEW_MIN, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
+import { useWorkSelection } from './workSelection';
 import { readWorkPieceNoun } from './WorkShowFilter';
 
 /** From here on the piece that takes longest is named beside the numbers. */
@@ -74,6 +75,10 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
             ...(lead ? { mark: <AgentMarkGlyph agentId={lead.agentId} iconName={presentWorkItem(lead).iconName} size={14} /> } : {}),
         }));
     }, [agents, pieces, projection]);
+    const { keys: chosen, selecting, several, toggle } = useWorkSelection();
+    // A chosen helper lights the pieces it is on.
+    const chosenKeys = React.useMemo(() => !selecting ? undefined : pieces.length === 0 ? chosen
+        : new Set(pieces.filter(({ key, workerKeys }) => chosen.has(key) || workerKeys.some(worker => chosen.has(worker))).map(({ key }) => key)), [chosen, pieces, selecting]);
     const describe = React.useCallback((key: string) => {
         const mark = markByKey.get(key)!;
         return 'item' in mark && mark.item ? { title: mark.item.title, state: mark.item.status.word }
@@ -82,9 +87,10 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
     const openPiece = useOpenWorkPiece(onOpenItem);
     const open = React.useCallback((key: string) => {
         const mark = markByKey.get(key);
-        if (mark && 'ref' in mark) openPiece(mark, readPieceWorkers(mark, indexWorkItems(projection)));
+        if (mark && several && canChooseWork(mark)) toggle(key);
+        else if (mark && 'ref' in mark) openPiece(mark, readPieceWorkers(mark, indexWorkItems(projection)));
         else if (mark && 'item' in mark && mark.item) onOpenItem(mark.item);
-    }, [markByKey, onOpenItem, openPiece, projection]);
+    }, [markByKey, onOpenItem, openPiece, projection, several, toggle]);
     const working = agents.filter(({ group }) => group === 'working').length;
     const said = [...(paused ? [t('stayInCharge.newPaused')] : []), ...(working > 0 ? [t('sessionWork.overview.agentsWorking', { count: working })] : [])].join('. ');
     if (marks.length < WORK_OVERVIEW_MIN) return paused ? <Text variant="body" style={styles.quiet}>{said}</Text> : null;
@@ -109,7 +115,7 @@ export const SessionWorkOverview = React.memo(function SessionWorkOverview(props
             </View>
             {page ? null : computers}
             <View style={page ? styles.pagePicture : null}>
-                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} onOpen={open} narrowGroups="blocks"
+                <PiecePicture accessibilityLabel={t('sessionWork.overview.label')} groups={groups} describe={describe} chosenKeys={chosenKeys} onOpen={open} narrowGroups="blocks"
                     emptyLabel="" theme={theme} testID="session-work-overview-picture" />
             </View>
         </View>

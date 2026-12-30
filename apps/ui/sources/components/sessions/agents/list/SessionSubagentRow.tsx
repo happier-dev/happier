@@ -8,12 +8,13 @@ import { SessionAgentActivitySummary } from '@/components/sessions/agents/presen
 import { resolveSessionAgentActivityPresentation } from '@/components/sessions/agents/presentation/sessionAgentActivityPresentation';
 import type { SessionAgentActivityRow } from '@/components/sessions/agents/presentation/sessionAgentActivityRows';
 import { presentExecutionRunCompletionNotice } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { canChooseWorkItem } from '@/components/sessions/work/workBoardEntries';
+import { WorkRowChoice } from '@/components/sessions/work/WorkRowChoice';
 import { WorkRowEnd } from '@/components/sessions/work/WorkRowEnd';
 import { WorkRowPieces } from '@/components/sessions/work/WorkRowPieces';
 import { describeWorkStopState, useWorkStopView, WorkStopLine } from '@/components/sessions/work/WorkStopLine';
 import { readSelectedWorkStopTarget } from '@/components/sessions/work/selectedWorkStop';
 import type { WorkItem } from '@/components/sessions/work/workProjection';
-import { useOptionalWorkSelection } from '@/components/sessions/work/workSelection';
 import { useWorkStops } from '@/components/sessions/work/workStops';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { Item } from '@/components/ui/lists/Item';
@@ -76,9 +77,6 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
         ? entry.runId === null ? undefined : props.readParentRunPress?.(entry.runId)
         : props.onPress;
     const { workItem } = props;
-    const selection = useOptionalWorkSelection();
-    const selecting = workItem !== undefined && selection?.selecting === true;
-    const onPress = selecting ? () => selection.toggle(workItem.key) : open;
     const { lead, stop } = useWorkStops();
     const stopTarget = lead && workItem ? readSelectedWorkStopTarget(workItem, lead) : null;
     const stopView = useWorkStopView(workItem);
@@ -95,11 +93,12 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     const notice = presentExecutionRunCompletionNotice(subagent.outputLimit);
     const preview = subagent.outputLimit?.text
         ?? (notice || presentation.phase === 'live' ? props.activityPreview : null);
-    const body = (
+    const body = (checked: boolean) => (
         <>
             <SessionAgentActivitySummary
                 testID={`session-subagent-summary:${subagent.id}`}
                 presentation={presentation}
+                mark={checked ? <View /> : undefined}
                 showTime
                 trailingState={stopView ? describeWorkStopState(stopView) : undefined}
             />
@@ -121,25 +120,29 @@ export const SessionSubagentRow = React.memo((props: Readonly<{
     );
 
     // A summary may outlive its Run's roster entry.
-    if (!onPress) return <Item testID={testID} title={body} density="compact" treeIndentPx={level * 24} />;
+    if (!open) return <Item testID={testID} title={body(false)} density="compact" treeIndentPx={level * 24} />;
 
-    return (<>
+    const row = (choice: Readonly<{ shown: boolean; chosen: boolean; choose: (() => void) | undefined }> | null) => (
         <HappierWorkRowShell
             // The shared pressable publishes its actual RN View through the portable focus boundary.
             controlRef={(instance) => { anchorRef.current = instance as View | null; }}
             testID={testID}
             accessibilityLabel={presentation.accessibilityLabel}
-            selected={selecting ? selection.keys.has(workItem.key) : unloaded ? undefined : props.selected ?? props.expanded}
+            selected={choice?.chosen ? true : unloaded ? undefined : props.selected ?? props.expanded}
             trailingAccessory={workItem ? <WorkRowEnd item={workItem} name={presentation.title} onOpen={open}
                 actions={actions.items.filter(action => action.id !== 'stop').map(action => ({ ...action, onSelect: () => actions.select(action.id) }))} /> : undefined}
             expanded={unloaded ? undefined : props.expanded}
             level={level}
-            onPress={onPress}
+            onPress={choice?.choose ?? open}
             {...gestures}
             theme={workTheme}
         >
-            {body}
+            {body(choice?.shown === true)}
         </HappierWorkRowShell>
+    );
+    return (<>
+        {workItem ? <WorkRowChoice itemKey={workItem.key} name={presentation.title} canChoose={canChooseWorkItem(workItem)}
+            inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx + level * 24}>{row}</WorkRowChoice> : row(null)}
         {workItem ? <WorkRowPieces itemKey={workItem.key} /> : null}
         {workItem ? <WorkStopLine item={workItem} name={presentation.title} view={stopView} /> : null}
         {menu}

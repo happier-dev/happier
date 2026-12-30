@@ -244,10 +244,18 @@ export type CollectionAnatomy<Item> = Readonly<{
     emptyNarrow?: true;
     /** On a dense Board: what stands above this card, such as the name of the part it begins. Outside the card's own target. */
     above?: (item: Item) => ReactNode;
+    /** On a dense Board: what the card's short line leaves out, as help text while the pointer is on the card. */
+    help?: (item: Item) => string | undefined;
     /** On a dense Board: this card stands for several, drawn with the edges of the others beneath it. */
     stacked?: (item: Item) => boolean;
     /** On a dense Board: the title's trailing age display, including live text. Defaults to the item's age. */
     age?: (item: Item) => ReactNode;
+    /**
+     * On a dense Board: this card can be chosen to be acted on together with others. Its check stands in the card's
+     * corner, over the age, while the pointer or the keyboard is on the card and for as long as it is chosen. `atRest`
+     * (where nothing can hover) keeps it there all along, beside the age.
+     */
+    choice?: (item: Item) => Readonly<{ chosen: boolean; check: ReactNode; atRest?: boolean; /** The pointer came onto the card. */ onHovered?: () => void }> | null;
     headerRight?: (item: Item) => ReactNode;
     /**
      * The marks of what the item brings together (an account's agents, a preset's tools), in the card's right slot:

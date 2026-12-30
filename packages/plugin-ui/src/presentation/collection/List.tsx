@@ -1399,7 +1399,7 @@ export function HappierListItem({
 
   return (
     <ListItemFrame
-      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
+      hoverEnabled={Boolean((collectionRow || layered || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
       hoverFill={collectionRow && resolvedTheme && isInteractive && disabled !== true && selected !== true && !openRow
         ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover) : undefined}
       restingFill={collectionRow && resolvedTheme

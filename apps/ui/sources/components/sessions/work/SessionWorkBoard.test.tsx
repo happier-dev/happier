@@ -48,6 +48,21 @@ describe('SessionWorkBoard', () => {
         await screen.unmount();
     }, 180_000);
 
+    it('says whole hours on a card once somebody is at it for longer than one', async () => {
+        const { SessionWorkBoard } = await import('./SessionWorkBoard');
+        const { projectWork } = await import('./workProjection');
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [{ ...agent('long', 'running'), startedAtMs: Date.now() - 142 * 60_000 }, { ...agent('short', 'running'), startedAtMs: Date.now() - 24 * 60_000 }],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const screen = await renderScreen(<SessionWorkBoard projection={projection} layout="stacked" onOpenItem={vi.fn()} />);
+        const card = (id: string) => screen.getTextContent(screen.findHostByTestId(`session-work-board-card:agent:${id}:chrome`)!);
+        expect(card('long')).toMatch(/durations\.hours(?!Minutes)/);
+        expect(card('short')).toContain('durations.minutes');
+        await screen.unmount();
+    }, 180_000);
+
     it('shows the first of a full column and stacks the finished ones, and opens the whole column from either', async () => {
         const { SessionWorkBoard } = await import('./SessionWorkBoard');
         const { projectWork } = await import('./workProjection');
@@ -70,6 +85,41 @@ describe('SessionWorkBoard', () => {
         await pressTestInstanceAsync(screen.findByTestId('session-work-board-all-columns')!);
         await pressTestInstanceAsync(screen.findByTestId('session-work-board-stack:done::false')!);
         expect([cards('live'), cards('done')]).toEqual([0, 8]);
+        await screen.unmount();
+    }, 180_000);
+
+    it('chooses a whole part with those it does not show; its checks choose, and a press opens unless several are being chosen', async () => {
+        const { SessionWorkBoard } = await import('./SessionWorkBoard');
+        const { projectWork } = await import('./workProjection');
+        const { WorkSelectionProvider, useWorkSelection } = await import('./workSelection');
+        const projection = projectWork({
+            sessionId: 'lead', reportSessions: [], workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(),
+            agentEntries: [...Array.from({ length: 14 }, (_, i) => agent(`live-${i + 1}`, 'running')), agent('ready', 'succeeded')],
+            describeAgentStatus: entry => entry.status, describeProgress: () => '',
+        });
+        const onOpenItem = vi.fn();
+        let selection!: ReturnType<typeof useWorkSelection>;
+        const Chosen = () => { selection = useWorkSelection(); return null; };
+        const screen = await renderScreen(<WorkSelectionProvider rowKeys={new Set(projection.agents.map(({ key }) => key))}>
+            <Chosen /><SessionWorkBoard projection={projection} layout="stacked" onOpenItem={onOpenItem} />
+        </WorkSelectionProvider>);
+        const live = projection.agents.filter(item => item.title.startsWith('live')).map(({ key }) => key);
+        const card = (key: string) => screen.findByTestId(`session-work-board-card:${key}`)!;
+        await pressTestInstanceAsync(screen.findByTestId('session-work-board-more:working::choose')!);
+        expect([...selection.keys]).toEqual(live);
+        await pressTestInstanceAsync(card(live[0]!));
+        expect(onOpenItem).toHaveBeenLastCalledWith(projection.agents.find(({ key }) => key === live[0]));
+        await pressTestInstanceAsync(screen.findByTestId(`session-work-board-choose:${live[0]}`)!);
+        expect([...selection.keys]).toEqual(live.slice(1));
+        onOpenItem.mockClear();
+        await act(async () => selection.chooseSeveral());
+        await pressTestInstanceAsync(card(live[0]!));
+        expect(selection.keys.size).toBe(14);
+        expect(onOpenItem).not.toHaveBeenCalled();
+        // What is done isn't chosen: it opens as always.
+        const done = projection.agents.find(item => item.title === 'ready')!;
+        await pressTestInstanceAsync(card(done.key));
+        expect(onOpenItem).toHaveBeenCalledWith(done);
         await screen.unmount();
     }, 180_000);
 

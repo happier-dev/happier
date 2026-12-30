@@ -14,7 +14,7 @@ import { SessionWorkBoard } from './SessionWorkBoard';
 import { projectWork } from './workProjection';
 import { WorkPieceSection } from './WorkPieceRow';
 import type { WorkPieceSource } from './workPieces';
-import { WorkSelectionProvider } from './workSelection';
+import { useWorkSelection, WorkSelectionProvider } from './workSelection';
 import { WorkStopsProvider } from './workStops';
 
 const boundary = vi.hoisted(() => ({ goOn: vi.fn(), sent: vi.fn() }));
@@ -100,5 +100,37 @@ it('shows those that failed for one cause as one card, chooses them together and
 
     await screen.update(view(readWork('turn-3'), true));
     expect(text()).toContain(t('sessionWork.failedTogether.title', { count: 3 }));
+    await screen.unmount();
+}, 180_000);
+
+it('chooses in the List with the check of a row, and opens with a press unless several are being chosen', async () => {
+    const work = readWork('turn-1');
+    const onOpenItem = vi.fn();
+    let selection!: ReturnType<typeof useWorkSelection>;
+    const Probe = () => { selection = useWorkSelection(); return null; };
+    const screen = await renderScreen(
+        <WorkStopsProvider sessionId="lead" binding={binding} rows={work.rows}>
+            <WorkSelectionProvider rowKeys={new Set(work.projection.pieces.map(({ key }) => key))}>
+                <Probe /><WorkPieceSection projection={work.projection} onOpenItem={onOpenItem} />
+            </WorkSelectionProvider>
+        </WorkStopsProvider>
+    );
+    const { key } = work.projection.pieces[0]!;
+    const row = () => screen.findByTestId(`session-work-piece:${key}`)!;
+    await pressTestInstanceAsync(screen.findByTestId(`session-work-choose:${key}`)!);
+    expect([...selection.keys]).toEqual([key]);
+    await pressTestInstanceAsync(row());
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    expect([...selection.keys]).toEqual([key]);
+    await act(async () => selection.chooseSeveral());
+    await pressTestInstanceAsync(row());
+    expect(selection.keys.size).toBe(0);
+    // Nobody chosen doesn't end it: the next press chooses again.
+    await pressTestInstanceAsync(row());
+    expect([...selection.keys]).toEqual([key]);
+    expect(onOpenItem).toHaveBeenCalledTimes(1);
+    await act(async () => selection.end());
+    await pressTestInstanceAsync(row());
+    expect(onOpenItem).toHaveBeenCalledTimes(2);
     await screen.unmount();
 }, 180_000);

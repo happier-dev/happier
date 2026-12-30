@@ -166,7 +166,7 @@ export function SessionWorkSourcesProvider(props: Readonly<{ value: SessionWorkS
                     helpers={leadsSessions ? membership : 'known'}>
                     {leadsSessions && props.value ? <LedSessions key={`${props.value.serverId}:${props.value.sessionId}`} sessionId={props.value.sessionId} serverId={props.value.serverId} onMembership={setMembership} /> : null}
                     <PresentedSessionTaskItemsContext.Provider value={props.value?.taskItems ?? null}>
-                        <WorkSelectionProvider rowKeys={rowKeys}>{props.children}</WorkSelectionProvider>
+                        <WorkSelectionProvider rowKeys={rowKeys} checksAtRest={(projection?.pieces.length ?? 0) > 0}>{props.children}</WorkSelectionProvider>
                     </PresentedSessionTaskItemsContext.Provider>
                 </WorkStopsProvider>
             </SessionWorkPresentationContext.Provider>

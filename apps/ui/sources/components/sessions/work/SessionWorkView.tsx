@@ -11,6 +11,7 @@ import { usePaneHeaderSlotContent } from '@/components/appShell/panes/paneHeader
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { Item } from '@/components/ui/lists/Item';
+import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { SessionAgentsLaunchMenu, type SessionCrewLaunchRows } from '@/components/sessions/agents/launch/SessionAgentsLaunchMenu';
 import { useStartCrewMember } from '@/components/sessions/agents/launch/useStartCrewMember';
 import { useSessionGoalControlEntry } from '@/components/sessions/workState/openSessionGoalControl';
@@ -638,7 +639,7 @@ export const SessionWorkView = React.memo((props: Readonly<{
     [fullStateGroups, hasCrew, roles, rosterByItemKey, rowIdByItemKey]);
     const showsBoard = view === 'board' && projection !== null;
     // On a phone the chat is another screen: the Board carries the line to whoever leads.
-    const { selecting } = useWorkSelection();
+    const { selecting, chooseSeveral } = useWorkSelection();
     const writesHere = phone && showsBoard && !selecting && lifetime;
     const [fieldRise, setFieldRise] = React.useState(0);
     const showsFlow = view === 'flow' && projection !== null;
@@ -716,14 +717,20 @@ export const SessionWorkView = React.memo((props: Readonly<{
             </View>
         </View>
     ), [addCrewRow, canExpandMap, crewLaunch, goalControlEntry, launcher, unavailableText, nothingYet, openTriggers, openWide, stepRunId, styles.headerActions]);
+    const offersChoosing = phone && projection !== null && !showsFlow && !showsTimeline;
     usePaneHeaderSlotContent(React.useMemo(
         () => {
             if (usedPage) return { subpage: { title: t('stayInCharge.usedTitle'), onBack: closeUsed, closes: true } };
-            const actions = usedAction ? [usedAction, ...menuActions] : menuActions;
+            // A finger has no pointer to bring out a card's check: here several are chosen one press after the other.
+            const several = offersChoosing ? [{
+                id: 'chooseSeveral', icon: 'check-square' as const, title: t('stepIn.selectSeveral'), inlineTestID: 'session-work-more.chooseSeveral',
+                onPress: () => { chooseSeveral(); publishPresentationNotice({ key: 'work.chooseSeveral', severity: 'info', message: t('stepIn.pressThose') }); },
+            }] : [];
+            const actions = [...several, ...(usedAction ? [usedAction] : []), ...menuActions];
             return { line: headerLine, action: headerAction,
                 menuActions: [...(saveWorkAction ? [saveWorkAction] : []), ...(pauseJobAction ? [pauseJobAction] : []), ...actions] };
         },
-        [closeUsed, headerAction, headerLine, menuActions, pauseJobAction, saveWorkAction, usedAction, usedPage],
+        [chooseSeveral, closeUsed, headerAction, headerLine, menuActions, offersChoosing, pauseJobAction, saveWorkAction, usedAction, usedPage],
     ));
     const listed = React.useMemo(() => listWaitingFirst(crewTree?.groups ?? fullStateGroups), [crewTree, fullStateGroups]);
     // A piece's row names who is on it, so they have no second row beside it. A Crew keeps its own list whole.

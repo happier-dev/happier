@@ -55,7 +55,8 @@ import { useWorkHelperPause } from './WorkHelperPause';
 import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
 import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
-import { useOptionalWorkSelection } from './workSelection';
+import { canChooseWorkItem } from './workBoardEntries';
+import { WorkRowChoice } from './WorkRowChoice';
 import { describeWorkStopState, useWorkStopView, WorkStopLine } from './WorkStopLine';
 import { WorkFlatSheet, WorkSection } from './WorkSection';
 import { describeGoOnFailure, useWorkStops, type WorkStopView } from './workStops';
@@ -64,6 +65,10 @@ import { describeGoOnFailure, useWorkStops, type WorkStopView } from './workStop
 type TreePlace = Readonly<{ depth: number; continues: readonly boolean[]; last: boolean }>;
 
 const MARK_SIZE = ICON_SIZE.sm;
+/** The check over a mark: where it stands at the first level, how far each level goes in, and the height of a row's own two lines. */
+const CHECK_INSET = 14;
+const TREE_STEP = 24;
+const CHECK_LINE = 46;
 
 function treeRowProps(place: TreePlace) {
     return place.depth === 0 ? {} : {
@@ -397,20 +402,20 @@ function CrewStart(props: CrewBranchControls & Readonly<{
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true,
         } : {}),
     };
-    const selection = useOptionalWorkSelection();
-    const selecting = selection?.selecting === true;
     const status = stopView ? <StatusWord {...describeWorkStopState(stopView)} />
         : <CrewRowSign testID={`session-crew-sign:${item.key}`} status={item.status} settled={item.settled} paused={shownPause} />;
     const end = <WorkRowEnd item={item} name={title} onOpen={() => props.onOpenItem(item)} actions={helperPause.actions} />;
-    if (selecting && item.status.state !== 'archived') {
-        return <Item {...header} testID={`session-crew-select:${item.key}`} selected={selection.keys.has(item.key)}
-            rightElement={end} onPress={() => selection.toggle(item.key)} />;
-    }
+    /** The row with its check over the mark; while "Choose several" is on, a press chooses. */
+    const choosable = (draw: (own: typeof header & { selected: boolean }, choose: (() => void) | undefined) => React.ReactNode) => (
+        <WorkRowChoice itemKey={item.key} name={title} canChoose={canChooseWorkItem(item)} inset={CHECK_INSET + props.place.depth * TREE_STEP} line={hasBelow ? CHECK_LINE : undefined}>
+            {row => draw({ ...header, selected: row.chosen, icon: row.shown ? <View style={styles.noMark} /> : header.icon }, row.choose)}
+        </WorkRowChoice>
+    );
     if (item.open.kind !== 'session') {
         return <>
-            {waiting ? <Item {...header} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable testID={`session-crew-status:${item.key}`} onPress={() => props.onPressWaiting(item)} />
-                : run ? <CrewRunRow {...header} run={run} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
-                    : <Item {...header} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable onPress={() => props.onOpenItem(item)} />}
+            {choosable((own, choose) => waiting ? <Item {...own} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable testID={`session-crew-status:${item.key}`} onPress={choose ?? (() => props.onPressWaiting(item))} />
+                : run ? <CrewRunRow {...own} run={run} choose={choose} sessionId={props.sessionId} serverId={props.serverId} rightElement={status} />
+                    : <Item {...own} rightElement={<View style={styles.end}>{status}{end}</View>} rightElementOutsidePressable onPress={choose ?? (() => props.onOpenItem(item))} />)}
             {runHelpers?.map(helper => {
                 const child = props.readRun(helper);
                 return child ? <SessionSubagentRow key={helper.key}
@@ -439,10 +444,11 @@ function CrewStart(props: CrewBranchControls & Readonly<{
             testID={`session-crew-branch:${item.key}`}
             expanded={expanded}
             onExpandedChange={setExpanded}
-            header={({ headerProps }) => (
+            header={({ headerProps }) => choosable((own, choose) => (
                 <Item
                     {...headerProps}
-                    {...header}
+                    {...own}
+                    {...(choose ? { onPress: choose } : {})}
                     testID={waiting ? `session-crew-status:${item.key}` : `session-crew-open:${item.key}`}
                     rightElementOutsidePressable
                     rightElement={expanded ? <View style={styles.end}>
@@ -463,7 +469,7 @@ function CrewStart(props: CrewBranchControls & Readonly<{
                         {end}
                     </View>}
                 />
-            )}
+            ))}
         >
             {expanded ? <>
                 {started.map((branch, index) => <CrewBranch key={branch.row.rowId} {...props} branch={branch} crewName={memberCrew ?? props.crewName}
@@ -476,13 +482,13 @@ function CrewStart(props: CrewBranchControls & Readonly<{
 }
 
 /** The tree's row over a running or finished Subagent, with the roster row's own operations. */
-function CrewRunRow({ run, sessionId, serverId, ...header }: Readonly<{ run: CrewTreeRun; sessionId: string; serverId: string }>
-    & Pick<ItemProps, 'title' | 'titleStyle' | 'subtitle' | 'density' | 'icon' | 'treeGuide' | 'rightElement'>) {
+function CrewRunRow({ run, choose, sessionId, serverId, ...header }: Readonly<{ run: CrewTreeRun; choose: (() => void) | undefined; sessionId: string; serverId: string }>
+    & Pick<ItemProps, 'title' | 'titleStyle' | 'subtitle' | 'density' | 'icon' | 'treeGuide' | 'rightElement' | 'selected'>) {
     const { subagent } = run.row;
     const { anchorRef, gestures, menu } = useSessionSubagentMenu({ sessionId, serverId, subagent, onOpenFull: run.onOpenFull });
     return <>
         <View ref={anchorRef} collapsable={false}>
-            <Item {...header} {...gestures} testID={`session-subagent-row:${subagent.id}`} subtitle={run.activityPreview ?? header.subtitle} onPress={run.onPress} />
+            <Item {...header} {...gestures} testID={`session-subagent-row:${subagent.id}`} subtitle={run.activityPreview ?? header.subtitle} onPress={choose ?? run.onPress} />
         </View>
         {menu}
     </>;
@@ -528,6 +534,7 @@ function CrewBranchActivity(props: Readonly<{
 }
 
 const styles = StyleSheet.create(theme => ({
+    noMark: { width: MARK_SIZE, height: MARK_SIZE },
     // Beside facts a label steps back; here the label is the member, and the sentence about who has not started is not.
     name: { color: theme.colors.text.primary },
     end: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s4 },

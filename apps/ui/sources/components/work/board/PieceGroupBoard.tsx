@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { ScrollView, useWindowDimensions, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { createStore, useStore, type StoreApi } from 'zustand';
 import { Collection, type CollectionAnatomy } from '@happier-dev/plugin-ui';
 import { HappierPressable, PIECE_GROUP_ORDER, PieceMark, useHappierCollection, type HappierCollectionGroup, type HappierCollectionGrouping, type PieceGroup } from '@happier-dev/plugin-ui/presentation';
 
@@ -10,8 +11,10 @@ import { CoreCollectionScope } from '@/components/ui/lists/collection/CoreCollec
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { describePieceGroup, PIECE_COLUMNS, pieceColumn } from '@/components/work/status/workStatusBuckets';
+import { WorkCheck } from '@/components/work/WorkCheck';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
+import { useHoverCapablePrimaryPointer } from '@/utils/platform/webMobileHeuristics';
 
 /** A part of the job inside one column: a phase, a lead with its agents. Entries without one stand together, unnamed. */
 export type PieceGroupBoardPart = Readonly<{ key: string; title: string; mark?: React.ReactNode }>;
@@ -31,9 +34,20 @@ type Stack<Entry> = Readonly<{ key: string; group: PieceGroup; part: PieceGroupB
 type Row<Entry> = Readonly<{
     key: string;
     group: PieceGroup;
+    /** Its part in this column: "Choose" shows while the pointer is on any of its cards. */
+    part: string;
     /** The part this row begins, with how many of it there are and how many of them aren't shown. */
-    begins?: Readonly<{ part: PieceGroupBoardPart | null; count: number; more: number }>;
+    begins?: Readonly<{ part: PieceGroupBoardPart | null; count: number; more: number; keys: readonly string[] }>;
 }> & (Readonly<{ entry: Entry; stack?: undefined }> | Readonly<{ stack: Stack<Entry>; entry?: undefined }>);
+
+export type PieceGroupBoardChoosing<Entry> = Readonly<{
+    /** "Choose several" is on: a press on a card chooses it. Otherwise it opens the card, and the card's check chooses. */
+    several: boolean;
+    keys: ReadonlySet<string>;
+    toggle: (key: string) => void;
+    select: (keys: readonly string[]) => void;
+    canChoose: (entry: Entry) => boolean;
+}>;
 
 const keyOf = (row: Readonly<{ key: string }>) => row.key;
 const groupOf = (row: Readonly<{ group: PieceGroup }>) => row.group;
@@ -53,6 +67,8 @@ const WIDE_CARD_MIN_PX = 208;
 const TABS_MIN = 7;
 /** From here on a column shows the first of each part and how many more there are. */
 const FULL_COLUMN_MAX = 12;
+/** Whole parts are chosen where something can still be done with them. */
+const CHOOSE_ALL_COLUMNS: ReadonlySet<PieceGroup> = new Set(['working', 'waiting', 'ready_for_review']);
 /** Finished ones lie on one stack for each part from here on. */
 const DONE_STACK_MIN = 7;
 /** Agents beside the pieces are one stack for each lead from here on. */
@@ -85,14 +101,15 @@ function layOutColumn<Entry extends PieceGroupBoardEntry>(
         const parts = groupByPart(members, partOf);
         const shownOf = readShownPerPart(parts.length);
         return parts.flatMap(({ part, entries: all }, index): Row<Entry>[] => {
+            const own = `${group}:${part?.key ?? ''}`;
             if (stacks) {
                 const key = `stack:${group}:${part?.key ?? ''}:${all[0]!.aside === true}`;
-                return [{ key, group, stack: { key, group, part, last: all.reduce((last, entry) => (readAtMs?.(entry) ?? 0) > (readAtMs?.(last) ?? 0) ? entry : last), count: all.length, of: countPart(part?.key ?? ''), aside: all[0]!.aside === true } }];
+                return [{ key, group, part: own, stack: { key, group, part, last: all.reduce((last, entry) => (readAtMs?.(entry) ?? 0) > (readAtMs?.(last) ?? 0) ? entry : last), count: all.length, of: countPart(part?.key ?? ''), aside: all[0]!.aside === true } }];
             }
             const shown = full ? all.slice(0, shownOf(index)) : all;
             const more = all.length - shown.length;
-            const begins = part !== null || more > 0 ? { part, count: all.length, more } : undefined;
-            return shown.map((entry, at) => ({ key: entry.key, group, entry, ...(at === 0 && begins ? { begins } : {}) }));
+            const begins = part !== null || more > 0 ? { part, count: all.length, more, keys: all.map(({ key }) => key) } : undefined;
+            return shown.map((entry, at) => ({ key: entry.key, group, part: own, entry, ...(at === 0 && begins ? { begins } : {}) }));
         });
     };
     const asideParts = groupByPart(aside, partOf);
@@ -126,13 +143,16 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     describeCount?: (count: number, aside: boolean) => string;
     /** Entries of one column that are shown together at its head. Beside other columns they have no cards of their own. */
     gathered?: Readonly<{ column: PieceGroup; keys: ReadonlySet<string>; content: React.ReactNode }>;
+    /** Choosing several to act on them together. */
+    choosing?: PieceGroupBoardChoosing<Entry>;
     accessibilityLabel?: string;
     onOpen: (entry: Entry) => void;
     testID: string;
 }>) {
-    const { anatomy, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false } = props;
+    const { anatomy, choosing, describeCount, entries, gathered, onOpen, partOf, readAtMs, round = false } = props;
     const layout = props.layout === 'tabs' && entries.length < TABS_MIN ? 'stacked' : props.layout;
     const theme = useWorkTheme();
+    const hovers = useHoverCapablePrimaryPointer();
     const windowHeight = useWindowDimensions().height;
     const occupied = PIECE_COLUMNS.filter((group) => entries.some((entry) => columnOf(entry) === group));
     const lasting = PIECE_COLUMNS.filter((group) => LASTING_GROUPS.has(group) || occupied.includes(group));
@@ -177,6 +197,15 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         groupOf,
         retainEmpty: only === null && (keepsEmpty || gathered !== undefined),
     }), [describeCount, entries, gathered, keepsEmpty, layout, only, round, shownGroups, theme, wide]);
+    const canChooseKey = React.useMemo(() => new Set(choosing === undefined ? [] : entries.filter(choosing.canChoose).map(({ key }) => key)), [choosing, entries]);
+    /** All of these together; where they are chosen already, none of them. */
+    const choosePart = React.useCallback((keys: readonly string[], group: PieceGroup) => {
+        const able = CHOOSE_ALL_COLUMNS.has(group) ? keys.filter(key => canChooseKey.has(key)) : [];
+        if (choosing === undefined || able.length === 0) return undefined;
+        return () => choosing.select(able.every(key => choosing.keys.has(key)) ? [...choosing.keys].filter(key => !able.includes(key)) : [...choosing.keys, ...able]);
+    }, [canChooseKey, choosing]);
+    // Beside the Board's own state: moving the pointer redraws one heading.
+    const [pointedPart] = React.useState(() => createStore<string | null>(() => null));
     const boardAnatomy = React.useMemo((): CollectionAnatomy<Row<Entry>> => {
         const ageOf = anatomy.card?.age ?? anatomy.age;
         const factsOf = anatomy.card?.facts ?? anatomy.description;
@@ -195,6 +224,16 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 stacked: row => row.stack !== undefined,
                 age: row => row.stack === undefined ? ageOf?.(row.entry) ?? null : row.stack.part === null ? null
                     : <Text variant="body" style={styles.quiet}>{countOf(row.stack)}</Text>,
+                ...(choosing === undefined ? {} : {
+                    choice: (row: Row<Entry>) => row.stack !== undefined || !choosing.canChoose(row.entry) ? null : {
+                        chosen: choosing.keys.has(row.key),
+                        atRest: !hovers,
+                        check: <WorkCheck checked={choosing.keys.has(row.key)} name={String(anatomy.title(row.entry))} testID={`${props.testID}-choose:${row.key}`}
+                            onPress={() => choosing.toggle(row.key)} />,
+                        onHovered: () => pointedPart.setState(row.part, true),
+                    },
+                }),
+                help: row => row.stack === undefined ? anatomy.card?.help?.(row.entry) : undefined,
                 facts: row => row.stack === undefined ? factsOf?.(row.entry) ?? null : (
                     <View style={styles.stackFacts}>
                         {round || row.stack.aside ? null : <View style={styles.stackMarks}>{Array.from({ length: row.stack.count }, (_, index) => (
@@ -205,15 +244,16 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
                 ),
                 above: row => row.begins === undefined ? null
                     : <PartHeading {...row.begins} first={rows.find(candidate => candidate.group === row.group) === row} testID={`${props.testID}-more:${row.group}:${row.begins.part?.key ?? ''}`}
-                        onMore={() => setColumn(row.group)} />,
+                        onMore={() => setColumn(row.group)} onChoose={choosePart(row.begins.keys, row.group)} chooseAtRest={layout !== 'columns'} own={row.part} pointedPart={pointedPart} />,
             },
         };
-    }, [anatomy, describeCount, props.testID, round, rows, theme]);
+    }, [anatomy, choosePart, choosing, describeCount, hovers, layout, pointedPart, props.testID, round, rows, theme]);
     const onOpenChange = React.useCallback((key: string | null) => {
         const row = rows.find((candidate) => candidate.key === key);
-        if (row?.entry) onOpen(row.entry);
+        if (row?.entry && choosing?.several && choosing.canChoose(row.entry)) choosing.toggle(row.key);
+        else if (row?.entry) onOpen(row.entry);
         else if (row?.stack) setColumn(row.group);
-    }, [onOpen, rows]);
+    }, [choosing, onOpen, rows]);
     const model = useHappierCollection({ items: rows, keyOf, groups, selection: 'none', openKey: null, onOpenChange });
     const height = React.useMemo(() => {
         if (layout !== 'columns' || only !== null) return undefined;
@@ -223,6 +263,8 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
         const room = Math.max(COLUMN_MIN_PX, windowHeight - PAGE_CHROME_PX);
         return longest > room ? room : undefined;
     }, [layout, only, rows, windowHeight]);
+    const columnEntries = column === null ? [] : entries.filter((entry) => columnOf(entry) === column);
+    const chooseColumn = column === null ? undefined : choosePart(columnEntries.map(({ key }) => key), column);
     return (
         <CoreCollectionScope renderPageScroller={passThroughScroller}>
             {tab === null ? null : (
@@ -241,12 +283,15 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
             {column === null ? null : (
                 <View style={styles.oneColumn}>
                     <RoundButton size="small" display="secondary" title={t('sessionWork.board.allColumns')} testID={`${props.testID}-all-columns`}
-                        leading={<Icon name="arrow-left" size={14} />} onPress={() => setColumn(null)} />
+                        leading={<Icon name="arrow-left" size={14} color={theme.colors.text} />} onPress={() => setColumn(null)} />
                     <Text variant="body" emphasis="semiBold" accessibilityRole="header">{describePieceGroup(column)}</Text>
-                    <Text variant="body" style={styles.quiet}>{entries.filter((entry) => columnOf(entry) === column).length}</Text>
+                    <Text variant="body" style={styles.quiet}>{columnEntries.length}</Text>
+                    <View style={styles.grow} />
+                    {chooseColumn === undefined ? null : <RoundButton size="small" display="inverted" title={t('stepIn.selectAll', { count: columnEntries.length })}
+                        testID={`${props.testID}-choose-all`} onPress={chooseColumn} />}
                 </View>
             )}
-            <View testID={`${props.testID}-scope`} style={[layout === 'columns' ? styles.columns : tab !== null ? styles.underTabs : null, layout === 'columns' && !wide ? styles.ruled : null, height === undefined ? null : { height }]}>
+            <View testID={`${props.testID}-scope`} onPointerLeave={() => pointedPart.setState(null, true)} style={[layout === 'columns' ? styles.columns : tab !== null ? styles.underTabs : null, layout === 'columns' && !wide ? styles.ruled : null, height === undefined ? null : { height }]}>
                 {wide && gathered?.column === only ? <View style={styles.gathered}>{gathered.content}</View> : null}
                 <Collection
                     model={model}
@@ -266,14 +311,31 @@ export function PieceGroupBoard<Entry extends PieceGroupBoardEntry>(props: Reado
     );
 }
 
-/** The name of the part that begins here, how many it has, and the way to those that aren't shown. */
-function PartHeading(props: Readonly<{ part: PieceGroupBoardPart | null; count: number; more: number; first: boolean; onMore: () => void; testID: string }>) {
+/** The name of the part that begins here, how many it has, and the way to choose them or to those that aren't shown. */
+function PartHeading(props: Readonly<{
+    part: PieceGroupBoardPart | null; count: number; more: number; first: boolean; onMore: () => void; testID: string;
+    onChoose: (() => void) | undefined;
+    /** Beside other columns the way to choose appears with the pointer. */
+    chooseAtRest: boolean;
+    /** This part, and the one the pointer is on. */
+    own: string; pointedPart: StoreApi<string | null>;
+}>) {
     const theme = useWorkTheme();
+    const { own, pointedPart } = props;
+    const pointed = useStore(pointedPart, part => part === own);
     return (
-        <View style={[styles.part, props.first ? null : styles.laterPart]}>
+        <View onPointerEnter={() => pointedPart.setState(own, true)} style={[styles.part, props.first ? null : styles.laterPart]}>
             {props.part === null ? null : <Text variant="meta" emphasis="medium" numberOfLines={1} accessibilityRole="header" style={styles.partTitle}>{props.part.title}</Text>}
             {props.part === null ? null : <Text variant="meta" style={styles.partCount}>{props.count}</Text>}
             <View style={styles.grow} />
+            {props.onChoose === undefined ? null : (
+                <HappierPressable accessibilityRole="button" accessibilityLabel={t('stepIn.selectAll', { count: props.count })} onPress={props.onChoose}
+                    testID={`${props.testID}:choose`} hitSlop={8}
+                    style={state => [styles.more, props.chooseAtRest || pointed || state.focused ? null : styles.unseen]}>
+                    {props.more > 0 ? <Icon name="check-square" size={15} color={theme.colors.secondaryText} />
+                        : <Text variant="meta" emphasis="medium" style={styles.quiet}>{t('stepIn.select')}</Text>}
+                </HappierPressable>
+            )}
             {props.more === 0 ? null : (
                 <HappierPressable accessibilityRole="button" onPress={props.onMore} testID={props.testID} hitSlop={8} style={styles.more}>
                     <Text variant="meta" emphasis="medium" style={styles.quiet}>{t('sessionWork.board.more', { count: String(props.more) })}</Text>
@@ -285,6 +347,8 @@ function PartHeading(props: Readonly<{ part: PieceGroupBoardPart | null; count: 
 }
 
 const styles = StyleSheet.create((theme) => ({
+    // Out of the line too: the part's name keeps its room until the pointer comes.
+    unseen: { opacity: 0, position: 'absolute', right: 0, pointerEvents: 'none' },
     tabs: { paddingHorizontal: theme.space.s16 },
     // A Board's cards stand in from its edges: here they start where the page's text does and scroll out to its border.
     columns: { marginHorizontal: -theme.space.s16 },

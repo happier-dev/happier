@@ -13,12 +13,13 @@ import { isWorkStatusNeedsYou } from '@/components/work/status/resolveWorkStatus
 import { useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { t } from '@/text';
 
-import { indexWorkItems, readPieceWorkers } from './workBoardEntries';
+import { canChooseWork, indexWorkItems, readPieceWorkers } from './workBoardEntries';
 import { presentWorkItem, WorkRowShell } from './WorkItemRow';
 import { WorkFailureCards } from './WorkFailureCards';
 import { groupPiecesByFailure, type WorkPiece } from './workPieces';
 import type { WorkItem, WorkProjection } from './workProjection';
 import { WorkSection } from './WorkSection';
+import { WorkRowChoice } from './WorkRowChoice';
 import { useOptionalWorkSelection } from './workSelection';
 import { renderWorkTime } from './workTime';
 
@@ -63,10 +64,11 @@ function describePieceDoing(piece: WorkPiece, workers: readonly WorkItem[]): str
     const asking = piece.group === 'needs_you' ? findAskingWorker(piece, workers) : undefined;
     const first = asking ?? workers[0];
     if (!first) return null;
-    if (first.key === piece.assignedKey) return first.title;
+    const name = first.title === piece.title ? null : first.title;
+    if (first.key === piece.assignedKey) return name;
     if (first.asks) return first.asks;
     if (first.steps && first.status.bucket === 'working') return t('stepIn.step', first.steps);
-    return first.doing ?? (first.title === piece.title ? null : first.title);
+    return first.doing ?? name;
 }
 
 export function describePieceForReaders(piece: WorkPiece, workers: readonly WorkItem[]): string {
@@ -100,13 +102,11 @@ const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
         </View>
     ) };
     const selection = useOptionalWorkSelection();
-    const selecting = selection?.selecting === true;
-    const chosen = selecting && selection.keys.has(piece.key);
     return (
-        <View style={chosen ? [styles.chosen, { backgroundColor: theme.colors.selected }] : null}>
+        <WorkRowChoice itemKey={piece.key} name={piece.title} canChoose={canChooseWork(piece)} inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx}>{row => (
+        <View style={[selection === null ? null : styles.besideCheck, row.chosen || row.hovered ? [styles.chosen, { backgroundColor: row.chosen ? theme.colors.selected : theme.colors.hover }] : null]}>
         <WorkRowShell testID={`session-work-piece:${piece.key}`} accessibilityLabel={label}
-            selected={chosen} hostFill
-            onPress={() => { if (selecting) selection.toggle(piece.key); else onOpen(piece, workers); }}
+            onPress={row.choose ?? (() => onOpen(piece, workers))}
             trailingAccessory={time === null && !working ? undefined : (
                 <View style={styles.end} accessible={false} importantForAccessibility="no-hide-descendants">
                     {time}
@@ -119,6 +119,7 @@ const WorkPieceRow = React.memo(function WorkPieceRow(props: Readonly<{
                 byline={byline} />
         </WorkRowShell>
         </View>
+        )}</WorkRowChoice>
     );
 });
 
@@ -183,6 +184,8 @@ const styles = StyleSheet.create((theme) => ({
     before: { paddingHorizontal: HAPPIER_WORK_PANE_METRICS.rowInsetPx },
     /** The row and its time as one chosen thing. */
     chosen: { borderRadius: 10 },
+    /** Where pieces can be chosen, the check has a column of its own before the mark. */
+    besideCheck: { paddingLeft: 26 },
     standsBack: { opacity: 0.45 },
     agents: { flexDirection: 'row', alignItems: 'center', gap: 3 },
     end: { flexDirection: 'row', alignItems: 'center', gap: 10 },

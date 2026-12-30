@@ -158,6 +158,12 @@ describe('pieces and agents in the views of a Session’s work', () => {
         const given = projection.pieces[1]!;
         expect(screen.findByTestId(`session-work-board-card:${given.key}`)?.props.accessibilityLabel).toContain('Busy helper');
         expect(screen.findByTestId('session-work-board-card:session:busy')).toBeNull();
+        // The card names whoever has the Task, unless that is the Task's own name again.
+        const { describePieceWork } = await import('./WorkPieceRow');
+        const busy = projection.sessions;
+        expect(given.assignedKey).toBe(busy[0]!.key);
+        expect(describePieceWork(given, busy)).toContain('Busy helper');
+        expect(describePieceWork({ ...given, title: 'Busy helper' }, busy) ?? '').not.toContain('Busy helper');
         // With nothing taken, what the Session does itself keeps its own card.
         await screen.update(board(projectWork({
             sessionId: 'lead', workflowHeadlineRuns: [], managedRuns: [], ownTriggerRunIds: new Set(), agentEntries: [],

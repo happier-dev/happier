@@ -185,7 +185,7 @@ function WorkPiecesSpecimen(props: Readonly<{ phone: boolean; job?: WorkProjecti
     useComputerNames();
     const sources = { sessionId: 'lead', serverId: HOME, projection: job, operationBinding: HOME_BINDING } as unknown as SessionWorkSources;
     return (
-        <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider rowKeys={new Set(job.pieces.map(({ key }) => key))}>
+        <SessionWorkSourcesProvider value={sources}><WorkSelectionProvider checksAtRest rowKeys={new Set(job.pieces.map(({ key }) => key))}>
             <ScrollView style={styles.root} contentContainerStyle={[styles.content, props.phone ? styles.phone : null]}>
                 {props.phone ? null : <View style={[styles.page, styles.pageInset]}><View style={styles.row}>{filter}</View><SessionWorkOverview projection={job} size="page" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout="columns" onOpenItem={noop} /></View>}
                 <View style={styles.pane}>{props.phone ? <View style={styles.row}>{filter}</View> : null}<SessionWorkOverview projection={job} size="pane" onOpenItem={noop} /><SessionWorkBoard projection={job} show={show} layout={props.phone ? 'tabs' : 'stacked'} onOpenItem={noop} /></View>

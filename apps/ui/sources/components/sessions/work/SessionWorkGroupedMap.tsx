@@ -9,6 +9,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useWorkTheme } from '@/components/work/workTheme';
 import { t } from '@/text';
 
+import { canChooseWork } from './workBoardEntries';
 import { renderWorkTime } from './workTime';
 import { presentWorkItem } from './WorkItemRow';
 import { WorkPieceMarks } from './WorkPieceRow';
@@ -193,7 +194,7 @@ function GroupField(props: Readonly<{
 }>) {
     const { group, named, projection } = props;
     const [openPart, setOpenPart] = React.useState<string | null>(null);
-    const { keys: chosen, selecting } = useWorkSelection();
+    const { keys: chosen, selecting, several, toggle } = useWorkSelection();
     const parts = React.useMemo(() => {
         const order = new Map<string, { key: string; title: string; agents: WorkMapAgent[] }>();
         for (const { phase } of projection.pieces) if (phase && !order.has(phase.key)) order.set(phase.key, { ...phase, agents: [] });
@@ -205,7 +206,7 @@ function GroupField(props: Readonly<{
     const row = (agent: WorkMapAgent, boxed: boolean) => (
         <AgentRow key={agent.item.key} agent={agent} boxed={boxed} narrow={props.narrow} chosen={chosen.has(agent.item.key)}
             pieces={props.showPieces ? projection.piecesByWorkerKey.get(agent.item.key) : undefined}
-            onOpen={props.canOpenItem?.(agent.item) === false ? undefined : props.onOpenItem} />
+            onOpen={several && canChooseWork({ group: agent.state, item: agent.item }) ? item => toggle(item.key) : props.canOpenItem?.(agent.item) === false ? undefined : props.onOpenItem} />
     );
     if (named) return (
         <View style={styles.names} testID={`${props.testIDPrefix}-field:${group.key}`}>
@@ -299,8 +300,9 @@ const styles = StyleSheet.create((theme) => ({
     boxBar: { marginTop: 11, marginBottom: 7 },
     bar: { flexDirection: 'row', gap: 2, height: 7, borderRadius: 4, overflow: 'hidden' },
     barPart: { flexBasis: 0, minWidth: 3, borderRadius: 2 },
-    counts: { flexDirection: 'row', gap: 10, height: 18, overflow: 'hidden' },
-    countItem: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0 },
+    /** One line of whole counts: one that has no room left is left out, never cut. */
+    counts: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 10, height: 18, overflow: 'hidden' },
+    countItem: { flexDirection: 'row', alignItems: 'center', gap: 5, flexShrink: 0, height: 18 },
     countWord: { color: theme.colors.text.secondary, fontVariant: ['tabular-nums'] },
     stem: { alignSelf: 'center', width: 1.5, height: 48, backgroundColor: theme.colors.border.default },
     choices: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },

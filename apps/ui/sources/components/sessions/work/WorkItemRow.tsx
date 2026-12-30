@@ -24,7 +24,8 @@ import { endsWithQuietTime, resolveWorkItemContextActions, type WorkItem } from 
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { WorkRowEnd } from './WorkRowEnd';
 import { WorkRowPieces } from './WorkRowPieces';
-import { useOptionalWorkSelection } from './workSelection';
+import { canChooseWorkItem } from './workBoardEntries';
+import { WorkRowChoice } from './WorkRowChoice';
 import { useWorkflowPauseControl } from './WorkflowPauseLine';
 import { useWorkHelperPause } from './WorkHelperPause';
 import { useWorkRowDraft, WorkRowDraft } from './WorkRowDraft';
@@ -375,10 +376,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
         const line = facts ?? own.facts;
         return { ...own, facts: props.underDidntWork ? [item.status.word, ...line.filter(fact => fact !== item.status.word)] : line };
     }, [facts, hasOperation, item, props.underDidntWork, quietTime]);
-    const selection = useOptionalWorkSelection();
-    const selecting = selection?.selecting === true;
-    const toggle = selection?.toggle;
-    const onPress = React.useCallback(() => { if (selecting) toggle?.(item.key); else onOpen(item); }, [item, onOpen, selecting, toggle]);
+    const open = React.useCallback(() => onOpen(item), [item, onOpen]);
     const stopView = useWorkStopView(item);
     const workflowPause = useWorkflowPauseControl(item);
     const helperPause = useWorkHelperPause(item, { name: item.title, onOpen: () => onOpen(item) });
@@ -396,13 +394,15 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
     // One topology for every row, so a run that starts or stops working keeps its row mounted.
     return (
         <View ref={rowRef} collapsable={false}>
+            <WorkRowChoice itemKey={item.key} name={item.title} canChoose={menu !== undefined && !props.trailingAccessory && canChooseWorkItem(item)}
+                inset={HAPPIER_WORK_PANE_METRICS.rowInsetPx + (props.flat ? 0 : item.level) * 24}>{row => (
             <WorkRowShell
                 testID={`session-work-row:${item.key}`}
                 accessibilityLabel={presentation.accessibilityLabel}
-                selected={selecting ? selection.keys.has(item.key) : props.selected}
+                selected={row.chosen || props.selected}
                 level={props.flat ? 0 : item.level}
                 trailingAccessory={end}
-                onPress={onPress}
+                onPress={row.choose ?? open}
                 onLongPress={props.onLongPress}
                 onContextMenu={props.onContextMenu}
             >
@@ -411,12 +411,13 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     presentation={presentation}
                     titleTailStart={props.titleTailStart}
                     showTime={quietTime}
-                    mark={props.underDidntWork ? <DidntWorkMark /> : undefined}
+                    mark={row.shown ? <View /> : props.underDidntWork ? <DidntWorkMark /> : undefined}
                     trailingState={hasOperation || quietTime ? undefined : state}
                     trailingMark={!hasOperation && state === undefined && presentation.statusShownByActivity
                         ? <WorkingMark item={item} /> : undefined}
                 />
             </WorkRowShell>
+            )}</WorkRowChoice>
             <WorkRowPieces itemKey={item.key} />
             <WorkStopLine item={item} view={stopView} />
             {workflowPause.line}
@@ -429,7 +430,7 @@ const WorkItemRowBody = React.memo((props: WorkItemRowProps & Readonly<{
                     item.workflowCapacityRetry.runId, item.workflowCapacityRetry.requested])}
                 retry={item.workflowCapacityRetry} /> : null}
             {liveMapRunId === null ? null : (
-                <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={onPress} />
+                <WorkRunMiniMapSlot rowRef={rowRef} runId={liveMapRunId} itemKey={item.key} onOpen={open} />
             )}
         </View>
     );

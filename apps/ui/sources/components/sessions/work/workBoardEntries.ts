@@ -18,6 +18,17 @@ export function indexWorkItems(projection: WorkProjection): ReadonlyMap<string, 
         .flatMap(section => section.map(item => [item.key, item] as const)));
 }
 
+/** What is over isn't chosen; a piece that needs you is answered. */
+export function canChooseWork(entry: Readonly<{ group: PieceGroup; item?: WorkItem }>): boolean {
+    const column = pieceColumn(entry.group);
+    return column === 'working' || column === 'waiting' || column === 'ready_for_review' || (entry.item !== undefined && column === 'needs_you');
+}
+
+export function canChooseWorkItem(item: WorkItem): boolean {
+    const group = resolvePieceGroup(readWorkItemGroupInput(item));
+    return group !== null && canChooseWork({ group, item });
+}
+
 /** Work that belongs to no piece, by the column it stands in. */
 export function groupWorkByColumn(items: readonly WorkItem[]): ReadonlyMap<PieceGroup, readonly WorkItem[]> {
     const columns = new Map<PieceGroup, WorkItem[]>();

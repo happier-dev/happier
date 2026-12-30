@@ -46,6 +46,8 @@ export type PiecePictureProps = Readonly<{
   onOpenGroup?: (key: string) => void;
   /** The group whose page this is. */
   openGroupKey?: string;
+  /** While some are chosen, only these keep their full tone. */
+  chosenKeys?: ReadonlySet<string>;
   /** How named groups of pieces stand where it is narrow: a row each, pressed as a whole, or beside each other with their marks. */
   narrowGroups?: 'rows' | 'blocks';
   emptyLabel: string;
@@ -259,12 +261,15 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
   const current = layout.boxes.find(box => box.key === currentKey) ?? layout.boxes[0];
   const active = activeKey === null ? undefined : layout.boxes.find(box => box.key === activeKey);
   // Beside an opened group the others step back, and stay to be pressed.
+  const { chosenKeys } = props;
   const openBoxes = useMemo(() => {
+    if (chosenKeys !== undefined) return { others: { ...layout, boxes: layout.boxes.filter(box => !chosenKeys.has(box.key)) },
+      own: { ...layout, boxes: layout.boxes.filter(box => chosenKeys.has(box.key)) } };
     const span = layout.spans.length < 2 ? undefined : layout.spans.find(candidate => candidate.key === props.openGroupKey);
     if (span === undefined || rows) return null;
     const own = (box: PiecePictureBox) => box.x >= span.x && box.x < span.x + span.width;
     return { own: { ...layout, boxes: layout.boxes.filter(own) }, others: { ...layout, boxes: layout.boxes.filter(box => !own(box)) } };
-  }, [layout, props.openGroupKey, rows]);
+  }, [chosenKeys, layout, props.openGroupKey, rows]);
   const hit = (box: PiecePictureBox): ChartPlotHit => {
     const words = describe(box.key);
     return { key: box.key, bounds: { x: box.x, y: box.y, width: box.size, height: box.size },
@@ -276,7 +281,7 @@ function PiecePictureDrawing(props: PiecePictureProps & Readonly<{
       viewBox={`${-BLEED} ${-BLEED} ${layout.width + BLEED * 2} ${layout.height + BLEED * 2}`}
       style={{ position: 'absolute', left: -BLEED, top: -BLEED, opacity: active !== undefined && related !== undefined ? 0.35 : 1 }}>
       {openBoxes === null ? <PieceMarks layout={layout} theme={theme} /> : <>
-        <G opacity={0.5}><PieceMarks layout={openBoxes.others} theme={theme} /></G>
+        <G opacity={chosenKeys === undefined ? 0.5 : 0.28}><PieceMarks layout={openBoxes.others} theme={theme} /></G>
         <PieceMarks layout={openBoxes.own} theme={theme} />
       </>}
     </Svg>
