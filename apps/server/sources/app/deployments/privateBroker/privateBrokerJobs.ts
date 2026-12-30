@@ -246,8 +246,9 @@ export function registerPrivateBrokerJobRoutes(
         fetchAtBoundary: settings.fetchProvider,
         resolveAddresses: settings.resolveProviderAddresses,
     });
+    type JobSuccess = z.output<typeof BrokerJobSuccessV1Schema>;
     type ScheduledSettlement = ReturnType<
-        typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], typeof BrokerJobSuccessV1Schema>
+        typeof runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>
     >;
     const activeConsumedJobs = new Map<string, ScheduledSettlement>();
     const closing = new AbortController();
@@ -465,7 +466,7 @@ export function registerPrivateBrokerJobRoutes(
     });
     registerPrivateBrokerSocialMedia(app, settings.growthMediaEnv ?? process.env, executeJob);
 
-    type HostedSelection = Readonly<{ operation: BrokerHostedOperation; plugin: HostedBrokerContribution }>;
+    type HostedSelection = NonNullable<Awaited<ReturnType<typeof readAction>>>;
 
     function supportsCredential({ operation, plugin }: HostedSelection, { scope, envelope }: BrokerPinnedEntryRow) {
         return Boolean(envelope) && 'service' in scope.ref && scope.ref.service.pluginId === plugin.pluginId
@@ -473,7 +474,7 @@ export function registerPrivateBrokerJobRoutes(
             && operation.authenticationModeIds[scope.ref.service.localId]?.includes(scope.authenticationModeId) === true;
     }
 
-    async function openCredential(plugin: HostedBrokerContribution, row: BrokerPinnedEntryRow, operationId: string, signal: AbortSignal) {
+    async function openCredential(plugin: HostedSelection['plugin'], row: BrokerPinnedEntryRow, operationId: string, signal: AbortSignal) {
         const { ref, authenticationModeId } = row.scope;
         if (!('service' in ref)) return brokerUnavailable();
         const lifecycle = plugin.readCredentialLifecycle(ref.service.localId, authenticationModeId);
@@ -613,12 +614,12 @@ export function registerPrivateBrokerJobRoutes(
         const person = admittedPerson;
         const input = 'input' in payload ? payload.input : person?.input;
         try {
-            return await executeHostedJob();
+            return await executeHostedJob(selection);
         } finally {
             person?.answerKey.fill(0);
         }
 
-        async function executeHostedJob() {
+        async function executeHostedJob(selection: HostedSelection) {
             if (input === undefined) return reply.code(403).send(brokerUnavailable());
             let run;
             try {
@@ -733,7 +734,7 @@ export function registerPrivateBrokerJobRoutes(
                 return reply.code(409).send(refusal.success ? refusal.data : brokerUncertain());
             }
             const resumeUnsettled = !person && !scheduled && operation.resumeUnsettled;
-            const execute = () => runConsumedPrivateBrokerOperation({
+            const execute = () => runConsumedPrivateBrokerOperation<readonly BrokerPinnedEntryRow[], JobSuccess>({
                 store, operationId, digest, success: BrokerJobSuccessV1Schema, signal: operationSignal,
                 consume: () => store.consumeJobEntries(digests, operationId, digest, { permissionResourceId }),
                 readOutcome: progress.readOutcome, preInvocationFailure: brokerUnavailable, run: invoke,

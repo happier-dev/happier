@@ -219,7 +219,7 @@ export async function runRemoteTerminalEnrollment(params: Readonly<{
     if (!params.target.descriptor || !managedEnrollment || !('managedId' in managedEnrollment)) {
       throw enrollmentError('AUTH_ENROLL_REMOTE_IDENTITY_MISMATCH', 'Bootstrap registration requires the admitted managed Home.');
     }
-    const brokerSealed = 'kind' in bootstrapRegistration && bootstrapRegistration.kind === 'sealed-registration';
+    const brokerSealed = 'renterTrust' in bootstrapRegistration;
     const registration = brokerSealed ? await openSealedBootstrapRegistration(bootstrapRegistration, managedEnrollment)
       : bootstrapRegistration;
     if ('kind' in registration && registration.kind === 'hosted-plain') {

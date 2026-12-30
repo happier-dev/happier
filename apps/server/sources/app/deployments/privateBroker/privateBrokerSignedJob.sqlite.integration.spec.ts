@@ -5,6 +5,7 @@ import {
     createBrokerPermissionDelegateContextV1, createBrokerPermissionSigningInputV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/actionInputApprovalDigestV1';
@@ -170,7 +171,7 @@ describe('signed Broker jobs', () => {
             const actionId = seoActionId(SEO_ACTION_IDS.gscSync);
             const startsAt = Date.now() + 10_000;
             const everyMs = 86_400_000;
-            const subject = { kind: 'schedule', automationId: 'gsc-cloud-daily-workflow', triggerId: randomUUID(), triggerRevision: 1,
+            const subject = { kind: 'schedule', automationId: 'gsc-cloud-daily-workflow', triggerId: AutomationTriggerIdSchema.parse(randomUUID()), triggerRevision: 1,
                 schedule: { kind: 'interval', scheduleExpr: null, timezone: null, everyMs } } as const;
             const permission = await prepareInstalledBrokerPermission(authority, {
                 brokerId, wrappingKey, entries: [original], actionId, input, startsAt, endsAt: startsAt + everyMs * 3, subject,
@@ -240,6 +241,7 @@ describe('signed Broker jobs', () => {
                 if (!renewed) throw new Error('Expected the App to sign renewed Search Console consent');
                 const accepted = await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, renewed.enrollment);
                 expect(accepted.statusCode, accepted.body).toBe(201);
+                if (!permission.withdrawalSeed) throw new Error('Expected the former consent withdrawal key');
                 const withdrawal = await signInstalledBrokerPermissionWithdrawal({ v: 1, brokerId, homeId, ownerAccountId: accountId,
                     ...permission.ref }, permission.withdrawalSeed);
                 if (!withdrawal) throw new Error('Expected the App to sign withdrawal of the former Search Console consent');
@@ -895,7 +897,7 @@ describe('signed Broker jobs', () => {
                     id: 'scheduled-text', actionId: scheduledId, inputSchema, effect: 'write',
                     supportsRepeatingSchedule: true, authenticationModeIds: { fixture: ['token'] },
                     async run({ operationId, input, http, signal }) {
-                        await http.request({ url: 'https://plugin-provider.example.test/post', method: 'POST',
+                        await http.request({ url: 'https://plugin-provider.example.test/post', method: 'POST', redirect: 'error',
                             headers: { authorization: 'Bearer fixture-token' } }, { signal });
                         scheduledEffects.push(operationId);
                         return { text: input.text, operationId };
@@ -1014,16 +1016,17 @@ describe('signed Broker jobs', () => {
             const scheduled = await prepareInstalledBrokerPermission(authority, {
                 brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                 entries: [entry], actionId: scheduledId, input, startsAt, endsAt,
-                subject: { kind: 'schedule', automationId: 'fixture-automation', triggerId: randomUUID(), triggerRevision: 7,
+                subject: { kind: 'schedule', automationId: 'fixture-automation', triggerId: AutomationTriggerIdSchema.parse(randomUUID()), triggerRevision: 7,
                     schedule: { kind: 'interval', everyMs: interval, scheduleExpr: null, timezone: null } },
             });
             if (!scheduled) throw new Error('Expected the App to sign the repeating permission');
             const permission = await send(BROKER_PERMISSIONS_PATH_V1, scheduled.enrollment);
             expect(permission.statusCode, permission.body).toBe(201);
             expect(scheduled.enrollment.permission).toMatchObject({ startsAt, endsAt });
-            const subject = scheduled.enrollment.permission.subject;
-            if (subject.kind !== 'schedule') throw new Error('Expected the signed schedule subject');
-            async function stage(replaces: typeof scheduled.ref, triggerRevision: number) {
+            const { permission: scheduledPermission } = scheduled.enrollment;
+            if (!('endsAt' in scheduledPermission)) throw new Error('Expected the signed schedule permission');
+            const { subject } = scheduledPermission;
+            async function stage(replaces: NonNullable<Parameters<typeof prepareInstalledBrokerPermission>[1]['replaces']>, triggerRevision: number) {
                 const successor = await prepareInstalledBrokerPermission(authority, {
                     brokerId, wrappingKey: { keyId, publicKey: encodeBase64(publicKey, 'base64url') },
                     entries: [entry], actionId: scheduledId, input, startsAt, endsAt, replaces, withdrawsPredecessor: true,

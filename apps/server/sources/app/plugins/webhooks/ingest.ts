@@ -221,19 +221,20 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
             const pilot = !binding || ordinary ? undefined : PrivateWebhookVerificationV1Schema.safeParse({
                 ...binding, rawBodyBase64, signature: signatureHeader,
             }).data;
+            const event = !privateSlack && ordinary && route.eventPermissions
+                ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                    ...binding, rawBodyBase64, headers: signatureHeaders(), eventPermissions: route.eventPermissions,
+                }, BrokerWebhookEventResultV1Schema, signal) : undefined;
             const verified = privateSlack
                 ? (await submitPrivateBrokerRequestWithStatus(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
                     operator: 'slack', opaqueRouteId: params.opaqueRouteId, rawBodyBase64, headers: signatureHeaders(),
                 }, BrokerWebhookVerificationResultV1Schema, signal, env)).body
-                : ordinary && route.eventPermissions ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
-                    ...binding, rawBodyBase64, headers: signatureHeaders(), eventPermissions: route.eventPermissions,
-                }, BrokerWebhookEventResultV1Schema, signal)
-                : ordinary ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
+                : event ?? (ordinary ? await submitPrivateBrokerRequest(PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, {
                     ...binding, rawBodyBase64, headers: signatureHeaders(),
                 }, BrokerWebhookVerificationResultV1Schema, signal)
                     : pilot && await submitPrivateBrokerRequest(
                         PRIVATE_WEBHOOK_VERIFICATION_PATH_V1, pilot, PrivateWebhookVerificationResultV1Schema, signal,
-                    );
+                    ));
             if (!verified) return null;
             if (verified.ok) {
                 const body = ordinary || privateSlack ? signed.readVerifiedBody?.(rawBody, now) : null;
@@ -243,7 +244,7 @@ export async function preparePluginWebhookSignatureVerifierV1(params: Readonly<{
                 }
                 if (body && 'challenge' in body) return { kind: "challenge", challenge: body.challenge };
                 return { route, providerDeliveryId: verified.occurrenceId, ...(binding && !privateSlack ? { privateCredential: binding } : {}),
-                    ...(ordinary ? { brokerWorkflowTriggers: 'workflowTriggers' in verified ? verified.workflowTriggers : [] } : {}),
+                    ...(ordinary ? { brokerWorkflowTriggers: event?.ok ? event.workflowTriggers : [] } : {}),
                     ...(body?.installation ? { installation: body.installation } : {}),
                     ...(body?.sender ? { sender: body.sender } : {}),
                 };

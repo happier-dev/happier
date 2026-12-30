@@ -1,7 +1,9 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { Pool } from 'pg';
 import { expect, it, vi } from 'vitest';
+import { z } from 'zod/mini';
 
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { SOCIAL_ACTIONS, SOCIAL_PLUGIN_ID } from '@happier-dev/plugins-social';
 import {
@@ -11,7 +13,7 @@ import {
 import {
     HOME_BROKER_PERMISSIONS_PATH_V1, HOME_BROKER_WITHDRAW_PERMISSION_PATH_V1,
     createBrokerPermissionWithdrawalReceiptSigningInputV1,
-    BrokerPermissionWithdrawalReceiptV1Schema,
+    BrokerPermissionWithdrawalReceiptV1Schema, type BrokerScheduledPermissionSubjectV1,
 } from '@happier-dev/protocol/broker/brokerPermissionV1';
 import { HAPPIER_CLOUD_PLANS_CONFIG_V1 } from '@happier-dev/protocol/plans/happierCloudPlansCatalog';
 import { ACCOUNT_DIRECTORY_ASSERTION_CLOCK_SKEW_MS } from '@happier-dev/protocol/auth/accountDirectory';
@@ -62,7 +64,11 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
             HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN: submitToken,
         },
     });
-    const { Platform } = await import('react-native');
+    const native = await import('react-native');
+    if (!('Platform' in native) || !native.Platform || typeof native.Platform !== 'object') {
+        throw new Error('Expected the App test platform boundary');
+    }
+    const { Platform } = native;
     const platformDescriptor = Object.getOwnPropertyDescriptor(Platform, 'OS');
     const browserStorage = encryptionMode === 'plain' ? installLocalStorageMock() : null;
     if (browserStorage) Object.defineProperty(Platform, 'OS', { value: 'web', configurable: true });
@@ -260,7 +266,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 const scope = { v: 1 as const, homeId, brokerId };
                 const subject = {
                     kind: 'schedule', requester: { accountId, sessionId: null },
-                    automationId: randomUUID(), triggerId: randomUUID(), triggerRevision: 0,
+                    automationId: randomUUID(), triggerId: AutomationTriggerIdSchema.parse(randomUUID()), triggerRevision: 0,
                     schedule: { kind: 'once', scheduledAt: scheduledFor },
                 };
                 type PublishInput = { parts: { text: string }[] } | { targets: { entryDigest: string; destination: { accountId: string; service: { pluginId: string; localId: string } }; parts: { text: string; media?: { sha256: string; size: number; type: string; name: string }[] }[] }[] };
@@ -269,7 +275,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                     slot = scheduledFor, triggerRevision = 0, withdrawsPredecessor = Boolean(replaces), schedule = { kind: 'once', scheduledAt: slot },
                 }: { replaces?: { permissionId: string; permissionDigest: string }; signedAt?: number; automationId?: string; triggerId?: string;
                     draft?: PublishInput; entryDigests?: string[]; slot?: number; triggerRevision?: number; withdrawsPredecessor?: boolean;
-                    schedule?: Extract<Parameters<typeof prepareInstalledBrokerPermission>[1]['subject'], { kind: 'schedule' }>['schedule'] } = {}) {
+                    schedule?: BrokerScheduledPermissionSubjectV1['schedule'] } = {}) {
                     const clock = vi.spyOn(Date, 'now').mockReturnValue(signedAt);
                     try {
                         const signed = await prepareInstalledBrokerPermission(authority, {
@@ -279,7 +285,8 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                                 if (!entry) throw new Error('Expected the App to have selected an activated entry');
                                 return entry;
                             }),
-                            subject: { ...subject, kind: 'schedule', automationId, triggerId, triggerRevision, schedule },
+                            subject: { ...subject, kind: 'schedule', automationId,
+                                triggerId: AutomationTriggerIdSchema.parse(triggerId), triggerRevision, schedule },
                             actionId, input: draft, replaces, ...(withdrawsPredecessor ? { withdrawsPredecessor: true } : {}), endsAt: issuedAt + proofLifetimeMs * 3,
                         });
                         if (!signed) throw new Error('Expected the installed owner to sign the permission');
@@ -324,9 +331,9 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 if (!actual) throw new Error('Expected the installed owner to sign the replacement');
                 const replacement = { body: actual.enrollment, ref: actual.ref };
                 expect((await fromHome(HOME_BROKER_PERMISSIONS_PATH_V1, replacement.body)).statusCode).toBe(201);
-                const replacedSubject = actual.enrollment.permission.subject;
-                if (replacedSubject.kind !== 'schedule') throw new Error('Expected the schedule permission');
-                const replacedSchedule = replacedSubject.schedule;
+                const { permission: replacementPermission } = actual.enrollment;
+                if (!('endsAt' in replacementPermission)) throw new Error('Expected the schedule permission');
+                const replacedSchedule = replacementPermission.subject.schedule;
                 if (replacedSchedule.kind !== 'once') throw new Error('Expected a one-time publication');
                 const replacementSlot = replacedSchedule.scheduledAt;
 
@@ -398,6 +405,7 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                 }
                 expect((await due(original.ref)).statusCode).toBe(403);
 
+                if (!actual.withdrawalSeed) throw new Error('Expected the schedule switch-off key');
                 const withdrawal = await signInstalledBrokerPermissionWithdrawal(
                     { ...scope, ...replacement.ref, ownerAccountId: accountId }, actual.withdrawalSeed,
                 );
@@ -1194,10 +1202,11 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                             void answer.then(resolve, reject).finally(() => requestSignal?.removeEventListener('abort', abort));
                         });
                     };
-                    const targets = [first, second, third].map((entry, index) => ({
-                        destination: entry.signedEntry.entry.ref, entryDigest: entry.entryDigest,
-                        parts: [{ text: `Stop fixture ${'ABC'[index]}` }],
-                    }));
+                    const targets = [first, second, third].map((entry, index) => {
+                        const { ref: destination } = entry.signedEntry.entry;
+                        if (!('service' in destination)) throw new Error('Expected a Social account entry');
+                        return { destination, entryDigest: entry.entryDigest, parts: [{ text: `Stop fixture ${'ABC'[index]}` }] };
+                    });
                     const postIds = targets.map(() => randomUUID());
                     const now = Date.now();
                     const slot = now + 10_000;
@@ -1239,16 +1248,19 @@ it.each(['e2ee', 'plain'] as const)('publishes the due signed post once and refu
                         releaseB.resolve();
                         const answer = await brokerAnswer.promise;
                         expect(answer.status).toBe(200);
-                        const { result } = await answer.json();
-                        const stored = await brokerDb.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [result.operationId]);
+                        const { result } = BrokerJobSuccessV1Schema.parse(await answer.json());
+                        const receipt = z.object({
+                            operationId: z.string(), targets: z.array(z.object({ outcome: z.looseObject({ status: z.string() }) })),
+                        }).parse(result);
+                        const stored = await brokerDb.database.query('SELECT result FROM broker_operation WHERE operation_id = $1', [receipt.operationId]);
                         expect(stored.rows).toEqual([{ result: { ok: true, result } }]);
-                        expect(result.targets.map((target: { outcome: { status: string } }) => target.outcome.status))
+                        expect(receipt.targets.map(target => target.outcome.status))
                             .toEqual(['published', 'outcome_unknown', 'published']);
                         expect(sends.slice(beforeSend)).toEqual(targets.map(target => expect.objectContaining(target.parts[0]!)));
                         await vi.waitFor(async () => {
                             const reopened = await Promise.all(postIds.map(id => store.readScheduledSocialPost(id)));
-                            expect(reopened.map(post => post?.value.outcome)).toEqual(result.targets.map(
-                                (target: { outcome: Record<string, unknown> }) => ({ ...target.outcome, brokerOperationId: result.operationId })));
+                            expect(reopened.map(post => post?.value.outcome)).toEqual(receipt.targets.map(
+                                target => ({ ...target.outcome, brokerOperationId: receipt.operationId })));
                         }, { timeout: 5000 });
                         expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id } })).toMatchObject({ state: 'outcome_uncertain' });
                     } finally {
