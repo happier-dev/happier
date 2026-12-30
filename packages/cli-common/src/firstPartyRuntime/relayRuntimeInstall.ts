@@ -149,16 +149,16 @@ export class RelayRuntimeInstallRollbackIncompleteError extends Error {
 
 type RelayRuntimeInstallRootMigration = Readonly<{
     platform: NodeJS.Platform;
-    backend?: ServiceBackend;
-    homeDir?: string;
+    backend: ServiceBackend;
+    homeDir: string;
     migratedInstallRoot: string;
     originalInstallRoot: string;
-    runServiceCommands?: boolean;
+    runServiceCommands: boolean;
     serverBinaryName: string;
-    serviceName?: string;
+    serviceName: string;
     shimPath: string;
-    stdoutPath?: string;
-    stderrPath?: string;
+    stdoutPath: string;
+    stderrPath: string;
 }>;
 
 type RelayRuntimeInstallRootMigrationSource = Readonly<{
@@ -411,14 +411,16 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
     const backend = resolveServiceBackend({ platform: params.platform, mode: params.mode });
     if (backend !== 'systemd-user' && backend !== 'launchd-user') return null;
     const serverBinaryName = params.platform === 'win32' ? 'happier-server.exe' : 'happier-server';
+    const stdoutPath = join(ownedInstallRootKey, 'logs', 'server.out.log');
+    const stderrPath = join(ownedInstallRootKey, 'logs', 'server.err.log');
     if (params.runServiceCommands) {
         const stopSpec = buildRelayRuntimeServiceSpec({
             serviceName: defaults.serviceName,
             installRoot: ownedInstallRootKey,
             serverBinaryPath: join(ownedInstallRootKey, 'bin', serverBinaryName),
             env: {},
-            stdoutPath: join(ownedInstallRootKey, 'logs', 'server.out.log'),
-            stderrPath: join(ownedInstallRootKey, 'logs', 'server.err.log'),
+            stdoutPath,
+            stderrPath,
         });
         const stopDefinition = buildServiceDefinition({ backend, homeDir: params.homeDir, spec: stopSpec });
         const stopPlan = planServiceAction({
@@ -437,10 +439,16 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
 
     return {
         platform: params.platform,
+        backend,
+        homeDir: params.homeDir,
         migratedInstallRoot: defaults.installRoot,
         originalInstallRoot: ownedInstallRootKey,
+        runServiceCommands: params.runServiceCommands,
         serverBinaryName,
+        serviceName: defaults.serviceName,
         shimPath: join(defaults.binDir, serverBinaryName),
+        stdoutPath,
+        stderrPath,
     };
 }
 
@@ -564,10 +572,7 @@ async function migrateLegacyUnsuffixedRelayRuntimeInstallRootIfNeeded(params: Re
     };
 }
 
-async function rollbackRelayRuntimeInstallRootMigration(
-    migration: RelayRuntimeInstallRootMigration,
-    previousEnvText: string | null,
-): Promise<void> {
+async function rollbackRelayRuntimeInstallRootMigration(migration: RelayRuntimeInstallRootMigration): Promise<void> {
     if (!existsSync(migration.migratedInstallRoot)) return;
     if (existsSync(migration.originalInstallRoot)) return;
 
@@ -575,29 +580,25 @@ async function rollbackRelayRuntimeInstallRootMigration(
     await rename(migration.migratedInstallRoot, migration.originalInstallRoot);
 
     const restoredServerBinaryPath = join(migration.originalInstallRoot, 'bin', migration.serverBinaryName);
-    const hasRestoredServerBinary = existsSync(restoredServerBinaryPath);
-    if (hasRestoredServerBinary) {
-        await installBinaryShim({
-            platform: migration.platform,
-            sourcePath: restoredServerBinaryPath,
-            destPath: migration.shimPath,
-        });
-    }
+    if (!existsSync(restoredServerBinaryPath)) return;
 
-    if (
-        migration.runServiceCommands
-        && hasRestoredServerBinary
-        && migration.backend
-        && migration.homeDir
-        && migration.serviceName
-        && migration.stdoutPath
-        && migration.stderrPath
-    ) {
+    const envPath = join(migration.originalInstallRoot, 'config', 'server.env');
+    const restoredEnvText = await readFile(envPath, 'utf8').catch((cause: unknown) => {
+        throw new Error(`Could not read the previous Home's settings at ${envPath}`, { cause });
+    });
+
+    await installBinaryShim({
+        platform: migration.platform,
+        sourcePath: restoredServerBinaryPath,
+        destPath: migration.shimPath,
+    });
+
+    if (migration.runServiceCommands) {
         const restoreServiceSpec = buildRelayRuntimeServiceSpec({
             serviceName: migration.serviceName,
             installRoot: migration.originalInstallRoot,
             serverBinaryPath: restoredServerBinaryPath,
-            env: parseEnvText(previousEnvText ?? ''),
+            env: parseEnvText(restoredEnvText),
             stdoutPath: migration.stdoutPath,
             stderrPath: migration.stderrPath,
         });
@@ -2530,7 +2531,7 @@ async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readon
             for (const migration of [ownedRootMigration, legacyRootMigration]) {
                 if (!migration) continue;
                 try {
-                    await rollbackRelayRuntimeInstallRootMigration(migration, previousInstallState?.previousEnvText ?? null);
+                    await rollbackRelayRuntimeInstallRootMigration(migration);
                 } catch (rollbackError) {
                     rollbackFailures.push({ phase: 'install_root_restore', error: rollbackError });
                     rollbackCanProceed = false;

@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { writePersonalHomeServerArtifactCapability } from '../firstPartyRuntime/personalHome/artifactContract.js';
 import { resolveRelayRuntimeDefaults } from '../firstPartyRuntime/relayRuntime.js';
-import { installOrUpdateRelayRuntimeLocal } from '../firstPartyRuntime/relayRuntimeInstall.js';
+import { installOrUpdateRelayRuntimeLocal, RelayRuntimeInstallRollbackIncompleteError } from '../firstPartyRuntime/relayRuntimeInstall.js';
 import { parseEnvText } from '../firstPartyRuntime/selfHostServerEnv.js';
 import { buildServiceDefinition } from '../service/index.js';
 import { createRelayHostEngine, PersonalHomeRuntimeClassificationRequiredError } from './relayHostEngine.js';
@@ -19,6 +19,24 @@ vi.mock('node:os', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:os')>(),
   homedir: () => host.homeDir,
 }));
+const runtimeFiles = vi.hoisted(() => ({
+  beforeBackup: vi.fn<() => Promise<void>>(),
+  afterRename: vi.fn<(source: string, destination: string) => Promise<void>>(),
+}));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    async mkdtemp(prefix: string) {
+      if (prefix.endsWith('/.relay-runtime-backup-')) await runtimeFiles.beforeBackup();
+      return actual.mkdtemp(prefix);
+    },
+    async rename(source: string, destination: string) {
+      await actual.rename(source, destination);
+      await runtimeFiles.afterRename(source, destination);
+    },
+  };
+});
 vi.mock('node:child_process', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:child_process')>(),
   spawnSync: host.spawnSync,
@@ -331,6 +349,125 @@ describe.skipIf(process.platform !== 'linux')('updating a released managed relay
       await expect(readFile(join(updated.dataDir, 'handy-master-secret.txt'), 'utf8')).resolves.toBe('fixture-secret');
       if (stableInstalledSince) await expect(readFile(databasePath, 'utf8')).resolves.toBe('stable-database');
     }, 'legacy-preview');
+  });
+
+  describe('rolling back a moved preview Home', () => {
+    type ReleasedInstall = Awaited<ReturnType<typeof writeReleasedInstall>>;
+
+    async function prepareMove(fixture: ReleasedInstall, kind: 'owned-current-lane' | 'legacy-unsuffixed') {
+      const options = { ...fixture.options, channel: 'preview' } as const;
+      const canonical = resolveRelayRuntimeDefaults(options);
+      if (kind === 'legacy-unsuffixed') {
+        return { ...fixture, options, canonical, originalRoot: fixture.defaults.installRoot, serviceName: fixture.defaults.serviceName };
+      }
+
+      const originalRoot = join(options.homeDir, 'old-preview');
+      await rename(fixture.defaults.installRoot, originalRoot);
+      const installedBinary = join(originalRoot, 'bin', 'happier-server');
+      const envPath = join(originalRoot, 'config', 'server.env');
+      const envText = (await readFile(envPath, 'utf8')).replaceAll(fixture.defaults.installRoot, originalRoot);
+      await writeFile(envPath, envText);
+      const service = buildServiceDefinition({
+        backend: 'systemd-user',
+        homeDir: options.homeDir,
+        spec: {
+          label: canonical.serviceName,
+          description: `Happier Self-Host (${canonical.serviceName})`,
+          workingDirectory: originalRoot,
+          programArgs: [installedBinary],
+          env: parseEnvText(envText),
+        },
+      });
+      await rm(fixture.service.path);
+      await writeFile(service.path, service.contents);
+      return { ...fixture, options, canonical, originalRoot, installedBinary, envPath, service, serviceName: canonical.serviceName };
+    }
+
+    async function expectOldServiceRestored(move: Awaited<ReturnType<typeof prepareMove>>) {
+      const env = parseEnvText(await readFile(move.envPath, 'utf8'));
+      await expect(readFile(move.installedBinary, 'utf8')).resolves.toContain('# installed');
+      await expect(readFile(move.service.path, 'utf8')).resolves.toContain(`ExecStart=${move.installedBinary}`);
+      const serviceEnv = await readFile(move.service.path.replace(/\.service$/u, '.env'), 'utf8');
+      expect(serviceEnv).toContain(`PORT="${port}"`);
+      expect(serviceEnv).toContain(`DATABASE_URL="${env.DATABASE_URL}"`);
+      expect(serviceEnv).toContain(`HAPPIER_SERVER_LIGHT_DATA_DIR="${join(move.originalRoot, 'data')}"`);
+      expect(serviceEnv).toContain('AUTH_ANONYMOUS_SIGNUP_ENABLED="0"');
+      const unit = `${move.serviceName}.service`;
+      const commands = host.spawnSync.mock.calls
+        .filter(([cmd, args]) => cmd === 'systemctl' && args?.includes(unit))
+        .map(([, args]) => args);
+      expect(commands.slice(-2)).toEqual([
+        ['--user', 'enable', unit],
+        ['--user', 'restart', unit],
+      ]);
+    }
+
+    it.each(['owned-current-lane', 'legacy-unsuffixed'] as const)(
+      'starts the previous %s service with its saved settings when backup fails after the move',
+      async (kind) => {
+        await withReleasedInstall(async (fixture) => {
+          const move = await prepareMove(fixture, kind);
+          const settingsBefore = await readFile(move.envPath, 'utf8');
+          const backupFailure = new Error('test backup could not be created');
+          runtimeFiles.beforeBackup.mockImplementationOnce(async () => {
+            await expect(readFile(move.envPath)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(readFile(join(move.canonical.configDir, 'server.env'), 'utf8')).resolves.toBe(settingsBefore);
+            throw backupFailure;
+          });
+
+          await expect(installOrUpdateRelayRuntimeLocal({
+            ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+          })).rejects.toBe(backupFailure);
+
+          await expect(readFile(move.envPath, 'utf8')).resolves.toBe(settingsBefore);
+          await expectOldServiceRestored(move);
+        }, 'legacy-preview');
+      },
+    );
+
+    it('restarts the released preview service from its custom root after candidate health fails', async () => {
+      await withReleasedInstall(async (fixture) => {
+        const move = await prepareMove(fixture, 'owned-current-lane');
+        const settingsBefore = await readFile(move.envPath, 'utf8');
+        vi.stubEnv('HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS', '1');
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+
+        await expect(installOrUpdateRelayRuntimeLocal({
+          ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+          env: { AUTH_ANONYMOUS_SIGNUP_ENABLED: '1' },
+        })).rejects.toThrow(/relay runtime did not become healthy/);
+
+        await expect(readFile(move.envPath, 'utf8')).resolves.toBe(settingsBefore);
+        await expectOldServiceRestored(move);
+      }, 'legacy-preview');
+    });
+
+    it('keeps the backup and leaves the old service stopped when its restored settings are missing', async () => {
+      await withReleasedInstall(async (fixture) => {
+        const move = await prepareMove(fixture, 'legacy-unsuffixed');
+        runtimeFiles.afterRename.mockImplementation(async (source, destination) => {
+          if (source === move.canonical.installRoot && destination === move.originalRoot) await rm(move.envPath);
+        });
+        vi.stubEnv('HAPPIER_RELAY_RUNTIME_INSTALL_HEALTHCHECK_TIMEOUT_MS', '1');
+        vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+
+        const outcome = await installOrUpdateRelayRuntimeLocal({
+          ...move.options, serverBinaryPath: move.candidateBinary, version: '0.3.0', runServiceCommands: true,
+        }).catch((error: unknown) => error);
+        expect(outcome).toBeInstanceOf(RelayRuntimeInstallRollbackIncompleteError);
+        if (!(outcome instanceof RelayRuntimeInstallRollbackIncompleteError)) throw outcome;
+        expect(outcome.originalError).toMatchObject({ message: expect.stringContaining('relay runtime did not become healthy') });
+        expect(outcome.message).toContain(move.envPath);
+        expect(outcome.recoveryArtifacts.runtimeBackupRoot).toBeDefined();
+        await expect(readFile(join(outcome.recoveryArtifacts.runtimeBackupRoot!, 'payload', 'bin', 'happier-server'), 'utf8'))
+          .resolves.toContain('# installed');
+        await expect(readFile(move.service.path)).rejects.toMatchObject({ code: 'ENOENT' });
+        await expect(readFile(move.service.path.replace(/\.service$/u, '.env'))).rejects.toMatchObject({ code: 'ENOENT' });
+        const oldUnit = `${move.serviceName}.service`;
+        expect(host.spawnSync.mock.calls.some(([, args]) => args?.includes(oldUnit)
+          && (args.includes('enable') || args.includes('restart')))).toBe(false);
+      }, 'legacy-preview');
+    });
   });
 
   it('restores the older root and its service configuration after a failed migration, then retries', async () => {
