@@ -23,7 +23,7 @@ import type { BrowserContextPrivacyState } from '@/sync/domains/browser/context/
 import type { BrowserControlViewState } from '@/sync/domains/browser/control';
 import { createPageEditorSessionBinding, PageEditorSessionError, type PageEditorSessionSubmission } from '@/sync/domains/browser/pageEdits/sessionBinding';
 import type { PageEditorPart, PageEditorPartTarget } from '@/sync/domains/browser/pageEdits/types';
-import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { AttachmentsUploadConfig } from '@/sync/domains/transfers/ops/uploadSessionAttachment';
 import { randomUUID } from '@/platform/randomUUID';
 import { buildBrowserContextMessageMetaOverrides } from '@/sync/domains/session/input/browserContext';
@@ -102,6 +102,7 @@ export type PageEditorRoundMessage = Readonly<{ pageAddress: string; attachment:
 
 type SayOptions = Readonly<{
     lifetime: ServerAccountScopeLifetime;
+    draftKey?: string;
     readBrowser: () => PageEditorSayBrowserContext | null;
     readNewSession: () => Pick<PageEditorNewSession, 'agent' | 'submit'> | null;
     files?: StagedFiles;
@@ -179,7 +180,7 @@ async function buildPageContext(browser: PageEditorSayBrowserContext, part: Page
 }
 
 /** Use the same input attachment and admission owners as ordinary Session Send. */
-export function createPageEditorSay({ lifetime, readBrowser, readNewSession, files, readRound, takeRound, executeAction }: SayOptions) {
+export function createPageEditorSay({ lifetime, draftKey, readBrowser, readNewSession, files, readRound, takeRound, executeAction }: SayOptions) {
     const runAction: SessionActionExecute = executeAction ?? (async (id, input, context, withFiles) => {
         if (withFiles) {
             const { createSessionDraftMessageExecute } = await import('@/components/sessions/composer/submitSessionDraft');
@@ -199,12 +200,12 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     });
     /** One message keeps its id until it is taken, so a try whose answer was lost doesn't arrive twice. */
     let attempt: Readonly<{ message: string; localId: string }> | null = null;
-    const session = createPageEditorSessionBinding({ lifetime, readPageAddress: () => readBrowser()?.view.currentUrl ?? readRound?.()?.pageAddress ?? null,
+    const session = createPageEditorSessionBinding({ lifetime, draftKey, readPageAddress: () => readBrowser()?.view.currentUrl ?? readRound?.()?.pageAddress ?? null,
         readNavigationKey: () => {
             const view = readBrowser()?.view;
             return view ? JSON.stringify([view.viewId, view.navigationGeneration]) : null;
         },
-        async submit({ sessionId, pageAddress, text, part, signal }) {
+        async submit({ sessionId, pageAddress, text, part, signal, prepareDraft }) {
             const round = readRound?.();
             const browser = readBrowser();
             let structuredInput: RawIngressStructuredInputV1;
@@ -219,6 +220,16 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
             }
             const staged = await files?.prepare();
             if (round && readRound?.() !== round) return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
+            if (prepareDraft) {
+                const facts = await prepareDraft(signal);
+                if (signal.aborted) return { kind: 'blocked', errorCode: 'action_account_scope_changed' };
+                const current = readBrowser()?.view;
+                if (round ? readRound?.() !== round : !browser || !current || current.viewId !== browser.view.viewId
+                    || current.navigationGeneration !== browser.view.navigationGeneration) {
+                    return { kind: 'blocked', errorCode: 'browser_context_navigation_stale' };
+                }
+                structuredInput = { ...structuredInput, pageEditorDraft: { serverId: lifetime.scope.serverId, ...facts } };
+            }
             const withFiles = staged && staged.drafts.length > 0 ? staged : undefined;
             let target = sessionId;
             if (!target) {
@@ -265,12 +276,12 @@ export function createPageEditorSay({ lifetime, readBrowser, readNewSession, fil
     } };
 }
 
-export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRound' | 'takeRound'> & Readonly<{
+export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRound' | 'takeRound' | 'draftKey'> & Readonly<{
     lifetime: ServerAccountScopeLifetime | null;
     draftIdentity: PageEditorSayDraftIdentity | null;
     newSession: PageEditorNewSession | null;
 }>) {
-    const { lifetime, draftIdentity, newSession } = input;
+    const { lifetime, draftIdentity, draftKey, newSession } = input;
     const owner = newSession?.lifetime === lifetime && newSession.draftIdentity === draftIdentity ? newSession : null;
     const readBrowser = useEventCallback(input.readBrowser);
     const readRound = useEventCallback(() => input.readRound?.() ?? null);
@@ -301,6 +312,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
         let retirement = new AbortController();
         const scopedLifetime: ServerAccountScopeLifetime = {
             scope: lifetime.scope,
+            accountLifetime: readServerAccountScopeOwnerLifetime(lifetime),
             isCurrent: () => !retirement.signal.aborted && lifetime.isCurrent(),
             onRetire(listener) {
                 const { signal } = retirement;
@@ -310,7 +322,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
             },
         };
         return {
-            ...createPageEditorSay({ lifetime: scopedLifetime, readBrowser, readNewSession, readRound, takeRound, files: { prepare, taken } }),
+            ...createPageEditorSay({ lifetime: scopedLifetime, draftKey, readBrowser, readNewSession, readRound, takeRound, files: { prepare, taken } }),
             attach() {
                 if (retirement.signal.aborted) retirement = new AbortController();
                 const current = retirement;
@@ -322,7 +334,7 @@ export function usePageEditorSay(input: Pick<SayOptions, 'readBrowser' | 'readRo
                 };
             },
         };
-    }, [lifetime, draftIdentity, readBrowser, readNewSession, readRound, takeRound, prepare, taken]);
+    }, [lifetime, draftIdentity, draftKey, readBrowser, readNewSession, readRound, takeRound, prepare, taken]);
     useLayoutEffect(() => binding?.attach(), [binding]);
     return { session: binding?.session ?? null, stop: binding?.stop ?? null, agent: binding ? owner?.agent ?? null : null, files: binding ? files : null, stageRoundPicture, removeRoundPicture: taken };
 }

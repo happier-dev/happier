@@ -1,8 +1,9 @@
+import type { PageEditorDraftPromptContextV1 } from '@happier-dev/protocol/deployments/deploymentVersionsV1';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readStoredSessionMessagesFromStateLike } from '@happier-dev/session-core/messages';
 
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
 import { storage } from '@/sync/domains/state/storage';
@@ -10,10 +11,12 @@ import { storage } from '@/sync/domains/state/storage';
 import { readPageEditorSessionTurn } from './sessionTurn';
 import type { PageEditorAgentTurn, PageEditorPart } from './types';
 
+export type PreparePageEditorDraft = (signal: AbortSignal) => Promise<Omit<PageEditorDraftPromptContextV1, 'serverId'>>;
+
 export type PageEditorSessionBinding = Readonly<{
     getSnapshot: () => PageEditorAgentTurn | null;
     subscribe: (listener: () => void) => () => void;
-    say: (text: string, part: PageEditorPart | null) => Promise<Readonly<{ sessionId: string }>>;
+    say: (text: string, part: PageEditorPart | null, prepareDraft?: PreparePageEditorDraft) => Promise<Readonly<{ sessionId: string }>>;
 }>;
 
 export class PageEditorSessionError extends Error {
@@ -27,9 +30,13 @@ export type PageEditorSessionSubmission = Readonly<{ kind: 'sent'; sessionId: st
         /** The sender's own refusal, where it says more than "not sent". */
         failure?: ActionExecuteFailure }>;
 
+type EditorSessionReceipt = Readonly<{ sessionId: string; pageAddress: string }>;
+const editorSessions = new WeakMap<ServerAccountScopeLifetime, Map<string, EditorSessionReceipt>>();
+
 /** Hold the editor's exact Session across sends and read its pushed state on the same Home and Account. */
 export function createPageEditorSessionBinding(input: Readonly<{
     lifetime: ServerAccountScopeLifetime;
+    draftKey?: string;
     readPageAddress: () => string | null;
     readNavigationKey?: () => string | null;
     /** The ordinary composer owns selection, attachments, delivery, and the actual created Session receipt. */
@@ -39,15 +46,20 @@ export function createPageEditorSessionBinding(input: Readonly<{
         text: string;
         part: PageEditorPart | null;
         signal: AbortSignal;
+        prepareDraft?: PreparePageEditorDraft;
     }>) => Promise<PageEditorSessionSubmission>;
 }>): PageEditorSessionBinding & Readonly<{ getSessionId: () => string | null }> {
-    const { lifetime } = input;
+    const { lifetime, draftKey } = input;
     const { scope } = lifetime;
-    let sessionId: string | null = null;
+    const account = readServerAccountScopeOwnerLifetime(lifetime);
+    const previousReceipt = draftKey ? editorSessions.get(account)?.get(draftKey) : undefined;
+    let sessionId = previousReceipt?.sessionId ?? null;
+    let editorPageAddress = previousReceipt?.pageAddress ?? null;
     let tail: Promise<unknown> = Promise.resolve();
     let snapshot: PageEditorAgentTurn | null = null;
     let previousSession: ReturnType<typeof selectHomeQualifiedSession> = null;
     let previousTranscript: unknown;
+    let previousPageAddress: string | null = null;
     const listeners = new Set<() => void>();
     let stopObserving: (() => void) | undefined;
 
@@ -58,12 +70,15 @@ export function createPageEditorSessionBinding(input: Readonly<{
         const address = { sessionId, serverId: scope.serverId };
         const transcript = session?.latestTurnStatus === 'completed'
             ? readStoredSessionTranscriptForAddress(state, address, { activeServerId: scope.serverId }) : null;
-        if (session === previousSession && transcript === previousTranscript) return snapshot;
+        if (session === previousSession && transcript === previousTranscript && editorPageAddress === previousPageAddress) return snapshot;
+        previousPageAddress = editorPageAddress;
         previousSession = session;
         previousTranscript = transcript;
-        const next = readPageEditorSessionTurn(session, transcript ? readStoredSessionMessagesFromStateLike(transcript) : undefined);
+        const turn = readPageEditorSessionTurn(session, transcript ? readStoredSessionMessagesFromStateLike(transcript) : undefined);
+        const next = turn?.state === 'needsCode' && editorPageAddress ? { ...turn, pageAddress: editorPageAddress } : turn;
         if (next?.turnId !== snapshot?.turnId || next?.state !== snapshot?.state
-            || next?.agentId !== snapshot?.agentId || next?.answer !== snapshot?.answer) snapshot = next;
+            || next?.agentId !== snapshot?.agentId || next?.answer !== snapshot?.answer
+            || next?.wish !== snapshot?.wish || next?.pageAddress !== snapshot?.pageAddress) snapshot = next;
         return snapshot;
     }
 
@@ -89,7 +104,7 @@ export function createPageEditorSessionBinding(input: Readonly<{
                 if (listeners.size === 0) observeSession();
             };
         },
-        say(text, part) {
+        say(text, part, prepareDraft) {
             if (!lifetime.isCurrent()) return Promise.reject(new PageEditorSessionError('action_account_scope_changed'));
             const pageAddress = input.readPageAddress();
             const navigationKey = input.readNavigationKey?.();
@@ -101,17 +116,26 @@ export function createPageEditorSessionBinding(input: Readonly<{
                 const retirement = lifetime.onRetire(() => abort.abort());
                 let result: PageEditorSessionSubmission;
                 try {
-                    result = await input.submit({ sessionId, pageAddress, text, part, signal: abort.signal });
+                    result = await input.submit({ sessionId, pageAddress, text, part, signal: abort.signal, prepareDraft });
                 } finally {
                     retirement.dispose();
                 }
                 if (!lifetime.isCurrent()) throw new PageEditorSessionError('action_account_scope_changed');
                 if (result.sessionId && sessionId && result.sessionId !== sessionId) throw new PageEditorSessionError('session_binding_changed');
-                if (!sessionId && result.sessionId) {
-                    sessionId = result.sessionId;
+                const firstSession = !sessionId && result.sessionId;
+                if (firstSession) {
+                    sessionId = firstSession;
                     observeSession();
-                    notify();
                 }
+                if (result.kind === 'sent' && !editorPageAddress) {
+                    editorPageAddress = pageAddress;
+                    if (draftKey) {
+                        let receipts = editorSessions.get(account);
+                        if (!receipts) editorSessions.set(account, receipts = new Map());
+                        receipts.set(draftKey, { sessionId: result.sessionId, pageAddress });
+                    }
+                    notify();
+                } else if (firstSession) notify();
                 if (result.kind === 'blocked') throw new PageEditorSessionError(result.errorCode, result.failure);
                 return { sessionId: result.sessionId };
             });

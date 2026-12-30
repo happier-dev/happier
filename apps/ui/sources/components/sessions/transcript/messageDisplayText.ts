@@ -14,6 +14,7 @@ import { parseHappierMetaEnvelope } from './structured/happierMetaEnvelope';
 export { readTranscriptAttachmentsMeta } from './structured/happierMetaEnvelope';
 import { isEmbedWindowContext } from '@/embed/isEmbedWindowContext';
 import { t } from '@/text';
+import { readPageEditorNeedsCode } from '@/sync/domains/browser/pageEdits/readPageEditorNeedsCode';
 import { resolveUnsupportedContentLabel } from '@/sync/domains/messages/resolveUnsupportedContentLabel';
 import { readAgentStartupFailureCode, SESSION_PREPARATION_FAILURE_PREVIEWS, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { EXECUTION_RUN_TOOL_REFUSED } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -153,7 +154,10 @@ export function prepareTranscriptMessageBody(
     else text = message.text;
     if (text !== null && message.isThinking) text = unwrapLegacyThinkingWrapper(text);
     if (text !== null) {
-        text = readableMessageText(text);
+        const needsCode = message.isThinking ? null : readPageEditorNeedsCode(text);
+        text = needsCode
+            ? [readableMessageText(needsCode.answer), needsCode.wish].filter(Boolean).join('\n\n')
+            : readableMessageText(text);
     }
     return { text, isVoiceAgentTurn, providerKeyError: presentedIssue?.providerKeyError };
 }

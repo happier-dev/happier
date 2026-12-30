@@ -1004,6 +1004,7 @@ export async function resolveStructuredInputProviderDispatchContext(params: Read
   const promptContext = Object.freeze({
     references,
     ...(envelope.browserContext ? { browserContext: envelope.browserContext } : {}),
+    ...(envelope.pageEditorDraft ? { pageEditorDraft: envelope.pageEditorDraft } : {}),
   });
   return Object.freeze({
     structuredInput,

@@ -315,6 +315,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
     const [newSession, setNewSession] = useState<PageEditorNewSession | null>(null);
     const pendingRound = useRef<{ draft: OpenDraft; message: PageEditorRoundMessage } | null>(null);
     const say = usePageEditorSay({ lifetime, draftIdentity: active?.source ?? null, readBrowser, newSession,
+        draftKey: active ? JSON.stringify([active.request.projectSourceId, active.request.environmentId, active.request.key]) : undefined,
         readRound: () => pendingRound.current?.draft === active ? pendingRound.current.message : null,
         takeRound: message => { if (pendingRound.current?.message === message) pendingRound.current = null; },
     });
@@ -350,7 +351,7 @@ export function usePageEditorHost(input: PageEditorHostInput): PageEditorHost {
         ? openInWorkspace({ ...request, visitorTest: undefined, address: target.url }) : unavailable);
     const editor = usePageEditor(active && view ? {
         browser: view, environmentId: active.request.environmentId,
-        navigationKey: document, accountId: active.lifetime.scope.accountId,
+        navigationKey: document, accountId: active.lifetime.scope.accountId, projectSourceId: active.request.projectSourceId,
         captureToday: active.deliveryControl?.capturePagePicture,
         draftSource: active.source, preview, previewDevice: deviceShown,
         countVersions: countRequested ? currentCountPage?.versions ?? noCountVersions : undefined,

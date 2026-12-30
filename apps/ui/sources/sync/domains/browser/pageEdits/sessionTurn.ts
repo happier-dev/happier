@@ -5,6 +5,7 @@ import { readableMessageText } from '@/components/sessions/transcript/messageDis
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { findLast } from '@/utils/findLast';
 
+import { readPageEditorNeedsCode } from './readPageEditorNeedsCode';
 import type { PageEditorAgentTurn } from './types';
 
 export type PageEditorSessionTurnSource = Pick<Session, 'id' | 'latestTurnId' | 'latestTurnStatus' | 'sessionTurns'>;
@@ -23,13 +24,17 @@ export function readPageEditorSessionTurn(
     const state = {
         in_progress: 'working', waiting: 'working', completed: 'done', failed: 'stopped', cancelled: 'stopped',
     } as const satisfies Record<NonNullable<Session['latestTurnStatus']>, PageEditorAgentTurn['state']>;
-    const answer = session.latestTurnStatus === 'completed' ? readInboxReadySessionMessage(turn, messages) : null;
+    const message = session.latestTurnStatus === 'completed' ? readInboxReadySessionMessage(turn, messages) : null;
+    const answer = message?.kind === 'agent-text' ? message.text : null;
+    const needsCode = answer !== null && typeof turn.transcriptAnchors?.finalAssistantMessageSeq === 'number'
+        ? readPageEditorNeedsCode(answer) : null;
     return {
         sessionId: session.id,
         agentId: turn.agentId,
         turnId,
-        state: state[session.latestTurnStatus],
+        state: needsCode ? 'needsCode' : state[session.latestTurnStatus],
         currentStep: null,
-        answer: answer?.kind === 'agent-text' ? readableMessageText(answer.text) : null,
+        answer: needsCode ? readableMessageText(needsCode.answer) : answer !== null ? readableMessageText(answer) : null,
+        ...(needsCode ? { wish: needsCode.wish } : {}),
     };
 }

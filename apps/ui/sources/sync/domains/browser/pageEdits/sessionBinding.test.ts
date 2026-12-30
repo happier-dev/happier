@@ -29,7 +29,8 @@ it('continues the Session identified by the composer receipt and retires its fee
         storage.getState().activateProfileScope(scope);
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) throw new Error('The active Account is required by the test');
-        const binding = createPageEditorSessionBinding({ lifetime, readPageAddress: () => pageAddress,
+        const draftKey = 'editor-draft';
+        const binding = createPageEditorSessionBinding({ lifetime, draftKey, readPageAddress: () => pageAddress,
             submit: async ({ sessionId: target, pageAddress, text }) => {
                 // The composer is the boundary that produces the created Session's receipt.
                 submissions.push({ sessionId: target, pageAddress, text });
@@ -58,9 +59,34 @@ it('continues the Session identified by the composer receipt and retires its fee
 
         storage.getState().applySessions([workingSession(sessionId)]);
         expect(observations.at(-1)).toMatchObject({ sessionId, agentId: 'codex', state: 'working' });
+
+        const working = workingSession(sessionId);
+        storage.getState().applySessions([{ ...working, latestTurnStatus: 'completed',
+            sessionTurns: { ...working.sessionTurns!, turns: [{ ...working.sessionTurns!.turns[0]!, status: 'completed',
+                transcriptAnchors: { finalAssistantMessageSeq: 13 } }] } }]);
+        storage.getState().applyMessages(sessionId, [{
+            id: 'editor-answer', localId: null, seq: 13, createdAt: 21, isSidechain: false, role: 'agent',
+            content: [{ type: 'text', text: 'I left the draft as it is.\n<needs_code>Add server validation.</needs_code>',
+                uuid: 'editor-answer', parentUUID: null }],
+        }]);
+        const closed = { sessionId, pageAddress, state: 'needsCode', wish: 'Add server validation.', answer: 'I left the draft as it is.' };
+        expect(observations.at(-1)).toMatchObject(closed);
+        unsubscribe();
+        const reopened = createPageEditorSessionBinding({ lifetime, draftKey, readPageAddress: () => 'https://other.example',
+            submit: async () => ({ kind: 'sent', sessionId }),
+        });
+        expect(reopened.getSnapshot()).toMatchObject(closed);
+
+        const nextTurnId = 'another-turn';
+        storage.getState().applySessions([{ ...working, latestTurnId: nextTurnId,
+            sessionTurns: { ...working.sessionTurns!, latestTurnId: nextTurnId, updatedAt: 22,
+                turns: [{ turnId: nextTurnId, agentId: 'codex', status: 'in_progress', startedAt: 22, updatedAt: 22 }] } }]);
+        expect(reopened.getSnapshot()).toMatchObject({ sessionId, turnId: nextTurnId, state: 'working', answer: null });
+        expect(reopened.getSnapshot()?.wish).toBeUndefined();
+        unsubscribe = reopened.subscribe(() => observations.push(reopened.getSnapshot()));
         storage.getState().activateProfileScope({ ...scope, accountId: 'different-requester' });
         expect(observations.at(-1)).toBeNull();
-        await expect(binding.say('A different Account cannot continue this Session', null))
+        await expect(reopened.say('A different Account cannot continue this Session', null))
             .rejects.toMatchObject({ code: 'action_account_scope_changed' });
     } finally {
         unsubscribe?.();

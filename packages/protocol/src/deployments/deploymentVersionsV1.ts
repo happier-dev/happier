@@ -168,6 +168,12 @@ const pageEditorEntry = z.strictObject({
     ]),
 });
 export const DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1 = ['a', 'b', 'c', 'd'] as const;
+export const PageEditorDraftPromptContextV1Schema = z.strictObject({
+    serverId: identifier, projectSourceId: identifier, environmentId: identifier, key: storedText,
+    versionId: z.enum(DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1).nullable(), revision: revision.nullable(),
+});
+export type PageEditorDraftPromptContextV1 = z.infer<typeof PageEditorDraftPromptContextV1Schema>;
+
 const pageEditorVersion = z.strictObject({
     id: z.enum(DEPLOYMENT_PAGE_EDITOR_VERSION_IDS_V1), name: z.string().optional(), entries: z.array(pageEditorEntry),
 });

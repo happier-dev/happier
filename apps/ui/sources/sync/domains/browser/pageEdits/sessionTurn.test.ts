@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import type { AgentTextMessage } from '@happier-dev/session-core/messages';
+import type { AgentTextMessage, ToolCallMessage } from '@happier-dev/session-core/messages';
+
+import { prepareTranscriptMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 
 import { readPageEditorSessionTurn, type PageEditorSessionTurnSource } from './sessionTurn';
 
@@ -43,4 +45,39 @@ describe('the page editor Session turn', () => {
         expect(readPageEditorSessionTurn(completed, [earlier, answer(13, 'Updated the label'), later])?.answer)
             .toBe('Updated the label');
     });
+});
+
+it('offers only a trailing request in the final answer and reads it again from the same transcript', () => {
+    const completed = { ...session, latestTurnStatus: 'completed' } as const;
+    const finalMessage: AgentTextMessage = {
+        id: 'm', localId: null, kind: 'agent-text', seq: 13, createdAt: 13,
+        text: 'I can explain the change.\n\n<needs_code>Build a server endpoint.</needs_code>',
+    };
+    const transcript = Object.freeze([Object.freeze(finalMessage)]);
+    const expected = { state: 'needsCode', wish: 'Build a server endpoint.', answer: 'I can explain the change.' };
+    expect(readPageEditorSessionTurn(completed, transcript)).toMatchObject(expected);
+    expect(prepareTranscriptMessageBody(finalMessage).text).toBe('I can explain the change.\n\nBuild a server endpoint.');
+    const next = { ...session, latestTurnId: 'new-turn', sessionTurns: { ...session.sessionTurns, latestTurnId: 'new-turn',
+        turns: [...session.sessionTurns.turns, { turnId: 'new-turn', agentId: 'codex', status: 'in_progress', startedAt: 21, updatedAt: 21 }] } } as const;
+    expect(readPageEditorSessionTurn(next, transcript)).toMatchObject({ state: 'working', answer: null });
+    expect(readPageEditorSessionTurn(next, transcript)?.wish).toBeUndefined();
+    expect(readPageEditorSessionTurn(completed, transcript)).toMatchObject(expected);
+
+    for (const text of [
+        'This needs code.', '> <needs_code>A quoted page.</needs_code>',
+        '```xml\n<needs_code>Example</needs_code>\n```',
+        '```xml\n<needs_code>Unclosed example</needs_code>',
+        '<needs_code>Incomplete', '<needs_code>Not final</needs_code>\nMore text.',
+    ]) {
+        expect(readPageEditorSessionTurn(completed, [{ ...finalMessage, text }])).toMatchObject({ state: 'done', answer: text });
+    }
+    expect(readPageEditorSessionTurn(completed, [{ ...finalMessage, isThinking: true }])?.wish).toBeUndefined();
+    expect(readPageEditorSessionTurn(completed, [{ ...finalMessage, kind: 'user-text' }])?.wish).toBeUndefined();
+    const toolResult: ToolCallMessage = {
+        kind: 'tool-call', id: 'tool-result', localId: null, seq: 13, createdAt: 13, children: [],
+        tool: { name: 'read-page', state: 'completed', input: {}, createdAt: 11,
+            startedAt: 12, completedAt: 13, description: null, result: finalMessage.text },
+    };
+    expect(readPageEditorSessionTurn(completed, [toolResult])).toMatchObject({ state: 'done', answer: null });
+    expect(readPageEditorSessionTurn(completed, [{ ...finalMessage, seq: 12 }])?.wish).toBeUndefined();
 });

@@ -35,3 +35,6 @@ export function readSessionInputPromptTitleTextV1(text: string): string {
   }
   return remaining.replace(/\s+/gu, ' ').trim();
 }
+
+export const PAGE_EDITOR_NEEDS_CODE_OPEN = '<needs_code>';
+export const PAGE_EDITOR_NEEDS_CODE_CLOSE = '</needs_code>';

@@ -168,6 +168,8 @@ export type PageEditorAgentTurn = Readonly<{
     state: 'working' | 'done' | 'stopped' | 'needsCode';
     currentStep: string | null;
     answer: string | null;
+    wish?: string;
+    pageAddress?: string;
 }>;
 
 export type PageEditorView = Readonly<{
