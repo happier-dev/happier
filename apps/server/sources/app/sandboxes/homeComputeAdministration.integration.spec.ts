@@ -230,7 +230,10 @@ it('lists old terminal records and leases, but skips a deletion that finishes du
     }))));
 });
 
-it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible until reconciliation says %s', async final => {
+it.each([
+    { connectionState: 'paused', final: 'blocked' },
+    { connectionState: 'draining', final: 'absent' },
+] as const)('keeps inventory and pending deletes on a $connectionState connection until $final', async ({ connectionState, final }) => {
     const home = await openHome();
     const provider = { pluginId: 'happier.machine.boat', localId: 'boat' };
     const id = 'bx_23456789';
@@ -238,6 +241,8 @@ it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible u
     const cursors: (string | null)[] = [];
     let labels: Record<string, string> | undefined;
     let includeLabels = false;
+    const rentedNativeId = 'bx_pqrstuvw';
+    const rentedManagedId = randomUUID();
     let operationStatus: 'pending' | 'blocked' | 'absent' = 'pending';
     let omitFromList = false;
     let reconciliations = 0;
@@ -251,6 +256,7 @@ it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible u
             return Response.json({ ok: true, type: 'sandboxes', sandboxes: cursor
                 ? (omitFromList ? [] : [{ id, state: 'ready', labels }])
                 : [{ id: 'bx_abcdefgh', state: 'ready' },
+                    { id: rentedNativeId, state: 'ready', labels: { ...labels, 'happier-managed-id': rentedManagedId } },
                     { id: 'bx_jkmnpqrs', state: 'ready', labels: { ...labels, 'happier-home-id': 'another-home' } }],
                 pageInfo: { hasMore: !cursor, nextCursor: cursor ? null : 'boat-cursor' } });
         }
@@ -275,6 +281,11 @@ it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible u
     expect(await home.connect({ provider })).toMatchObject({ status: 200 });
     const providerId = (await home.read()).providers[0]!.entry.id;
     labels = { 'happier-home-id': homeId, 'happier-compute-connection-id': providerId, 'happier-managed-id': 'boat-leftover' };
+    await db.hostedSandboxLease.create({ data: {
+        managedMachineId: rentedManagedId, accountId: home.owner.id, provider: providerId,
+        providerResourceId: rentedNativeId, resourceTier: 'standard', reservedCredits: 0, includedReservedCredits: 0,
+        fenceToken: randomUUID(), status: 'running', expiresAt: new Date(Date.now() + 60_000),
+    } });
     const worker = startHostedPresetWorker({ redisEnabled: false, serverRole: 'all', fetch: nativeFetch });
     workers.push(worker);
     await worker.settled();
@@ -290,8 +301,15 @@ it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible u
     expect(await remove()).toMatchObject({ status: 409, body: { code: 'inventory_ownership_mismatch' } });
     expect(headers).toEqual([]);
     includeLabels = true;
+    const { revision, providers } = await home.read();
+    const setState = async () => {
+        expect(await home.owner.post('/v1/home/compute/providers/set', { expectedRevision: revision,
+            providers: providers.map(({ entry }) => ({ ...entry, state: connectionState })) })).toMatchObject({ status: 200 });
+    };
+    if (connectionState === 'paused') await setState();
     const pending = { status: 409, body: { code: 'inventory_delete_pending' } };
     expect(await remove()).toMatchObject(pending);
+    if (connectionState === 'draining') await setState();
     const list = (includeInventoryDeleteStatus?: true) => home.owner.post('/v1/home/compute/machines/list',
         { includeInventory: true, ...(includeInventoryDeleteStatus ? { includeInventoryDeleteStatus } : {}) });
     const item = { nativeId: id, managedId: 'boat-leftover' };
@@ -320,6 +338,7 @@ it.each(['blocked', 'absent'] as const)('keeps accepted Boat deletions visible u
     operationStatus = final;
     await pass(now + HOME_COMPUTE_INVENTORY_PERIOD_MS);
     expect(reconciliations).toBe(3);
+    expect(cursors).toEqual([null, 'boat-cursor', null, 'boat-cursor', null, 'boat-cursor']);
     expect(headers).toEqual([id]);
     expect(await events()).toHaveLength(1);
     if (final === 'blocked') {

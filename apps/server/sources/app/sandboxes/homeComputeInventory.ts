@@ -41,8 +41,8 @@ const matchesOperation = (left: Item, right: Item) => matchesItem(left, right) &
     && right.deletion?.kind === 'pending' && sameStrictJsonValue(left.deletion.operation, right.deletion.operation);
 type Slots = ReturnType<typeof readHomeComputeProviderSlots>;
 
-function activeConnections(slots: Slots, teamId: string | null): Connection[] {
-    return slots.flatMap(({ entry, hasKey }) => entry?.state === 'active' && hasKey ? [{ entry, teamId }] : []);
+function inventoryConnections(slots: Slots, teamId: string | null): Connection[] {
+    return slots.flatMap(({ entry, hasKey }) => entry && hasKey ? [{ entry, teamId }] : []);
 }
 
 async function resolveInventoryProvider(connection: Connection) {
@@ -79,7 +79,7 @@ export async function readHomeComputeInventoryInTx(
     const homeId = await readCurrentServerIdentityId(process.env);
     if (!homeId) return [];
     const scope = teamId ? { kind: 'team' as const, teamId } : { kind: 'home' as const, env: await readHomeEffectiveEnv({ tx }) };
-    const connections = activeConnections(await readComputeProviderSlotsInTx(tx, scope), teamId ?? null);
+    const connections = inventoryConnections(await readComputeProviderSlotsInTx(tx, scope), teamId ?? null);
     const keys = (await Promise.all(connections.map(async connection =>
         await resolveInventoryProvider(connection) ? { key: cacheKey(homeId, connection), providerId: connection.entry.id } : null
     ))).flatMap(connection => connection ? [connection] : []);
@@ -150,7 +150,7 @@ export async function deleteHomeComputeInventoryResource(
     const { homeId, providerInventory: { teamId, providerId, nativeId, managedId } } = input;
     const opened = await inReadSnapshot(async tx => {
         const scope = teamId ? { kind: 'team' as const, teamId } : { kind: 'home' as const, env: options.env };
-        const connection = activeConnections(await readComputeProviderSlotsInTx(tx, scope), teamId ?? null)
+        const connection = inventoryConnections(await readComputeProviderSlotsInTx(tx, scope), teamId ?? null)
             .find(({ entry }) => entry.id === providerId);
         if (!connection) return null;
         const client = await resolveInventoryProvider(connection);
@@ -221,8 +221,8 @@ export async function runHomeComputeInventoryPass(input: Pass): Promise<number> 
     const { env, connections } = await inReadSnapshot(async tx => {
         const env = await readHomeEffectiveEnv({ tx });
         const teams = await readTeamComputeProviderSlotsInTx(tx);
-        return { env, connections: [...activeConnections(readHomeComputeProviderSlots(env), null),
-            ...[...teams].flatMap(([teamId, slots]) => activeConnections(slots, teamId))] };
+        return { env, connections: [...inventoryConnections(readHomeComputeProviderSlots(env), null),
+            ...[...teams].flatMap(([teamId, slots]) => inventoryConnections(slots, teamId))] };
     });
     const supported = (await Promise.all(connections.map(async connection => {
         const client = await resolveInventoryProvider(connection);
