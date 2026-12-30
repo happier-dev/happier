@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { afterEach, expect, it, vi } from 'vitest';
+import { configuration } from '@/configuration';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
@@ -781,7 +782,7 @@ it('applies admitted Project defaults and preserves Team content audience throug
     } });
     phase = 'template_preview';
     const credentialed = createCliActionExecutorFromCredentials({ credentials, ...deps,
-        serverId: 'home', serverIdentityId: 'home', serverApiUrl: 'https://home.test',
+        serverId: configuration.activeServerId, serverIdentityId: 'home', serverApiUrl: 'https://home.test',
         pluginActionExecutionOwner: 'current_process', savedSecretOperationContext: operation,
         actionsSettingsProvider: { getActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1 }) } });
     const executedPreview = await credentialed.execute('deployments.templates.instantiate', { ...input, mode: 'preview' },
