@@ -22,6 +22,7 @@ import { readSessionListRowsForServerId } from '@/sync/domains/session/listing/s
 import { useSessionListRowsByServerId, useWorkspaceRefs } from '@/sync/store/hooks';
 import { t } from '@/text';
 import { formatAppDataBytes } from '@/utils/datetime/formatAppDataBytes';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { listSessionFolders } from '@/utils/sessions/recentPaths';
 
 export type CloudComputerFacts = Readonly<{ name: string; size?: HomeComputeSizeV1; machineId?: string }>;
@@ -108,7 +109,9 @@ function CloudComputerFiles(props: Readonly<{ serverId: string | null; computer:
 
 export function CloudComputerFilesGroup(props: React.PropsWithChildren<Readonly<{ computer: CloudComputerFacts }>>) {
     const { name, size } = props.computer;
-    return <ItemGroup title={name} {...(size ? { description: cloudComputerSizeText(size), descriptionPlacement: 'inline' as const } : {})}>{props.children}</ItemGroup>;
+    // The size is a fact of the choice, not a note: a phone keeps it, under the name.
+    const phone = useDeviceType() === 'phone';
+    return <ItemGroup title={name} {...(size ? { description: cloudComputerSizeText(size), descriptionPlacement: phone ? 'below' as const : 'inline' as const } : {})}>{props.children}</ItemGroup>;
 }
 
 /** The files of a computer that is off can't be read, and asking for them wakes nothing. Only its Start is offered here: another page would leave the question. */
