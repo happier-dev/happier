@@ -280,7 +280,7 @@ export const en = {
         title: "Automations",
         startsHere: 'Starts here',
         info: 'What starts from this session, and what writes into it.',
-        saveFailed: 'Could not save this trigger. Your changes are still here.',
+        saveFailed: 'Couldn’t save this. Your changes are still here.',
         mcpWebhookRemovalUnconfirmed: 'MCP webhook removal couldn’t be confirmed. The old subscription may still be active. Revoke it at the MCP provider.',
         githubWebhookRemovalUnconfirmed: 'The webhook couldn’t be deleted at GitHub. Delete it there in the repository’s settings, under Webhooks.',
         gscAccessWithdrawalUnconfirmed: 'Couldn’t confirm that the old Search Console access has ended. You can remove it in your Google Account, but that also stops your other Search Console schedules.',

@@ -162,7 +162,7 @@ const biCopy = {
     hostedBrokerCopyPublicKey: 'Copy public key',
     hostedBrokerUsePackage: 'Use enrollment package',
     hostedBrokerReplacePackage: 'Enter a replacement enrollment package from your broker operator, or leave this blank to keep the current package.',
-    hostedBrokerSignerUnavailable: 'Open the installed Happier app on the device enrolled to sign for this View.',
+    hostedBrokerSignerUnavailable: 'To do this, open the Happier app installed on the device you set up for Happier Cloud.',
     hostedBrokerPackageInvalid: 'Check the enrollment package and this View’s source with your operator.',
     hostedResultUnavailable: 'This Data View result is unavailable.',
     hostedResultFailed: 'Couldn’t open the Data View result.',
