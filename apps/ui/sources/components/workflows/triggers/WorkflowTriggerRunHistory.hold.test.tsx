@@ -91,6 +91,11 @@ let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
 let available = isAppliedActiveServerRuntimeAvailable();
 
+function automationRunDetailReads(pathname: string) {
+  return home.requests.filter(request => request.method === 'GET'
+    && new URL(request.path, request.serverUrl).pathname === pathname);
+}
+
 function runDetailBody(
   run: ReturnType<typeof createWorkflowRunSummaryFixture>,
   stored: Awaited<ReturnType<typeof createWorkflowRunListStorageFixture>>,
@@ -1443,10 +1448,10 @@ it('distinguishes locked, absent and readable generic Event content in expanded 
   const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
   const row = (kind: typeof samples[number]) => `session-work-trigger-history:hourly-disposition:${kind}`;
   await waitForHomeGovernance(() => expect(screen.findByTestId(`${row('locked')}-toggle`)).not.toBeNull());
-  expect(samples.flatMap(kind => home.requestsFor(detailRoute(kind)))).toEqual([]);
+  expect(samples.flatMap(kind => automationRunDetailReads(detailRoute(kind)))).toEqual([]);
   for (const kind of samples) await screen.pressByTestIdAsync(`${row(kind)}-toggle`);
   await waitForHomeGovernance(() => {
-    for (const kind of samples) expect(home.requestsFor(detailRoute(kind))).toHaveLength(1);
+    for (const kind of samples) expect(automationRunDetailReads(detailRoute(kind))).toMatchObject([{ serverId }]);
     const locksIn = (kind: typeof samples[number]) => screen.findByTestId(row(kind))?.findAll(
       node => typeof node.type === 'string' && node.props.children === t('workflows.events.contentLocked'));
     expect(locksIn('locked')?.length).toBeGreaterThan(0);
@@ -1563,5 +1568,5 @@ it('says which file each arrival brought and opens it once across refreshes', as
   expect(screen.getTextContent()).not.toContain('sealed.pdf');
   await act(async () => { publishHomeAccountChange(serverId, [buildAutomationTriggerDispositionChangeEntityIdV1(triggerId)], { changeKinds: ['automation'] }); });
   await flushHookEffects({ cycles: 4 });
-  for (const { runId } of files) expect(home.requestsFor(detailRoute(runId))).toHaveLength(1);
+  for (const { runId } of files) expect(automationRunDetailReads(detailRoute(runId))).toMatchObject([{ serverId }]);
 });
