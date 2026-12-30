@@ -967,8 +967,13 @@ export function parseClaudeScreenState(rawText: string, context?: ClaudeScreenPa
   const nativeQuestionPresentation = parseClaudeNativeQuestionScreen(text);
   const autoModeSafetyDialogVisible = /^\s*Auto mode can't check actions in this session\s*$/imu.test(selectionText)
     && /enter to stay in auto mode \u00b7 shift\+tab to leave for accept edits mode and stop \u00b7 esc to cancel/iu.test(selectionTail);
+  // A lone unindexed row without a heading can prevent a stale answer, but cannot
+  // establish a new app attention request on its own.
+  const hasSelectionEvidence = choices.some((block) => (
+    block.presentation.kind === 'indexed' || block.hasValidOptions || block.heading.length > 0
+  ));
   const unrecognizedConfirmationDialogVisible = autoModeSafetyDialogVisible || clippedWorkspaceTrustExit || securityNotesContinuation !== null || (
-    (choices.length > 0 || NUMBERED_SELECTION_OPTION.test(
+    (hasSelectionEvidence || NUMBERED_SELECTION_OPTION.test(
       selectionStart === null ? selectionText : selectionLines.slice(Math.max(0, selectionStart)).join('\n'),
     ))
     && !rewindSelectionVisible

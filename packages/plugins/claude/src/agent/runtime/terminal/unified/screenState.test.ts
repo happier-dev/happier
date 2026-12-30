@@ -870,12 +870,14 @@ describe('Claude menu ownership', () => {
     expect(state.composerContent).toBe('The draft\ncontinues');
   });
 
-  it('does not reoffer a quoted unindexed menu over a cropped foreground chooser without cursor data', () => {
+  it.each([
+    { shape: 'a heading and one option', current: ['Proceed with the next step?', '   ❯ Continue now'] },
+    { shape: 'one option and a footer', current: ['   ❯ Continue now', '', 'Enter to confirm · Esc to cancel'] },
+  ])('does not reoffer quoted unindexed choices over $shape without cursor data', ({ current }) => {
     const state = parseClaudeScreenState([
       '● An example menu:',
       '  Reset conversation cache?', '  ❯ Not now', '    Yes, reset it', '',
-      'Enter to confirm · Esc to cancel', '────────────────────',
-      'Proceed with the next step?', '   ❯ Continue now',
+      'Enter to confirm · Esc to cancel', '────────────────────', ...current,
     ].join('\n'));
     expect(state.visibleDialogSelection).toBeNull();
     expect(state.unrecognizedConfirmationDialog).toBeNull();
