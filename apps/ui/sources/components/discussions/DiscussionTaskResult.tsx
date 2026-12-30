@@ -63,7 +63,7 @@ export function DiscussionTaskResult(props: Readonly<{
     onReply?: () => void;
 }>) {
     const testID = `session-discussion-task-result-${props.messageId}`;
-    return <SurfaceCard testID={testID} style={props.outdent ? [styles.card, { marginLeft: -props.outdent }] : styles.card}>
+    return <SurfaceCard testID={testID} style={props.outdent ? [styles.card, { marginLeft: -props.outdent, width: 'auto' as const }] : styles.card}>
         <DiscussionTaskEyebrow testID={`${testID}-task`} title={props.title} />
         <DiscussionTaskResultWords testID={`${testID}-result`} words={props.words} lines={RESULT_LINES} />
         {props.onOpen || props.onReply ? <View style={styles.actions}>
