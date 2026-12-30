@@ -4,7 +4,7 @@ import { RpcError } from '@happier-dev/protocol/rpcErrors';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { registerPermissionModeMessageQueueBinding, type InFlightSteerController, type SteerConfigDelta } from './bindModeQueue';
 import { withSessionInputAuthorityV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
-import { nativePendingVerifiedPresentOwner } from '@/api/types';
+import { nativePendingVerifiedPresentWriter } from '@/api/types';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import { createUnsettledReplaySeedRetirement } from '../replaySeed/unsettledReplaySeedRetirement';
 import type { ApiSessionClient } from '@/api/session/sessionClient';
@@ -848,7 +848,7 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
   it('hands the present owner proof on with the owner\'s own steer and with no other', async () => {
     const { session, emitUserMessage } = createSessionHarness();
     const { queue } = createQueue();
-    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentOwner]?: true }>) => {});
+    const steerText = vi.fn(async (_text: string, _meta?: Readonly<{ localId?: string | null; [nativePendingVerifiedPresentWriter]?: 'owner' | 'editor' }>) => {});
     registerPermissionModeMessageQueueBinding({
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
       inFlightSteer: { isTurnInFlight: () => true, supportsInFlightSteer: () => true, steerText,
@@ -858,12 +858,12 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
     const meta = { happierInputAuthorityV1: { v: 1, producer: 'cli', caller: { kind: 'host' },
       permission: { admittedPermissionCeiling: 'default' } } };
 
-    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentOwner]: true });
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', meta, [nativePendingVerifiedPresentWriter]: 'owner' });
     emitUserMessage({ content: { text: 'theirs' }, localId: 'guest', meta });
     await vi.waitFor(() => expect(steerText).toHaveBeenCalledTimes(2));
 
-    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentOwner]]))
-      .toEqual([['owner', true], ['guest', undefined]]);
+    expect(steerText.mock.calls.map(([, sent]) => [sent?.localId, sent?.[nativePendingVerifiedPresentWriter]]))
+      .toEqual([['owner', 'owner'], ['guest', undefined]]);
   });
 
   it('queues the present owner proof with a materialized input that has no causal permission metadata', async () => {
@@ -873,10 +873,10 @@ describe('registerPermissionModeMessageQueueBinding (in-flight steer)', () => {
       session, queue, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => {},
     });
 
-    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', [nativePendingVerifiedPresentOwner]: true });
+    emitUserMessage({ content: { text: 'mine' }, localId: 'owner', [nativePendingVerifiedPresentWriter]: 'owner' });
     const input = await queue.waitForMessagesAndGetAsString();
     expect(input?.message.localId).toBe('owner');
-    expect(input?.message[nativePendingVerifiedPresentOwner]).toBe(true);
+    expect(input?.message[nativePendingVerifiedPresentWriter]).toBe('owner');
   });
 
   it('steers a completion-only structured message as its tagged notification text', async () => {

@@ -1,4 +1,4 @@
-import { claimedPendingInputOriginal, nativePendingVerifiedPresentOwner, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, quietClaimedFollowReport, type Metadata, type PermissionMode, type UserMessage } from '@/api/types';
 import { makeHappierAuthoredPromptTextInertForSession } from '@/agent/runtime/prompt/happierAuthoredPromptText';
 import { readPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messages/structured/sessionAttachmentsInputV1';
@@ -481,8 +481,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       localId,
       ...(pendingProviderAction === 'send' && requestedAction?.kind === 'enqueue' ? { opensPendingDrain: true as const } : {}),
       ...(nobodyTyped ? { nobodyTyped: true as const } : {}),
-      ...(message[nativePendingVerifiedPresentOwner] === true
-        ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+      ...(message[nativePendingVerifiedPresentWriter]
+        ? { [nativePendingVerifiedPresentWriter]: message[nativePendingVerifiedPresentWriter] } : {}),
       ...queuedPromptIdentityFields,
       ...(structuredInput ? { structuredInput } : {}),
       ...(forgeEvidence ? { forgeEvidence } : {}),
@@ -904,8 +904,8 @@ export function registerPermissionModeMessageQueueBinding(opts: {
               localId,
               ...queuedPromptIdentityFields,
               ...(requestedAction?.kind === 'steer_now' ? { steerTiming: 'immediate' as const } : {}),
-              ...(queuedPrompt[nativePendingVerifiedPresentOwner] === true
-                ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+              ...(queuedPrompt[nativePendingVerifiedPresentWriter]
+                ? { [nativePendingVerifiedPresentWriter]: queuedPrompt[nativePendingVerifiedPresentWriter] } : {}),
               ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
               ...(actionRequestAttributionV1 ? { actionRequestAttributionV1 } : {}),
               ...(preparedDispatch.structuredInput ? { structuredInput: preparedDispatch.structuredInput } : {}),

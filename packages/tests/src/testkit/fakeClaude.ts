@@ -48,6 +48,8 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   captureEnvironmentKeys: readonly string[];
   /** Record the native executable and environment names before setting fixture variables. */
   captureNativeLaunch?: boolean;
+  /** Send native OAuth inference to this test's vendor stand-in. */
+  nativeOAuthInferenceUrl?: string;
   logFullStdin: boolean;
   scenario?: string;
   mcpAskTool?: string;
@@ -74,6 +76,10 @@ export async function createIsolatedFakeClaudeControlShim(params: Readonly<{
   const controlledEnvironment = {
     ...(params.captureNativeLaunch ? { HAPPIER_E2E_FAKE_CLAUDE_RECORD_MCP_SERVER_NAMES: '1' } : {}),
     HAPPIER_E2E_FAKE_CLAUDE_LOG: logPath,
+    ...(params.nativeOAuthInferenceUrl ? {
+      HAPPIER_E2E_FAKE_CLAUDE_INFERENCE_URL: params.nativeOAuthInferenceUrl,
+      HAPPIER_E2E_FAKE_CLAUDE_REQUIRE_NATIVE_OAUTH: '1',
+    } : {}),
     ...(params.invocationId === undefined ? {} : { HAPPIER_E2E_FAKE_CLAUDE_INVOCATION_ID: params.invocationId }),
     HAPPIER_E2E_FAKE_CLAUDE_LOG_FULL_STDIN: params.logFullStdin ? '1' : '0',
     HAPPIER_E2E_FAKE_CLAUDE_CAPTURE_ENV_KEYS: params.captureEnvironmentKeys.join(','),

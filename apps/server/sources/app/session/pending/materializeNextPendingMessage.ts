@@ -1,4 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
+
+import { resolveSessionAccessForOperation } from '@/app/session/access/sessionAccess';
+import { teamReachAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { HomeCloudRequester } from '../cloud/homeCloudRequester';
 import { homeCloudPendingRequester, readHomeCloudPendingRequester } from './homeCloudPendingRequester';
 import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/sessionMachineStoredContent';
@@ -520,7 +523,24 @@ async function materializeNextPendingMessagePublicationsInTx(
     }
     await acquireSessionAccountCursorLocksInTx(params.tx, [params.sessionId]);
     const result = await materializePendingTargetInTx({ ...params, targetExecutionRunId, expectedSidechainId });
-    if (!result.ok || targetExecutionRunId === null) return result;
+    if (!result.ok) return result;
+    if (targetExecutionRunId === null) {
+        if (!result.didMaterialize || 'kind' in params.publisherAuthority) return result;
+        const receipt = result.message.inputAdmissionReceipt;
+        if (receipt?.issuer !== 'authenticatedAccount' || receipt.sessionRelationship !== 'sharedEditor'
+            || receipt.verifiedPresentUser !== true) return result;
+
+        // Only the native claim projects current steering access. The stored receipt still records who sent it.
+        const decision = await resolveSessionAccessForOperation(params.tx, {
+            accountId: receipt.actorAccountId,
+            sessionId: params.sessionId,
+            authentication: teamReachAuthentication(),
+            capability: 'submitAgentInput',
+        });
+        if (decision.status === 'allowed') return result;
+        const { verifiedPresentUser: _verifiedPresentUser, ...admissionReceipt } = receipt;
+        return { ...result, message: { ...result.message, inputAdmissionReceipt: admissionReceipt } };
+    }
     // Session invalidation keeps main counters; only the exact consumer receives Run counts.
     const where = { sessionId: params.sessionId, targetExecutionRunId, status: "queued" as const, AND: ordinaryPendingMessageWhere() };
     const { pendingCount, pendingBlockedCount } = await readPendingQueueCountsInTx(params.tx, {

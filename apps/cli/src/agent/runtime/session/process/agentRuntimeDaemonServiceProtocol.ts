@@ -403,7 +403,8 @@ const TurnAdmissionAuthorizeOperationSchema = z.strictObject({
   sealedGitIdentityV1: z.optional(z.string()),
   /** Nobody sent a message for this turn now, so the Session's own process keeps the turn's Git name. */
   keepsGitName: z.optional(z.literal(true)),
-  fromPendingInput: z.optional(z.literal(true)),
+  /** The native claim verified the present owner (true) or a present editor with current steering access. */
+  fromPendingInput: z.optional(z.union([z.literal(true), z.literal('editor')])),
 });
 
 /** Whether access to a Run's own directly shared model was withdrawn, asked before its next message. */

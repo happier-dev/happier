@@ -2049,7 +2049,7 @@ it.each([
 });
 
 it.each([
-  { name: 'another sender in a Session using a Direct model', directModel: true, sender: 'shared-editor' },
+  { name: 'a shared editor in a Session using a Direct model', directModel: true, sender: 'shared-editor' },
   { name: 'the owner using their own login alongside a Direct request-auth purpose', directModel: false, sender: 'requester' },
 ] as const)('Direct sign-in refusal restart authority preserves ordinary delivery for $name', async ({ directModel, sender }) => {
   const { createRequesterHopAccount } = await import('@/testkit/auth/requesterHop');
@@ -2105,12 +2105,13 @@ it.each([
     directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
     sourcePresentation: { kind: 'connected_service', service }, connectedServiceSelections: [], providerModels: [],
   });
+  let resources: readonly typeof available[] = [available];
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, data, options) => {
     if (new URL(String(url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) return post(url, data, options);
     expect(TeamCredentialResourceDiscoverInputV1Schema.parse(data)).toMatchObject({ resourceIds: [resourceId], teamIds: [teamId] });
     expect(options?.headers?.Authorization).toBe(`Bearer ${credentials.token}`);
-    return { status: 200, data: { resources: [available], failures: [], nextCursor: null } };
+    return { status: 200, data: { resources, failures: [], nextCursor: null } };
   });
 
   // This fixture represents the runner with the test process's PID.
@@ -2124,7 +2125,8 @@ it.each([
     processStartTimeMs: h.runner.processStartTimeMs, processCommandHash: h.runner.processCommandHash,
   });
 
-  function send(inputId: string, userMessageSeq: number, accountId: string) {
+  function send(inputId: string, userMessageSeq: number, accountId: string,
+    fromPendingInput: true | 'editor' | undefined = accountId === signInAccount.accountId ? true : undefined) {
     const actionRequestAttributionV1 = deriveSessionInputActionRequestAttributionV1({
       requestRef: inputId, persona: { serverId: signInAccount.serverId, sessionId: h.sessionId }, messageRole: 'user', origin: null,
       inputAdmissionReceipt: { v: 1, issuer: 'authenticatedAccount', actorAccountId: accountId,
@@ -2132,7 +2134,7 @@ it.each([
     });
     expect(actionRequestAttributionV1?.requester).toMatchObject({ accountId });
     return h.dispatch({ kind: 'turn.admission.authorize', requestId: inputId, keepsGitName: true,
-      ...(accountId === signInAccount.accountId ? { fromPendingInput: true as const } : {}),
+      ...(fromPendingInput ? { fromPendingInput } : {}),
       witness: { turnId: inputId, inputId, userMessageSeq, userMessageSeqs: [userMessageSeq], actionRequestAttributionV1 } });
   }
   const admitted = { ok: true, result: { kind: 'turn.admission', status: 'admitted' } };
@@ -2154,6 +2156,14 @@ it.each([
   const directMaterialPath = teamCredentialDirectMaterialPathV1({ teamId, resourceId });
 
   await expect(send('next-send', 2, sender)).resolves.toMatchObject(admitted);
+  if (directModel) {
+    await expect(send('mismatched-owner-proof', 3, sender, true)).resolves.toMatchObject(admitted);
+    const withdrawn = { ok: true, result: { kind: 'turn.admission', status: 'denied', reason: 'access_removed', credentialScope: 'team' } };
+    resources = [{ ...available, mayReceiveDirect: false, allowedRoutes: ['brokered'] }];
+    await expect(send('recipient-grant-withdrawn', 4, sender, 'editor')).resolves.toMatchObject(withdrawn);
+    resources = [];
+    await expect(send('lender-deleted-share', 5, sender, 'editor')).resolves.toMatchObject(withdrawn);
+  }
   expect(kill.mock.calls.filter(([pid, signal]) => Math.abs(pid) === process.pid && signal !== 0)).toEqual([]);
   expect([...vi.mocked(axios.get).mock.calls, ...vi.mocked(axios.post).mock.calls]
     .filter(([url]) => new URL(String(url)).pathname === directMaterialPath)).toEqual([]);

@@ -1,5 +1,5 @@
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
-import type { NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import type { NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { MachineInstallationXWingKeySignatureV1Schema, MachineInstallationXWingPublicKeySchema } from '@happier-dev/protocol/machines/identity/installationKeySchemas';
 import { MachineInstallationStoredBindingSchema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { z } from 'zod/mini'
@@ -598,7 +598,7 @@ export const UserMessageSchema = lazyZodSchema(() => z.looseObject({
   meta: z.optional(MessageMetaSchema)
 }))
 
-export { nativePendingVerifiedPresentOwner, type NativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+export { nativePendingVerifiedPresentWriter, type NativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 // The Home original from this live Pending claim, carried only inside this host.
 export const claimedPendingInputOriginal = Symbol('claimedPendingInputOriginal');
 // Home's effective delivery for a claimed signed wake, local to this host.
@@ -608,7 +608,7 @@ export type ClaimedPendingInputOriginal = Readonly<{
   readOriginal: (socket: unknown) => import('./session/pendingQueueV2Transport').PendingQueueMaterializedMessage | undefined;
 }>;
 
-export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentOwner & Readonly<{
+export type UserMessage = z.infer<typeof UserMessageSchema> & NativePendingPresentWriter & Readonly<{
   [claimedPendingInputOriginal]?: ClaimedPendingInputOriginal;
   [quietClaimedFollowReport]?: true;
   pendingTogetherTurnSignal?: AbortSignal;

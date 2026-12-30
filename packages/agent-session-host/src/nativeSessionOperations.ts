@@ -67,7 +67,7 @@ import type { RuntimeExactProviderInputOutcome } from './providerInputOutcome.js
 import { isForegroundTurnRuntimeTranscriptEvent } from './runtimeTranscriptScope.js';
 import { AGENT_TURN_OUTPUT_LIMIT, AGENT_TURN_OUTPUT_LIMIT_PREVIEW, SessionRuntimeFailureCauseV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { INPUT_STOPPED_BEFORE_READ, INPUT_STOPPED_DELIVERY_UNCERTAIN, STEER_REQUIRES_OWN_TURN } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentOwner, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
+import { createRuntimeTurnFailureAlreadySurfacedError, nativePendingVerifiedPresentWriter, RuntimeInputRejectionError, type RuntimeConfigUpdateOutcomeV1, type RuntimeRollbackBoundaryObservation, type RuntimeSteerCandidate, type RuntimeTurnCompletionOptions, type RuntimeTurnPromptMeta } from './runtimeTurnOperations.js';
 import type { SessionControlMetadataProjection } from './sessionControlsMetadata.js';
 import { normalizeAvailableCommands, type SlashCommandDetail } from './slashCommands.js';
 
@@ -2347,10 +2347,10 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                         const signal = admissionAbortController.signal;
                         host.logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity, phase: 'turn_authorization_requested' });
                         try {
+                            const verifiedPresentPendingInput = meta?.[nativePendingVerifiedPresentWriter];
                             const result = await authorizeNewTurn(
                                 admissionWitness,
-                                Object.freeze({ signal, ...(meta?.[nativePendingVerifiedPresentOwner] === true
-                                    ? { verifiedPresentOwnerPendingInput: true as const } : {}) }),
+                                Object.freeze({ signal, ...(verifiedPresentPendingInput ? { verifiedPresentPendingInput } : {}) }),
                             );
                             signal.throwIfAborted();
                             host.logger.infoFile('[NativeAgentSession] Turn phase', { ...phaseIdentity,
@@ -2496,7 +2496,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                             : undefined,
                     );
                     meta?.onBeforeProviderSend?.();
-                    result = await session.send(meta?.[nativePendingVerifiedPresentOwner] === true
+                    result = await session.send(meta?.[nativePendingVerifiedPresentWriter] === 'owner'
                         ? { ...request, verifiedPresentOwner: true }
                         : request);
                     host.logger.infoFile('[NativeAgentSession] Turn phase', {
@@ -2616,7 +2616,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 );
                 result = await session.send({
                     ...request,
-                    ...(meta?.[nativePendingVerifiedPresentOwner] === true ? { verifiedPresentOwner: true } : {}),
+                    ...(meta?.[nativePendingVerifiedPresentWriter] === 'owner' ? { verifiedPresentOwner: true } : {}),
                     ...(meta?.steerTiming ? { steerTiming: meta.steerTiming } : {}),
                 });
             } catch (error) {

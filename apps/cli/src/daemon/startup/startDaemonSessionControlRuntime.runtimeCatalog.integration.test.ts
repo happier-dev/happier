@@ -1,4 +1,6 @@
 import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
+import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceCatalogEntryV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import type { SessionTeamCredentialBindingIntentListV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { installationRecipientAnswerFixture, installationRecipientFixture, installationXWingFixture } from '../../../../../packages/protocol/src/machines/identity/installationRecipientV1.testkit';
 import { readOwnInstallationRecipient } from '@/daemon/externalActions/openInstalledControllerCodec';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -24624,10 +24626,13 @@ describe('startDaemonSessionControlRuntime', () => {
     });
 
     it.each(['idle', 'transcript-only input after stopped narrator', 'activity observation unavailable', 'remainder capture unavailable', 'active child', 'child exceeds existing budget', 'replacement exceeds observer budget', 'credential retirement',
-        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start', 'Direct renewal replacement starts', 'Direct renewal stops before signal'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
+        'Stop before exit', 'shutdown before exit', 'adopted runner survives', 'native active', 'confirmed native with child', 'native starts during child', 'native active at startup', 'native read failure', 'native report omitted', 'Direct renewal replacement cannot start', 'Direct renewal replacement starts', 'Direct renewal replacement starts on a Team loan', 'Direct renewal refused on a withdrawn Team loan', 'Direct renewal stops before signal'] as const)('finishes a planned refresh after the child is idle, including shutdown respawn (%s)', async (childActivity) => {
         const failedDirectRenewal = childActivity === 'Direct renewal replacement cannot start';
         const stoppedDirectRenewal = childActivity === 'Direct renewal stops before signal';
-        const directRenewal = failedDirectRenewal || stoppedDirectRenewal || childActivity === 'Direct renewal replacement starts';
+        const withdrawnTeamLoan = childActivity === 'Direct renewal refused on a withdrawn Team loan';
+        const teamLoan = withdrawnTeamLoan || childActivity === 'Direct renewal replacement starts on a Team loan';
+        const editorRenewal = teamLoan || childActivity === 'Direct renewal replacement starts';
+        const directRenewal = failedDirectRenewal || stoppedDirectRenewal || editorRenewal;
         const home = await mkdtemp(join(tmpdir(), 'runner-child-restart-'));
         const previousConfiguration = { happyHomeDir: configuration.happyHomeDir,
             deviceLocalSecretKeyFile: configuration.deviceLocalSecretKeyFile };
@@ -24640,6 +24645,7 @@ describe('startDaemonSessionControlRuntime', () => {
                 backendTarget: { kind: 'backend', backendId: 'claude', sourceKind: 'built_in' } } };
         const pendingId = 'send-after-native-refusal';
         const pendingBlocks: unknown[] = [];
+        const teamLoanDiscovery: { data: unknown; authorization: unknown }[] = [];
         let sessionConnectedAccountProcessRuntime: Parameters<typeof startDaemonSessionControlRuntime>[0]['sessionConnectedAccountProcessRuntime'];
         if (directRenewal) {
             const unexpected = async (): Promise<never> => { throw new Error('Unexpected credential operation'); };
@@ -24656,15 +24662,26 @@ describe('startDaemonSessionControlRuntime', () => {
                     disclosedMember: { service, accountId: 'lender-sign-in' },
                 },
             } };
-            const snapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+            const launch = {
                 agentId: 'claude', contributions: registry.contributes,
                 catalogEntry: await registry.acquireAgentCatalogEntry?.('claude') ?? null, bindings: connectedServices,
-            });
+            };
+            const accountSnapshot = resolveQualifiedPurposeBindingSnapshotForAgentSpawn(launch);
+            const accountOrigin = accountSnapshot?.directMaterialOrigins?.[0];
+            if (!accountSnapshot || !accountOrigin) throw new Error('Expected the bundled Claude launch to select the shared native sign-in');
+            const teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | undefined = teamLoan ? [{
+                v: 1, slot: { kind: 'connected_service_purpose', purpose: accountOrigin.purpose },
+                teamId: 'renewal-team', resourceId: accountOrigin.resourceId, expectedResourceRevision: 1, deliveryMode: 'direct',
+            }] : undefined;
+            const snapshot = teamCredentialBindings ? resolveQualifiedPurposeBindingSnapshotForAgentSpawn({
+                ...launch, teamCredentialBindings,
+            }) : accountSnapshot;
             const origin = snapshot?.directMaterialOrigins?.[0];
             if (!snapshot || !origin) throw new Error('Expected the bundled Claude launch to select the shared native sign-in');
             const startedDirectory = join(home, 'workspace');
             await filesystem.mkdir(startedDirectory);
-            tracked.spawnOptions = { ...tracked.spawnOptions!, directory: startedDirectory, approvedNewDirectoryCreation: false };
+            tracked.spawnOptions = { ...tracked.spawnOptions!, directory: startedDirectory, approvedNewDirectoryCreation: false,
+                ...(teamCredentialBindings ? { teamCredentialBindings } : {}) };
             tracked.nativeHomeDirectCredentialResources = [{ resourceId: origin.resourceId, teamId: origin.teamId }];
             const lease = owner.activateSessionPurposeBindings({ sessionId: tracked.happySessionId!, ...snapshot });
             onTestFinished(() => lease.dispose());
@@ -24680,6 +24697,23 @@ describe('startDaemonSessionControlRuntime', () => {
                 return { status: 200, data: { ok: true } };
             });
             onTestFinished(() => post.mockRestore());
+            if (teamLoan) {
+                const available = TeamCredentialResourceCatalogEntryV1Schema.parse({
+                    id: origin.resourceId, teamId: 'renewal-team', displayName: null, resourceRevision: 1,
+                    readiness: { kind: 'available' }, recoveryAction: null, mayBroker: true, mayReceiveDirect: true,
+                    allowedRoutes: ['direct', 'brokered'], directMaterialState: 'current', sessionUsePolicy: 'personal_allowed',
+                    sourcePresentation: { kind: 'connected_service', service }, connectedServiceSelections: [], providerModels: [],
+                });
+                const originalRequest = axios.request.bind(axios);
+                const request = vi.spyOn(axios, 'request').mockImplementation(async options => {
+                    if (new URL(String(options.url)).pathname !== TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1) {
+                        return originalRequest(options);
+                    }
+                    teamLoanDiscovery.push({ data: options.data, authorization: options.headers?.Authorization });
+                    return { status: 200, data: { resources: withdrawnTeamLoan ? [] : [available], failures: [], nextCursor: null } };
+                });
+                onTestFinished(() => request.mockRestore());
+            }
         }
         const trackedSessionsByKey = new Map([[tracked.trackingKey, tracked]]);
         const runtimeRegistry = new ConnectedServiceRuntimeRegistry();
@@ -24945,11 +24979,13 @@ describe('startDaemonSessionControlRuntime', () => {
             const pending = await runner.consumer.waitForNextInput({ abortSignal: runner.inputLifetime.signal });
             expect(pending?.message).toBe(pendingId);
             const dispatch = handlers!.agentRuntimeDaemonServices!.dispatch;
+            const requesterAccountId = editorRenewal ? 'shared-editor' : 'owner-refresh';
             const response = await dispatch(AgentRuntimeDaemonServiceRequestV1Schema.parse({
                 v: 1, context: { token: 'e'.repeat(43), sessionId },
-                operation: { kind: 'turn.admission.authorize', requestId: pendingId, fromPendingInput: true, keepsGitName: true,
+                operation: { kind: 'turn.admission.authorize', requestId: pendingId, keepsGitName: true,
+                    fromPendingInput: editorRenewal ? 'editor' : true,
                     witness: { turnId: 'next-turn', inputId: pendingId, userMessageSeq: 2, userMessageSeqs: [2],
-                        actionRequestAttributionV1: { requestRef: pendingId, requester: { accountId: 'owner-refresh', serverId: 'server-refresh' },
+                        actionRequestAttributionV1: { requestRef: pendingId, requester: { accountId: requesterAccountId, serverId: 'server-refresh' },
                             persona: { sessionId, serverId: 'server-refresh' },
                             origin: { kind: 'session', session: { sessionId, serverId: 'server-refresh' }, messageId: 'transcript-message' } } } },
             }), {
@@ -25029,6 +25065,21 @@ describe('startDaemonSessionControlRuntime', () => {
                 return;
             }
             if (directRenewal) {
+                if (teamLoan) {
+                    const response = await refresh;
+                    expect(teamLoanDiscovery).toEqual([{
+                        data: expect.objectContaining({ resourceIds: ['shared-claude-sign-in'], teamIds: ['renewal-team'] }),
+                        authorization: 'Bearer token-daemon',
+                    }]);
+                    if (withdrawnTeamLoan) {
+                        expect(response).toMatchObject({ ok: true, result: {
+                            kind: 'turn.admission', status: 'denied', reason: 'access_removed', credentialScope: 'team',
+                        } });
+                        expect(signalSent).toBe(false);
+                        expect(executeSpawnSessionRequest).not.toHaveBeenCalled();
+                        return;
+                    }
+                }
                 await expect(refresh).resolves.toMatchObject({ ok: true, result: {
                     kind: 'turn.admission', status: 'denied', reason: 'direct_sign_in_refused_restart',
                 } });

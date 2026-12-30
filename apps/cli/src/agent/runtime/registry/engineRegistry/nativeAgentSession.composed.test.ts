@@ -185,7 +185,7 @@ import {
 import { createNativeAgentSessionServices } from './nativeAgentSessionInteractions';
 import type { UsageObservation } from '@/usage/usageObservation';
 import { buildUsageEventIngestRequest } from '@/usage/buildUsageEventIngestRequest';
-import { isRuntimeTurnFailureAlreadySurfaced, nativePendingVerifiedPresentOwner, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { isRuntimeTurnFailureAlreadySurfaced, nativePendingVerifiedPresentWriter, type RuntimeTurnPromptMeta } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { createPluginTerminalHostService } from '@/plugins/runtime/context/terminalHost';
 import type { SessionClientPort } from '@/api/session/sessionClientPort';
 import { ApiSessionClient } from '@/api/session/sessionClient';
@@ -12824,7 +12824,7 @@ describe('native Agent session host adapter', () => {
             });
             let admitted = read();
             expect(admitted).toMatchObject({ inputId: 'initial', turnId, agentStartCaller: caller, causalPermissionAuthority: ceiling });
-            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first', [nativePendingVerifiedPresentOwner]: true });
+            await runtime.steerInFlightTurn('owner steer without a profile', { localId: 'owner-first', [nativePendingVerifiedPresentWriter]: 'owner' });
             expect(deliveredSteer?.verifiedPresentOwner).toBe(true);
             acceptSteer();
             await lifecycle.drainAcceptedLifecycle();

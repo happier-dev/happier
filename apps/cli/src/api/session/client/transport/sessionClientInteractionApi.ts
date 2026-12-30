@@ -18,7 +18,7 @@ import type {
     Update,
     UserMessage,
 } from '../../../types';
-import { projectNativePendingPresentOwner } from '@happier-dev/agent-session-host/runtimeTurnOperations';
+import { projectNativePendingPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { PendingDeliveryBlockedReason } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import type { PendingClaimCustody } from '@happier-dev/protocol/sessions/messages/pendingDeliveryStatusV1';
 import { claimedPendingInputOriginal, quietClaimedFollowReport, type ClaimedPendingInputOriginal, UserMessageSchema } from '../../../types';
@@ -214,7 +214,13 @@ function readMaterializedPendingUserMessage(params: Readonly<{
     }
     if (!parsed.success) return null;
     const receipt = inputAdmissionReceipt.success ? inputAdmissionReceipt.data : undefined;
-    return { ...parsed.data, ...projectNativePendingPresentOwner(receipt) };
+    return {
+        ...parsed.data,
+        ...projectNativePendingPresentWriter({
+            receipt,
+            attribution: parsed.data.actionRequestAttributionV1,
+        }),
+    };
 }
 
 type ReconciledPendingInput =

@@ -11128,7 +11128,7 @@ describe("pendingMessageService (shared sessions)", () => {
     const runPendingSenderCases = ["owner", "owner-foreign-carrier", "automation", "api-token", "session-runtime", "other-person", "share-link",
         "unsigned-machine", "automation-edit", "signed-owner", "signed-owner-foreign-carrier", "signed-other-person", "signed-agent",
         "signed-automation", "signed-old"] as const;
-    const mainPendingSenderCases = ["owner-foreign-carrier", "signed-owner-foreign-carrier", "other-person", "signed-other-person",
+    const mainPendingSenderCases = ["owner-foreign-carrier", "signed-owner-foreign-carrier", "other-person", "downgraded-editor", "team-sign-in-editor", "signed-other-person",
         "automation", "signed-automation", "unsigned-machine", "signed-old", "approval-result", "approval-result-edit",
         "cli-continuation", "cli-manager", "cli-follow", "legacy-continuation", "legacy-follow", "cli-terminal"] as const;
     it.each([
@@ -11137,7 +11137,12 @@ describe("pendingMessageService (shared sessions)", () => {
     ])(
         "materializes the verified %s sender through Home for %s",
         async (destination, sender) => {
-            harness.resetEnv({ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional", HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: "true" });
+            const teamSignInEditor = sender === "team-sign-in-editor";
+            harness.resetEnv({
+                HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: "optional",
+                HAPPIER_FEATURE_SESSIONS_FOLLOWING__ENABLED: "true",
+                ...(teamSignInEditor ? { HAPPIER_FEATURE_AUTH_LOGIN__KEY_CHALLENGE_ENABLED: "1" } : {}),
+            });
             const protocol = await import("@happier-dev/protocol");
             const { createMaterializedEphemeralRunnerFixture } = await import("@/app/ephemeralRunner/materializedRunner.testkit");
             const { preparePlainAccountApiTokenLabel } = await import("@/testkit/privateLabelFixture");
@@ -11232,12 +11237,34 @@ describe("pendingMessageService (shared sessions)", () => {
             const { AUTHORITY_CEILING_HEADER_V1, resolveInvocationAuthority } = await import("@happier-dev/protocol/actions/invocationAuthority");
             const automationCeiling = { [AUTHORITY_CEILING_HEADER_V1]: "account_automation" };
             let token = fixture.accountToken;
-            if (sender === "other-person" || sender === "signed-other-person") {
+            let collaboratorGrantId: string | undefined;
+            let editorTeamId: string | undefined;
+            const afterTeamRemovalLocalId = teamSignInEditor ? randomUUID() : undefined;
+            const sharedEditor = sender === "other-person" || sender === "downgraded-editor" || teamSignInEditor;
+            if (sharedEditor || sender === "signed-other-person") {
                 const collaborator = await createAccount("run-sender-editor");
                 await db.account.update({ where: { id: collaborator.id }, data: { encryptionMode: "plain" } });
-                await shareSession({ sessionId, ownerId: accountId, participantId: collaborator.id, accessLevel: "edit" });
-                token = await auth.createToken(collaborator.id, undefined,
-                    { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+                if (teamSignInEditor) {
+                    const qualifiedSignIn = { kind: "home_method", methodId: "key_challenge" } as const;
+                    const team = await db.team.create({ data: {
+                        name: `Pending sender ${randomUUID()}`,
+                        authenticationPolicy: { v: 1, mode: "restricted", accepted: [qualifiedSignIn] },
+                    } });
+                    editorTeamId = team.id;
+                    await db.teamMembership.create({ data: { teamId: team.id, accountId: collaborator.id, role: "member" } });
+                    await db.sessionGrant.create({ data: {
+                        principalKind: "team", sessionId, teamId: team.id, accessLevel: "edit", effectiveAt: new Date(),
+                    } });
+                    token = await auth.createToken(collaborator.id, undefined, {
+                        signIn: "new", kind: "account", authority: "present_user", authenticationEvidence: [qualifiedSignIn],
+                    });
+                } else {
+                    collaboratorGrantId = (await shareSession({
+                        sessionId, ownerId: accountId, participantId: collaborator.id, accessLevel: "edit",
+                    })).id;
+                    token = await auth.createToken(collaborator.id, undefined,
+                        { signIn: { none: "readiness" }, kind: "account", authority: "present_user" });
+                }
                 expectedAccountId = collaborator.id;
                 if (sender === "signed-other-person") {
                     const { setEligibleMachineAccessGrantInTx } = await import("@/testkit/machineAccessGrant.testkit");
@@ -11461,6 +11488,13 @@ describe("pendingMessageService (shared sessions)", () => {
                     expect(response.statusCode, response.body).toBe(200);
                     expect(response.json()).toMatchObject({ didWrite: true, pending: { localId } });
                     expect(response.json().pending).not.toHaveProperty("inputAdmissionReceipt.verifiedPresentUser");
+                    if (afterTeamRemovalLocalId) {
+                        const queued = await app.inject({
+                            method: "POST", url, headers, payload: { ...body, localId: afterTeamRemovalLocalId },
+                        });
+                        expect(queued.statusCode, queued.body).toBe(200);
+                        expect(queued.json()).toMatchObject({ didWrite: true, pending: { localId: afterTeamRemovalLocalId } });
+                    }
                     if (sender === "automation-edit" || sender === "approval-result-edit") {
                         const original = await db.sessionPendingMessage.findUniqueOrThrow({
                             where: { sessionId_localId: { sessionId, localId } },
@@ -11481,7 +11515,14 @@ describe("pendingMessageService (shared sessions)", () => {
                 await getSocketHandler(socket, event)(input, (value: unknown) => { response = value; });
                 return response;
             } });
-            const { materializeNextPendingExecutionRunMessage } =
+            if (sender === "downgraded-editor") {
+                const queued = await db.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId, localId } },
+                });
+                expect(queued.inputAdmissionReceipt).toMatchObject({ verifiedPresentUser: true, sessionRelationship: "sharedEditor" });
+                await db.sessionGrant.update({ where: { id: collaboratorGrantId }, data: { accessLevel: "view" } });
+            }
+            const { materializeNextPendingExecutionRunMessage, resolveAcceptedPendingQueueV2Delivery } =
                 await import("../../../../../cli/src/api/session/pendingQueueV2Transport");
             const claim = { socket: runner, sessionId, foregroundState: "ready" as const, deliveryTiming: "after_runtime_idle" as const };
             const response = recipient
@@ -11497,7 +11538,30 @@ describe("pendingMessageService (shared sessions)", () => {
                 expect(receipt).toMatchObject({ issuer: "authenticatedMachine" });
             } else {
                 expect(receipt).toMatchObject({ issuer: "authenticatedAccount", actorAccountId: expectedAccountId,
-                    sessionRelationship: sender === "other-person" ? "sharedEditor" : "owner" });
+                    sessionRelationship: sharedEditor ? "sharedEditor" : "owner" });
+            }
+            if (editorTeamId && afterTeamRemovalLocalId) {
+                expect.soft(receipt).toHaveProperty("verifiedPresentUser", true);
+                await expect(resolveAcceptedPendingQueueV2Delivery({ socket: runner, sessionId, localId }))
+                    .resolves.toMatchObject({ didResolve: true });
+                const queued = await db.sessionPendingMessage.findUniqueOrThrow({
+                    where: { sessionId_localId: { sessionId, localId: afterTeamRemovalLocalId } },
+                });
+                expect(queued.inputAdmissionReceipt).toMatchObject({
+                    issuer: "authenticatedAccount", actorAccountId: expectedAccountId,
+                    sessionRelationship: "sharedEditor", verifiedPresentUser: true,
+                });
+                await db.teamMembership.deleteMany({ where: { teamId: editorTeamId, accountId: expectedAccountId } });
+                const afterRemoval = await materializeNextPendingQueueV2Message({
+                    ...claim, deliveryStateOptIn: true, token: fixture.accountToken,
+                });
+                expect(afterRemoval).toMatchObject({ didMaterialize: true, message: {
+                    localId: afterTeamRemovalLocalId, inputAdmissionReceipt: {
+                        issuer: "authenticatedAccount", actorAccountId: expectedAccountId, sessionRelationship: "sharedEditor",
+                    },
+                } });
+                expect(afterRemoval.message?.inputAdmissionReceipt).not.toHaveProperty("verifiedPresentUser");
+                return;
             }
             // The person's own command-line login is that person (1065ee252c0).
             if (sender === "owner" || sender === "signed-owner" || sender === "cli-terminal" || ownerOnForeignCarrier

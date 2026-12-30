@@ -21,7 +21,7 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import type { ApiSessionClient } from '@/api/session/sessionClient';
 import { resolveOfflineReconnectionBackoffDelayMs } from '@/api/offline/serverConnectionErrors';
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
-import { nativePendingVerifiedPresentOwner, type PermissionMode } from '@/api/types';
+import { nativePendingVerifiedPresentWriter, type PermissionMode } from '@/api/types';
 import { parseSpecialCommand } from '@/cli/parsers/specialCommands';
 import { describeProviderAccountSlashCommand } from '@/agent/runtime/providerAccountSlashCommands';
 import type { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
@@ -2039,8 +2039,8 @@ export async function runPermissionModePromptLoop(opts: {
             ? { structuredInput: resolvedStructuredInput }
             : {}),
           // The sender's own confirmation doesn't carry over to another person's turn.
-          ...(message.message[nativePendingVerifiedPresentOwner] === true && requestedBy === message.message.actionRequestAttributionV1
-            ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+          ...(message.message[nativePendingVerifiedPresentWriter] && requestedBy === message.message.actionRequestAttributionV1
+            ? { [nativePendingVerifiedPresentWriter]: message.message[nativePendingVerifiedPresentWriter] } : {}),
           ...(message.message.causalPermissionAuthority
             ? { causalPermissionAuthority: message.message.causalPermissionAuthority }
             : {}),

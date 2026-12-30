@@ -1,5 +1,5 @@
 import type { SessionReviewInput } from '@/agent/reviews/normalize/sessionReviewAnswer';
-import { claimedPendingInputOriginal, nativePendingVerifiedPresentOwner, type ClaimedPendingInputOriginal, type NativePendingPresentOwner, type PermissionMode } from '@/api/types';
+import { claimedPendingInputOriginal, nativePendingVerifiedPresentWriter, type ClaimedPendingInputOriginal, type NativePendingPresentWriter, type PermissionMode } from '@/api/types';
 import { readSessionFollowWakeCoalescingSourceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type {
   SessionModelRef,
@@ -100,7 +100,7 @@ export type PermissionModeQueuedPrompt = Readonly<{
   followDeliveries?: readonly SessionFollowQueuedDelivery[];
   /** Trusted host-only turn input. It is never inserted into MessageQueue/Pending/transcript. */
   hostContextOnly?: HostContextOnlyInput;
-}> & NativePendingPresentOwner;
+}> & NativePendingPresentWriter;
 
 function appendUniqueString(target: string[], value: unknown): void {
   if (typeof value !== 'string' || value.trim().length === 0 || target.includes(value)) return;
@@ -193,8 +193,8 @@ export function combinePermissionModeQueuedPrompts(
     ...(maxUserMessageSeq === null ? {} : { userMessageSeq: maxUserMessageSeq }),
     ...(userMessageSeqs.length === 0 ? {} : { userMessageSeqs }),
     ...(prompts.length === 1 && first?.sealedGitIdentityV1 ? { sealedGitIdentityV1: first.sealedGitIdentityV1 } : {}),
-    ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentOwner] === true
-      ? { [nativePendingVerifiedPresentOwner]: true as const } : {}),
+    ...(prompts.length === 1 && first?.[nativePendingVerifiedPresentWriter]
+      ? { [nativePendingVerifiedPresentWriter]: first[nativePendingVerifiedPresentWriter] } : {}),
     ...(first?.causalPermissionAuthority
       ? { causalPermissionAuthority: first.causalPermissionAuthority }
       : {}),

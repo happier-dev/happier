@@ -1,7 +1,9 @@
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 
@@ -18,11 +20,11 @@ import { TeamCredentialSourceCandidateListOutputV1Schema } from '@happier-dev/pr
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
-import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2 } from '../../src/testkit/accountSettings';
+import { readEncryptedAccountWritePolicy, upsertEncryptedAccountSettingsV2, upsertPlainAccountSettingsV2 } from '../../src/testkit/accountSettings';
 import { readFakeCodexAppServerRequestLog, writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { CLAUDE_CODE_E2E_OAUTH_SCOPE, resolveQualifiedConnectedAccountServiceForLegacyServiceId } from '../../src/testkit/connectedServicesRecovery';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
-import { fakeClaudeFixturePath, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
+import { createIsolatedFakeClaudeControlShim, fakeClaudeFixturePath, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { fetchJson } from '../../src/testkit/http';
 import { listPendingQueueV2 } from '../../src/testkit/pendingQueueV2';
@@ -44,10 +46,11 @@ async function action(person: Person, id: ActionId, input: unknown) {
 it.each([
   { agent: 'claude', mode: 'e2ee', sharing: 'Team' },
   { agent: 'codex', mode: 'plain', sharing: 'friend' },
+  { agent: 'claude', mode: 'plain', sharing: 'editor' },
 ] as const)('keeps the conversation when the next Send renews a refused $mode $sharing Direct $agent sign-in', async ({ agent, mode, sharing }) => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
-  const testDir = run.testDir(agent);
+  const testDir = run.testDir(`${agent}-${sharing}`);
   const oldToken = `synthetic-old-${randomUUID()}`;
   const renewedToken = `synthetic-new-${randomUUID()}`;
   const queueRenewedToken = `synthetic-queue-renewed-${randomUUID()}`;
@@ -95,8 +98,14 @@ it.each([
       ...(agent === 'claude' ? [`--import=${new URL('../../src/fixtures/fake-claude-oauth-profile.mjs', import.meta.url).href}`] : []),
     ].join(' '),
   };
-  const nativeLog = join(testDir, 'native.jsonl');
-  const executable = agent === 'claude' ? fakeClaudeFixturePath() : await writeFakeCodexAppServerScript({
+  const editorWorkspace = sharing === 'editor' ? await mkdtemp(join(tmpdir(), 'happier-direct-renewal-')) : undefined;
+  if (editorWorkspace) onTestFinished(() => rm(editorWorkspace, { recursive: true, force: true }));
+  const editorClaude = editorWorkspace ? await createIsolatedFakeClaudeControlShim({
+    testDir: editorWorkspace, captureEnvironmentKeys: [], logFullStdin: false, keepLaunchConfigDir: true,
+    scenario: 'auth-refused-while-stale-token', nativeOAuthInferenceUrl: vendorUrl,
+  }) : undefined;
+  const nativeLog = editorClaude?.logPath ?? join(testDir, 'native.jsonl');
+  const executable = agent === 'claude' ? editorClaude?.executablePath ?? fakeClaudeFixturePath() : await writeFakeCodexAppServerScript({
     dir: testDir, requestLogPath: nativeLog, refusedAccessTokens: { vendorUrl, readNativeHome: true }, persistThreadRollouts: true, distinctThreadStarts: true,
   });
   const nativeEnv = agent === 'claude' ? {
@@ -135,14 +144,35 @@ it.each([
     await addFriend(baseUrl, member.auth.token, ownerId);
   }
   if (agent === 'claude') {
-    const memberCrypto = resolveCliAccountScopedCryptoMaterial(member.credentials);
-    if (!memberCrypto) throw new Error('Encrypted recipient missing its content key');
-    await upsertEncryptedAccountSettingsV2({ baseUrl, token: member.credentials.token, material: memberCrypto,
-      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token: member.credentials.token }),
-      settings: { claudeUnifiedTerminalEnabled: false, claudeRemoteAgentSdkEnabled: true } });
+    const settings = { claudeUnifiedTerminalEnabled: false, claudeRemoteAgentSdkEnabled: true };
+    if (mode === 'plain') {
+      await upsertPlainAccountSettingsV2({ baseUrl, token: member.credentials.token, settings });
+    } else {
+      const memberCrypto = resolveCliAccountScopedCryptoMaterial(member.credentials);
+      if (!memberCrypto) throw new Error('Encrypted recipient missing its content key');
+      await upsertEncryptedAccountSettingsV2({ baseUrl, token: member.credentials.token, material: memberCrypto,
+        writePolicy: await readEncryptedAccountWritePolicy({ baseUrl, token: member.credentials.token }), settings });
+    }
   }
   await home.enrollDaemon(owner, { env: nativeEnv });
-  const machine = await home.enrollDaemon(member, { env: nativeEnv });
+  const editor = sharing === 'editor' ? await home.createAccount('editor', { encryptionMode: 'plain' }) : null;
+  const computerOwner = editor ? await home.createAccount('computer-owner', { encryptionMode: 'plain' }) : member;
+  const editorId = editor ? await fetchAccountId(baseUrl, editor.auth.token) : null;
+  const machine = await home.enrollDaemon(computerOwner, { env: nativeEnv, workspaceDir: editorWorkspace });
+  if (editor && editorId) {
+    const computerOwnerId = await fetchAccountId(baseUrl, computerOwner.auth.token);
+    expect(new Set([ownerId, memberId, editorId, computerOwnerId]).size).toBe(4);
+    await setUsername(baseUrl, computerOwner.auth.token, 'direct_computer_owner');
+    await setUsername(baseUrl, editor.auth.token, 'direct_editor');
+    await addFriend(baseUrl, member.auth.token, computerOwnerId);
+    await addFriend(baseUrl, computerOwner.auth.token, memberId);
+    await addFriend(baseUrl, member.auth.token, editorId);
+    await addFriend(baseUrl, editor.auth.token, memberId);
+    expect(await action(computerOwner, 'machines.access.grant.set', {
+      ...machine.target, level: 'view', accessClass: 'full', principal: { kind: 'account', accountId: memberId },
+    })).toMatchObject({ kind: 'saved' });
+    expect(await action(computerOwner, 'machines.access.prepareKeys', machine.target)).toMatchObject({ kind: 'prepared' });
+  }
   const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId(agent === 'claude' ? 'claude-subscription' : 'openai-codex');
   const ref = { service, accountId: randomUUID() };
   const metadata = { displayName: 'Synthetic shared sign-in', providerIdentity: { accountId: 'vendor-subject', email: 'direct-lender@example.test',
@@ -243,7 +273,20 @@ it.each([
   const renewed = await save(renewedToken, first);
   expect(renewed.credentialRevision).not.toBe(first.credentialRevision);
   expect(vendorCalls).toEqual(beforeReconnect);
-  await send('next message after the lender reconnects');
+  const renewedMessage = 'next message after the lender reconnects';
+  if (editor && editorId) {
+    const subject = { kind: 'account', accountId: editorId } as const;
+    await action(member, 'session.access.grant.set', { sessionId, subject, accessLevel: 'view', canApprovePermissions: false });
+    const input = { sessionId, message: renewedMessage, reply: 'none' };
+    expect(await editor.executeAsPerson('session.message.send', input)).toMatchObject({
+      ok: true, result: { status: 'rejected' },
+    });
+    expect(vendorCalls).toEqual(beforeReconnect);
+    await action(member, 'session.access.grant.set', { sessionId, subject, accessLevel: 'edit', canApprovePermissions: false });
+    await action(editor, 'session.message.send', input);
+  } else {
+    await send(renewedMessage);
+  }
   await waitForNative(() => vendorCalls.length > beforeReconnect.length, 'the next Send reaches the vendor', 110_000);
   expect(vendorCalls).toEqual([...beforeReconnect, 'renewed']);
   await waitFor(async () => (await nativeTurns()).length === beforeSend.length + 1,
@@ -252,12 +295,15 @@ it.each([
   await waitFor(async () => (await state()).latestTurnStatus === 'completed',
     { intervalMs: 1_000, timeoutMs: 35_000, context: 'the renewed turn finishes' });
   expect(turns.every(turn => turn.conversation && turn.conversation === turns[0]?.conversation)).toBe(true);
+  expect(vendorPrompts.filter(prompt => prompt.includes(renewedMessage))).toHaveLength(1);
+  expect(vendorCalls).toEqual([...beforeReconnect, 'renewed']);
   if (agent === 'claude') {
     expect(turns[1]?.call).toBe(turns[0]?.call);
     expect(turns[2]?.call).not.toBe(turns[1]?.call);
     expect(turns[3]?.call).not.toBe(turns[2]?.call);
-
-    const waiting = ['waiting maple', 'waiting oak', 'waiting cedar'].map(message => ({ localId: randomUUID(), message }));
+    const waiting = (editor ? ['waiting maple', 'waiting oak'] : ['waiting maple', 'waiting oak', 'waiting cedar'])
+      .map(message => ({ localId: randomUUID(), message }));
+    let deliveryOrder = waiting;
     const waitingIds = waiting.map(({ localId }) => localId);
     const pending = async () => {
       const result = await listPendingQueueV2({ baseUrl, token: member.credentials.token, sessionId });
@@ -273,13 +319,21 @@ it.each([
     try {
       await send(heldPrompt);
       await waitForNative(() => vendorPrompts.slice(vendorPromptsBeforeQueue).some(prompt => prompt.includes(heldPrompt)),
-        'Claude reaches the held refusal');
-      for (const input of waiting) {
-        expect(await action(member, 'session.message.send', {
+        'the provider reaches the held refusal');
+      const enqueue = async (person: Person, input: typeof waiting[number]) => {
+        expect(await action(person, 'session.message.send', {
           sessionId, ...input, requestedAction: { v: 1, kind: 'enqueue' }, reply: 'none',
         })).toMatchObject({ status: 'accepted', localId: input.localId });
+      };
+      if (editor) {
+        await Promise.all(waiting.map((input, index) => enqueue(index === 0 ? member : editor, input)));
+        const queuedIds = (await pending() ?? []).map(({ localId }) => localId);
+        expect(queuedIds.toSorted()).toEqual(waitingIds.toSorted());
+        deliveryOrder = waiting.toSorted((left, right) => queuedIds.indexOf(left.localId) - queuedIds.indexOf(right.localId));
+      } else {
+        for (const input of waiting) await enqueue(member, input);
       }
-      expect(await pending()).toEqual(waitingIds.map(localId => expect.objectContaining({ localId, status: 'queued' })));
+      expect(await pending()).toEqual(deliveryOrder.map(({ localId }) => expect.objectContaining({ localId, status: 'queued' })));
       expect(vendorCalls.slice(vendorCallsBeforeQueue)).toEqual(['renewed']);
       const queueRenewal = await save(queueRenewedToken, renewed);
       expect(queueRenewal.credentialRevision).not.toBe(renewed.credentialRevision);
@@ -295,7 +349,7 @@ it.each([
     }, 'the messages already waiting complete after the refusal', 110_000);
     const [rejected, ...delivered] = (await nativeTurns()).slice(turns.length);
     expect(vendorPrompts.slice(vendorPromptsBeforeQueue)).toEqual(
-      [heldPrompt, ...waiting.map(input => input.message)].map(message => expect.stringContaining(message)),
+      [heldPrompt, ...deliveryOrder.map(input => input.message)].map(message => expect.stringContaining(message)),
     );
     expect(vendorCalls.slice(vendorCallsBeforeQueue)).toEqual(['renewed', ...waiting.map(() => 'queue-renewed')]);
     expect(rejected).toEqual(turns.at(-1));

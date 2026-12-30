@@ -226,6 +226,7 @@ export function backgroundDeliveryAuthentication(): SessionAccessAuthentication 
  *
  * An active member with access may receive a notification sender and title, whatever
  * sign-in the Team accepts. Opening the Session still requires the Team’s sign-in.
+ * A native Pending claim uses this to check whether the message sender still has access.
  */
 export function teamReachAuthentication(): SessionAccessAuthentication {
     return { ...backgroundDeliveryAuthentication(), teamReachOnly: true };

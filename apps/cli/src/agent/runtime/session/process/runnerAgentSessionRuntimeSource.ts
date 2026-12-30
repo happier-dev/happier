@@ -2083,7 +2083,9 @@ export async function createRunnerAgentSessionRuntimeSource(input: Readonly<{
                             ),
                             ...(witness.sealedGitIdentityV1 ? { sealedGitIdentityV1: witness.sealedGitIdentityV1 } : {}),
                             ...(options.keepsGitName ? { keepsGitName: true } : {}),
-                            ...(options.verifiedPresentOwnerPendingInput ? { fromPendingInput: true } : {}),
+                            ...(options.verifiedPresentPendingInput ? {
+                                fromPendingInput: options.verifiedPresentPendingInput === 'owner' ? true : 'editor',
+                            } : {}),
                         },
                     }),
                 });

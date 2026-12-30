@@ -94,12 +94,19 @@ export type RuntimeTurnCompletionOptions = Readonly<{
 }>;
 
 // Host-only proof from the native Pending materialize reply. Message content cannot supply it.
-export const nativePendingVerifiedPresentOwner = Symbol('nativePendingVerifiedPresentOwner');
-export type NativePendingPresentOwner = Readonly<{ [nativePendingVerifiedPresentOwner]?: true }>;
+export const nativePendingVerifiedPresentWriter = Symbol('nativePendingVerifiedPresentWriter');
+export type NativePendingPresentWriter = Readonly<{ [nativePendingVerifiedPresentWriter]?: 'owner' | 'editor' }>;
 
-export function projectNativePendingPresentOwner(receipt: SessionInputAdmissionReceiptV1 | undefined): NativePendingPresentOwner {
-  return receipt?.verifiedPresentUser === true && receipt.sessionRelationship === 'owner'
-    ? { [nativePendingVerifiedPresentOwner]: true }
+export function projectNativePendingPresentWriter(input: Readonly<{
+  receipt: SessionInputAdmissionReceiptV1 | undefined;
+  attribution: ActionRequestAttributionV1 | undefined;
+}>): NativePendingPresentWriter {
+  const { receipt, attribution } = input;
+  if (receipt?.verifiedPresentUser !== true) return {};
+  if (receipt.sessionRelationship === 'owner') return { [nativePendingVerifiedPresentWriter]: 'owner' };
+  return receipt.issuer === 'authenticatedAccount' && receipt.sessionRelationship === 'sharedEditor'
+    && !attribution?.fromAnotherPerson && attribution?.requester?.accountId === receipt.actorAccountId
+    ? { [nativePendingVerifiedPresentWriter]: 'editor' }
     : {};
 }
 
@@ -131,7 +138,7 @@ export type RuntimeTurnPromptMeta = Readonly<{
   hostRetainsInputOnAdmissionFailure?: (error: unknown) => boolean;
   /** Records Pending custody at the native send boundary, after admission. */
   onBeforeProviderSend?: () => void;
-}> & NativePendingPresentOwner;
+}> & NativePendingPresentWriter;
 
 /** The message a steer question is asked about: whose request it is and what it may do. */
 export type RuntimeSteerCandidate = Pick<RuntimeTurnPromptMeta, 'localId' | 'causalPermissionAuthority' | 'actionRequestAttributionV1'>;

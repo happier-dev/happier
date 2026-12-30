@@ -16773,9 +16773,10 @@ export async function startDaemonSessionControlRuntime(
 
                   const sender = operation.witness.actionRequestAttributionV1;
                   const accountId = readSessionAccountId(trackedSession) ?? params.externalActionAccountId;
+                  const requesterAccountId = sender?.requester?.accountId;
                   if (!refusedNativeSignIns.has(trackedSession) || startsOnlyByItsPerson(trackedSession)
-                    || operation.fromPendingInput !== true || sender?.fromAnotherPerson
-                    || !accountId || sender?.requester?.accountId !== accountId) return null;
+                    || sender?.fromAnotherPerson || !accountId || !requesterAccountId) return null;
+                  if (operation.fromPendingInput !== (requesterAccountId === accountId ? true : 'editor')) return null;
 
                   const denial = { ok: true, result: { kind: 'turn.admission', status: 'denied',
                     reason: DIRECT_SIGN_IN_REFUSED_RESTART } } as const;

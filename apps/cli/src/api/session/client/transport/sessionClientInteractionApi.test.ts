@@ -1,3 +1,4 @@
+import { nativePendingVerifiedPresentWriter } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import { AxiosError, AxiosHeaders } from 'axios';
 import type { SessionProviderInputConsumer } from '@/api/session/sessionClientPort';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -442,6 +443,36 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       await supervisor.stop();
       queue.close();
     }
+  });
+
+  it.each(['send', 'steer'] as const)('keeps the signed App owner Session permission policy on %s', async providerAction => {
+    const deliver = vi.fn<(message: UserMessage) => boolean>(() => true);
+    const localId = 'signed-app-owner';
+    socketAckMock.mockResolvedValueOnce({
+      ok: true, didMaterialize: true, didWrite: false, localId, pendingCount: 1, pendingVersion: 2,
+      message: {
+        id: null, seq: null, localId, messageRole: 'user',
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine', actorAccountId: 'owner',
+          sessionRelationship: 'owner', verifiedPresentUser: true,
+          admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 's1', machineId: 'foreign-machine', installationId: 'foreign-installation' } },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Owner prompt' } } },
+        createdAt: 1_000, updatedAt: 1_000, providerAction,
+        deliveryState: { mode: 'provider', unresolved: true },
+        requestedAction: { v: 1, kind: providerAction === 'steer' ? 'steer_if_active' : 'enqueue' },
+      },
+    }).mockResolvedValueOnce({ v: 1, result: { status: 'accepted', localId } });
+    const api = createApi({
+      getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
+      getPendingQueueState: () => ({ known: true, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
+    expect(deliver).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      actionRequestAttributionV1: expect.objectContaining({ requester: null }),
+      [nativePendingVerifiedPresentWriter]: 'owner',
+    }), providerAction, expect.anything());
   });
 
   it.each([
