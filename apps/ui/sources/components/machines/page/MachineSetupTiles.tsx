@@ -73,7 +73,9 @@ export const MachineSetupTiles = React.memo(function MachineSetupTiles(
       ?.guard ?? null;
   // Observe the sample the vitals already hold; the tiles never create sampling demand.
   const summary = useMachineResourceSummary({ serverId: props.serverId, machineId });
-  const reportsPressure = summary?.kind === 'reporting' && summary.summary.memory.pressure !== 'not_reported';
+  const reportsPressure = summary?.kind === 'reporting'
+    && summary.summary !== null
+    && summary.summary.memory.pressure !== 'not_reported';
   const agents = useMachineAgents({
     serverId: props.serverId,
     machineId,

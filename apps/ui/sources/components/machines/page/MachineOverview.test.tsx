@@ -157,7 +157,9 @@ it('uses the page Home credential scope rather than treating a reachable Machine
     const homeId = await home.addHome({ name: 'Overview Home', serverUrl: 'https://overview-scope.test', accountId: 'owner' });
     accountConnection = await restoreServerAccountForTest({ serverUrl: 'https://overview-scope.test', accountId: 'owner', request: home.request });
     const serverId = accountConnection.serverId;
-    const machine = createMachineFixture({ id: 'overview-machine', active: true, activeAt: Date.now(), storageMode: 'plain' });
+    // The daemon can publish that it reports vitals before this App has read any sample.
+    const machine = createMachineFixture({ id: 'overview-machine', active: true, activeAt: Date.now(), storageMode: 'plain',
+        daemonStateVersion: 1, daemonState: { resources: { v: 1, vitals: { state: 'reporting' } } } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine]);
     const authority = await renderHook(() => ({ binding: useServerCredentialAccountScopeBinding(serverId).binding,
         managedEnrolled: useManagedEnrolledMachine({ enrolledMachineId: machine.id, serverId }) }));
@@ -177,6 +179,7 @@ it('uses the page Home credential scope rather than treating a reachable Machine
         </AuthProvider>
     );
     const screen = await renderScreen(frame(state));
+    expect(screen.findByTestId('machine-setup-tile-guard')).not.toBeNull();
     expect(screen.findByTestId('machine-detail-unavailable')).toBeNull();
     // The resting Ask line ends with where the question goes (lab b1).
     expect(JSON.stringify(screen.findByTestId('machine-resources-ask.line.target')?.props.children)).toContain('Overview Machine');
