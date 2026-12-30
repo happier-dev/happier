@@ -27457,6 +27457,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
 
     problem: {
         sessionReplyTimedOut: '代理程式未能及時回覆。',
+        homeConnectionTimedOut: '連線到你的 Home 逾時。請再試一次。',
         interruptedSessionStartup: "Happier 在啟動工作階段時停止了。請開始一次新的執行以重試。",
         workCapacityExhausted: '代理的名額已全部用完。有空位時請再試一次。',
         testNotSetUp: "測試無法準備好。",

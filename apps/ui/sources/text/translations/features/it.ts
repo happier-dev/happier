@@ -27560,6 +27560,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
 
     problem: {
         sessionReplyTimedOut: 'L’agente non ha risposto in tempo.',
+        homeConnectionTimedOut: 'La connessione al tuo Home ha impiegato troppo tempo. Riprova.',
         interruptedSessionStartup: "Happier si è arrestato durante l’avvio della sessione. Avvia una nuova esecuzione per riprovare.",
         workCapacityExhausted: 'Tutti i posti per gli agenti sono occupati. Riprova quando se ne libera uno.',
         testNotSetUp: "Non è stato possibile preparare il test.",

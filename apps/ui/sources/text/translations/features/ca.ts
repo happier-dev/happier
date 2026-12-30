@@ -27577,6 +27577,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
 
     problem: {
         sessionReplyTimedOut: 'L’agent no ha respost a temps.',
+        homeConnectionTimedOut: 'La connexió amb el teu Home ha trigat massa. Torna-ho a provar.',
         interruptedSessionStartup: "Happier s’ha aturat mentre iniciava la sessió. Inicia una execució nova per tornar-ho a provar.",
         workCapacityExhausted: 'Tots els llocs per a agents estan ocupats. Torna-ho a provar quan n’hi hagi un de lliure.',
         testNotSetUp: "La prova no s’ha pogut preparar.",

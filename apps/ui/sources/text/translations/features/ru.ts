@@ -27599,6 +27599,7 @@ const ru = translated(workflowValueReferenceTranslations.ru, {
 
     problem: {
         sessionReplyTimedOut: 'Агент не ответил вовремя.',
+        homeConnectionTimedOut: 'Подключение к вашему Home заняло слишком много времени. Попробуйте ещё раз.',
         interruptedSessionStartup: "Happier остановился при запуске сессии. Начните новый запуск, чтобы повторить попытку.",
         workCapacityExhausted: 'Все места для агентов заняты. Повторите попытку, когда одно из них освободится.',
         testNotSetUp: "Не удалось подготовить тест.",

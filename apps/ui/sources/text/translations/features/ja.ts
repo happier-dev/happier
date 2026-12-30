@@ -27496,6 +27496,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
 
     problem: {
         sessionReplyTimedOut: 'エージェントから時間内に応答がありませんでした。',
+        homeConnectionTimedOut: 'Home への接続に時間がかかりすぎました。もう一度お試しください。',
         interruptedSessionStartup: "セッションの起動中に Happier が停止しました。新しい実行を開始して、もう一度お試しください。",
         workCapacityExhausted: 'エージェントの枠はすべて使用中です。空きが出たら、もう一度お試しください。',
         testNotSetUp: "テストを準備できませんでした。",

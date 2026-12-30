@@ -27588,6 +27588,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
 
     problem: {
         sessionReplyTimedOut: 'Agent nie odpowiedział na czas.',
+        homeConnectionTimedOut: 'Połączenie z Twoim Home trwało zbyt długo. Spróbuj ponownie.',
         interruptedSessionStartup: "Happier zatrzymał się podczas uruchamiania sesji. Rozpocznij nowe wykonanie, aby spróbować ponownie.",
         workCapacityExhausted: 'Wszystkie miejsca dla agentów są zajęte. Spróbuj ponownie, gdy jedno się zwolni.',
         testNotSetUp: "Nie udało się przygotować testu.",

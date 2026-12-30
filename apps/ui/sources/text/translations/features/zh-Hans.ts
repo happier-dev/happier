@@ -27436,6 +27436,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
 
     problem: {
         sessionReplyTimedOut: '智能体未能及时回复。',
+        homeConnectionTimedOut: '连接到你的 Home 超时。请重试。',
         interruptedSessionStartup: "Happier 在启动会话时停止了。请开始一次新的运行以重试。",
         workCapacityExhausted: '代理的名额已全部占用。有空位时请重试。',
         testNotSetUp: "测试无法准备好。",
