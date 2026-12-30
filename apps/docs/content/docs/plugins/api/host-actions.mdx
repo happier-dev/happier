@@ -6778,6 +6778,22 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `runId` (text, required): Run id
 
+## `deployment.version.ask`
+
+**Ask who can change a flag or test** — Ask about a feature flag or test in an Environment where you may not deploy. Everybody who may deploy there gets one line in the Inbox. You can ask again after one day.
+
+- Safety: `safe`; side effect: `write`.
+- Approval: `none` result; `deferred` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `cli`, `api`.
+
+### Input guidance
+
+- `serverId` (text, required): Server id
+- `environmentId` (text, required): Environment id
+- `key` (text, required): Key
+
 ## `deployment.version.keep`
 
 **Keep tested version** — Keep tested version
@@ -6810,6 +6826,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `serverId` (text, required): Server id
 - `projectSourceId` (text, required): Project source id
+- `includeAskable` (boolean): Include askable
 
 ## `deployment.version.pause`
 
@@ -9090,6 +9107,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `title` (text, required): Title
 - `firstMessage` (json, required): First message
 - `creationLocalId` (text): Creation local id
+- `replayOnly` (boolean): Replay only
 - `attachmentSources` (json): Attachment sources
 - `anchor` (json): Anchor
 - `expectedItemEncryptionMode` (select): Expected item encryption mode
@@ -20836,6 +20854,10 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `text` (json): Text
 - `executionTarget` (json): Execution target
 - `directory` (json): Directory
+- `roundOrdinal` (json): Round ordinal
+- `workUnchanged` (json): Work unchanged
+- `retryReviewers` (json): Retry reviewers
+- `correctionCommentIds` (json): Correction comment ids
 - `checkFix` (json): Check fix
 - `linkImplementation` (json): Link implementation
 
@@ -21004,6 +21026,8 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `comparison` (json): Comparison
 - `comparisonCapture` (json): Comparison capture
 - `previousRoundContext` (json): Previous round context
+- `afterCorrection` (boolean): After correction
+- `previousCorrection` (json): Previous correction
 
 ## `review.publication.preview`
 
@@ -21076,6 +21100,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cwd` (text): Cwd
 - `steps` (json): Steps
 - `then` (select): Then
+- `automaticFixRounds` (integer): Automatic fix rounds
 - `reviewRound` (json): Review round
 - `reviewReviewerId` (text): Review reviewer id
 - `reviewRoundSettlement` (select): Review round settlement
@@ -22019,11 +22044,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.checkpointReceiptId` (json): Checkpoint receipt id
 - `source.evidenceMode` (json): Evidence mode
 - `source.area` (json): Area
+- `source.baseOid` (json): Base oid
 - `source.head` (json): Head
 - `source.base` (json): Base
 - `source.commit` (json): Commit
 - `source.parent` (json): Parent
-- `source.baseOid` (json): Base oid
 - `source.headOid` (json): Head oid
 - `source.locator` (json): Locator
 - `turnId` (text): Turn id
@@ -22157,11 +22182,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.checkpointReceiptId` (json): Checkpoint receipt id
 - `source.evidenceMode` (json): Evidence mode
 - `source.area` (json): Area
+- `source.baseOid` (json): Base oid
 - `source.head` (json): Head
 - `source.base` (json): Base
 - `source.commit` (json): Commit
 - `source.parent` (json): Parent
-- `source.baseOid` (json): Base oid
 - `source.headOid` (json): Head oid
 - `source.locator` (json): Locator
 - `turnId` (text): Turn id
@@ -22203,11 +22228,11 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `source.checkpointReceiptId` (json): Checkpoint receipt id
 - `source.evidenceMode` (json): Evidence mode
 - `source.area` (json): Area
+- `source.baseOid` (json): Base oid
 - `source.head` (json): Head
 - `source.base` (json): Base
 - `source.commit` (json): Commit
 - `source.parent` (json): Parent
-- `source.baseOid` (json): Base oid
 - `source.headOid` (json): Head oid
 - `source.locator` (json): Locator
 - `turnEvidenceMode` (select): Turn evidence mode
@@ -28112,6 +28137,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `fields` (json, required): Task fields
+- `claim` (json): Claim
 
 ## `tasks.internal.delete`
 
