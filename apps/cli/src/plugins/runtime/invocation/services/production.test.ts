@@ -1090,7 +1090,7 @@ describe('production invocation service owners', () => {
             hasPlugin: (candidatePluginId) =>
                 candidatePluginId === pluginId,
             getPluginUiResourceCapability: () => Object.freeze({ readable: false, dynamic: false }),
-            getPluginBrandAsset: () => undefined,
+            getPluginBrandAsset: async () => undefined,
             bind: () => unavailableResources,
             preparePlugin: async () => {},
             bindForResource: async () => unavailableResources,

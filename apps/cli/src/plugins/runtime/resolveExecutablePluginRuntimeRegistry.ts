@@ -9457,7 +9457,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 isCurrent: agentParams.isOccurrenceCurrent, prepare: agentParams.prepareNativeOperation,
             });
             const resourceDescriptors = retainedResources && services.availability('resources').status === 'available'
-                ? retainedResources.describe(services.resources) : {};
+                ? await retainedResources.describe(services.resources) : {};
             const eventSubscriptions = Object.freeze(
                 (manifest.contributes.events ?? []).flatMap(
                     (entry): PluginContributionRef[] => {

@@ -86,7 +86,7 @@ describe('portable plugin brand projection handler', () => {
             }],
         });
         const digest: PluginUiArtifactDigestV1 = `sha256:${'c'.repeat(64)}`;
-        const getPluginBrandAsset = vi.fn((requestedPluginId: string) => {
+        const getPluginBrandAsset = vi.fn(async (requestedPluginId: string) => {
             if (requestedPluginId !== pluginId) return undefined;
             return {
                 state: 'available' as const,
@@ -160,7 +160,7 @@ describe('portable plugin brand projection handler', () => {
         currentRegistry = {
             ...runtimeRegistry,
             generation: 8,
-            getPluginBrandAsset: () => ({ state: 'retired' }),
+            getPluginBrandAsset: async () => ({ state: 'retired' }),
         };
         await expect(handler?.({ machineId: 'machine-1' })).resolves.toMatchObject({
             projection: {

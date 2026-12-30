@@ -63,10 +63,18 @@ describe('retained Custom ACP source → strict Resource admission', () => {
     });
 
     it.each(['missing', 'invalid'] as const)('starts a retained runner with a %s brand icon', async (state) => {
-        const { source } = await retainedCustomAcpSource();
+        const { source, bytes } = await retainedCustomAcpSource();
         const iconPath = join(source.rootPath, 'assets', 'brand.png');
         if (state === 'missing') await rm(iconPath);
-        else await writeFile(iconPath, 'invalid PNG');
+        else {
+            // Valid PNG headers with a corrupt compressed image stream.
+            const imageData = bytes.indexOf('IDAT');
+            expect(imageData).toBeGreaterThan(0);
+            bytes[imageData + 4] ^= 0xff;
+            const sharp = (await import('sharp')).default;
+            await expect(sharp(bytes).metadata()).resolves.toMatchObject({ format: 'png' });
+            await writeFile(iconPath, bytes);
+        }
         const params = {
             sourceIdentity: source.cacheIdentity,
             pluginId: source.manifest.id,
@@ -79,8 +87,8 @@ describe('retained Custom ACP source → strict Resource admission', () => {
         const service = retained.owner.bind({
             pluginId: params.pluginId, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
         });
-        expect(retained.owner.getPluginBrandAsset(params.pluginId)).toEqual({ state });
-        expect(retained.describe(service)).toEqual({});
+        expect(await retained.describe(service)).toEqual({});
+        expect(await retained.owner.getPluginBrandAsset(params.pluginId)).toEqual({ state });
         await expect(createRetainedRunnerPluginResources({ ...params, declarations: [
             ...params.declarations,
             { id: 'required', kind: 'asset', path: './assets/required.png', contentType: 'image/png' },

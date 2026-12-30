@@ -560,7 +560,7 @@ describe('dynamic plugin resources (EU-4b §3.6.1)', () => {
             const service = retained.owner.bind({
                 pluginId, signal: controller.signal, isOccurrenceCurrent: () => true,
             });
-            expect(retained.describe(service)[localId]).toMatchObject({ id: localId, contentType: 'application/json' });
+            expect((await retained.describe(service))[localId]).toMatchObject({ id: localId, contentType: 'application/json' });
             expect(reads).toBe(1);
             expect(new TextDecoder().decode((await service.read(localId)).bytes)).toBe('{"revision":2}');
             liveOwner.retirePlugin(pluginId);

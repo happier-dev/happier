@@ -45,7 +45,7 @@ import { mcpProjectionFamily } from '@/plugins/projection/registry/mcp';
 import { workflowsProjectionFamily } from '@/plugins/projection/registry/workflows';
 import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { skillsProjectionFamily } from '@/plugins/projection/registry/skills';
-import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
+import { buildRuntimeMachineRecipesProjection } from '@/plugins/projection/registry/machineRecipes';
 import { DaemonContributionRegistryProjectionDescribeRequestSchema, DaemonPluginUiTargetedContributionsReadRequestSchema, DaemonContributionRegistryProjectionAutomationEligibleEventsV1Schema, DaemonPluginUiTargetedSurfaceMountV1Schema, DaemonPluginSettingsGetRequestSchema, DaemonPluginSettingsGetResponseSchema, DaemonPluginSettingsSetRequestSchema, DaemonPluginSettingsSetResponseSchema, DAEMON_PLUGIN_UI_RESOURCE_WATCH_DEFAULT_WAIT_MS, DaemonPluginSecretStatusRequestSchema, DaemonPluginSecretStatusResponseSchema, DaemonPluginSecretSetRequestSchema, DaemonPluginSecretDeleteRequestSchema, DaemonPluginUiResourceReadRequestSchema, DaemonPluginUiResourceReadResponseSchema, DaemonPluginUiResourceWatchOpenRequestSchema, DaemonPluginUiResourceWatchOpenResponseSchema, DaemonPluginUiResourceWatchNextRequestSchema, DaemonPluginUiResourceWatchNextResponseSchema, DaemonPluginUiResourceWatchCloseRequestSchema, DaemonPluginUiResourceWatchCloseResponseSchema, DaemonPluginStructuredMessageActionExecuteResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveRequestSchema, DaemonPluginActionSchemasReadRequestSchema, DaemonPluginActionSchemasReadResponseSchema, DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema, DaemonPluginComposerReferenceSearchRequestSchema, DaemonPluginComposerReferenceSearchResponseSchema, DaemonPluginUiArtifactBytesReadRequestSchema, DaemonPluginUiArtifactBytesReadResponseSchema, PluginUiResourceBindingCapabilityV1Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { DaemonPluginStructuredMessageActionExecuteRequestSchema } from '@happier-dev/protocol/plugins/actions/daemonInvocationV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
@@ -267,13 +267,11 @@ const installedPackagesByRuntimeRegistry = new WeakMap<
  * them once per registry instead of re-sorting all targets and re-stringifying
  * on every describe RPC.
  */
-const brandAssetsByRuntimeRegistry = new WeakMap<
-    ResolvedExecutablePluginRuntimeRegistry,
-    Readonly<{
-        assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
-        serialized: string;
-    }>
->();
+type ProjectionBrandAssets = Readonly<{
+    assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
+    serialized: string;
+}>;
+const brandAssetsByRuntimeRegistry = new WeakMap<ResolvedExecutablePluginRuntimeRegistry, Promise<ProjectionBrandAssets>>();
 /**
  * Declarative projection models depend only on the immutable registry, its
  * occurrence ids, and the evaluated catalog policy — reuse them across locales,
@@ -1006,13 +1004,10 @@ function isHostPresentedActionInvocationAvailable(
  * owner. The handler never reopens a package or interprets the manifest brand
  * declaration, so it cannot become a second asset-admission authority.
  */
-function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
+async function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
     registry: ResolvedContributionRegistry;
     runtimeRegistry: ResolvedExecutablePluginRuntimeRegistry | null;
-}>): Readonly<{
-    assets: Readonly<Record<string, PluginProjectionBrandAssetV2>>;
-    serialized: string;
-}> {
+}>): Promise<ProjectionBrandAssets> {
     const runtimeRegistry = input.runtimeRegistry;
     const readBrandAsset = runtimeRegistry?.getPluginBrandAsset;
     if (!runtimeRegistry || !readBrandAsset) return Object.freeze({ assets: Object.freeze({}), serialized: '{}' });
@@ -1020,17 +1015,24 @@ function readCurrentPluginBrandAssetsForProjection(input: Readonly<{
     const cached = brandAssetsByRuntimeRegistry.get(runtimeRegistry);
     if (cached) return cached;
 
-    const assetsByPluginId: Record<string, PluginProjectionBrandAssetV2> = {};
-    const pluginIds = [...new Set(input.registry.activationTargets.map((target) => target.pluginId))]
-        .sort((left, right) => left.localeCompare(right));
-    for (const pluginId of pluginIds) {
-        const asset = readBrandAsset(pluginId);
-        if (asset !== undefined) assetsByPluginId[pluginId] = asset;
+    const pending = (async () => {
+        const assetsByPluginId: Record<string, PluginProjectionBrandAssetV2> = {};
+        const pluginIds = [...new Set(input.registry.activationTargets.map((target) => target.pluginId))]
+            .sort((left, right) => left.localeCompare(right));
+        for (const pluginId of pluginIds) {
+            const asset = await readBrandAsset(pluginId);
+            if (asset !== undefined) assetsByPluginId[pluginId] = asset;
+        }
+        const assets = Object.freeze(assetsByPluginId);
+        return Object.freeze({ assets, serialized: JSON.stringify(assets) });
+    })();
+    brandAssetsByRuntimeRegistry.set(runtimeRegistry, pending);
+    try {
+        return await pending;
+    } catch (error) {
+        brandAssetsByRuntimeRegistry.delete(runtimeRegistry);
+        throw error;
     }
-    const assets = Object.freeze(assetsByPluginId);
-    const entry = Object.freeze({ assets, serialized: JSON.stringify(assets) });
-    brandAssetsByRuntimeRegistry.set(runtimeRegistry, entry);
-    return entry;
 }
 
 async function resolveProjectionHostRuntime(
@@ -1638,6 +1640,9 @@ async function withProjectionBuild<T>(
             lease.runtimeRegistry,
             selectedActionPluginIdSet,
         )) : {};
+        const brandAssetsResult = full || admission
+            ? await readCurrentPluginBrandAssetsForProjection({ registry: lease.registry, runtimeRegistry: lease.runtimeRegistry })
+            : null;
         const baseInputs: ProjectionBuildInputs = {
             generation,
             eventObservationBindings: full && context.eventObservationBindings === true,
@@ -1646,7 +1651,7 @@ async function withProjectionBuild<T>(
             ...(context.selection ? { selection: context.selection } : {}),
             ...(normalizedActionPluginIds ? { actionPluginIds: normalizedActionPluginIds } : {}),
             ...(resolvedPluginUiHostRuntime ? { resolvedPluginUiHostRuntime } : {}),
-            brandAssetsByPluginId: {},
+            brandAssetsByPluginId: brandAssetsResult?.assets ?? {},
             pluginExecutionOriginsByPluginId,
             installedPackages: [],
             ...(full && context.locale ? { locale: context.locale } : {}),
@@ -1658,14 +1663,7 @@ async function withProjectionBuild<T>(
                 targetActivationFacts: lease.runtimeRegistry?.targetActivationFacts ?? lease.targetActivationFacts,
                 pluginDiagnosticsByPluginId: lease.runtimeRegistry?.pluginDiagnosticsByPluginId ?? lease.pluginDiagnosticsByPluginId,
             };
-            const brandAssetsResult = full || admission
-                ? readCurrentPluginBrandAssetsForProjection({
-                    registry: lease.registry,
-                    runtimeRegistry: lease.runtimeRegistry,
-                })
-                : null;
             const currentInputs = { ...inputs,
-                brandAssetsByPluginId: brandAssetsResult ? brandAssetsResult.assets : inputs.brandAssetsByPluginId,
                 pluginFinalPolicyCurrentRuntimesById: lease.runtimeRegistry?.pluginFinalPolicyCurrentRuntimesById,
             };
             const parts = createProjectionCacheKeyParts({ generation, registryCacheToken: lease.cacheToken,
@@ -2223,10 +2221,10 @@ async function describeProjection(
             // Presence is the availability witness: a supported empty family
             // must not be confused with an older/unavailable family producer.
             const family = registry.machineRecipes === undefined ? undefined
-                : buildPluginProjectionFamilyV2({ registry, generation,
+                : await buildRuntimeMachineRecipesProjection({ registry, generation,
                     readPluginBrandAsset: pluginId => lease.registry.getPluginBrandAsset?.(pluginId),
                     ...(request.recipeRefs !== undefined ? { machineRecipeRefs: request.recipeRefs } : {}),
-                }, machineRecipesProjectionFamily);
+                });
             const target = projectMachineRecipeReadTarget(opts?.readMachineMetadataSnapshot?.(request.machineId));
             response = { protocolVersion: 1, ...(target ? { machineRecipeTarget: target } : {}), projection: {
                 v: 2, generation,

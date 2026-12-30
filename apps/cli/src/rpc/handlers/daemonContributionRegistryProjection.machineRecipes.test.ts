@@ -9,8 +9,7 @@ import { ApiMachineClient } from '@/api/apiMachine';
 import type { Machine } from '@/api/types';
 import { configuration } from '@/configuration';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
-import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
+import { buildRuntimeMachineRecipesProjection } from '@/plugins/projection/registry/machineRecipes';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projection/v2';
 
@@ -62,12 +61,12 @@ describe('Machine recipe family-only describe selection', () => {
             const declaration = fixture.registry.contributes.pluginDeclarations?.find(entry => entry.pluginId === pluginId);
             if (!declaration) throw new Error('Expected the exact admitted recipe source declaration');
             const source = { kind: declaration.sourceSpec.kind, locator: declaration.sourceSpec.locator };
-            const brand = fixture.registry.getPluginBrandAsset?.(pluginId);
+            const brand = await fixture.registry.getPluginBrandAsset?.(pluginId);
             expect(brand).toMatchObject({ state: 'available', resource: { pluginId, localId: 'brand-icon' } });
             let brandReads = 0;
             const familyContext = { registry: fixture.registry.contributes, generation: fixture.registry.generation,
                 readPluginBrandAsset: (id: string) => { brandReads++; return fixture.registry.getPluginBrandAsset?.(id); } };
-            const markedFamily = buildPluginProjectionFamilyV2(familyContext, machineRecipesProjectionFamily);
+            const markedFamily = await buildRuntimeMachineRecipesProjection(familyContext);
             expect(Object.values(markedFamily.entriesById)).toHaveLength(2);
             for (const entry of Object.values(markedFamily.entriesById)) {
                 expect(entry).toMatchObject({ pluginVersion: '1.0.0', source, brand });
@@ -98,8 +97,8 @@ describe('Machine recipe family-only describe selection', () => {
             // Project-all-then-filter would touch ffmpeg and fail here before
             // transport, even if its final output contained only fonts.
             for (const recipeRefs of [[ref], []]) {
-                const family = buildPluginProjectionFamilyV2({ ...familyContext, registry: selectedDemandRegistry,
-                    machineRecipeRefs: recipeRefs }, machineRecipesProjectionFamily);
+                const family = await buildRuntimeMachineRecipesProjection({ ...familyContext, registry: selectedDemandRegistry,
+                    machineRecipeRefs: recipeRefs });
                 expect(Object.keys(family.entriesById)).toEqual(recipeRefs.length ? [`${pluginId}/fonts`] : []);
             }
             expect(unselectedBodyReads).toBe(0);

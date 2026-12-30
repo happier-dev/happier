@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import { readPluginManifest } from '@/plugins/manifest/read';
@@ -151,6 +151,8 @@ async function resolveFixtureRuntimeInputs(fixture: Readonly<{
 describe('executable plugin portable brand Resource projection', () => {
     it('binds the manifest declaration to the exact admitted immutable Resource facts', async () => {
         const fixture = await seedFixture(true);
+        const sharp = (await import('sharp')).default;
+        const inspectPng = vi.spyOn(sharp.prototype, 'metadata');
         let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
         try {
             const inputs = await resolveFixtureRuntimeInputs(fixture);
@@ -163,7 +165,12 @@ describe('executable plugin portable brand Resource projection', () => {
             expect(runtime.durableRevision).toBe(
                 inputs.generationAuthority.commit?.revision ?? -1,
             );
-            expect(runtime.getPluginBrandAsset?.(PLUGIN_ID)).toEqual({
+            expect(inspectPng).toHaveBeenCalledTimes(0);
+            const [brand, repeated] = await Promise.all([
+                runtime.getPluginBrandAsset?.(PLUGIN_ID),
+                runtime.getPluginBrandAsset?.(PLUGIN_ID),
+            ]);
+            expect(brand).toEqual({
                 state: 'available',
                 monochrome: true,
                 resource: { pluginId: PLUGIN_ID, localId: 'brand-icon' },
@@ -171,6 +178,8 @@ describe('executable plugin portable brand Resource projection', () => {
                 height: 64,
                 digest: digest(fixture.brandBytes),
             });
+            expect(repeated).toEqual(brand);
+            expect(inspectPng).toHaveBeenCalledTimes(1);
             const occurrenceId = runtime.readPluginOccurrenceId?.(PLUGIN_ID);
             expect(occurrenceId).toBeTruthy();
             expect(runtime.readPluginSourceCustody?.(PLUGIN_ID)).toMatchObject({
@@ -178,12 +187,13 @@ describe('executable plugin portable brand Resource projection', () => {
                 immutableGenerationId: inputs.admitted.record.immutableGenerationId,
             });
             const retirement = runtime.retirePluginConsumers?.([PLUGIN_ID]);
-            expect(runtime.getPluginBrandAsset?.(PLUGIN_ID)).toEqual({ state: 'retired' });
+            expect(await runtime.getPluginBrandAsset?.(PLUGIN_ID)).toEqual({ state: 'retired' });
             expect(runtime.readPluginOccurrenceId?.(PLUGIN_ID)).toBeNull();
             expect(runtime.readPluginSourceCustody?.(PLUGIN_ID)).toBeNull();
             expect(runtime.isPluginOccurrenceCurrent?.(PLUGIN_ID, occurrenceId!)).toBe(false);
             await retirement;
         } finally {
+            inspectPng.mockRestore();
             await runtime?.dispose();
             await rm(fixture.happyHomeDir, { recursive: true, force: true });
             await rm(fixture.pluginRoot, { recursive: true, force: true });
@@ -234,7 +244,7 @@ describe('executable plugin portable brand Resource projection', () => {
                 happyHomeDir, pluginIds: [PLUGIN_ID], resolveDevelopmentSourceAuthority: roots.resolveDevelopmentSourceAuthority,
             });
             expect(runtime.readPluginSourceCustody?.(PLUGIN_ID)).toMatchObject({ kind: 'development' });
-            const brand = runtime.getPluginBrandAsset?.(PLUGIN_ID);
+            const brand = await runtime.getPluginBrandAsset?.(PLUGIN_ID);
             const catalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir });
             const projection = buildPluginProjectionV2({
                 registry: runtime.contributes,
@@ -279,7 +289,7 @@ describe('executable plugin portable brand Resource projection', () => {
             });
 
             expect(runtime.pluginDiagnosticsByPluginId[PLUGIN_ID]).toEqual([]);
-            expect(runtime.getPluginBrandAsset?.(PLUGIN_ID)).toEqual({ state: 'missing' });
+            expect(await runtime.getPluginBrandAsset?.(PLUGIN_ID)).toEqual({ state: 'missing' });
         } finally {
             await runtime?.dispose();
             await rm(fixture.happyHomeDir, { recursive: true, force: true });

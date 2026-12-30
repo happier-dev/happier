@@ -372,7 +372,7 @@ export type StablePluginResourcesOwner = Readonly<{
     hasPlugin(pluginId: string): boolean;
     getPluginUiResourceCapability(pluginId: string): PluginUiResourceBindingCapability;
     /** Immutable metadata only; never a byte, path, URL, or cache authority. */
-    getPluginBrandAsset(pluginId: string): PluginProjectionBrandAssetV2 | undefined;
+    getPluginBrandAsset(pluginId: string): Promise<PluginProjectionBrandAssetV2 | undefined>;
     bind(params: BindPluginResources): BoundPluginResourcesService;
     /** Settle the plugin's Resource descriptors before exposing synchronous services. */
     preparePlugin(pluginId: string): Promise<void>;
@@ -1200,9 +1200,9 @@ export async function createRetainedRunnerPluginResources(
     }) : filesOwner;
     return {
         owner,
-        describe(service: PluginResourcesService): Record<string, PluginResourceDescriptor> {
+        async describe(service: PluginResourcesService): Promise<Record<string, PluginResourceDescriptor>> {
             const descriptors: Record<string, PluginResourceDescriptor> = {};
-            for (const id of filesOwner.listAdmittedPackagedResourceIds(params.pluginId)) descriptors[id] = service.describe(id);
+            for (const id of await filesOwner.listAdmittedPackagedResourceIds(params.pluginId)) descriptors[id] = service.describe(id);
             for (const id of dynamicIds) {
                 try {
                     descriptors[id] = service.describe(id);
@@ -1218,7 +1218,7 @@ export async function createRetainedRunnerPluginResources(
 }
 
 type PackagedPluginResourcesOwner = StablePluginResourcesOwner & Readonly<{
-    listAdmittedPackagedResourceIds(pluginId: string): readonly string[];
+    listAdmittedPackagedResourceIds(pluginId: string): Promise<readonly string[]>;
 }>;
 
 async function createStablePluginResourcesOwnerFromNormalized(
@@ -1257,7 +1257,16 @@ async function createStablePluginResourcesOwnerFromNormalized(
     );
 
     const admittedByPlugin = new Map<string, Map<string, AdmittedResource>>();
-    const brandAssetsByPluginId = new Map<string, PluginProjectionBrandAssetV2>();
+    const brandAssetsByPluginId = new Map<
+        string, PluginProjectionBrandAssetV2 | Promise<PluginProjectionBrandAssetV2> | (() => Promise<PluginProjectionBrandAssetV2>)
+    >();
+    function readAdmittedBrandAsset(pluginId: string) {
+        const asset = brandAssetsByPluginId.get(pluginId);
+        if (typeof asset !== 'function') return asset;
+        const pending = asset();
+        brandAssetsByPluginId.set(pluginId, pending);
+        return pending;
+    }
     for (const [pluginId, generation] of generationsByPluginId) {
         if (generation.brandIconResourceId !== null) {
             // A declaration without an admitted matching file remains a
@@ -1360,7 +1369,7 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 declaredDigest: contribution.digest,
                 descriptor: null,
             };
-            let dimensions = null;
+            let bytes: Uint8Array | undefined;
             if (generation.filesByPath) {
                 const file = generation.filesByPath.get(lexical.relativePath);
                 if (!file) {
@@ -1374,18 +1383,13 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 if (file.byteLength > MAX_PLUGIN_RESOURCE_BYTES) {
                     return fail('plugin_resource_capacity_exceeded', 'Resource exceeds its admitted byte bound');
                 }
-                const bytes = await withStableResourceErrors(() => observePackagedBytes(
+                bytes = await withStableResourceErrors(() => observePackagedBytes(
                     admitted, MAX_PLUGIN_RESOURCE_BYTES, () => undefined, file.byteLength,
                 ));
-                if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
             } else if (params.inspectRetainedPackagedFiles || qualifiesAsBrand) {
-                const bytes = await withStableResourceErrors(() => observePackagedBytes(
+                bytes = await withStableResourceErrors(() => observePackagedBytes(
                     admitted, qualifiesAsBrand ? MAX_PLUGIN_BRAND_ICON_BYTES : MAX_PLUGIN_RESOURCE_BYTES, () => undefined,
                 ));
-                if (qualifiesAsBrand) dimensions = await decodePortablePluginBrandPng(bytes);
-            }
-            if (qualifiesAsBrand && !dimensions) {
-                brandAssetsByPluginId.set(contribution.pluginId, brandAssetFallback('invalid'));
             }
             const byId = admittedByPlugin.get(contribution.pluginId) ?? new Map<string, AdmittedResource>();
             if (byId.has(contribution.id)) {
@@ -1393,18 +1397,22 @@ async function createStablePluginResourcesOwnerFromNormalized(
             }
             byId.set(contribution.id, admitted);
             admittedByPlugin.set(contribution.pluginId, byId);
-            if (dimensions) {
-                brandAssetsByPluginId.set(contribution.pluginId, Object.freeze({
-                    state: 'available',
-                    resource: Object.freeze({
-                        pluginId: contribution.pluginId,
-                        localId: contribution.id,
-                    }),
-                    width: dimensions.width,
-                    height: dimensions.height,
-                    digest: resourceDescriptor(admitted).digest,
-                    ...(generation.brandMonochrome ? { monochrome: true } : {}),
-                }));
+            const brandBytes = qualifiesAsBrand ? bytes : undefined;
+            if (brandBytes) {
+                const digest = resourceDescriptor(admitted).digest;
+                // Decode exactly the bytes admitted for this occurrence. The
+                // first reader replaces this closure with the shared result.
+                brandAssetsByPluginId.set(contribution.pluginId, async () => {
+                    const dimensions = await decodePortablePluginBrandPng(brandBytes);
+                    if (!dimensions) return brandAssetFallback('invalid');
+                    return Object.freeze({
+                        state: 'available',
+                        resource: Object.freeze({ pluginId: contribution.pluginId, localId: contribution.id }),
+                        ...dimensions,
+                        digest,
+                        ...(generation.brandMonochrome ? { monochrome: true } : {}),
+                    });
+                });
             }
         } catch (error) {
             if (isBrandResource) {
@@ -2957,16 +2965,17 @@ async function createStablePluginResourcesOwnerFromNormalized(
                 dynamic: available.some((resource) => resource.source === 'dynamic'),
             });
         },
-        listAdmittedPackagedResourceIds(pluginId: string): readonly string[] {
+        async listAdmittedPackagedResourceIds(pluginId: string): Promise<readonly string[]> {
             const brandId = generationsByPluginId.get(pluginId)?.brandIconResourceId;
-            const brandAvailable = brandAssetsByPluginId.get(pluginId)?.state === 'available';
+            const brandAvailable = brandId != null && (await readAdmittedBrandAsset(pluginId))?.state === 'available';
             return [...(admittedByPlugin.get(pluginId)?.values() ?? [])]
                 .filter(resource => resource.source === 'packaged' && (resource.id !== brandId || brandAvailable))
                 .map(resource => resource.id);
         },
-        getPluginBrandAsset(pluginId: string): PluginProjectionBrandAssetV2 | undefined {
-            const asset = brandAssetsByPluginId.get(pluginId);
-            if (!asset) return undefined;
+        async getPluginBrandAsset(pluginId: string): Promise<PluginProjectionBrandAssetV2 | undefined> {
+            if (!brandAssetsByPluginId.has(pluginId)) return undefined;
+            if (retiredPluginIds.has(pluginId)) return brandAssetFallback('retired');
+            const asset = await readAdmittedBrandAsset(pluginId);
             return retiredPluginIds.has(pluginId)
                 ? brandAssetFallback('retired')
                 : asset;
