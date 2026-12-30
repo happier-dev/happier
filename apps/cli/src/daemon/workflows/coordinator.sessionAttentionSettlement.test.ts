@@ -433,7 +433,13 @@ describe('coordinator session-attention settlement (D3-C1 / D3-R003)', () => {
 
     let answeredCount = 0;
     let approvalsCreated = 0;
+    const session = projectSessionSummaryV1({ row: { id: 'sess-1', active: true, activeAt: 3000, createdAt: 1000, updatedAt: 3000 }, metadata: null, encryption: null });
+    const triggeringPendingRequest = {
+      requestId: 'req-1', turnId: 'turn-1', kind: 'user_action' as const, tool: 'AskUserQuestion',
+      arguments: { questions: [{ id: 'proceed', question: 'Proceed?', selection: 'single', options: [{ id: 'yes', label: 'Yes' }] }] },
+    };
     const executor = createActionExecutor({
+      sessionStatusGet: async () => ({ session, pendingRequests: [triggeringPendingRequest], triggeringPendingRequest }),
       sessionUserActionAnswer: async () => {
         answeredCount += 1;
         return { ok: true };

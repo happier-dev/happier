@@ -404,8 +404,17 @@ async function createBuiltInApprovalArtifact(
 }
 
 async function createCurrentApprovalArtifact(serverId = 'server-approval', options: Readonly<{ placedOnMachine?: true }> = {}) {
-  return await createBuiltInApprovalArtifact({ actionId: 'session.user_action.answer',
-    actionArgs: defaultApprovalArtifactBody.actionArgs, summary: defaultApprovalArtifactBody.summary,
+  await prepareApprovalFixture();
+  const { actionId, actionArgs, summary } = defaultApprovalArtifactBody;
+  const { sessionId, requestId, answers: [answer] } = actionArgs;
+  const session = storage.getState().sessions[sessionId];
+  if (!session) throw new Error('Expected the question Session on the approval Home');
+  await publishApprovalSessionFixture({ ...session, agentState: { ...session.agentState, requests: {
+    ...session.agentState?.requests,
+    [requestId]: { kind: 'user_action', tool: 'AskUserQuestion', createdAt: 1,
+      arguments: { questions: [{ question: answer.question }] } },
+  } } }, resolveServerProfileScopeIdForIdentifier(account.serverId));
+  return await createBuiltInApprovalArtifact({ actionId, actionArgs, summary,
     preview: defaultApprovalArtifactBody.preview, serverId,
     ...(options.placedOnMachine ? { sourceSessionId: 'session-1' } : {}) });
 }
