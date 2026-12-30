@@ -29,7 +29,7 @@ import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeCanonicalDomainSeparatedDigest } from '../crypto/canonicalDigest.js';
 import { projectNativeJsonValueForTransport } from '../json/strictJsonValue.js';
-import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import { DEPLOYMENT_PROMOTE_ACTION_ID_V1, DEPLOYMENT_TEARDOWN_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { isHomeAdmittedPresentUserHostInvocation, isPresentUserHostInvocation } from './invocationAuthority.js';
 import type { ActionExecutorContext } from './executor/types.js';
 
@@ -107,6 +107,25 @@ export function isAutomationApprovalRequestSurface(
       || isProjectSetupTrustRequestV1(spec?.id ?? '', input)));
 }
 
+function omitReceivingImageStagingDisk(review: unknown): unknown {
+  const { receivingImageStagingDisk, ...machine } = readRecord(review);
+  return receivingImageStagingDisk === undefined ? review : machine;
+}
+
+function deploymentReviewForDigest(review: unknown): unknown {
+  const projected = omitReceivingImageStagingDisk(review);
+  const deployment = readRecord(projected);
+  if (!Array.isArray(deployment.runtimeMachines)) return projected;
+  return {
+    ...deployment,
+    runtimeMachines: deployment.runtimeMachines.map((member: unknown) => {
+      const row = readRecord(member);
+      const machineReview = omitReceivingImageStagingDisk(row.review);
+      return machineReview === row.review ? member : { ...row, review: machineReview };
+    }),
+  };
+}
+
 /**
  * The exact reviewed consequences a receiving executor would run for this invocation: the operands and the
  * receiving-side facts its review binds. A person's confirmation bound to this digest admits only that review.
@@ -120,6 +139,19 @@ export function computeActionReviewDigestV1(actionId: ActionId, review: Readonly
     const { requesterCredentialDisclosure: _disclosure, requesterDisclosureSummary: _copy,
       summary: _summary, hostReviewedChildren: _steps, ...reviewed } = readRecord(preview);
     preview = reviewed;
+  }
+  if (isDeploymentRolloutActionIdV1(actionId)) {
+    const carried = readRecord(preview);
+    // Disk facts are observed for display: free space moves, and archive sizes are read only once the
+    // candidate names them. The receiving archive filesystem enforces available space at transfer.
+    const review = carried.deploymentReview;
+    if (review !== undefined) {
+      const promotion = readRecord(review);
+      const deploymentReview = actionId === DEPLOYMENT_PROMOTE_ACTION_ID_V1 && promotion.deployment !== undefined
+        ? { ...promotion, deployment: deploymentReviewForDigest(promotion.deployment) }
+        : deploymentReviewForDigest(review);
+      preview = { ...carried, deploymentReview };
+    }
   }
   if (actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1) {
     const carried = readRecord(preview);

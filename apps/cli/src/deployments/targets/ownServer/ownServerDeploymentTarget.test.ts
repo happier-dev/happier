@@ -13,6 +13,9 @@ import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/art
 import { createWorkflowCoordinator, workflowInvocationKey } from '@/daemon/workflows/coordinator';
 import { createCredentialedWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { computeActionReviewDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
+import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationOccurrenceKeyV1Schema } from '@happier-dev/protocol/automations/automationOccurrenceKeyV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
@@ -22,6 +25,7 @@ import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import * as filesystem from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -1837,6 +1841,29 @@ describe('own-server target at the Action host boundary', () => {
                 ] });
                 expect(reviewed.reviewedEffect).not.toHaveProperty('receivingImageStagingDisk');
                 expect(JSON.stringify(multiReview.reviewedEffect)).not.toContain(root);
+
+                // Machine A remains the builder. Only Machine B will receive the image.
+                link.members.shift();
+                link.machines.shift();
+                receipt.content.machines.shift();
+                expect(receipt.content.buildMachineId).toBe('machine-a');
+                const filesystemFacts = await filesystem.statfs(root, { bigint: true });
+                const capacity = vi.spyOn(filesystem, 'statfs');
+                capacity.mockResolvedValue({ ...filesystemFacts, bavail: 1000n, bsize: 4096n });
+                const before = await router.review(reviewRequest);
+                capacity.mockResolvedValue({ ...filesystemFacts, bavail: 900n, bsize: 4096n });
+                const after = await router.review(reviewRequest);
+                expect(before.inputBasis).toEqual(after.inputBasis);
+                const beforeReview = DeploymentReviewV1Schema.parse(before.reviewedEffect);
+                const afterReview = DeploymentReviewV1Schema.parse(after.reviewedEffect);
+                expect(beforeReview.runtimeMachines?.map(({ machineId }) => machineId)).toEqual(['machine-b']);
+                expect(beforeReview.receivingImageStagingDisk?.stagingFreeBytes).toBe(4_096_000);
+                expect(afterReview.receivingImageStagingDisk?.stagingFreeBytes).toBe(3_686_400);
+                const digest = (deploymentReview: typeof beforeReview) =>
+                    computeActionReviewDigestV1(DEPLOYMENT_DEPLOY_ACTION_ID_V1, {
+                        actionArgs: reviewRequest.input, preview: { deploymentReview },
+                    });
+                expect(digest(afterReview)).toBe(digest(beforeReview));
                 await expect(router.reviewMember({ request: reviewRequest, machineId: 'publish-host',
                     installationId: 'publish-installation' })).rejects.toMatchObject({ code: 'target_mismatch' });
                 expect(transitionWrites).toBe(0);
