@@ -18,11 +18,6 @@ import * as statues from '../scenes/decisions/statues.js';
 import * as tea from '../scenes/decisions/tea.js';
 import * as wall from '../scenes/decisions/wall.js';
 
-const FULL = [2880, 1800];
-/** The open question alone, at the size the app has it. */
-const DETAIL_W = 1354;
-const detail = (id, h, alt, mcrop) => ({ r11: `decisions/${id}`, size: FULL, crop: [1516, 84, DETAIL_W, h], mcrop, alt });
-
 /** A scene and what else is true about it. */
 const scene = (s, list) => ({ html: `${s.html}${facts(list)}`, mount: s.mount, bleed: true });
 
@@ -66,7 +61,7 @@ export default {
           icon: 'chat',
           title: 'Not sure? Ask somebody',
           text: 'Give the question to somebody who can judge it: an agent, a session, a Bot, a person you work with, or the agent that asked. You see what they get to read before they start. Your half-written answer stays where it was, and nothing is sent.',
-          pic: detail('advice', 795, 'Help me decide beside the question: your draft is kept, and two directions show the answer each would give to all three questions.', [1950, 90, 900, 720]),
+          pic: { narrow: { r11: 'decisions/ask-somebody-phone', size: [780, 886], mcrop: [0, 0, 780, 886], alt: 'Asking Sam: Sam sees the question with its choices, your line and one passage from the chat, which you can take out. Sam tells you what to say, and nothing goes out before you send it.' }, r11: 'decisions/ask-somebody', size: [1114, 895], crop: [0, 0, 1114, 895], alt: 'Asking Sam: Sam sees the question with its choices, your line and one passage from the chat, which you can take out. Sam tells you what to say, and nothing goes out before you send it.' },
         },
         {
           station: 'Answer',
@@ -167,7 +162,7 @@ export default {
           flip: true,
           title: 'You’d have said something else? Correct it later.',
           text: 'Change the answer, yours or one that was given for you, while the work still uses it. The session that worked with the first one gets the correction, and the first answer stays readable. Then narrow what may be answered for you next time.',
-          pic: { r11: 'decisions/auto-correct', size: FULL, crop: [1516, 84, DETAIL_W, 1000], alt: 'Round refunds half-even? The lead’s answer beside your correction, Half-up for refunds, and a note that two commits rest on the old answer. Send correction.' },
+          pic: { narrow: { r11: 'decisions/correction-phone', size: [780, 1030], mcrop: [0, 0, 780, 1030], alt: '“Colour” or “color” in the catalogue? The first answer, Colour, is crossed out and Color is chosen. The correction goes to Catalogue texts, which worked with the first answer.' }, r11: 'decisions/correction', size: [1180, 1020], crop: [0, 0, 1180, 1020], alt: '“Colour” or “color” in the catalogue? The first answer, Colour, is crossed out and Color is chosen. The correction goes to Catalogue texts, which worked with the first answer.' },
         },
       ],
     },
@@ -194,11 +189,11 @@ export default {
           title: 'What did we decide, and who decided it?',
           text: 'Open History in your Inbox on any device: your answers and approvals, newest first, and those somebody gave for you. Each one shows the question, the answer and what came of it, down to the files that changed.',
           points: [
-            '<span><b>Answered by you, by the lead, or corrected</b>. Each row says which.</span>',
+            '<span><b>Answered by you, by the lead, or corrected</b>. Each answer says which.</span>',
             '<span><b>One press to the original</b>. Open the session where it was asked, with the work around it.</span>',
             '<span><b>Worth keeping?</b> Remember it from there, and your agents find it before they ask again.</span>',
           ],
-          pic: { r11: 'decisions/history', size: FULL, crop: [1516, 84, DETAIL_W, 660], mcrop: [1530, 84, 1330, 650], alt: 'Decision history: three questions answered by you and one corrected by you, each with its session and time.' },
+          pic: { narrow: { r11: 'decisions/your-answers-phone', size: [780, 950], mcrop: [0, 0, 780, 950], alt: 'Four answers from today: three given by you, and Colour, given for you by your lead.' }, r11: 'decisions/your-answers', size: [1400, 900], crop: [0, 0, 1400, 900], alt: 'Four answers from today: three given by you, and Colour, given for you by your lead.' },
         },
       ],
     },
@@ -222,10 +217,10 @@ export default {
       title: 'Three complaints.<br>One&nbsp;bath.',
       lede: 'Select the messages that sound alike and press Look into it together. An agent looks for what they have in common, and writes a reply for&nbsp;each.',
       ...scene(drip, [
-        ['Out of different places', 'Questions, messages, notices and posts in a Discussion can go into one look.'],
+        ['Out of different places', 'Questions, messages and posts in a Discussion can go into one look, and notices that may explain them.'],
         ['It only reads', 'You can still answer any of them yourself while it looks. If they have nothing in common, it says so.'],
         ['A reply for each', 'Change one, take one out, or write it yourself. Nothing goes out before you send it.'],
-        ['Already answered?', 'Then nothing is sent there a second time, and your words are kept.'],
+        ['Already answered?', 'Then its card shows that answer, and nothing is sent there a second time.'],
       ]),
     },
 

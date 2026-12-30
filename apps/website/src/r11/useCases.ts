@@ -5886,7 +5886,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 detail: 'Not sure? Choose Ask somebody and pick who looks at it: an agent, one of your sessions, a Bot or a person. You see what they get to read before you ask. What comes back is filled in for you, and nothing is sent. Or let a session, a Bot or a person answer for you. Or put the question on Later.',
                 featureSlug: '/features/discussions',
                 featureLabel: 'Discussions',
-                shot: { kind: 'media', id: 'decisions/advice', size: [2880, 1800], crop: [1980, 130, 850, 760], alt: 'Asked for advice: your draft stays where it is, and the adviser suggests an answer you can use.' },
+                shot: { kind: 'media', id: 'decisions/ask-somebody-phone', size: [780, 886], crop: [0, 0, 780, 815], alt: 'Asking Sam: you see that Sam gets the question, your line and one passage from the chat, and nothing goes out before you send it.' },
             },
             {
                 title: 'Let the phone sleep, too',
