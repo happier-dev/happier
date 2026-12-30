@@ -66,6 +66,19 @@ describe('opening the Triage entry detail from a Composer mount', () => {
             signal: controller.signal })).toEqual({ kind: 'opened' });
         expect(host.calls[0]?.options).toEqual({ subPath: '', signal: controller.signal });
     });
+    it('opens a saved task in the invoking Details destination with a separate instance', async () => {
+        const host = createHost();
+        const detailsTab = { destination: { pluginId: 'happier.triage', localId: 'discussion-task-details' },
+            instanceKey: 'draft-id:saved' };
+        expect(await openTriageEntryDetails({ hostApi: host.hostApi, entryRef: ENTRY_REF, sourceInstance: SOURCE_INSTANCE,
+            detailsTab })).toEqual({ kind: 'opened' });
+        expect(host.calls).toEqual([{
+            view: detailsTab.destination,
+            input: { v: 1, kind: 'entryDetail', entryRef: ENTRY_REF, sourceInstance: SOURCE_INSTANCE },
+            options: { instanceKey: detailsTab.instanceKey },
+        }]);
+    });
+
     it('opens the one qualified Triage app page at its root with the strict input', async () => {
         const host = createHost();
 

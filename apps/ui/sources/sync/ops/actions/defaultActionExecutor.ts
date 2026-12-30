@@ -970,6 +970,8 @@ function deferActionPort<T>(create: () => T): () => T {
     scope: ServerAccountScope,
     selection: TeamCredentialProviderModelSelectionV1,
   ) => ProviderModelDescriptorV1['modelOptions'] | null;
+  /** Navigation captured by the mounted control dispatching a client Action. */
+  contributedActionOpenSurface?: import('@/components/plugins/surfaces/openPluginSurface').PluginSurfaceOpenHandler;
   /** Mounted draft destination; Action policy and draft settlement remain canonical. */
   sessionAuthoringPresentation?: import('@/components/sessions/new/newSessionSeedNavigation').SessionAuthoringPresentation;
   /** One mounted browser gesture. Only an admitted Action that copies supplies its text. */
@@ -3951,6 +3953,7 @@ function deferActionPort<T>(create: () => T): () => T {
       const host = createDefaultActionExecutor(opts);
       return executeCurrentUiContextContributedAction(request, {
         execute: Object.assign(host.execute, { prepare: host.prepare }), context: request.context,
+        openSurface: opts?.contributedActionOpenSurface,
       }, accountContext?.accountLifetime);
     },
     uiFindAction: executeFindAction,

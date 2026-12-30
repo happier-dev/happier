@@ -21,19 +21,21 @@ export type PaneScopeId = string;
  * their registered scope adapter rather than being reconstructed from that id
  * or copied into persisted pane selection.
  */
-export type PaneSurfaceScope =
+export type PaneSurfaceScope = Readonly<{
+    pluginUiProjection?: PluginUiProjectionModel | null;
+    accountLifetime?: ServerAccountScopeLifetime | null;
+    projectionPhase: PluginUiProjectionPhase;
+    machineId?: string | null;
+    serverId?: string | null;
+    platform?: LocalServicePreviewPlatform;
+    interactionEnabled?: boolean;
+}> & (
+    | Readonly<{ targetKind: 'app' }>
     | Readonly<{
         targetKind: 'session';
         sessionId: string;
         agentId?: string | null;
-        pluginUiProjection?: PluginUiProjectionModel | null;
         pluginBrowserProjection?: PluginBrowserProjectionModel | null;
-        accountLifetime?: ServerAccountScopeLifetime | null;
-        projectionPhase: PluginUiProjectionPhase;
-        machineId?: string | null;
-        serverId?: string | null;
-        platform?: LocalServicePreviewPlatform;
-        interactionEnabled?: boolean;
     }>
     | Readonly<{
         targetKind: 'project';
@@ -41,14 +43,7 @@ export type PaneSurfaceScope =
         projectId?: string | null;
         projectContext?: ProjectWidgetAreaContextV1 | null;
         policyContext?: PluginUiPolicyEvaluationContext;
-        pluginUiProjection?: PluginUiProjectionModel | null;
-        accountLifetime?: ServerAccountScopeLifetime | null;
-        projectionPhase: PluginUiProjectionPhase;
-        machineId?: string | null;
-        serverId?: string | null;
-        platform?: LocalServicePreviewPlatform;
-        interactionEnabled?: boolean;
-    }>;
+    }>);
 
 /**
  * A host-owned built-in pane adapter. It participates in the same selected

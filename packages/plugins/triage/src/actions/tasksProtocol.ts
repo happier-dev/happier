@@ -50,13 +50,18 @@ const TriageTaskDraftDiscussionOriginV1Schema = defineProtocolObject({
     }, { policy: 'closed' }), { minItems: 1 }),
 }, { policy: 'closed' });
 
-export const TriageTaskDraftV1Schema = defineProtocolObject({
+const triageTaskDraftFields = {
     title: defineProtocolString().optional(), body: defineProtocolString().optional(),
     origin: TriageTaskDraftOriginV1Schema.optional(),
     originDiscussion: TriageTaskDraftDiscussionOriginV1Schema.optional(),
     originError: TriageTaskOriginErrorV1Schema.optional(),
     originReview: TriageTaskOriginReviewV1Schema.optional(),
     linkSession: SessionTargetV1Schema.optional(),
+};
+export const TriageTaskDraftV1Schema = defineProtocolObject(triageTaskDraftFields, { policy: 'closed' });
+export const TriageOpenTaskDraftInputV1Schema = defineProtocolObject({
+    ...triageTaskDraftFields,
+    detailsTarget: defineProtocolUnion([defineProtocolLiteral('app'), defineProtocolLiteral('session')]).optional(),
 }, { policy: 'closed' });
 export type TriageTaskDraftV1 = ReturnType<typeof TriageTaskDraftV1Schema.parse>;
 export const TriageTaskDraftLaunchV1Schema = defineProtocolObject({

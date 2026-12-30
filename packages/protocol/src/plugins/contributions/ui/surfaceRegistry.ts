@@ -629,7 +629,7 @@ export function isPluginUiDestinationBindingAdmittedAtRuntimeV1(input: Readonly<
 }>): boolean {
   const openableContentViewer = input.hostPurpose === 'openableContentViewer'
     && isPluginUiOpenableContentViewerSlotV1(input.binding);
-  if (input.binding.container === 'detailsTab' && input.binding.targetKind === 'app') {
+  if (input.binding.targetKind === 'app' && isPluginUiOpenableContentViewerSlotV1(input.binding)) {
     return openableContentViewer && input.binding.platforms.includes(input.platform);
   }
   // `platforms` on a serialized predecessor binding may be conservative. The

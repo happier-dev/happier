@@ -13,6 +13,7 @@ import type { PluginUiResourceIntentV1 } from '@happier-dev/plugin-sdk/protocol'
 export const TRIAGE_ENTRIES_CONTROL_ICON_V1: PluginUiIconTokenV1 = 'change-open';
 
 export const TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 = 'resource-details';
+export const TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 = 'discussion-task-details';
 
 const GITHUB_REPOSITORY_URL_PREFIX = 'https://github\\.com/[^/?#]+/[^/?#]+';
 const GITHUB_ENTRY_URL_TAIL = '/[1-9][0-9]*(?:/[^?#]*)?(?:\\?[^#]*)?(?:#.*)?$';

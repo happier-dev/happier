@@ -101,7 +101,7 @@ export {
     type PluginDetailsDestinationResourceV1,
 } from '../workspace/pluginDetailsDestinationResource';
 
-export type PluginDetailsDestinationTargetKind = Extract<PluginUiTargetKindV1, 'session' | 'project'>;
+export type PluginDetailsDestinationTargetKind = Extract<PluginUiTargetKindV1, 'app' | 'session' | 'project'>;
 
 /**
  * The mount facts supplied by the current details scope adapter. The renderer
@@ -655,7 +655,11 @@ export function createPluginDetailsDestinationNavigationOwners(input: Readonly<{
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
             });
             const origin = resolution.openerRegion;
-            const opened = input.openTab?.(tab, origin === 'main' || origin === 'side' ? { origin } : undefined);
+            // A seeded child launched from Details must leave the invoking tab available when the child closes.
+            const options = origin === 'details' && resolution.request.input !== undefined
+                ? { intent: 'pinned' as const, present: false }
+                : origin === 'main' || origin === 'side' ? { origin } : undefined;
+            const opened = input.openTab?.(tab, options);
             if (opened) return opened.catch(() => {
                 input.store.retire();
                 return { ok: false, code: 'internal_error', reason: 'details_destination_open_failed' };
@@ -973,7 +977,7 @@ function isScopeCompatibleWithTarget(
     details: DetailsSurfaceRenderInputV1,
     targetKind: PluginDetailsDestinationTargetKind,
 ): boolean {
-    return details.region === 'details' && details.scope.kind === targetKind;
+    return details.region === 'details' && details.scope.kind === (targetKind === 'app' ? 'global' : targetKind);
 }
 
 function isSameDestination(

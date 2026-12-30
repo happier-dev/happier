@@ -1,6 +1,7 @@
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
+import { PluginDetailsActionNavigationContext, usePaneRegionPluginSurfaceOpener } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
 import { Modal } from '@/modal';
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { useWindowWidth } from '@/utils/platform/useWindowWidth';
@@ -1570,7 +1571,13 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         && view.destinationSurfacePlacements?.some(page =>
             page.pluginId === makeDiscussionTaskAction.pluginId && page.descriptorId === 'tasks') === true,
     props.active && discussion !== null);
-    const taskExecution = useMountedActionExecution(canMakeTask ? props.scope : null);
+    // The draft opens beside the conversation it came from; without that pane it opens in Tasks.
+    const taskDetailsNavigation = React.useContext(PluginDetailsActionNavigationContext);
+    const taskOpenSurface = usePaneRegionPluginSurfaceOpener(taskDetailsNavigation?.openSurface);
+    const taskExecutionOptions = React.useMemo(() => taskOpenSurface
+        ? { executorOptions: { contributedActionOpenSurface: taskOpenSurface } } : undefined, [taskOpenSurface]);
+    const taskExecution = useMountedActionExecution(canMakeTask ? props.scope : null, taskExecutionOptions);
+    const taskDetailsTarget = taskDetailsNavigation?.targetKind;
     const discussionTitleForDraft = discussion?.title;
     // What the floating selection bar covers of the thread's end, kept as end room so the last message scrolls clear of it.
     const [selectionBarRoom, setSelectionBarRoom] = React.useState(0);
@@ -1584,7 +1591,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         try {
             const result = await taskExecution.execute('action.invoke', {
                 action: makeDiscussionTaskAction,
-                input: { originDiscussion: {
+                input: { ...(taskDetailsTarget ? { detailsTarget: taskDetailsTarget } : {}), originDiscussion: {
                     serverId: prepared.source.serverId,
                     discussionId: prepared.source.discussionId,
                     ...(discussionTitleForDraft == null ? {} : { title: discussionTitleForDraft }),
@@ -1598,7 +1605,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         }
         if (taskExecution.isCurrent()) Modal.alert(t('common.error'), t('session.collaboration.discussion.selection.makeTaskError'));
         return false;
-    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskExecution.execute, taskExecution.isCurrent]);
+    }, [discussionTitleForDraft, participantProfiles.accounts, prepareSelection, props.scope.accountId, resolveAccountLabel, taskDetailsTarget, taskExecution.execute, taskExecution.isCurrent]);
     const selectionActions = React.useMemo<readonly TranscriptSelectionToolbarAction[]>(() => [
         ...(canAskAgent ? [{ testID: 'session-discussion-selection-ask-agent', label: t('session.collaboration.discussion.selection.askAgent'), primary: !canMakeTask, onPress: askAgentAboutSelection }] : []),
         ...(canMakeTask ? [{ testID: 'session-discussion-selection-make-task', label: t('session.collaboration.discussion.selection.makeTask'), icon: 'list-checks' as const, primary: true, onPress: makeTaskFromSelection }] : []),

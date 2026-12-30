@@ -5,6 +5,7 @@ import { followSignal, PluginSurfaceFocusEligibilityProvider } from '@/component
 import type { BoundPluginSurfaceBinding } from '@/components/plugins/surfaces/boundPluginSurfaceController';
 import {
     createPluginSurfacePaneLaunchStore,
+    PluginDetailsActionNavigationContext,
     PluginSurfaceDestinationNavigationBindingProvider,
     stagePluginSurfacePaneLaunch,
     usePluginSurfaceDestinationNavigationBinding,
@@ -470,38 +471,20 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         openPaneDestination(resolution, true)
     ), [openPaneDestination]);
     const detailsDestinationMount = React.useMemo(() => {
-        if (paneSurfaceScope?.targetKind === 'session') {
-            return {
-                sessionId: paneSurfaceScope.sessionId,
-                agentId: paneSurfaceScope.agentId,
-                machineId: paneSurfaceScope.machineId,
-                serverId: paneSurfaceScope.serverId,
-                platform: paneSurfaceScope.platform,
-                formFactor: runtimeAdmission.formFactor,
-                projectionPhase: paneSurfaceScope.projectionPhase,
-                projectionInteractionEnabled: paneSurfaceScope.projectionPhase === 'current'
-                    && paneSurfaceScope.interactionEnabled === true,
-            };
-        }
-        if (paneSurfaceScope?.targetKind === 'project') {
-            return {
-                projectId: paneSurfaceScope.projectId,
-                projectContext: paneSurfaceScope.projectContext,
-                policyContext: paneSurfaceScope.policyContext,
-                machineId: paneSurfaceScope.machineId,
-                serverId: paneSurfaceScope.serverId,
-                platform: paneSurfaceScope.platform,
-                formFactor: runtimeAdmission.formFactor,
-                projectionPhase: paneSurfaceScope.projectionPhase,
-                projectionInteractionEnabled: paneSurfaceScope.projectionPhase === 'current'
-                    && paneSurfaceScope.interactionEnabled === true,
-            };
-        }
         return {
-            machineId: null,
-            serverId: null,
-            projectionPhase: 'unavailable' as const,
-            projectionInteractionEnabled: false,
+            ...(paneSurfaceScope?.targetKind === 'session' ? {
+                sessionId: paneSurfaceScope.sessionId, agentId: paneSurfaceScope.agentId,
+            } : paneSurfaceScope?.targetKind === 'project' ? {
+                projectId: paneSurfaceScope.projectId, projectContext: paneSurfaceScope.projectContext,
+                policyContext: paneSurfaceScope.policyContext,
+            } : {}),
+            machineId: paneSurfaceScope?.machineId ?? null,
+            serverId: paneSurfaceScope?.serverId ?? null,
+            platform: paneSurfaceScope?.platform,
+            formFactor: runtimeAdmission.formFactor,
+            projectionPhase: paneSurfaceScope?.projectionPhase ?? 'unavailable' as const,
+            projectionInteractionEnabled: paneSurfaceScope?.projectionPhase === 'current'
+                && paneSurfaceScope.interactionEnabled === true,
         };
     }, [paneSurfaceScope, runtimeAdmission.formFactor]);
     const openDetailsTabWindow = React.useCallback((tab: Parameters<typeof pane.openDetailsTab>[0]) => (
@@ -529,9 +512,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
     });
     const destinationPlacements = React.useMemo(() => {
         const placements = paneProjection ? selectPluginDestinationSurfacePlacements(paneProjection) : [];
+        if (paneSurfaceScope?.targetKind === 'app') {
+            return placements.filter(placement => placement.binding.container === 'detailsTab');
+        }
         return props.pageDestinationPlacements === undefined ? placements
             : [...placements.filter(placement => placement.binding.container !== 'appPage'), ...props.pageDestinationPlacements];
-    }, [paneProjection, props.pageDestinationPlacements]);
+    }, [paneProjection, paneSurfaceScope?.targetKind, props.pageDestinationPlacements]);
     const targetNavigationBinding = usePluginSurfaceDestinationNavigationBindingForScope({
         projection: paneProjection,
         placements: destinationPlacements,
@@ -543,11 +529,11 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         enclosingOpenSurface: enclosingNavigationBinding?.openSurface,
     });
     const paneNavigationBinding = paneSurfaceScope ? targetNavigationBinding : null;
-    const rightPaneOwner = React.useMemo(() => paneSurfaceScope
+    const rightPaneOwner = React.useMemo(() => paneSurfaceScope && paneSurfaceScope.targetKind !== 'app'
         ? { container: 'rightPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
     [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
-    const bottomPaneOwner = React.useMemo(() => paneSurfaceScope
+    const bottomPaneOwner = React.useMemo(() => paneSurfaceScope && paneSurfaceScope.targetKind !== 'app'
         ? { container: 'bottomPane' as const, handler: openPaneDestination, openWindow: openPaneDestinationInWindow }
         : null,
     [openPaneDestination, openPaneDestinationInWindow, paneSurfaceScope]);
@@ -602,6 +588,7 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         paneSurfaceTargetId,
         paneSurfaceTargetKind,
         props.onPluginSurfaceOpenChange,
+        props.scopeId,
     ]);
     React.useEffect(() => {
         publishedOpenSurface?.publish();
@@ -748,6 +735,12 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
         pane.closeBottom();
     }, [pane.closeBottom]);
 
+    const detailsActionNavigation = React.useMemo(() => (
+        detailsPaneEnabled && detailsPaneBuiltinAdapter && publishedOpenSurface
+            && (paneSurfaceTargetKind === 'app' || paneSurfaceTargetKind === 'session')
+            ? { targetKind: paneSurfaceTargetKind, openSurface: publishedOpenSurface.handler }
+            : null
+    ), [detailsPaneEnabled, detailsPaneBuiltinAdapter, paneSurfaceTargetKind, publishedOpenSurface]);
     const wrapScopeContent = props.wrapScopeContent;
     const wrapContent = React.useCallback((content: React.ReactElement) => (
         // A scope without a target of its own (the App's pages) keeps the enclosing app-target binding.
@@ -766,12 +759,14 @@ const AppPaneScopeHostContent = React.memo((props: AppPaneScopeHostProps & Reado
                     setSideVisible={setSideVisible}
                     sideActions={sideActions}
                 >
-                    {wrapScopeContent ? wrapScopeContent(content) : content}
+                    <PluginDetailsActionNavigationContext.Provider value={detailsActionNavigation}>
+                        {wrapScopeContent ? wrapScopeContent(content) : content}
+                    </PluginDetailsActionNavigationContext.Provider>
                 </AppPaneScopeControls>
             </RightPanePlacementReporterContext.Provider>
             </RightSidebarActionsContext.Provider>
         </PluginSurfaceDestinationNavigationBindingProvider>
-    ), [arrangementHonoured, besidePage, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
+    ), [arrangementHonoured, besidePage, detailsActionNavigation, enclosingNavigationBinding, paneNavigationBinding, paneSurfaceScope, props.mainColumn, props.onMainColumnControlsChange, props.scopeId,
         presentedRightOpen, rightPaneBuiltinAdapter, rightSidebarAdapter, setMainHidden, setSideVisible, wrapScopeContent]);
 
     if (props.selectedPaneTabKey !== undefined) {

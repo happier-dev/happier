@@ -26,7 +26,7 @@ import { createWorkflowDetailsSurfaceRenderers } from '@/components/workflows/ru
 import { createExecutionRunDetailsSurfaceRenderers } from '@/components/sessions/runs/launcher/executionRunDetailsSurfaceRenderers';
 import { DiscussionWorkflowStartDetails } from './DiscussionWorkflowStartDetails';
 import { usePaneActionRailRightPaneHiddenByDetails } from '@/components/appShell/panes/PaneActionRailContext';
-import type { PaneBuiltinAdapter, PaneRightSidebarAdapter } from '@/components/appShell/panes/types';
+import type { PaneBuiltinAdapter, PaneRightSidebarAdapter, PaneSurfaceScope } from '@/components/appShell/panes/types';
 import { RightSidebarActionRail } from '@/components/appShell/rightSidebar/RightSidebarActionRail';
 import { RightSidebarPaneHeader } from '@/components/appShell/rightSidebar/RightSidebarPaneHeader';
 import { PaneHeader } from '@/components/appShell/panes/PaneHeader';
@@ -41,7 +41,11 @@ import type { DetailNavigationItem } from '@/components/appShell/rightSidebar/de
 import { DiscussionNavigationContext, DISCUSSION_DESKTOP_NAVIGATION_ADDRESS, discussionSurfaceForItem,
     useDiscussionNavigation, selectDiscussionNavigationItem,
 } from '@/components/workspaceCockpit/discussion/discussionNavigation';
-import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
+import { createPluginDetailsDestinationSurfaceRenderer } from '@/components/appShell/panes/details/surfaces/pluginDetailsDestination';
+import { resolvePluginUiRuntimeFormFactor } from '@/components/appShell/panes/layout/resolveMultiPaneDeviceType';
+import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceStateSizeProvider, useSurfaceStateSize } from '@/components/ui/surfaces/surfaceStateSize';
 import { SidePaneBodyProvider } from '@/components/ui/lists/listPresentation';
 import { PluginSurfaceFocusEligibilityProvider, useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
@@ -73,7 +77,10 @@ const CLOSED_DISCUSSION_NON_DETAILS_PANE = Object.freeze({
 });
 const selectDiscussionDetailsRawState = (scope: PaneScopeState | null) => scope?.details ?? null;
 
-function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: string | null; discussionId?: string }>) {
+function DiscussionDetailsPane(props: Readonly<{
+    scopeId: string; serverId?: string | null; discussionId?: string;
+    surfaceScope?: Extract<PaneSurfaceScope, { targetKind: 'app' }>;
+}>) {
     const pane = useAppPaneScope(props.scopeId, selectDiscussionDetailsRawState);
     const detailsView = React.useMemo(
         () => (pane.scopeState ? buildDetailsWorkspaceStateView(pane.scopeState) : null),
@@ -88,10 +95,21 @@ function DiscussionDetailsPane(props: Readonly<{ scopeId: string; serverId?: str
             bottom: CLOSED_DISCUSSION_NON_DETAILS_PANE,
         } : null,
     }), [detailsView, pane]);
+    const deviceType = useDeviceType();
+    const surfaceScope = props.surfaceScope;
     const renderers = React.useMemo(() => [
         ...DISCUSSION_WORKFLOW_RENDERERS,
         ...createExecutionRunDetailsSurfaceRenderers({ owner: 'workspace', sessionId: null, serverId: props.serverId }),
-    ], [props.serverId]);
+        ...(surfaceScope ? [createPluginDetailsDestinationSurfaceRenderer({
+            targetKind: 'app', projection: surfaceScope.pluginUiProjection,
+            mount: {
+                serverId: surfaceScope.serverId, machineId: surfaceScope.machineId, platform: surfaceScope.platform,
+                formFactor: resolvePluginUiRuntimeFormFactor({ deviceType }),
+                projectionPhase: surfaceScope.projectionPhase,
+                projectionInteractionEnabled: surfaceScope.interactionEnabled,
+            },
+        })] : []),
+    ], [deviceType, props.serverId, surfaceScope]);
     const callbacks = React.useMemo(() => createDetailsSurfacePaneCallbacks({
         openTab: pane.openDetailsTab, closeTab: pane.closeDetailsTab, replaceTab: pane.replaceDetailsTab,
         pinTab: pane.pinDetailsTab, unpinTab: pane.unpinDetailsTab,
@@ -243,6 +261,16 @@ export function DiscussionPaneHost(props: Readonly<{
     const selectKeyboardTab = React.useCallback((id: string) => selectDiscussionNavigationItem(execute, navigation, id), [execute, navigation]);
     const panelsEnabled = phone || props.paneEnabled !== false;
     useRightSidebarKeyboardCommands(navigation.items, selectKeyboardTab, panelsEnabled);
+    const projection = useAppShellPluginUiProjection(view => props.discussionId && props.scope
+        && areServerAccountScopesEqual(view.accountLifetime?.scope, props.scope) ? {
+            pluginUiProjection: view.pluginUiProjection, accountLifetime: view.accountLifetime,
+            projectionPhase: view.phase, machineId: view.machineId, platform: view.platform,
+            interactionEnabled: view.interactionEnabled,
+        } : null, Boolean(props.discussionId && props.scope));
+    const serverId = props.scope?.serverId;
+    const surfaceScope = React.useMemo(() => projection ? {
+        targetKind: 'app' as const, serverId, ...projection,
+    } : undefined, [projection, serverId]);
     const adapters = React.useMemo(() => {
         const render = ({ scopeId }: Readonly<{ scopeId: string }>) => <DiscussionNavigationContext.Provider value={navigation}>
             <DiscussionRightSidebar scopeId={scopeId} store={store} /></DiscussionNavigationContext.Provider>;
@@ -259,16 +287,18 @@ export function DiscussionPaneHost(props: Readonly<{
         };
         const details: PaneBuiltinAdapter = {
             destinationIds: ['details'], defaultDestinationId: 'details',
-            render: ({ scopeId }) => <DiscussionDetailsPane scopeId={scopeId} serverId={props.scope?.serverId} discussionId={props.discussionId} />,
+            render: ({ scopeId }) => <DiscussionDetailsPane scopeId={scopeId} serverId={serverId}
+                discussionId={props.discussionId} surfaceScope={surfaceScope} />,
         };
         return { sidebar, pane, details };
-    }, [store, navigation, items, props.scope?.serverId, props.discussionId]);
+    }, [store, navigation, items, serverId, props.discussionId, surfaceScope]);
     return (
         <DiscussionRightSidebarPanelsContext.Provider value={panelsEnabled ? store : null}>
             <DiscussionNavigationContext.Provider value={navigation}>
             <DiscussionPhoneSurfacePresentation items={items} store={store} surface={surface} onBackToThread={props.onBackToThread}
                 main={<AppPaneScopeHost
                     scopeId={scopeId}
+                    surfaceScope={surfaceScope}
                     detailsPaneBuiltinAdapter={adapters.details}
                     {...(props.paneEnabled === false ? {} : {
                         rightSidebarAdapter: adapters.sidebar,

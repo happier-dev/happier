@@ -72,6 +72,10 @@ export type TriageEntryDetailOpenRequestV1 = Readonly<{
      * Absent for an app-origin open; never inferred from `current()`/`active()`.
      */
     originComposer?: ProtocolComposerRefV1;
+    detailsTab?: Readonly<{
+        destination: Parameters<PluginUiHostApi['openSurface']>[0];
+        instanceKey: string;
+    }>;
     signal?: AbortSignal;
 }>;
 
@@ -98,7 +102,7 @@ export async function openTriageEntryDetails(
     try {
         // Resource opens carry no Composer address. Only an ordinary detail
         // open may use them; a Composer launch retains its strict input below.
-        const resource = request.originComposer === undefined && request.webUrl !== undefined
+        const resource = request.detailsTab === undefined && request.originComposer === undefined && request.webUrl !== undefined
             ? readTriageResourceIntent(request.webUrl)
             : undefined;
         if (resource !== undefined) {
@@ -106,9 +110,12 @@ export async function openTriageEntryDetails(
             return { kind: 'opened' };
         }
         await request.hostApi.openSurface(
-            TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
+            request.detailsTab?.destination ?? TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
             parsed.input,
-            { subPath: '', ...(request.signal === undefined ? {} : { signal: request.signal }) },
+            {
+                ...(request.detailsTab ? { instanceKey: request.detailsTab.instanceKey } : { subPath: '' }),
+                ...(request.signal === undefined ? {} : { signal: request.signal }),
+            },
         );
     } catch (error) {
         // A fail-closed destination resolver is correct behaviour, not something

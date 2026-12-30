@@ -7,8 +7,8 @@ import { TriageListShell } from './shell/root.js';
 import { buildTriageResourceSubPathV1, readTriageResourceSubPathV1 } from './navigation/location.js';
 import { PluginUiResourceIntentV1Schema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageActionEditorLaunchInputV1Schema } from '@happier-dev/triage-protocol/v1';
-import { TriageResourceSurface } from './resourceSurface.js';
-import { readTriageResourceIntent } from './contributions.js';
+import { TriageEntryDetail, TriageResourceSurface } from './resourceSurface.js';
+import { readTriageResourceIntent, TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1 } from './contributions.js';
 import { useTriageTaskDraftLaunch } from './taskDraftLaunch.js';
 import { openTriageEntryDetails, TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TriageTaskDraftLaunchV1Schema } from '../actions/tasksProtocol.js';
@@ -98,13 +98,26 @@ function TriageListSurface(context: RenderContext): React.ReactElement {
   if (draftLaunched) {
     if (draftEnded) return <></>;
     if (draft.status === 'unavailable') return draft.notice;
-    if (draft.status === 'ready') return <TriageListShell tasksPage {...draft.shellProps} onCreateDraftClose={endDraft}
-      onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
-        entryRef: created.entryRef,
-        sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },
-        signal: context.signal,
-      })} />;
+    if (draft.status === 'ready') {
+      const mount = context.surface.mount;
+      const detailsTab = draft.shellProps.createDraft.originDiscussion && mount.kind === 'destination'
+        && mount.container === 'detailsTab' && mount.instanceKey
+        ? { destination: mount.destination, instanceKey: `${mount.instanceKey}:saved` }
+        : undefined;
+      return <TriageListShell tasksPage {...draft.shellProps} onCreateDraftClose={endDraft}
+        onCreateDraftCreated={created => openTriageEntryDetails({ hostApi: context.hostApi,
+          entryRef: created.entryRef,
+          sourceInstance: { source: created.entryRef.source, sourceInstanceId: created.sourceInstanceId },
+          detailsTab,
+          signal: context.signal,
+        })} />;
+    }
     return <></>;
+  }
+
+  if (launch && context.surface.mount.kind === 'destination'
+    && context.surface.mount.destination.localId === TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1) {
+    return <TriageEntryDetail key={JSON.stringify([launch.entryRef, launch.sourceInstance])} launch={launch} />;
   }
 
   // Forward the host location and one-shot staged-open provenance alongside

@@ -2,16 +2,19 @@ import type { PluginClientActionHandler } from '@happier-dev/plugin-sdk/actions'
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import { TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1, TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1 } from '@happier-dev/triage-sources/runtime';
 import { invokeTriageMountedUiAction } from '../ui/mountedActions.js';
-import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageTaskDraftV1Schema,
+import { TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageOpenTaskDraftInputV1Schema,
   TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1, TriageCheckTaskWriteInputV1Schema } from './tasksProtocol.js';
 import { checkTriageTaskWrite } from '../ui/detail/taskWrite.js';
 import { TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../composer/openEntryDetails.js';
 import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1 } from '@happier-dev/triage-protocol/v1';
-import { TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 } from '../ui/contributions.js';
+import { TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1, TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1 } from '../ui/contributions.js';
 
 /** The Session's own details tab (container `detailsTab`, target Session): a draft from a message opens beside it. */
 const TRIAGE_SESSION_DETAILS_DESTINATION_V1 = Object.freeze({
   pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1,
+});
+const TRIAGE_DISCUSSION_DETAILS_DESTINATION_V1 = Object.freeze({
+  pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, localId: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
 });
 import { stageTriageTaskDraft } from '../ui/taskDraftHandoff.js';
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, TriageMountedUiInputV1Schema, TriageMountedSourceRevealInputV1Schema, TriageMountedSourceInsertInputV1Schema, type TriageMountedUiInputV1, type TriageMountedUiResultV1 } from './mountedUiProtocol.js';
@@ -58,7 +61,7 @@ export function activate(api: PluginClientApi): void {
     return { status: resolved ? 'applied' : 'unavailable' };
   });
   api.actions.register(TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, async (input, context) => {
-    const draft = TriageTaskDraftV1Schema.parse(input);
+    const { detailsTarget, ...draft } = TriageOpenTaskDraftInputV1Schema.parse(input);
     if (context.signal.aborted || context.ephemeralSharedScope === null) return { status: 'unavailable' };
     const message = context.messageAction;
     const quote = message?.visibleText ?? message?.structuredPresentationSummary;
@@ -83,9 +86,10 @@ export function activate(api: PluginClientApi): void {
     const handoff = stageTriageTaskDraft(context.ephemeralSharedScope, fields);
     if (handoff === null) return { status: 'unavailable' };
     try {
-      // From a message the draft opens in the Session's details pane and the Session stays where it is (owner
-      // 2026-11-11); without a Session it opens the Tasks page. The host's destination owner decides the placement.
-      if (message !== undefined) await context.ui.openSurface(TRIAGE_SESSION_DETAILS_DESTINATION_V1, handoff.input,
+      const destination = message !== undefined || (draft.originDiscussion && detailsTarget === 'session')
+        ? TRIAGE_SESSION_DETAILS_DESTINATION_V1
+        : draft.originDiscussion && detailsTarget === 'app' ? TRIAGE_DISCUSSION_DETAILS_DESTINATION_V1 : null;
+      if (destination) await context.ui.openSurface(destination, handoff.input,
         { instanceKey: handoff.input.draftId, signal: context.signal });
       else await context.ui.openSurface(TRIAGE_TASK_DETAIL_DESTINATION_V1, handoff.input,
         { subPath: 'tasks,mine', signal: context.signal });

@@ -85,6 +85,7 @@ import {
 import { loadMoreTriageListWindow, readTriageListWindowReadOwner, readTriageListWindowSnapshot, refreshTriageListWindow, subscribeToTriageListWindow } from './window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from './window/ephemeralSharedScope.test-support.js';
 import { renderSurface as renderShellSurface } from './surface.js';
+import { openTriageEntryDetails } from '../composer/openEntryDetails.js';
 import { TRIAGE_TASKS_PAGE_LOCAL_ID_V1 } from '../composer/openEntryDetails.js';
 import { TRIAGE_SHELL_FILL_TEST_ID_V1, TRIAGE_SHELL_LIST_REGION_TEST_ID_V1, TriageListShell } from './shell/root.js';
 import type { PluginUiDataClient, PluginUiCollectionQuerySnapshot } from '@happier-dev/plugin-ui/data';
@@ -948,6 +949,25 @@ describe('the mounted PRs & Issues surface', () => {
         expect(harness.actionCalls.filter(action => action === TRIAGE_RESOLVE_RESOURCE_ACTION_LOCAL_ID_V1)).toHaveLength(2);
         expect(harness.scanCalls.count).toBe(0);
         expect(harness.unroutedActions).toEqual([]);
+    });
+
+    it('shows the saved entry in the Details tab without writing an app page location', async () => {
+        const harness = createHarness({ details: true });
+        const destination = { pluginId: PLUGIN_MANIFEST.id, localId: 'discussion-task-details' };
+        let launchInput: Parameters<typeof createPluginUiTestkit>[0]['launchInput'];
+        expect(await openTriageEntryDetails({
+            hostApi: { openSurface: async (_destination, input) => { launchInput = input; }, openResource: async () => {} },
+            entryRef: { source: SOURCE_A, kindId: 'pull-request', collisionScope: 'example/repository', entryId: '1' },
+            sourceInstance: { source: SOURCE_A, sourceInstanceId: INSTANCE_A },
+            detailsTab: { destination, instanceKey: 'draft:saved' },
+        })).toEqual({ kind: 'opened' });
+        const tab = await mountSurface(renderShellSurface, harness, 'saved-task-details', {
+            ...sourceContextFixture(harness),
+            mount: { kind: 'destination', destination, container: 'detailsTab', instanceKey: 'draft:saved' },
+        }, { launchInput });
+        await expect(tab.getByRole('heading', { name: 'Replace the duplicated normalizer' })).resolves.toBeDefined();
+        expect(harness.settledLocations).toEqual([]);
+        expect(harness.scanCalls.count).toBe(0);
     });
 
     it('returns from an addressed resource to PRs & Issues through the mounted close command', async () => {

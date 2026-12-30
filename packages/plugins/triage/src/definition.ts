@@ -60,7 +60,7 @@ import {
   TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_TRANSITION_ACTION_LOCAL_ID_V1,
   TRIAGE_TASKS_LINK_ACTION_LOCAL_ID_V1,
-  TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageTaskDraftV1Schema,
+  TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1, TriageOpenTaskDraftInputV1Schema,
   TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1, TriageCheckTaskWriteInputV1Schema,
   TriageCreateTaskActionInputV1Schema, TriageCreateTaskActionResultV1Schema, TriageEditTaskActionInputV1Schema,
   TriageTransitionTaskActionInputV1Schema,
@@ -172,7 +172,7 @@ import {
   CORPUS_USER_MARKS_COLLECTION_ID,
 } from './corpus/collections/ids.js';
 import { TRIAGE_DISPLAY_NAME } from './displayName.js';
-import { TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, triageResourceLinks } from './ui/contributions.js';
+import { TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1, TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1, triageResourceLinks } from './ui/contributions.js';
 
 import { TRIAGE_ENTRIES_CONTROL_ICON_V1 } from './ui/contributions.js';
 import {
@@ -212,7 +212,7 @@ type TriageActionSchemas = TriageAccountActionSchemas & {
   readonly [TRIAGE_NATIVE_FAILURE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageNativeFailureInputV1Schema, typeof TriageNativeFailureResultV1Schema];
   readonly [TRIAGE_PUBLISH_ATTENTION_ACTION_REF_V1.localId]: readonly [typeof TriagePublishAttentionInputV1Schema.jsonSchema, typeof TriagePublishAttentionResultV1Schema.jsonSchema];
   readonly [TRIAGE_COMPLETE_PULL_REQUEST_LINK_ACTION_LOCAL_ID_V1]: readonly [typeof SessionPullRequestLinkCompletionInputV1Schema, typeof SessionPullRequestLinkCompletionResultV1Schema];
-  readonly [TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageTaskDraftV1Schema, typeof TriageMountedUiResultV1Schema];
+  readonly [TRIAGE_TASKS_OPEN_CREATE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageOpenTaskDraftInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1]: readonly [typeof TriageCheckTaskWriteInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_SOURCE_PANEL_REVEAL_ACTION_V1]: readonly [typeof TriageMountedSourceRevealInputV1Schema, typeof TriageMountedUiResultV1Schema];
   readonly [TRIAGE_SOURCE_PANEL_INSERT_ACTION_V1]: readonly [typeof TriageMountedSourceInsertInputV1Schema, typeof TriageMountedUiResultV1Schema];
@@ -390,7 +390,7 @@ function createTriagePlugin(): TriagePlugin {
         scopes: ['global', 'session', 'message'],
         placementBindings: ['composer.slash', 'commandPalette', 'message.menu'],
         execution: { target: 'client', client: { artifactId: 'triage-mounted-ui-action-native', exportName: 'activate' }, platforms: ['web', 'ios', 'android'] },
-        inputSchema: TriageTaskDraftV1Schema, resultSchema: TriageMountedUiResultV1Schema,
+        inputSchema: TriageOpenTaskDraftInputV1Schema, resultSchema: TriageMountedUiResultV1Schema,
         inputHints: { fields: [] },
       },
       [TRIAGE_TASKS_CHECK_WRITE_ACTION_LOCAL_ID_V1]: {
@@ -656,6 +656,10 @@ function createTriagePlugin(): TriagePlugin {
         target: { kind: 'app' },
         renderer: 'scm-pull-request-card',
         resourceLinks: triageResourceLinks(TRIAGE_APP_PAGE_LOCAL_ID_V1),
+      }, {
+        id: TRIAGE_DISCUSSION_TASK_DETAILS_LOCAL_ID_V1,
+        container: 'detailsTab', target: { kind: 'app' }, renderer: 'list-page',
+        instancePolicy: 'multiple', title: TRIAGE_DISPLAY_NAME, icon: 'change-open',
       }, {
         id: TRIAGE_RESOURCE_DETAILS_LOCAL_ID_V1,
         container: 'detailsTab', target: { kind: 'session' }, renderer: 'list-page',

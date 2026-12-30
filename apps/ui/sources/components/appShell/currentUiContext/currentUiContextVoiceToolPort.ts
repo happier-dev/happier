@@ -61,7 +61,7 @@ import { unavailable } from './currentUiContextVoiceToolBinding';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
+import { bindContributedActionOpenSurface, resolveCurrentContributedAction as resolveCurrentAction, isResolvedContributedActionCurrent as isResolvedActionCurrent,
     acquireCurrentContributedAction,
     type CurrentContributedAction as CurrentUiContextVoiceResolvedAction } from './contributedActionInvocation';
 export { bindCurrentUiContextVoiceToolPortToAdmission } from './currentUiContextVoiceToolBinding';
@@ -311,22 +311,8 @@ export function createCurrentUiContextVoiceToolPort(
             ?? (() => readCurrentAppShellPluginUiProjection({ scope, declarationsOnly: true })),
     } : providedInput;
     const bindActionNavigation = (isCurrent: () => boolean, sourceAccount?: ServerAccountScope): PluginSurfaceOpenHandler =>
-        async surfaceRequest => {
-            const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
-            if (!isCurrent()) return retired;
-            const navigation = input.readNavigationBinding();
-            if (!navigation) {
-                return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
-            }
-            if (!isCurrent()) return retired;
-            try {
-                return await navigation.openSurface(surfaceRequest, sourceAccount);
-            } catch {
-                return isCurrent()
-                    ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' }
-                    : retired;
-            }
-        };
+        bindContributedActionOpenSurface(isCurrent,
+            () => input.hostAction?.openSurface ?? input.readNavigationBinding()?.openSurface, sourceAccount);
     const invokeProjectedAction = async (
         request: CurrentUiContextVoiceActionInvocationInput,
         isCallerCurrent: () => boolean,
@@ -448,7 +434,7 @@ export function createCurrentUiContextVoiceToolPort(
                 clientAction: retainedInvocation?.clientAction ?? {
                     ...(sessionId ? { sessionId } : {}),
                     ...(request.messageActionReference ? { messageActionReference: request.messageActionReference } : {}),
-                    openSurface: bindActionNavigation(isCurrent),
+                    openSurface: bindActionNavigation(isCurrent, input.hostAction?.openSurface ? scope ?? undefined : undefined),
                     ...(includeCurrentUiContext
                         ? {
                             currentUiContext: () => isCurrent()

@@ -84,13 +84,13 @@ function flattenStyle(style: unknown): Record<string, unknown> {
     }), {});
 }
 
-function createDetailsTabProjection() {
+function createDetailsTabProjection(targetKind: 'session' | 'app' = 'session') {
     const binding = normalizePluginUiDestinationBindingV1({
         pluginId: 'com.example.viewer',
         destinationId: 'workspace-file',
         rendererId: 'workspace-file-renderer',
         container: 'detailsTab',
-        target: { kind: 'session', sessionIdPath: '/session/id' },
+        target: targetKind === 'app' ? { kind: 'app' } : { kind: 'session', sessionIdPath: '/session/id' },
         instancePolicy: 'multiple',
     });
     if (!binding) throw new Error('details-tab binding fixture must be admitted');
@@ -650,6 +650,46 @@ describe('pluginDetailsDestination', () => {
             expect(stagedReceipts.at(-1)).not.toBeNull();
             expect(screen.root.findByType(PluginSurfacePlacementHost).props.launchInput).toBeUndefined();
         } finally { await screen.unmount(); }
+    });
+
+    it.each(['app', 'session'] as const)('opens a Discussion task on the %s Details owner', async targetKind => {
+        const { placement, projection } = createDetailsTabProjection(targetKind);
+        const opened: DetailsTabState['resource'][] = [];
+        const discussion = { key: 'discussion:1', kind: 'discussion' as const, title: 'Discussion', resource: {} };
+        let detailsState = targetKind === 'session'
+            ? applyOpenDetailsTab(createEmptyPaneDetailsState(), { tab: discussion, openAs: 'preview' })
+            : createEmptyPaneDetailsState();
+        const mount = {
+            ...(targetKind === 'session' ? { sessionId: 'session-1' } : {}),
+            machineId: 'machine-1', serverId: runtime.serverId, platform: 'web' as const,
+            formFactor: 'phone' as const, projectionPhase: 'current' as const, projectionInteractionEnabled: true,
+        };
+        const hook = await renderHook(() => usePluginDetailsDestinationOpenSurfaceHandler({
+            targetKind, projection, mount, openTab: (tab, options) => {
+                opened.push(tab.resource);
+                detailsState = applyOpenDetailsTab(detailsState, {
+                    tab, openAs: options?.intent === 'pinned' ? 'pinned' : 'preview',
+                });
+            },
+        }), { wrapper: ({ children }) => React.createElement(runtime.Wrapper, null,
+            React.createElement(PluginDetailsDestinationLaunchScope, null, children)) });
+        try {
+            const handler = hook.getCurrent();
+            if (!handler) throw new Error('Details handler must be mounted');
+            await expect(handler({ destination: placement.binding.destination, instanceKey: 'draft-id',
+                input: { kind: 'createTask', draftId: 'draft-id' } }, undefined,
+            targetKind === 'session' ? 'details' : 'main')).resolves.toEqual({ ok: true });
+            if (targetKind === 'session') expect(detailsState.tabsByKey[discussion.key]).toMatchObject(discussion);
+            expect(opened).toEqual([expect.objectContaining({ destination: placement.binding.destination,
+                instanceKey: 'draft-id' })]);
+            const details = createDetailsRenderInput();
+            const renderInput = targetKind === 'app' ? { ...details, scope: { kind: 'global' as const },
+                descriptor: { ...details.descriptor, scope: { kind: 'global' as const } } } : details;
+            const renderer = createPluginDetailsDestinationSurfaceRenderer({ targetKind, projection, mount });
+            expect(renderer.canRender(renderInput)).toBe(true);
+        } finally {
+            await hook.unmount();
+        }
     });
 
     it('routes a window request through the Details window owner with the admitted tab identity', async () => {

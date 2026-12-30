@@ -15,12 +15,32 @@ import { ensureAccountActionExecutable } from '@/components/plugins/reactNative/
 import { resolvePluginUiClientExecutablePlatform } from '@/sync/domains/plugins/ui/projection';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
+import type { PluginSurfaceOpenHandler } from '@/components/plugins/surfaces/openPluginSurface';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+
 import type { CurrentUiContextVoiceToolPort } from './currentUiContextVoiceToolPort';
 import { readCommittedAppShellClientActionAdmission, readCurrentAppShellPluginUiProjection } from '../plugins/committedPluginUiProjection';
 import { acquireCurrentContributedAction, isResolvedContributedActionCurrent, resolveDeclaredContributedAction } from '../plugins/currentContributedAction';
 
 export { acquireCurrentContributedAction, isResolvedContributedActionCurrent, resolveCurrentContributedAction,
     type CurrentContributedAction } from '../plugins/currentContributedAction';
+
+export function bindContributedActionOpenSurface(
+    isCurrent: () => boolean, readOpenSurface: () => PluginSurfaceOpenHandler | undefined, sourceAccount?: ServerAccountScope,
+): PluginSurfaceOpenHandler {
+    return async request => {
+        const retired = { ok: false, code: 'stale_surface', reason: 'current_ui_action_retired' } as const;
+        if (!isCurrent()) return retired;
+        const openSurface = readOpenSurface();
+        if (!openSurface) return { ok: false, code: 'unavailable', reason: 'current_ui_navigation_unavailable' };
+        if (!isCurrent()) return retired;
+        try {
+            return await openSurface(request, sourceAccount);
+        } catch {
+            return isCurrent() ? { ok: false, code: 'internal_error', reason: 'current_ui_navigation_failed' } : retired;
+        }
+    };
+}
 
 /** An explicit host scope needs no mounted command, navigation reader or plugin caller identity. */
 export async function executeCapturedScopeContributedAction(
@@ -103,7 +123,9 @@ export async function executeCapturedScopeContributedAction(
     const sessionId = request.context.defaultSessionId ?? request.messageActionReference?.sessionId;
     // Account acquisition may find a client declaration before the mounted
     // projection can dispatch it. The original caller still owns presentation.
-    const openSurface = mounted?.bindActionNavigation?.(isCurrent, scope);
+    const openSurface = hostAction.openSurface
+        ? bindContributedActionOpenSurface(isCurrent, () => hostAction.openSurface, scope)
+        : mounted?.bindActionNavigation?.(isCurrent, scope);
     const outcome = await dispatchPluginSurfaceAction({
         action: request.action, input: parsedInput.data,
         ...(request.context.invocationServices?.connectedAccountPurposeBinding

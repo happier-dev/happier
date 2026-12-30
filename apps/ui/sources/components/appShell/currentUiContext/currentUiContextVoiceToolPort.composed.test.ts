@@ -3414,6 +3414,39 @@ describe('current UI context Voice tool port', () => {
         }
     });
 
+    it.each(['app', 'session', 'none'] as const)('uses the pane captured by a mounted client Action (%s)', async (target) => {
+        const fixture = createCurrentUiClientActionFixture({
+            surfaces: ['ui'],
+            handler: async (_input, context) => {
+                await context.ui.openSurface('issue-details');
+                return { opened: true };
+            },
+        });
+        const openApp = vi.fn(async () => ({ ok: true as const }));
+        const openPane = vi.fn(async () => ({ ok: true as const }));
+        const port = createCurrentUiContextVoiceToolPort({
+            invocationSurface: 'ui',
+            hostAction: {
+                execute: (await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor')).createFrontDoorActionExecute(),
+                ...(target === 'none' ? {} : { openSurface: openPane }),
+            },
+            reader: { readCurrentUiContext: () => null, resolveCurrentUiCommand: () => null, subscribe: () => () => {} },
+            readProjection: () => fixture.projection,
+            readNavigationBinding: () => ({ targetKind: 'app', openSurface: openApp, registerOwner: () => () => {} }),
+        });
+        await fixture.composition.unload();
+        try {
+            await fixture.composition.reconcile([fixture.activation]);
+            await expect(requireActionInvoker(port)({ action: CLIENT_ACTION_ID })).resolves.toEqual({
+                ok: true, result: { opened: true },
+            });
+            expect(target === 'none' ? openApp : openPane).toHaveBeenCalledOnce();
+            expect(target === 'none' ? openPane : openApp).not.toHaveBeenCalled();
+        } finally {
+            await fixture.composition.unload();
+        }
+    });
+
     it('preserves a known client-Action navigation failure when its exact Action retires while navigation settles', async () => {
         type NavigationDeniedOutcome = Readonly<{
             ok: false;

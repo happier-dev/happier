@@ -343,6 +343,7 @@ export type PluginSurfaceActionExecutorContext = ActionExecutorContext & Admitte
 
 export type PluginSurfaceHostActionBinding = Readonly<{
     execute: PluginSurfaceHostActionExecute;
+    openSurface?: PluginSurfaceOpenHandler;
     context?: PluginSurfaceActionExecutorContext;
 }>;
 
