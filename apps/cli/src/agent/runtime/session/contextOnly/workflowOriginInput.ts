@@ -1,3 +1,4 @@
+import { isTerminalAutomationRunStateV3 } from '@happier-dev/protocol/automations/automationRunStateV3';
 import { isWorkflowRunStartedByOriginAgentV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { composeWorkflowRunWorkerUpdateV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
 import { classifyWorkerUpdateEventV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
@@ -218,12 +219,16 @@ export function createWorkflowOriginDeliveryReader(options: WorkflowOriginOwnerO
           ...(producer?.progress.review === undefined ? {} : { finalProducerReview: producer.progress.review }) });
         if (update?.workerKind !== 'workflow_run') continue;
         // A trigger's Run reports to this Session; only an Agent's start makes it the Session's own worker.
-        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker: isWorkflowRunStartedByOriginAgentV1(accepted),
+        const ownWorker = isWorkflowRunStartedByOriginAgentV1(accepted);
+        // Follow controls observation. The Agent that started the Workflow gets its result, unless somebody stopped it.
+        const owedResult = ownWorker && isTerminalAutomationRunStateV3(run.state) && run.state !== 'cancelled';
+        const delivery = resolveWorkerUpdateFollowDeliveryV1({ update, ownWorker,
           ...(accepted.resultDelivery?.kind === 'originating_session' && accepted.resultDelivery.reportPolicy
             ? { policies: [accepted.resultDelivery.reportPolicy] } : {}),
         });
-        if (!delivery?.selected) continue;
-        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired, wake: delivery.session.wake, ...startedBy });
+        if (!owedResult && !delivery?.selected) continue;
+        workers.push({ update, revision: run.revision, attentionRequired: run.attentionRequired,
+          wake: owedResult || delivery?.session.wake === true, ...startedBy });
       } catch (error) {
         if (signal.aborted) throw error;
         incomplete = true;

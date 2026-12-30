@@ -80,9 +80,13 @@ describe('origin workflow current-state pull', () => {
 
   it.each([
     { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: true },
-    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false },
+    // Follow only controls observation: the Agent that started the Workflow gets its result.
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: true },
+    { startedBy: 'agent', reportPolicy: { preset: 'custom', events: {} }, state: 'succeeded', wakes: true },
+    { startedBy: 'trigger', reportPolicy: { preset: 'quiet' }, state: 'succeeded', wakes: false },
     { startedBy: 'trigger', reportPolicy: { preset: 'important' }, state: 'succeeded', wakes: false },
     { startedBy: 'agent', reportPolicy: { preset: 'important' }, state: 'cancelled', wakes: true },
+    { startedBy: 'agent', reportPolicy: { preset: 'quiet' }, state: 'cancelled', wakes: false },
   ] as const)('reports a Workflow outcome after reopen and remembers acceptance ($state, $startedBy, $reportPolicy.preset)', async ({ startedBy, reportPolicy, state, wakes }) => {
     const opened = openWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, envelope: parseWorkflowStoredContentEnvelopeV1(acceptedEnvelope) });
@@ -131,7 +135,7 @@ describe('origin workflow current-state pull', () => {
     expect(acknowledgements).toEqual([run.revision]);
     current = { ...current, state: 'failed', revision: current.revision + 1 };
     const failed = await openPort().take(signal);
-    if (reportPolicy.preset === 'quiet') expect(failed).toBeNull();
+    if (startedBy === 'trigger' && reportPolicy.preset === 'quiet') expect(failed).toBeNull();
     else expect(failed).toMatchObject({ kind: 'worker_update', update: { ownerState: 'failed' } });
     expect(await report!.recheckAdmission(signal)).toBe(false);
   });
