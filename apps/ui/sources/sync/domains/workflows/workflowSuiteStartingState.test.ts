@@ -127,6 +127,28 @@ describe('suite Starting state after saving and reopening', () => {
         const mail = { id: 'mail', name: 'Mail', origins: ['https://mail.example'], mode: 'block',
             launch: { mode: 'caught', variable: 'SMTP_URL', serviceId: 'project-service:mailbox' } } as const;
 
+        it('keeps the Run database, mailbox and application distinct in a saved suite', async () => {
+            const local = { kind: 'local', service: { kind: 'manifest', name: 'db' },
+                variable: 'DATABASE_URL', scripts: ['migrate', 'seed'] } as const satisfies SuiteTestData;
+            const mailbox = start('mailbox');
+            const written = trySetSuiteTestData(makeDraft('local-mail', [setup([mailbox, launch]), test]), local, { appStepId: launch.id });
+            expect(written.kind).toBe('updated');
+            const database = findWorkflowBlock(written.draft, 'create-database-1');
+            expect(database).toMatchObject({ input: { runDatabase: literal({ variable: local.variable }) } });
+
+            // The outside-service editor also works while a paired cleanup is being authored.
+            const saved = trySetSuiteOutsideServices({ ...written.draft, alwaysAtEnd: [] }, [mail, pays]);
+            expect(saved.kind).toBe('updated');
+            const reopened = await roundTrip({ ...saved.draft, alwaysAtEnd: written.draft.alwaysAtEnd });
+            expect(readSuiteStartingState(reopened)).toMatchObject({ data: local, services: [mail, pays] });
+            expect(findWorkflowBlock(reopened, 'create-database-1')).toEqual(database);
+            expect(findWorkflowBlock(reopened, 'mailbox')).toEqual(mailbox);
+            expect(findWorkflowBlock(reopened, launch.id)).toMatchObject({ input: {
+                environmentBindings: expect.anything(),
+                outsideServiceVariables: literal({ mail: 'SMTP_URL', payments: 'PAYMENTS_KEY' }),
+            } });
+        });
+
         it('gives the app the mailbox that the suite starts beside it', async () => {
             const saved = trySetSuiteOutsideServices(makeDraft('mail', [setup([start('mailbox'), launch]), test]), [mail, pays]);
             expect(saved.kind).toBe('updated');
@@ -296,6 +318,31 @@ describe('suite Starting state after saving and reopening', () => {
         const cleared = await roundTrip(setSuiteTestData(replaced, { kind: 'app' }));
         expect(cleared.blocks).toEqual(original.blocks);
         expect(walkWorkflowBlocks(cleared.alwaysAtEnd ?? [])).toEqual([]);
+    });
+
+    it('reopens the saved local database selection and pairs the exact create step', async () => {
+        const original = makeDraft('local-database', [setup([unknown, launch]), test]);
+        const choice = { kind: 'local', service: { kind: 'manifest', name: 'db' },
+            variable: 'DATABASE_URL', scripts: ['db:migrate', 'db:seed'] } as const;
+        const saved = await roundTrip(setSuiteTestData(original, choice));
+        expect(readSuiteStartingState(saved).data).toEqual(choice);
+        const authoredSetup = saved.blocks[0];
+        if (authoredSetup?.kind !== 'group') throw new Error('Expected suite Setup');
+        const [, create, migrate, seed, app] = authoredSetup.body;
+        if (create?.kind !== 'action') throw new Error('Expected database creation');
+        const reference = (blockId: string, ...path: string[]) => ({ kind: 'result', producer: { blockId, scope: { kind: 'current' } }, path });
+        const environmentBindings = reference(create.id, 'environmentBindings');
+        expect(create).toMatchObject({ actionId: 'localServices.launcher.start', input: {
+            workspace, declaration: literal({ workspaceRefId: 'shop', selection: choice.service }), runDatabase: literal({ variable: choice.variable }),
+        } });
+        expect(migrate).toMatchObject({ input: { selection: literal({ kind: 'named', name: 'db:migrate' }), environmentBindings } });
+        expect(seed).toMatchObject({ input: { selection: literal({ kind: 'named', name: 'db:seed' }), environmentBindings } });
+        expect(app).toEqual({ ...launch, input: { ...launch.input, environmentBindings } });
+        expect(saved.alwaysAtEnd).toMatchObject([{ actionId: 'localServices.actions.stopManaged',
+            input: { correlation: reference(authoredSetup.id, create.id, 'correlation') } }]);
+        const cleared = await roundTrip(setSuiteTestData(saved, { kind: 'app' }));
+        expect(cleared.blocks).toEqual(original.blocks);
+        expect(cleared.alwaysAtEnd ?? []).toEqual([]);
     });
 
     it('writes and clears the short branch pair and refuses an address-only suite', async () => {

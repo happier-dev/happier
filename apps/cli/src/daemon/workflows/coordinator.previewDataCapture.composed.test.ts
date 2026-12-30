@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import nacl from 'tweetnacl';
@@ -84,6 +86,7 @@ import { createTerminalPtySessionManager } from '@/terminal/pty/sessions';
 import { createPythonPtyRelayProvider } from '@/terminal/pty/pythonRelay';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
+import { createProjectServiceRecoveryStore, projectServiceOccurrenceIdentity } from '@/plugins/runtime/invocation/services/projectServiceRecoveryStore';
 import { createProjectNativeToolchainIoForHost } from '@/plugins/runtime/invocation/services/exec';
 import { createWorkspaceExecutionConfigClientV1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigClientV1';
 import { createProjectServiceDeclarationStarter } from '@/daemon/local/services/launch/projectDeclarations';
@@ -108,6 +111,14 @@ vi.mock('undici', async importOriginal => ({
     ...await importOriginal<typeof import('undici')>(),
     fetch: (...args: Parameters<typeof globalThis.fetch>) => globalThis.fetch(...args),
 }));
+
+// The headless suite fixture does not mount native alert presentation.
+vi.mock('../../../../ui/sources/components/workflows/presentation/workflowPostWriteNotice', () => ({
+    publishWorkflowPostWriteFailure() {},
+    publishWorkflowScheduleOlderVersionNotice() {},
+}));
+
+const fetchLocalFixture = globalThis.fetch;
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
@@ -155,7 +166,10 @@ describe('Workflow preview data creation capture composition', () => {
         { name: 'reports a missing Supabase connection and keeps the branch for Close', providerKind: 'supabase' },
         { name: 'creates Neon with its own password and binds the saved connections before Deploy approval', providerKind: 'neon' },
         { name: 'recovers a reviewed suite child when its frozen Workflow output rejects the receipt', providerKind: 'neon', suiteDatabase: true, approvalSchemaMismatch: true },
-        { name: 'fills only the Run child and releases its returned connections at end', providerKind: 'neon', suiteDatabase: true, savedNativeSetup: true },
+        { name: 'fills only the Run child and releases its returned connections at end', providerKind: 'neon', suiteDatabase: true, savedNativeSetup: true, appLifecycle: true, consecutive: true },
+        { name: 'stops the app of a saved branch suite after its test fails', providerKind: 'neon', suiteDatabase: true, appLifecycle: true, suiteFailure: true },
+        { name: 'stops the app of a saved branch suite on Stop', providerKind: 'neon', suiteDatabase: true, appLifecycle: true, suiteCancel: true },
+        { name: 'reports app cleanup failure beside a failed branch suite and still removes its branch and Secrets', providerKind: 'neon', suiteDatabase: true, appLifecycle: true, suiteFailure: true, appCleanupFailure: true },
         { name: 'opens the current link from the saved suite database choice and removes its child after the link changes', providerKind: 'neon', suiteDatabase: true, shortLink: true, savedNativeSetup: true },
         { name: 'opens the current link from the saved copy-data choice and preserves the copied rows', providerKind: 'neon', suiteDatabase: true, shortLink: true, copyData: true, savedNativeSetup: true },
         { name: 'runs the compact create on the brokered Team credential computer', providerKind: 'neon', brokeredCreate: true, shortLink: true, schemaOnlyUnavailable: true },
@@ -194,13 +208,28 @@ describe('Workflow preview data creation capture composition', () => {
     const alternateParent = { name: 'selected parent', providerKind: 'neon', suiteDatabase: true,
         shortLink: true, savedNativeSetup: true, selectedParent: 'other-parent-A' } as const;
 
+    const localDocker = process.platform === 'linux' ? process.env.FX16_DOCKER_PATH : undefined;
+    it.skipIf(!localDocker).each([
+        { name: 'succeeds', providerKind: 'neon', suiteDatabase: true, localDatabase: true },
+        { name: 'fails its test', providerKind: 'neon', suiteDatabase: true, localDatabase: true, suiteFailure: true },
+        { name: 'stops', providerKind: 'neon', suiteDatabase: true, localDatabase: true, suiteCancel: true },
+        { name: 'recovers after restarting', providerKind: 'neon', suiteDatabase: true, localDatabase: true, suiteRestart: true },
+    ] as const)('removes a saved local PostgreSQL database when the suite $name', runPreviewCase, 240_000);
+
     it.each(scenarios)('$name', runPreviewCase);
     it('uses the parent selected in the saved suite', () => runPreviewCase(alternateParent));
 
-    async function runPreviewCase(scenario: (typeof scenarios)[number] | typeof alternateParent) {
+    async function runPreviewCase(scenario: (typeof scenarios)[number] | typeof alternateParent
+        | Readonly<{ name: string; providerKind: 'neon'; suiteDatabase: true; localDatabase: true;
+            suiteFailure?: true; suiteCancel?: true; suiteRestart?: true }>) {
+        const localDatabase = 'localDatabase' in scenario;
+        const appLifecycle = localDatabase || 'appLifecycle' in scenario;
+        const appCleanupFailure = 'appCleanupFailure' in scenario;
+        let normalApp: { id: string; port: number; processId: string } | undefined;
+        let normalDatabase: { check(): Promise<void>; assertDisposed(runId: string): Promise<void> } | undefined;
         const { providerKind } = scenario;
         const suiteDatabase = 'suiteDatabase' in scenario;
-        const suiteFailure = 'suiteFailure' in scenario;
+        const suiteFailure = 'suiteFailure' in scenario && scenario.suiteFailure === true;
         const approvalSchemaMismatch = 'approvalSchemaMismatch' in scenario;
         const shortLink = 'shortLink' in scenario;
         const initialization = 'copyData' in scenario ? 'parent-data' : 'parent-schema';
@@ -213,8 +242,9 @@ describe('Workflow preview data creation capture composition', () => {
         const movedParent = 'br-moved-while-asking';
         const sourceDeploy = 'sourceDeploy' in scenario;
         const repeatCleanup = 'repeatCleanup' in scenario;
-        const suiteCancel = 'suiteCancel' in scenario;
+        const suiteCancel = 'suiteCancel' in scenario && scenario.suiteCancel === true;
         const stopAt = 'stopAt' in scenario ? scenario.stopAt : undefined;
+        const consecutive = 'consecutive' in scenario || localDatabase && !suiteFailure && !suiteCancel && !('suiteRestart' in scenario);
         let stopRun: (() => void) | undefined;
         const interruptedCreate = 'interruptedCreate' in scenario ? scenario.interruptedCreate : undefined;
         const lostCreateReply = 'lostCreateReply' in scenario;
@@ -226,7 +256,7 @@ describe('Workflow preview data creation capture composition', () => {
         const workerLifetime = new AbortController();
         const invocationSignals = new Map<string, AbortSignal>();
         const savedNames: string[] = [];
-        const suiteRestart = 'suiteRestart' in scenario;
+        const suiteRestart = 'suiteRestart' in scenario && scenario.suiteRestart === true;
         const removalFailure = 'removalFailure' in scenario;
         const secretRemovalFailure = 'secretRemovalFailure' in scenario;
         const passwordFailure = 'passwordFailure' in scenario;
@@ -237,12 +267,13 @@ describe('Workflow preview data creation capture composition', () => {
         const hostCorrelation = 'hostCorrelation' in scenario;
         const foreignCreate = 'foreignCreate' in scenario;
         const linkedBranch = 'linkedBranch' in scenario;
-        const foreignRunId = 'c860941f-455e-4320-9c2a-f4d12f750ae0';
+        const foreignRunId = localDatabase ? randomUUID() : 'c860941f-455e-4320-9c2a-f4d12f750ae0';
         const isNeon = providerKind === 'neon';
         const plugin = isNeon ? neon : supabase;
         const folder = `deployment-${providerKind}`;
         const accountId = suiteDatabase ? 'requester' : 'account-A',
-            installedAccountId = suiteDatabase ? 'installed-account' : accountId, runId = 'ca00a439-791a-4bde-b332-d310c218799e';
+            installedAccountId = suiteDatabase ? 'installed-account' : accountId;
+        let runId = localDatabase ? randomUUID() : 'ca00a439-791a-4bde-b332-d310c218799e';
         const origin = 'https://preview-capture-home.test', machineId = 'host';
         const app = fastify();
         const authored = await registerAuthoredAccountActionRelease(app, accountId, { primary: {
@@ -823,15 +854,134 @@ describe('Workflow preview data creation capture composition', () => {
                 const root = projectRoot;
                 const port = await reserveEphemeralPort();
                 await mkdir(join(root, '.happier'));
-                await writeFile(join(root, 'journey.cjs'), `
+                const dockerArgs: string[] = localDatabase ? JSON.parse(process.env.FX16_DOCKER_ARGS ?? '[]') : [];
+                const resolveTool = async (name: string) => localDatabase && name === 'docker'
+                    ? { executablePath: localDocker!, args: dockerArgs, version: 'test' } : null;
+                const environmentIo = createProjectNativeToolchainIoForHost({ resolveTool });
+                const normalPort = localDatabase ? await reserveEphemeralPort() : 0;
+                const normalConnection = `postgresql://fixture:normal-connection-fixture@127.0.0.1:${normalPort}/fixtures?sslmode=disable`;
+                const normalName = `suite-normal-${runId}`;
+                const runName = (id: string) => `happier-suite-${createHash('sha256').update(id).digest('hex')}`;
+                const runDocker = async (args: string[]) => {
+                    const result = await environmentIo.run({ command: localDocker!, cwd: root, args: [...dockerArgs, ...args] });
+                    if (result.exitCode !== 0) throw new Error(`Fixture Docker command failed (${args[0]} ${args[1] ?? ''}): ${result.stderr.replaceAll('normal-connection-fixture', '[redacted]')}`);
+                    return result.stdout.trim();
+                };
+                if (localDatabase) {
+                    const createRequireForPostgres = createRequire(new URL('../../../../../packages/databases/package.json', import.meta.url));
+                    const pgPath = createRequireForPostgres.resolve('pg');
+                    await writeFile(join(root, '.env'), `DATABASE_URL=${normalConnection}\n`);
+                    await writeFile(join(root, 'compose.yaml'), JSON.stringify({ name: normalName, services: { db: {
+                        image: 'postgres:17', container_name: normalName,
+                        environment: { POSTGRES_USER: 'fixture', POSTGRES_PASSWORD: 'normal-connection-fixture', POSTGRES_DB: 'fixtures' },
+                        ports: [`127.0.0.1:${normalPort}:5432`],
+                        healthcheck: { test: ['CMD-SHELL', 'pg_isready -h 127.0.0.1 -U fixture -d fixtures'], interval: '1s', start_period: '45s' },
+                        volumes: ['data:/var/lib/postgresql/data'],
+                    } }, volumes: { data: {} } }));
+                    const compose = (...args: string[]) => runDocker(['compose', '--project-name', normalName, '--file', 'compose.yaml', ...args]);
+                    const fixtureRunIds = consecutive ? [runId, foreignRunId] : [runId];
+                    fixtureDisposers.push(async () => {
+                        await compose('down', '--volumes');
+                        for (const id of fixtureRunIds) {
+                            const flag = `label=com.docker.compose.project=${runName(id)}`;
+                            const containers = (await runDocker(['ps', '-aq', '--filter', flag])).split(/\s+/u).filter(Boolean);
+                            if (containers.length) await runDocker(['rm', '-fv', ...containers]);
+                            const volumes = (await runDocker(['volume', 'ls', '-q', '--filter', flag])).split(/\s+/u).filter(Boolean);
+                            if (volumes.length) await runDocker(['volume', 'rm', ...volumes]);
+                            const networks = (await runDocker(['network', 'ls', '-q', '--filter', flag])).split(/\s+/u).filter(Boolean);
+                            if (networks.length) await runDocker(['network', 'rm', ...networks]);
+                        }
+                    });
+                    await compose('up', '--detach', '--pull', 'never', '--wait');
+                    const query = (sql: string) => runDocker(['exec', normalName, 'psql', '-XAt', '-v', 'ON_ERROR_STOP=1', '-U', 'fixture', '-d', 'fixtures', '-c', sql]);
+                    await query("CREATE TABLE markers (value text); INSERT INTO markers VALUES ('normal-marker')");
+                    const originalContainer = await runDocker(['inspect', '-f', '{{.Id}}', normalName]);
+                    const originalVolume = await runDocker(['volume', 'inspect', `${normalName}_data`]);
+                    normalDatabase = {
+                        async check() {
+                            expect(await query('SELECT value FROM markers')).toBe('normal-marker');
+                            expect(await runDocker(['inspect', '-f', '{{.Id}}', normalName])).toBe(originalContainer);
+                            expect(await runDocker(['volume', 'inspect', `${normalName}_data`])).toBe(originalVolume);
+                        },
+                        async assertDisposed(id) {
+                            const flag = `label=com.docker.compose.project=${runName(id)}`;
+                            expect(await runDocker(['ps', '-aq', '--filter', flag])).toBe('');
+                            expect(await runDocker(['volume', 'ls', '-q', '--filter', flag])).toBe('');
+                            expect(await runDocker(['network', 'ls', '-q', '--filter', flag])).toBe('');
+                        },
+                    };
+                    await writeFile(join(root, 'journey.cjs'), `
+                        const { Client } = require(${JSON.stringify(pgPath)});
+                        const [mode, port] = process.argv.slice(2);
+                        if (mode === 'app') require('node:fs').writeFileSync('app-fixture-entered', 'started');
+                        (async () => {
+                            if (mode === 'test') {
+                                const { existsSync } = require('node:fs');
+                                const { setTimeout: delay } = require('node:timers/promises');
+                                const deadline = Date.now() + 10_000;
+                                while (!existsSync('run-marker-app-ready') && Date.now() < deadline) await delay(50);
+                                const response = await fetch('http://127.0.0.1:' + port);
+                                if (await response.text() !== 'run-marker') process.exitCode = 4;
+                                else if (${suiteFailure}) process.exitCode = 9;
+                                return;
+                            }
+                            if (!process.env.DATABASE_URL) {
+                                require('node:fs').writeFileSync('app-fixture-error', 'missing_database_url');
+                                process.exit(6);
+                            }
+                            const normal = new URL(process.env.DATABASE_URL).port === '${normalPort}';
+                            if (normal && mode !== 'app') process.exit(3);
+                            const client = new Client({ connectionString: process.env.DATABASE_URL, connectionTimeoutMillis: 10_000 });
+                            await client.connect();
+                            try {
+                                if (mode === 'migrate') await client.query('CREATE TABLE markers(value text)');
+                                else if (mode === 'fill') await client.query("INSERT INTO markers VALUES ('run-marker')");
+                                else {
+                                    const result = await client.query('SELECT value FROM markers');
+                                    const marker = normal ? 'normal-marker' : 'run-marker';
+                                    if (result.rows.length !== 1 || result.rows[0].value !== marker) {
+                                        require('node:fs').writeFileSync('app-fixture-error', 'unexpected_database_marker');
+                                        process.exit(7);
+                                    }
+                                    const server = require('node:http').createServer((_request, reply) => reply.end(marker));
+                                    server.on('error', error => {
+                                        require('node:fs').writeFileSync('app-fixture-error', error.code ?? 'server_error');
+                                        process.exitCode = 5;
+                                    });
+                                    server.listen(normal ? 0 : +port, '127.0.0.1', () => {
+                                        require('node:fs').writeFileSync(marker + '-app-ready', normal ? String(server.address().port) : marker);
+                                    });
+                                }
+                            } finally { await client.end(); }
+                        })().catch(error => {
+                            require('node:fs').writeFileSync('app-fixture-error', typeof error.code === 'string' ? error.code : 'unknown');
+                            process.exitCode = 5;
+                        });
+                    `);
+                } else await writeFile(join(root, 'journey.cjs'), `
                     const { DatabaseSync } = require('node:sqlite');
                     const { join } = require('node:path');
                     const [mode, port] = process.argv.slice(2);
                     if (mode === 'test') {
-                        fetch('http://127.0.0.1:' + port).then(async response => {
+                        (async () => {
+                            if (${appLifecycle}) {
+                                const { existsSync } = require('node:fs');
+                                const { setTimeout: delay } = require('node:timers/promises');
+                                const deadline = Date.now() + 10_000;
+                                while (!existsSync('app-marker') && Date.now() < deadline) await delay(50);
+                            }
+                            const response = await fetch('http://127.0.0.1:' + port);
                             if (await response.text() !== 'run-marker') process.exitCode = 4;
                             else if (${suiteFailure}) process.exitCode = 9;
-                        }).catch(() => { process.exitCode = 5; });
+                        })().catch(() => { process.exitCode = 5; });
+                    } else if (mode === 'app' && !process.env.DATABASE_URL && ${appLifecycle}) {
+                        const db = new DatabaseSync(${JSON.stringify(parentFile)}, { readOnly: true });
+                        const marker = db.prepare('SELECT value FROM markers').get().value;
+                        db.close();
+                        const server = require('node:http').createServer((_request, reply) => reply.end(marker === 'source-marker' ? 'normal-marker' : marker));
+                        server.listen(0, '127.0.0.1', () => {
+                            require('node:fs').writeFileSync('normal-marker-app-ready', String(server.address().port));
+                        });
                     } else {
                         const name = new URL(process.env.DATABASE_URL).hostname;
                         if (mode === 'fill' && new URL(process.env.DIRECT_URL).hostname !== name) process.exit(6);
@@ -844,8 +994,9 @@ describe('Workflow preview data creation capture composition', () => {
                         else {
                             const values = db.prepare("SELECT value FROM markers WHERE value <> 'source-marker'").all();
                             if (values.length !== 1 || values[0].value !== 'run-marker') process.exit(7);
-                            require('node:http').createServer((_request, reply) => reply.end(values[0].value)).listen(+port, '127.0.0.1');
-                            require('node:fs').writeFileSync(join(__dirname, 'app-marker'), values[0].value);
+                            require('node:http').createServer((_request, reply) => reply.end(values[0].value)).listen(+port, '127.0.0.1', () => {
+                                require('node:fs').writeFileSync(join(__dirname, 'app-marker'), values[0].value);
+                            });
                         }
                         db.close();
                     }
@@ -853,18 +1004,24 @@ describe('Workflow preview data creation capture composition', () => {
                 const command = (mode: string) => ({ kind: 'command', command: `${JSON.stringify(process.execPath)} journey.cjs ${mode} ${port}` });
                 await writeFile(join(root, '.happier/project.json'), JSON.stringify({ version: 1, scripts: {
                     fill: { source: command('fill') }, test: { source: command('test') },
-                }, environmentVariables: [
+                    ...(localDatabase ? { migrate: { source: command('migrate') } } : {}),
+                }, environmentVariables: localDatabase ? [{ name: 'DATABASE_URL', kind: 'config', required: true }] : [
                     { name: 'DATABASE_URL', kind: 'secret', required: false },
                     { name: 'DIRECT_URL', kind: 'secret', required: false },
-                ], services: { app: { port, source: command('app') } } }));
+                ], services: { app: { ...(appLifecycle ? {} : { port }), source: command('app') },
+                    ...(localDatabase ? { db: { port: normalPort, source: { kind: 'native', tool: 'compose', file: 'compose.yaml', target: 'db' } } } : {}),
+                } }));
                 const ptyProvider = createPythonPtyRelayProvider({ env: process.env, platform: process.platform, pythonExecutable: 'python3' });
                 if (!ptyProvider) throw new Error('The composed fixture requires a local PTY');
                 const terminalSessions = createTerminalPtySessionManager({ ptyProvider, env: process.env, platform: process.platform,
                     config: { bufferMaxBytes: 1_000_000, bufferMaxEvents: 1000, urlParseBufferLimit: 32_768,
                         maxWriteChunkBytes: 16_384, defaultCols: 80, defaultRows: 24 } });
                 fixtureDisposers.push(() => terminalSessions.dispose());
+                const recoveryPath = join(root, 'service-recovery');
+                const recovery = createProjectServiceRecoveryStore(recoveryPath);
                 const owner = createManagedServicesOwner({ processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
-                    dependencies: Object.freeze({}) as never, resolveScope: scope => scope });
+                    dependencies: Object.freeze({}) as never, resolveScope: scope => scope, projectServiceStateDirectory: recoveryPath });
+                mounted.registry.retainProjectManagedServicesOwner!(owner);
                 fixtureDisposers.push(() => owner.dispose());
                 const signal = new AbortController().signal;
                 const machineAdmission = { actorAccountId: accountId, custodianAccountId: installedAccountId, machineId,
@@ -898,11 +1055,13 @@ describe('Workflow preview data creation capture composition', () => {
                     isCurrent: async () => true,
                     resolveHostHomeServerIdentityId: async () => 'home',
                     sessionCustody: { accountId, serverId: 'home', serverHttpBaseUrl: origin, isCurrent: async () => true },
-                    operationRuntime, terminalSessions, hostEnvironment: process.env, successHomeDir: join(root, 'successful-setup'),
+                    operationRuntime, terminalSessions, hostEnvironment: localDatabase
+                    ? { ...process.env, DATABASE_URL: normalConnection } : appLifecycle ? { ...process.env, DATABASE_URL: undefined } : process.env,
+                    successHomeDir: join(root, 'successful-setup'),
                     workerAdmission: createProjectWorkerAdmission({ machineId, admissionDrain: createDaemonAdmissionDrain(),
                         readPolicy: async () => ({ status: 'ready', policy: { accepting: true, runAtMost: null }, source: 'stored', metadataVersion: 1 }) }),
-                    resolveWorkspaceExecutionConfig: async () => workspaceExecution, nativeIo: { resolveTool: async () => null },
-                    environmentIo: createProjectNativeToolchainIoForHost({ resolveTool: async () => null }),
+                    resolveWorkspaceExecutionConfig: async () => workspaceExecution, nativeIo: { resolveTool },
+                    environmentIo,
                     requesterIdentity: selectHostRequesterExecutionIdentity({ rpcContext: ingress, hostHomeServerIdentityId: 'home' }),
                     resolveSecretEnvironment: async (bindings, signal) => {
                         if (!bindings) return undefined;
@@ -917,7 +1076,11 @@ describe('Workflow preview data creation capture composition', () => {
                     acquirePluginRuntime: async () => ({ registry: { projectManagedServices: owner, retirementSignal: signal }, release: async () => {} }) });
                 const runTargets = () => discoverLocalServiceRunTargets({ roots: [], acceptedWorkspaceRefs: [projectWorkspace],
                     projectDefinitionAccount: { account: { credentials }, serverHttpBaseUrl: origin } });
-                const target = (await runTargets()).targets.find(candidate => 'declaration' in candidate);
+                const targets = (await runTargets()).targets;
+                const target = targets.find(candidate => 'declaration' in candidate && candidate.declaration.selection.kind === 'manifest'
+                    && candidate.declaration.selection.name === 'app');
+                const database = targets.find(candidate => 'declaration' in candidate && candidate.declaration.selection.kind === 'manifest'
+                    && candidate.declaration.selection.name === 'db');
                 if (!target || !('declaration' in target)) throw new Error('Local Service discovery did not expose app');
                 const history = createLocalServiceLauncherHistoryStore();
                 const feed = createLocalServiceLauncherFeed({ machineId, history, inventoryRegistry: createLocalServiceInventoryRegistry(),
@@ -929,7 +1092,32 @@ describe('Workflow preview data creation capture composition', () => {
                         managed: { enabled: true }, actions: { enabled: true }, launcher: { enabled: true } },
                         browser: { enabled: true, viewTargets: { enabled: true } } }, capabilities: {} }) }) });
                 await featureGate.refresh();
-                return { target, operationRuntime, ingress, runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({
+                if (appLifecycle && !suiteRestart) {
+                    const started = await launcherRoutes.startTarget!({
+                        machineId, targetId: target.id, declaration: target.declaration, workspace: projectAddress,
+                    }, ingress, { surface: 'cli', serverId: 'home', runtimeActionMachineId: machineId, actionRequestId: randomUUID() });
+                    expect(started).toMatchObject({ status: 'succeeded', currentTarget: { kind: 'managed_service' } });
+                    if (started.currentTarget?.kind !== 'managed_service') throw new Error('Normal app did not start');
+                    const normalAppId = started.currentTarget.managedServiceId;
+                    const normalProcess = owner.listProjectServices().find(service => service.instanceId === normalAppId);
+                    expect(normalProcess).toBeDefined();
+                    const readyFile = join(root, 'normal-marker-app-ready');
+                    await expect.poll(async () => {
+                        const port = await readFile(readyFile, 'utf8').catch(() => undefined);
+                        return port ? 'ready' : {
+                            process: normalProcess?.snapshot().state,
+                            entered: await readFile(join(root, 'app-fixture-entered'), 'utf8').catch(() => undefined),
+                            failure: await readFile(join(root, 'app-fixture-error'), 'utf8').catch(() => undefined),
+                            runMarker: Boolean(await readFile(join(root, 'run-marker-app-ready'), 'utf8').catch(() => undefined)),
+                        };
+                    }, { timeout: 25_000 }).toBe('ready');
+                    const [normalRecord] = await recovery.read();
+                    if (!normalRecord || normalRecord.runId) throw new Error('Normal app recovery record is missing');
+                    normalApp = { id: normalAppId, port: Number(await readFile(readyFile, 'utf8')), processId: normalRecord.process.snapshot.id };
+                    expect(await fetchLocalFixture('http://127.0.0.1:' + normalApp.port).then(response => response.text())).toBe('normal-marker');
+                }
+                return { port, recovery, recoveryPath, target, database: database && 'declaration' in database ? database.declaration.selection : undefined,
+                    owner, operationRuntime, ingress, runtimeActionExecute: createLocalServicesDaemonRuntimeActionExecutor({
                     featureGate, ingress, routes: { launcherRoutes } }), projectAction: createProjectFiniteAction(runtime, ingress) };
             })() : undefined;
             const native = createDaemonDeploymentActionDeps({ credentials, serverId: 'home', serverHttpBaseUrl: origin, machineId,
@@ -1162,25 +1350,40 @@ describe('Workflow preview data creation capture composition', () => {
             const revision = { headerVersion: 1, bodyVersion: 1 };
             const selectedTest = suite.blocks.find(block => block.id === 'test');
             let savedSuite: WorkflowDefinitionV1 | undefined;
-            if (selectedParent) {
+            if (selectedParent || localDatabase) {
                 if (!selectedTest) throw new Error('Expected the suite’s Project test');
                 const { parseWorkflowDocumentYamlIngressV1, serializeWorkflowDocumentYamlV1 } = await import(
                     '@happier-dev/protocol/workflows/workflowDocumentV1');
-                const { buildWorkflowEditorDraftFromDefinition } = await import(
+                const { buildWorkflowEditorDraftFromDefinition, validateWorkflowEditorDraft } = await import(
                     '../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring');
-                const { readSuiteStartingState } = await import(
+                const { readSuiteStartingState, trySetSuiteTestData } = await import(
                     '../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState');
-                const title = 'Selected branch parent';
+                const title = localDatabase ? 'Local PostgreSQL' : 'Selected branch parent';
+                const localChoice = projectFixture?.database && { kind: 'local' as const, service: projectFixture.database,
+                    variable: 'DATABASE_URL', scripts: ['migrate', 'fill'] };
+                let definition: WorkflowDefinitionV1 = { ...suite, purpose: 'suite', blocks: suite.blocks.map(block => block === selectedTest
+                    ? { kind: 'workflow', id: 'check-test', workflowRef: testId, input: {}, onFailure: { then: 'continue' } } : block) };
+                if (localDatabase) {
+                    const app = definition.blocks.flatMap(block => block.kind === 'group' ? block.body : []).find(block => block.id === 'app');
+                    if (!localChoice || !app || app.kind !== 'action') throw new Error('Expected the suite’s app and database declarations');
+                    const { environmentBindings: _branch, ...input } = app.input;
+                    const draft = buildWorkflowEditorDraftFromDefinition({ draftId: suiteId, name: title,
+                        definition: { ...definition, blocks: [{ ...app, input }, ...definition.blocks.slice(1)], alwaysAtEnd: [] } });
+                    const write = trySetSuiteTestData(draft, localChoice);
+                    if (write.kind !== 'updated') throw new Error(`The saved suite did not accept local data: ${write.reason}`);
+                    const validated = validateWorkflowEditorDraft(write.draft);
+                    if (!validated.valid || !validated.normalizedDefinition) throw new Error(JSON.stringify(validated.issues));
+                    definition = validated.normalizedDefinition;
+                }
+
                 const parsed = await parseWorkflowDocumentYamlIngressV1(await serializeWorkflowDocumentYamlV1({
                     kind: 'happier.workflow', version: 1, title,
-                    definition: { ...suite, purpose: 'suite', blocks: suite.blocks.map(block => block === selectedTest
-                        ? { kind: 'workflow', id: 'check-test', workflowRef: testId, input: {}, onFailure: { then: 'continue' } }
-                        : block) },
+                    definition,
                 }));
                 if (!parsed.ok) throw new Error(JSON.stringify(parsed.issues));
                 savedSuite = parsed.document.definition;
                 const reopened = buildWorkflowEditorDraftFromDefinition({ draftId: suiteId, name: title, definition: savedSuite });
-                expect(readSuiteStartingState(reopened).data).toMatchObject({ kind: 'branch', link: { parentBranchId: selectedParent } });
+                expect(readSuiteStartingState(reopened).data).toMatchObject(localChoice ?? { kind: 'branch', link: { parentBranchId: selectedParent } });
             }
             const materialize = (definition: WorkflowDefinitionV1) => materializeWorkflowAcceptedSnapshotV1({ definition,
                 context: { source: definition === savedSuite ? { kind: 'saved', definitionId: suiteId, revision, savedBy: null } : { kind: 'inline' },
@@ -1226,6 +1429,18 @@ describe('Workflow preview data creation capture composition', () => {
                 if (result.kind !== 'available') throw new Error('Retained progress unavailable');
                 return result.content;
             };
+            const assertAppDisposed = async () => {
+                if (!projectFixture || !normalApp) throw new Error('Normal service fixture is missing');
+                const records = await projectFixture.recovery.read();
+                expect(records.map(record => record.process.snapshot.id)).toEqual([normalApp.processId]);
+                expect(projectFixture.owner.listProjectServices().map(service => service.instanceId)).toEqual([normalApp.id]);
+                await expect(fetchLocalFixture('http://127.0.0.1:' + projectFixture.port)).rejects.toThrow();
+                expect(await fetchLocalFixture('http://127.0.0.1:' + normalApp.port).then(response => response.text())).toBe('normal-marker');
+            };
+            const runningAppStep = localDatabase
+                ? savedSuite?.blocks.flatMap(block => block.kind === 'group' ? block.body : [block]).find(block =>
+                    block.kind === 'action' && block.actionId === 'localServices.launcher.start' && !('runDatabase' in block.input))?.id
+                : 'app';
             let overlap: Promise<void> | undefined;
             let actWhileBranchOpen: (() => Promise<void>) | undefined;
             const workflowStorage = { ...stored, execute: async (...args: Parameters<typeof stored.execute>) => {
@@ -1237,8 +1452,14 @@ describe('Workflow preview data creation capture composition', () => {
                 }
                 if ((cancellation || interruption) && (suiteDatabase || operation.operation === 'get' && operation.projection === 'control')
                     && stored.rows().some(row => row.index.lifecycle === 'completed'
-                        && (suiteDatabase ? readProgress(row).invocationPath.blockId === 'run-create' : row.index.parentRecordId === 'root'))) {
+                        && (suiteDatabase ? readProgress(row).invocationPath.blockId === (cancellation && appLifecycle ? runningAppStep
+                            : localDatabase ? 'create-database-1' : 'run-create') : row.index.parentRecordId === 'root'))) {
                     if (cancellation && !cancellation.signal.aborted) {
+                        if (appLifecycle) {
+                            await expect.poll(async () => (await projectFixture!.recovery.read()).some(record => record.runId === runId)).toBe(true);
+                            await expect.poll(async () => fetchLocalFixture('http://127.0.0.1:' + projectFixture!.port)
+                                .then(response => response.text()).catch(() => undefined)).toBe('run-marker');
+                        }
                         stored.requestControl('cancel_requested');
                         cancellation.abort(WORKFLOW_CANCEL_REQUESTED_ABORT_REASON);
                     }
@@ -1273,7 +1494,8 @@ describe('Workflow preview data creation capture composition', () => {
                         serverId: 'home', serverIdentityId: 'home', actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
                             actions: { 'deployments.deploy': { approvalRequiredSurfaces: ['agent'] }, ...(askCreate ? { [actionId]: { approvalRequiredSurfaces: ['agent'] } } : {}) }, approvalWaivedSurfaces: {
                                 'machines.command.run': ['agent'], 'deployments.environments.create': ['agent'], 'deployments.targets.link': ['agent'],
-                                ...(suiteDatabase ? { 'projects.script.run': ['agent'], 'localServices.launcher.start': ['agent'] } : {}),
+                                ...(suiteDatabase ? { 'projects.script.run': ['agent'], 'localServices.launcher.start': ['agent'],
+                                    'localServices.actions.stopManaged': ['agent'] } : {}),
                                 'deployments.bindings.set': ['agent'], [saveActionId]: ['agent'],
                                 ...(!approvalSchemaMismatch && !askCreate ? { [actionId]: ['agent'] } : {}),
                                 ...(!replayDelete ? { [deleteActionId]: ['agent'] } : {}) } }),
@@ -1297,6 +1519,17 @@ describe('Workflow preview data creation capture composition', () => {
                         if (observed.kind === 'found' && observed.operation.domainRef?.kind === 'projectCommand') {
                             const script = observed.operation.domainRef.script?.name;
                             operationOutcomes.push({ name: script, exitCode: observed.operation.domainRef.exitCode });
+                            if (appCleanupFailure && script === 'test') {
+                                const names = await readdir(projectFixture.recoveryPath);
+                                expect(names).toHaveLength(2);
+                                const runRecord = (await projectFixture.recovery.read()).find(record => record.runId === runId);
+                                if (!runRecord) throw new Error('Missing Run app recovery record');
+                                const name = createHash('sha256').update(projectServiceOccurrenceIdentity(runRecord)).digest('hex') + '.json';
+                                const file = join(projectFixture.recoveryPath, name);
+                                await rm(file);
+                                await mkdir(file); // A real unlink failure while clearing the Run app’s record.
+                                fixtureDisposers.push(() => rm(file, { recursive: true, force: true }));
+                            }
                             if (accountChanged && script === 'test') {
                                 const current = environments.get(template.id)!;
                                 const link = current.targetLinks.find(link => link.id === data.id)!;
@@ -1313,6 +1546,28 @@ describe('Workflow preview data creation capture composition', () => {
                     } } : {}),
                     observeRun: async () => { throw new Error('No detached Runs'); } } });
             let coordinator = makeCoordinator(store);
+            const runAgainOnSamePort = async () => {
+                await rm(join(projectRoot!, localDatabase ? 'run-marker-app-ready' : 'app-marker'));
+                runId = foreignRunId;
+                neonRemoved = false;
+                const again = createWorkflowRunStorageTestkit({ runId, machineId, accountId,
+                    origin: { kind: 'direct' }, hasCleanup: true,
+                    acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({ mode: 'plain',
+                        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: accepted })) });
+                runStorage.set(runId, again);
+                runReaders.set(runId, createRunReader(again));
+                await initialize(again, runId);
+                const nextStore = await DurableWorkflowCoordinatorStore.load({ accountId, runId, parentAttempt: 0,
+                    rootRecordId, checkpoint, encryption, storage: again, revision: again.run().revision });
+                await expect(makeCoordinator(nextStore).run({ ...accepted, runId })).resolves.toMatchObject({ state: 'succeeded' });
+                expect(await readFile(join(projectRoot!, localDatabase ? 'run-marker-app-ready' : 'app-marker'), 'utf8')).toBe('run-marker');
+                await assertAppDisposed();
+                expect([...savedResources.keys()]).toEqual([unrelatedSecretId]);
+                if (localDatabase) {
+                    await normalDatabase!.assertDisposed(runId);
+                    await normalDatabase!.check();
+                } else expect(neonRemoved).toBe(true);
+            };
             if (concurrentRun) {
                 const otherAccepted = await materialize(grouped);
                 if (!otherAccepted.ok) throw new Error(JSON.stringify(otherAccepted.error));
@@ -1357,7 +1612,7 @@ describe('Workflow preview data creation capture composition', () => {
             if (interruption) {
                 await expect(coordinator.run({ ...accepted, runId, signal: interruption.signal })).rejects.toThrow(WorkflowRuntimeInterruption);
                 expect(neonRemoved).toBe(false);
-                expect(savedResources.size).toBe(3);
+                expect(savedResources.size).toBe(localDatabase ? 2 : 3);
                 const serialized = stored.checkpointEnvelope();
                 if (!serialized) throw new Error('The interrupted Run did not retain a checkpoint');
                 const opened = openWorkflowCheckpointStoredEnvelopeV1({ mode: 'plain',
@@ -1409,7 +1664,10 @@ describe('Workflow preview data creation capture composition', () => {
             }
             if (cancellation) {
                 const stopped = await coordinator.run({ ...accepted, runId, signal: cancellation.signal });
-                expect(stopped, JSON.stringify({ stopped, homeErrors })).toMatchObject({ state: 'cancelled' });
+                expect(stopped, JSON.stringify({ stopped, homeErrors, progress: stored.rows().map(row => {
+                    const { invocationPath, reason, validationIssues } = readProgress(row);
+                    return { id: invocationPath.blockId, lifecycle: row.index.lifecycle, reason, validationIssues };
+                }) })).toMatchObject({ state: 'cancelled' });
                 // The production claimant reopens the existing Run in cleanup mode.
                 expect(stored.rows().find(row => row.index.id === rootRecordId)?.index.lifecycle).toBe('cancel_requested');
                 store.cancelCleanup = true;
@@ -1504,6 +1762,29 @@ describe('Workflow preview data creation capture composition', () => {
                 expectUncertainCreation();
                 return;
             }
+            if (localDatabase) {
+                expect(outcome, JSON.stringify({ outcome, homeErrors, progress: progress.map(row => ({
+                    blockId: row.invocationPath.blockId, reason: row.reason, issues: row.validationIssues,
+                })) })).toMatchObject(suiteCancel ? { state: 'cancelled' }
+                    : suiteFailure ? { state: 'failed', reason: 'workflow_tests_failed' } : { state: 'succeeded' });
+                await normalDatabase!.check();
+                const teardown = stored.rows().find(row => readProgress(row).invocationPath.blockId.startsWith('remove-database'));
+                expect(teardown?.index.lifecycle, JSON.stringify({
+                    outcome, progress: stored.rows().map(row => {
+                        const { invocationPath, reason, validationIssues } = readProgress(row);
+                        return { id: invocationPath.blockId, lifecycle: row.index.lifecycle, reason, validationIssues };
+                    }),
+                })).toBe('completed');
+                await normalDatabase!.assertDisposed(runId);
+                expect([...savedResources.keys()]).toEqual([unrelatedSecretId]);
+                const services = projectFixture?.owner.listProjectServices() ?? [];
+                expect(services.map(service => service.instanceId)).toEqual(normalApp ? [normalApp.id] : []);
+                if (normalApp) await assertAppDisposed();
+                expect(JSON.stringify(progress)).not.toContain('normal-connection-fixture');
+                expect(await readFile(join(projectRoot!, 'run-marker-app-ready'), 'utf8')).toBe('run-marker');
+                if (consecutive) await runAgainOnSamePort();
+                return;
+            }
             if (suiteDatabase && (!isNeon || schemaOnlyUnavailable)) {
                 expect(outcome).toMatchObject({ state: 'failed' });
                 expect(progress.find(row => row.invocationPath.blockId === 'run-create')?.reason?.code).toBe(isNeon
@@ -1577,7 +1858,10 @@ describe('Workflow preview data creation capture composition', () => {
                     expect(operationOutcomes).toContainEqual({ name: 'test', exitCode: 9 });
                 }
                 const cleanup = progress.find(row => row.invocationPath.blockId === 'remove-data');
-                if (removalFailure) expect(cleanup?.reason?.message).toContain(neonBranch.id);
+                if (appCleanupFailure) {
+                    expect(cleanup?.reason).toMatchObject({ code: 'test_app_cleanup_failed', message: expect.stringContaining('Could not stop the Run’s app') });
+                    expect(neonRemoved).toBe(true);
+                } else if (removalFailure) expect(cleanup?.reason?.message).toContain(neonBranch.id);
                 else if (partialSave || secretRemovalFailure) expect(cleanup?.reason).toMatchObject({ code: 'saved_secret_cleanup_failed' });
                 else expect(cleanup?.reason, JSON.stringify({ homeErrors, progress: cleanup, deletedSecrets })).toBeUndefined();
                 const saved = WorkflowDataCreationResultSchema.parse(captured).connectionSave!;
@@ -1624,6 +1908,8 @@ describe('Workflow preview data creation capture composition', () => {
                 const parent = new sqlite!.DatabaseSync(parentFile!, { readOnly: true });
                 try { expect(parent.prepare('SELECT value FROM markers').all()).toEqual([{ value: 'source-marker' }]); }
                 finally { parent.close(); }
+                if (appLifecycle && !appCleanupFailure) await assertAppDisposed();
+                if (consecutive) await runAgainOnSamePort();
                 return;
             }
             if (hostCorrelation) {

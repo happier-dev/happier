@@ -58,6 +58,34 @@ export function hasNativeComposeWritableVolume(definition: Readonly<Record<strin
     return [...readEffectiveMounts(definition, image).values()].some(isWritableMount);
 }
 
+/** A Run can reuse a mount definition only when its writable storage is created by that Run's Compose project. */
+export function readDisposableNativeComposeVolumes(input: Readonly<{
+    model: unknown;
+    service: Readonly<Record<string, unknown>>;
+    project: string;
+    sourceProject: string;
+    isolatedModel?: unknown;
+}>): Record<string, unknown> | null {
+    if (!record(input.model)) return null;
+    const volumes: Record<string, unknown> = {};
+    for (const mount of readEffectiveMounts(input.service, undefined).values()) {
+        if (mount.type === 'bind' && mount.read_only === true || mount.type === 'tmpfs') continue;
+        if (mount.type !== 'volume') return null;
+        if (mount.source === undefined) continue;
+        if (typeof mount.source !== 'string') return null;
+        const volume = record(input.model.volumes) ? input.model.volumes[mount.source] : undefined;
+        const isolated = record(input.isolatedModel) && record(input.isolatedModel.volumes)
+            ? input.isolatedModel.volumes[mount.source] : undefined;
+        const isolatedName = `${input.project}_${mount.source}`;
+        if (!record(volume) || volume.name !== `${input.sourceProject}_${mount.source}`
+            || !record(isolated) || isolated.name !== isolatedName || volume.external
+            || volume.driver !== undefined && volume.driver !== 'local'
+            || record(volume.driver_opts) && Object.keys(volume.driver_opts).length) return null;
+        volumes[mount.source] = { ...volume, name: isolatedName };
+    }
+    return volumes;
+}
+
 /** Admission consumes native Compose's effective mounts and the image owner's
  * proven CONFIG bytes. Container read_only never makes image volumes read-only. */
 export async function inspectNativeComposeStorage(input: Readonly<{

@@ -1,3 +1,5 @@
+import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '../local/services/actionIdsV1.js';
+import { readActionWorkflowOriginRunIdV1 } from './actionRequestAttributionV1.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1, WORKFLOW_RUN_EDIT_ACTION_ID_V1 } from './actionIds.js';
 import { ProjectStarterCreateInputV1Schema } from '../projects/starters/createV1.js';
 import { SESSION_COMPOSER_OPTIONS_SOURCE_ID_V1, isSessionComposerOptionsRequestV1, projectComposerOptionsInputV1 } from '../embed/embedSessionOptionsV1.js';
@@ -9130,7 +9132,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const result = await dispatchRuntimeAction({
           actionId,
           input: admittedInput,
-          context: ctx,
+          context: actionId === LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 && readActionWorkflowOriginRunIdV1(ctx)
+            ? { ...ctx, readWorkflowInvocation: reference => readWorkflowInvocation(reference, ctx) } : ctx,
           runtimeActionExecute: deps.runtimeActionExecute,
           executeCanonicalAction: (nestedActionId, nestedInput) => executeHostChild(nestedActionId, nestedInput, ctx),
         });

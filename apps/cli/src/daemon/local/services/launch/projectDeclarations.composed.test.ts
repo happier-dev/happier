@@ -9,6 +9,12 @@ import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workf
 import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
 import { validateWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowAuthoring';
 import { createWorkflowEditorDraft } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowEditorDraft';
+// The headless suite fixture does not mount native alert presentation.
+vi.mock('../../../../../../ui/sources/components/workflows/presentation/workflowPostWriteNotice', () => ({
+    publishWorkflowPostWriteFailure() {},
+    publishWorkflowScheduleOlderVersionNotice() {},
+}));
+
 import { trySetSuiteOutsideServices } from '../../../../../../../apps/ui/sources/sync/domains/workflows/workflowSuiteStartingState';
 import { ProjectCommandActionOutputV1Schema } from '@happier-dev/protocol/actions/actionCompletion';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -3439,13 +3445,23 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             || !Array.isArray(effect.command.args) || !effect.command.args.every((arg: unknown) => typeof arg === 'string')) throw new Error('Expected reviewed native argv');
         const nativeArgs = effect.command.args;
         // The reviewed resolved tuple already includes the installed tool's prefix.
-        const cleanupArgs = [...nativeArgs.slice(0, nativeArgs.indexOf('up')), 'down'];
+        const projectArgs = nativeArgs.slice(0, nativeArgs.indexOf('up'));
+        const cleanupArgs = [...projectArgs, 'down'];
+        const readContainer = async () => {
+            const result = await h.runtime.environmentIo.run({ command: process.env.FX16_DOCKER_PATH!,
+                args: [...projectArgs, 'ps', '--quiet', 'worker'], cwd: h.root, env: {} });
+            expect(result.exitCode).toBe(0);
+            return result.stdout.trim();
+        };
         try {
             const started = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
             expect(started).toMatchObject({ status: 'succeeded' });
             const handle = h.owner.listProjectServices()[0]!;
             expect(handle.snapshot()).toMatchObject({ state: 'running', mode: 'native', baseUrl: null });
-            expect(handle.snapshot().diagnostics).toContainEqual(expect.objectContaining({ code: 'native_service_output', message: expect.stringContaining('fx16-service-error') }));
+            if (!handle.readLogs) throw new Error('Expected native service logs');
+            expect(await handle.readLogs({ latest: true })).toMatchObject({
+                kind: 'page', page: { text: expect.stringContaining('fx16-service-error') },
+            });
             expect(h.setupProcesses).toEqual([]);
             const feed = await h.routes.getSnapshot();
             expect(feed.targets).toContainEqual(expect.objectContaining({ source: 'managed_service', serviceState: 'running' }));
@@ -3453,15 +3469,18 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             try { await handle.stop(); }
             catch (error) { throw new Error(`Native Stop failed: ${JSON.stringify(handle.snapshot())}`, { cause: error }); }
             expect(handle.snapshot()).toMatchObject({ state: 'stopped' });
-            // A fresh owner binding adopts an already-detached survivor without
-            // another starter. This is the daemon-crash recovery boundary, not
-            // graceful owner disposal (which intentionally stops owned services).
+            // A new Start adopts the already-detached service from the native engine.
             expect((await h.runtime.environmentIo.run({ command: process.env.FX16_DOCKER_PATH!,
                 args: nativeArgs, cwd: h.root, env: {} })).exitCode).toBe(0);
-            const recovered = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context);
+            const detachedContainer = await readContainer();
+            expect(detachedContainer).not.toBe('');
+            const recovered = await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest },
+                h.ingress, { ...h.context, actionRequestId: 'adopt-detached-compose-after-stop' });
             expect(recovered).toMatchObject({ status: 'succeeded' });
-            const recoveredHandle = h.owner.listProjectServices()[0]!;
-            expect(recoveredHandle.snapshot()).toMatchObject({ state: 'running', mode: 'native', pid: null, baseUrl: null });
+            const [recoveredHandle] = h.owner.listProjectServices();
+            if (!recoveredHandle) throw new Error('Expected an adopted native Compose service');
+            expect(recoveredHandle.snapshot()).toMatchObject({ state: 'running', mode: 'native', baseUrl: null });
+            expect(await readContainer()).toBe(detachedContainer);
             expect(recoveredHandle.instanceId).not.toBe(handle.instanceId);
             expect(await recoveredHandle.stop()).toEqual({ status: 'stopped' });
         } finally {
@@ -4301,6 +4320,15 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             .toMatchObject({ ok: false, reasonCode: 'primary_only' });
         expect(h.owner.listProjectServices()).toEqual([]);
         expect(h.setupProcesses).toEqual([]);
+    });
+
+    it('refuses a disposable database request outside its Workflow Run before starting anything', async () => {
+        const h = await fixture(false, undefined, false);
+        const request = { ...h.request, runDatabase: { variable: 'DATABASE_URL' } };
+        expect(await h.starter.resolveStartTarget(request, h.ingress, h.context))
+            .toMatchObject({ ok: false, reasonCode: 'action_forbidden' });
+        expect(h.setupProcesses).toEqual([]);
+        expect(h.owner.listProjectServices()).toEqual([]);
     });
 
     it('starts a service with no finite prerequisite when finite admission is off', async () => {

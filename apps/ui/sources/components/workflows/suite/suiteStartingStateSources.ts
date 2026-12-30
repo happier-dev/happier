@@ -20,6 +20,9 @@ export type SuiteDatabaseParentPage = Readonly<{
 }>;
 export type SuiteAnswer = Readonly<{ method: string; path: string; hasQuery: boolean; status: number; bytes: number | null }>;
 
+/** Launcher service target ID to the names of its matching connection variables. */
+export type SuiteRunDatabaseVariables = Readonly<Record<string, readonly string[]>>;
+
 export type SuiteRead<T> = (signal: AbortSignal) => Promise<T>;
 
 /** What the pickers of a suite's Starting state read from the place it runs in. Every read happens when a picker opens. */
@@ -42,6 +45,7 @@ export type SuiteStartingStateSources = Readonly<{
     readSignIns: SuiteRead<readonly SuiteSignInChoice[]>;
     /** Opens the app's page with this profile and the sheet that brings sign-ins into it; settles once the sheet is closed. */
     importSignIns: (input: SuitePage & Readonly<{ profile: SuiteSignInChoice }>) => Promise<SuiteSignInImportResult>;
+    readRunDatabaseVariables: SuiteRead<SuiteRunDatabaseVariables>;
     readDatabases: SuiteRead<readonly SuiteDatabaseChoice[]>;
     readDatabaseParents: (input: Pick<SuiteDatabaseChoice, 'environmentId' | 'targetLinkId'> & Readonly<{ cursor?: string }>,
         signal: AbortSignal) => Promise<SuiteDatabaseParentPage>;

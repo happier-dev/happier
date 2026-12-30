@@ -331,6 +331,23 @@ it('offers the databases of the saved Environments under the names people gave t
     } finally { account.dispose(); }
 });
 
+it('reads matching database variable names for the project launcher targets', async () => {
+    rpc.machine.mockResolvedValue({ protocolVersion: 1, snapshot: {
+        v: 1, machineId: PLACE.machineId, updatedAt: 1, targets: [{
+            id: 'database', source: 'managed_service', machineId: PLACE.machineId, title: 'Postgres',
+            confidence: 'high', state: 'available', actions: ['start'], runDatabaseVariables: ['DATABASE_URL'],
+        }, {
+            id: 'app', source: 'managed_service', machineId: PLACE.machineId, title: 'App',
+            confidence: 'high', state: 'available', actions: ['start'],
+        }],
+    } });
+    expect(await (await openSources()).readRunDatabaseVariables(signal())).toEqual({ database: ['DATABASE_URL'] });
+    expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({
+        method: RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT,
+        payload: expect.objectContaining({ scope: 'workspace', workspaceRoot: PLACE.directory, projection: 'run_database_sources' }),
+    }));
+});
+
 it('names the Saved Secrets a run may use, each with the reference a suite can save', async () => {
     const entry = (over: Readonly<Record<string, unknown>>) => ({ source: 'personal', relationship: 'owner', kind: 'apiKey', encryptionMode: 'plain', revision: 7, materialStatus: 'ready',
         capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true }, ...over });

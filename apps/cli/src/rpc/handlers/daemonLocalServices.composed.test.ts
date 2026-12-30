@@ -1,6 +1,6 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { EventEmitter } from 'node:events';
 import { createServer } from 'node:http';
 import type { Socket } from 'socket.io-client';
@@ -371,6 +371,65 @@ describe('daemon local services machine rpc handlers', () => {
                 expect(verificationRequests).toBe(1);
             }
         } finally { await runtime.stop(); }
+    });
+
+    it.skipIf(!process.env.FX16_DOCKER_PATH || process.platform === 'win32')('offers only the dotenv connection name that matches the scoped Compose service', async () => {
+        const root = await mkdtemp(join(tmpdir(), 'happier-suite-database-picker-'));
+        const workspace = { id: 'database-workspace', serverId: 'private-home', machineId: 'machine_1',
+            rootPath: root, createdAtMs: 1 };
+        const owner = createManagedServicesOwner({
+            processSupervisorHost: createManagedServiceProcessSupervisorHost({ custodyOwner: 'daemon' }),
+            dependencies: () => { throw new Error('The launcher snapshot must not launch anything'); },
+            resolveScope: scope => scope,
+        });
+        try {
+            const bin = join(root, 'bin');
+            await mkdir(bin);
+            // Keep the worker's isolated PATH and expose only the opted-in Docker binary.
+            await symlink(process.env.FX16_DOCKER_PATH!, join(bin, 'docker'));
+            vi.stubEnv('PATH', [bin, process.env.PATH].join(delimiter));
+            await mkdir(join(root, '.happier'));
+            await writeFile(join(root, '.happier', 'project.json'), JSON.stringify({
+                version: 1, environmentVariables: [{ name: 'OTHER_DATABASE', kind: 'config', required: false }],
+            }));
+            await writeFile(join(root, 'compose.yaml'), 'services:\n  db:\n    image: postgres:17\n    ports: ["127.0.0.1:55372:5432"]\n');
+            const connection = 'postgresql://person:fixture-secret@127.0.0.1:55372/person';
+            const elsewhere = 'postgresql://person:other-secret@127.0.0.1:55373/other';
+            await writeFile(join(root, '.env'), `DATABASE_URL=${connection}\nOTHER_DATABASE=${elsewhere}\n`);
+            const inventoryRegistry = createLocalServiceInventoryRegistry();
+            const previewRegistry = createLocalServicePreviewRegistry();
+            const feed = createLocalServiceLauncherFeed({ machineId: workspace.machineId, inventoryRegistry, previewRegistry,
+                projectManagedServices: owner, runTargets: (roots, opts) => discoverLocalServiceRunTargets({
+                    roots: roots ?? [], acceptedWorkspaceRefs: [workspace], ...opts,
+                }) });
+            const rpc = new RpcHandlerManager({ scopePrefix: workspace.machineId, localMachineId: workspace.machineId,
+                encryptionMode: 'plain', logger() {}, authorizeRequest: request => authorizeMachineRpcRequest(request, {
+                    machineId: workspace.machineId, resolveCustodianAccountId: async () => 'custodian',
+                    resolveInstallationId: () => 'installation_1', verifyMachineAdmission: async () => true,
+                }) });
+            registerDaemonLocalServicesMachineRpcHandlers(rpc, { machineId: workspace.machineId, accountId: 'custodian',
+                serverId: workspace.serverId, localServicesLauncher: createLocalServiceLauncherRoutes({ feed }) });
+            const params = { machineId: workspace.machineId, scope: 'workspace', workspaceRoot: root };
+            const method = `${workspace.machineId}:${RPC_METHODS.DAEMON_LOCAL_SERVICES_LAUNCHER_SNAPSHOT}`;
+            const machineAdmission = { actorAccountId: 'custodian', custodianAccountId: 'custodian',
+                machineId: workspace.machineId, installationId: 'installation_1', role: 'manage', encryptionMode: 'plain' } satisfies SocketRpcMachineAdmissionContextV1;
+            const ordinary = DaemonLocalServiceLauncherSnapshotResponseV1Schema.parse(await rpc.handleRequest({ method, params, machineAdmission }));
+            expect(ordinary.snapshot.targets).toHaveLength(1);
+            expect(ordinary.snapshot.targets[0]).not.toHaveProperty('runDatabaseVariables');
+            const projected = { ...params, projection: 'run_database_sources' };
+            const response = await rpc.handleRequest({ method, params: projected, machineAdmission });
+            const result = DaemonLocalServiceLauncherSnapshotResponseV1Schema.parse(response);
+            expect(result.snapshot.targets).toEqual([expect.objectContaining({ id: ordinary.snapshot.targets[0]?.id,
+                runDatabaseVariables: ['DATABASE_URL'] })]);
+            expect(JSON.stringify(response)).not.toMatch(/postgresql:|fixture-secret|other-secret/u);
+            const guest = DaemonLocalServiceLauncherSnapshotResponseV1Schema.parse(await rpc.handleRequest({
+                method, params: projected, machineAdmission: { ...machineAdmission, actorAccountId: 'guest', role: 'use' },
+            }));
+            expect(guest.snapshot.targets).toEqual([]);
+        } finally {
+            vi.unstubAllEnvs();
+            await rm(root, { force: true, recursive: true });
+        }
     });
 
     it.each([undefined, 'managed_bindings'] as const)(

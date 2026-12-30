@@ -16,6 +16,7 @@ export type LocalServiceLauncherRoutes = Readonly<{
     getSnapshot(request?: LocalServiceLauncherFeedSnapshotRequest): Promise<LocalServiceLauncherSnapshotV1>;
     startTarget?: LocalServiceLauncherStartTarget;
     prepareStartApproval?: ReturnType<typeof createProjectServiceDeclarationStarter>['prepareStartApproval'];
+    stopRunDatabase?: ReturnType<typeof createProjectServiceDeclarationStarter>['stopRunDatabase'];
     leaves?: LocalServiceLauncherLeafRoutes;
     /** Installed host observation only; this port admits no execution. */
     bindStartOperations?: (store: Pick<ActionOperationStore, 'list' | 'subscribe'>, accountId: string) => () => void;
@@ -28,6 +29,7 @@ export function createLocalServiceLauncherRoutes<TDeclaration = unknown>(input: 
     prepareStartApproval?: ReturnType<typeof createProjectServiceDeclarationStarter>['prepareStartApproval'];
     resolveStartTarget?: CreateLocalServiceLauncherStartTargetInput<TDeclaration>['resolveStartTarget'];
     startManagedDeclaration?: CreateLocalServiceLauncherStartTargetInput<TDeclaration>['startManagedDeclaration'];
+    stopRunDatabase?: LocalServiceLauncherRoutes['stopRunDatabase'];
     leaves?: LocalServiceLauncherLeafRoutes;
     bindStartOperations?: LocalServiceLauncherRoutes['bindStartOperations'];
     now?: () => number;
@@ -66,6 +68,7 @@ export function createLocalServiceLauncherRoutes<TDeclaration = unknown>(input: 
         },
         startTarget,
         ...(prepareStartApproval ? { prepareStartApproval } : {}),
+        ...(input.stopRunDatabase ? { stopRunDatabase: input.stopRunDatabase } : {}),
         ...(input.leaves ? { leaves: input.leaves } : {}),
         ...(input.bindStartOperations ? { bindStartOperations: input.bindStartOperations } : {}),
     };

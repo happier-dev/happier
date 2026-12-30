@@ -1,5 +1,6 @@
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
+import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { ProjectPackageManagerVersionV1, ProjectDefinitionDetectionV1, ProjectDevcontainerSelectionV1, ProjectToolchainSelectionV1, ProjectExecutionInputV1, ProjectNativeRefV1 } from '@happier-dev/protocol/workspaces/projectSetup/projectManifestV1';
 import type { PluginProjectNativeCommandResultV1 } from '@happier-dev/plugin-sdk';
 import { preserveUnconfirmedNativeProcess, type ProjectNativeAdapterProductionV1 } from '@/plugins/runtime/lifecycle/contributions/targetProjectNativeAdapters';
@@ -449,6 +450,13 @@ async function resolveSelectedNativeCommand(intent: NativeCommandIntent, io: Pro
                 ...((floxService ? environmentOverlay : intent.environmentOverlay) ? { environmentOverlay: floxService ? environmentOverlay : intent.environmentOverlay } : {}) },
             ...(packageManager ? { packageManager } : {}), ...(nativeCommandToolchain ? { nativeCommandToolchain } : {}), ...(environmentOverlay ? { environmentOverlay } : {}) };
     } catch { return signal?.aborted ? cancelled() : refuse('unavailable', 'native_tool_unavailable'); }
+}
+
+/** The requester identity used to resolve the same native Compose project at read and launch. */
+export function projectNativeServiceScope(input: Readonly<{ serverId: string; accountId: string }>): string {
+    return createHash('sha256').update(createCanonicalJsonSigningInput({
+        serverId: input.serverId, accountId: input.accountId,
+    })).digest('hex');
 }
 
 /** Passive built-in intent and installed-tool facts; no plugin production callback. */

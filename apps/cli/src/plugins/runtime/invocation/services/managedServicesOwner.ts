@@ -3,7 +3,7 @@ import { managedServiceUnavailable } from './managedServiceUnavailable';
 import { isValidProcessEnvKey } from '@/utils/processEnv/environmentKeys';
 import { readDecodedFetchResponseHeaders, type FetchResponseByteStream } from '@happier-dev/cli-common/plugins/http';
 import { resolveProjectManagedService } from './projectServiceResolution';
-import { createProjectServiceRecoveryStore } from './projectServiceRecoveryStore';
+import { createProjectServiceRecoveryStore, projectServiceOccurrenceIdentity } from './projectServiceRecoveryStore';
 import { createHash, randomBytes } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
@@ -18,7 +18,7 @@ import type { Agent } from 'undici';
 import { loadUndici } from '@/utils/loadUndici';
 import type { ProviderBrokerRetainedCurrentnessInvalidation } from '@/providers/broker/brokerRetainedCurrentnessInvalidation';
 import { logger } from '@/ui/logger';
-import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId } from '@/server/serverProfiles';
+import { isServerProfileHomeIdentity, resolveServerProfileHomeIdentityId, selectServerProfileHomeIdentityMatches } from '@/server/serverProfiles';
 import { selectVisibleMachineProjectServices, type MachineServiceDisclosureRequest } from '@/daemon/local/services/launch/machineServiceDisclosure';
 import { assertManagedServiceRequestBodySize } from './managedServiceRequestSize';
 import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
@@ -166,6 +166,8 @@ export type WorkspaceProjectManagedServiceWitness = Readonly<{
     /** Resolved native source captured by the admitted Workspace producer. */
     nativeTool?: Extract<ProjectNativeRefV1, { kind: 'native' }>['tool'];
     cwd: string;
+    /** Extends the ordinary occurrence identity for an admitted Workflow Run. */
+    runId?: string;
     requester: RequesterWorkAttributionV1;
     serviceId: string;
     /** Declaration execution class captured by the admitted native start. */
@@ -3009,6 +3011,11 @@ export type ManagedServicesOwnerInput = Readonly<{
         ManagedServicesScope | null;
 }>;
 
+type WorkflowRunServiceScope = Readonly<{
+    runId: string;
+    requester: Pick<RequesterWorkAttributionV1, 'serverId' | 'accountId' | 'machineId'>;
+}>;
+
 export function createManagedServicesOwner(input: ManagedServicesOwnerInput): ManagedServicesInvocationOwner & Readonly<{
     /** Private reboot/readback projection of these SAME native supervisor
      * records. No scan, native IO, copied inventory or service registration. */
@@ -3037,6 +3044,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
     readRetainedSemanticCustodyCount(): number;
     /** Exact physical custody only; endpoint health never establishes peer reachability. */
     readSharedProviderGatewayRuntime(input: SharedManagedProviderGatewayIdentity): NonNullable<DaemonProviderConnectionViewV1['runtime']['gateway']>;
+    stopWorkflowRunServices(input: WorkflowRunServiceScope): Promise<void>;
     superviseProject(input: WorkspaceProjectManagedServiceSupervisionInput): Promise<WorkspaceProjectManagedServiceHandle>;
     superviseProject(input: EnvironmentProjectManagedServiceSupervisionInput): Promise<EnvironmentProjectManagedServiceHandle>;
     superviseProject(input: ProjectManagedServiceSupervisionInput): Promise<ProjectManagedServiceHandle>;
@@ -4497,6 +4505,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 const process = await input.processSupervisorHost.restoreProjectProcess(record.process);
                 await establishProject({ kind: 'workspace', workspace: record.workspace, declaration: record.declaration,
                     requester: record.requester, cwd: record.cwd, specIdentity: record.specIdentity,
+                    ...(record.runId ? { runId: record.runId } : {}),
                     serviceId: record.process.snapshot.id, ...(record.execution ? { execution: record.execution } : {}),
                     ...(record.interactive ? { interactive: true as const } : {}),
                     ...(record.portSource ? { portSource: record.portSource } : {}),
@@ -4555,6 +4564,26 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
         }
         return true;
     }
+    async function stopWorkflowRunServices(request: WorkflowRunServiceScope): Promise<void> {
+        await restoreProjectServices();
+        const candidates = projectEntries().flatMap(entry => {
+            const project = entry.project;
+            if (project.kind !== 'workspace' || project.runId !== request.runId
+                || project.requester.machineId !== request.requester.machineId
+                || project.requester.accountId !== request.requester.accountId) return [];
+            return [{ entry, project }];
+        });
+        const servers = await selectServerProfileHomeIdentityMatches(
+            candidates.map(({ project }) => project.requester.serverId), request.requester.serverId);
+        const results = await Promise.allSettled(candidates
+            .filter(({ project }) => servers.has(project.requester.serverId))
+            .map(async ({ entry, project }) => {
+                await retireEntry(entry);
+                await projectServiceRecovery.removeRunOccurrence(project);
+            }));
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
+    }
+
     function superviseProject(request: WorkspaceProjectManagedServiceSupervisionInput): Promise<WorkspaceProjectManagedServiceHandle>;
     function superviseProject(request: EnvironmentProjectManagedServiceSupervisionInput): Promise<EnvironmentProjectManagedServiceHandle>;
     function superviseProject(request: ProjectManagedServiceSupervisionInput): Promise<ProjectManagedServiceHandle>;
@@ -4634,11 +4663,12 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                 throw managedServiceUnavailable('project_workspace_mismatch', 'Project service provenance does not match its admitted Workspace', serviceIdentity);
             }
             witness = Object.freeze({ kind: 'workspace', workspace, declaration, requester, cwd: request.cwd,
+                ...(request.runId ? { runId: request.runId } : {}),
                 serviceId: request.serviceId, ...(request.execution ? { execution: request.execution } : {}),
                 ...(request.interactive ? { interactive: true as const } : {}),
                 ...(request.portSource ? { portSource: request.portSource } : {}),
                 ...(request.nativeTool ? { nativeTool: request.nativeTool } : {}) });
-            entryKey = JSON.stringify(['project-service', workspace.serverId, workspace.machineId, workspace.id, declaration, request.cwd]);
+            entryKey = JSON.stringify(['project-service', projectServiceOccurrenceIdentity(witness)]);
         }
         const existing = semanticEntries.get(entryKey);
         if (existing) {
@@ -5162,6 +5192,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
                     if (!recovery) return fail('plugin_managed_server_process_identity_unavailable', 'Project service process witness is unavailable');
                     await projectServiceRecovery.record({ v: 1, workspace: witness.workspace, declaration: witness.declaration,
                         requester: witness.requester, cwd: witness.cwd, specIdentity: request.specIdentity,
+                        ...(witness.runId ? { runId: witness.runId } : {}),
                         ...(request.processSpec.mode.kind === 'managedSpawn' && request.processSpec.mode.endpointNone ? { endpointNone: true } : {}),
                         ...(witness.execution ? { execution: witness.execution } : {}),
                         ...(witness.interactive ? { interactive: true as const } : {}),
@@ -5380,6 +5411,7 @@ export function createManagedServicesOwner(input: ManagedServicesOwnerInput): Ma
             return { status, reachability: 'not_checked' };
         },
         superviseProject,
+        stopWorkflowRunServices,
         bindWorkloads: admission => bindManagedWorkloadsForHost({ listProjectServices, machineServiceRows }, admission),
         listProjectServices,
         isWorkspaceStopped,

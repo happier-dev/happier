@@ -2,7 +2,9 @@ import { createLocalServiceLauncherSnapshotReader } from '../launch/snapshotRead
 import { createUnavailableRuntimeActionExecutor, resolveRuntimeActionExecutionFamily } from '@happier-dev/protocol/actions/executor/dispatch';
 import { carryActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
 import { requiresAgentEgressRedaction } from '@happier-dev/protocol/actions/actionApprovalPolicy';
-import { LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
+import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { isPluginError } from '@happier-dev/cli-common/plugins/errors';
+import { LocalServiceRunDatabaseStopInputV1Schema, LocalServiceInventorySessionProgramsInputV1Schema, parseLocalServiceDomainActionRpcRequest, readLocalServiceControlActionRequest } from '@happier-dev/protocol/actions/specs/localServices';
 import { DaemonLocalServiceLauncherLeafRequestV1Schema, DaemonLocalServiceLauncherStartRequestV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DaemonLocalServicePreviewOpenOrCreateRequestV1Schema, LocalServicePreviewServiceTargetV1Schema } from '@happier-dev/protocol/local/services/preview/v1';
 import { DaemonLocalServicePublicPreviewCopyUrlRequestV1Schema, DaemonLocalServicePublicPreviewCreateRequestV1Schema, DaemonLocalServicePublicPreviewRevokeRequestV1Schema, DaemonLocalServicePublicPreviewStatusRequestV1Schema, redactLocalServicePublicPreviewCreateResponseForAgentEgress, redactLocalServicePublicPreviewRevokeResponseForAgentEgress, redactLocalServicePublicPreviewSnapshotForAgentEgress } from '@happier-dev/protocol/local/services/public/v1';
@@ -215,6 +217,23 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
             if (refusedFeatureId) return featureDisabledResult(refusedFeatureId);
         }
 
+        if (args.actionId === LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1) {
+            const removal = LocalServiceRunDatabaseStopInputV1Schema.safeParse(args.input);
+            if (removal.success) {
+                const stop = input.routes.launcherRoutes?.stopRunDatabase;
+                if (!stop) return disabledResult('local_services_launcher_routes_unavailable');
+                try {
+                    await stop(removal.data.correlation, removal.data.machineId, input.ingress, args.context);
+                } catch (error) {
+                    const code = isPluginError(error) ? error.code : 'test_database_cleanup_failed';
+                    return { ok: false as const, errorCode: code,
+                        error: isPluginError(error) ? error.message : 'Could not remove the Run database.' };
+                }
+                return { v: 1 as const, requestId: args.context.actionRequestId ?? removal.data.correlation.invocationId,
+                    action: 'stop_managed' as const, status: 'succeeded' as const };
+            }
+        }
+
         if (args.actionId.startsWith('localServices.actions.')) {
             const request = readLocalServiceControlActionRequest(args.actionId, args.input ?? {});
             if (!request) return invalidParametersResult;
@@ -306,6 +325,14 @@ export function createLocalServicesDaemonRuntimeActionExecutor(
                 return carryActionFailureDiagnostic({ ok: false as const, errorCode: started.reasonCode,
                     error: PROJECT_SERVICE_PLACEMENT_UNAVAILABLE_MESSAGE,
                     ...(started.failureCause ? { failureCause: started.failureCause } : {}) }, started);
+            }
+            if (request.data.runDatabase && started.status !== 'succeeded') {
+                const code = started.reasonCode ?? 'test_database_start_failed';
+                const message = code === 'test_database_storage_shared' ? 'The selected database service must use disposable Compose storage.'
+                    : code === 'test_database_connection_unavailable' ? 'Select a Project connection variable that points to this database service.'
+                    : code === 'action_forbidden' ? 'A disposable database can only be started by its Workflow Run.'
+                    : 'The disposable database could not be started.';
+                return carryActionFailureDiagnostic({ ok: false as const, errorCode: code, error: message }, started);
             }
             return started;
         }

@@ -1,3 +1,4 @@
+import { DeploymentDataCreationReferenceV1Schema } from '../../deployments/deploymentTeardownRequestV1.js';
 import { phrase } from './approvalPhrase.js';
 import type { ApprovalPresentationContext } from '../actionSpecs.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -273,6 +274,11 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_DESCRIPTIONS: Readonly<Partial<Record
  * retains those contracts instead of widening them with `z.unknown()` when
  * the Action becomes publicly discoverable.
  */
+export const LocalServiceRunDatabaseStopInputV1Schema = lazyZodSchema(() => z.strictObject({
+  machineId: DaemonLocalServiceLauncherStartRequestV1Schema.shape.machineId,
+  correlation: DeploymentDataCreationReferenceV1Schema,
+}));
+
 export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(() => Object.freeze({
   'projects.service.relocate': ProjectServiceRelocateInputV1Schema,
   'localServices.inventory.list': lazyZodSchema(() => z.union([
@@ -296,7 +302,9 @@ export const LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS = lazyActionSpecRecord(
   'localServices.actions.copyUrl': localServiceActionRequestSchema('localServices.actions.copyUrl'),
   'localServices.actions.openPreview': localServiceActionRequestSchema('localServices.actions.openPreview'),
   'localServices.actions.forget': localServiceActionRequestSchema('localServices.actions.forget'),
-  'localServices.actions.stopManaged': localServiceActionRequestSchema('localServices.actions.stopManaged'),
+  'localServices.actions.stopManaged': lazyZodSchema(() => z.union([
+    LocalServiceRunDatabaseStopInputV1Schema, localServiceActionRequestSchema('localServices.actions.stopManaged'),
+  ])),
   'localServices.actions.restartManaged': localServiceActionRequestSchema('localServices.actions.restartManaged'),
   'localServices.actions.terminateDetected': localServiceActionRequestSchema('localServices.actions.terminateDetected'),
 } as const satisfies Readonly<Record<LocalServicesRuntimeActionId, z.ZodMiniType>>));
@@ -473,6 +481,6 @@ export function isSourceQualifiedLocalServicePreviewActionInput(actionId: string
 /** One schema-owned selector for approval provenance and transport locality. */
 export function readLocalServiceControlActionRequest(actionId: string, input: unknown): LocalServiceActionRequestV1 | null {
   if (!Object.hasOwn(LOCAL_SERVICE_ACTION_KINDS_BY_RUNTIME_ACTION, actionId)) return null;
-  const parsed = LOCAL_SERVICES_RUNTIME_ACTION_INPUT_SCHEMAS[actionId as LocalServiceActionRuntimeActionId].safeParse(input);
+  const parsed = localServiceActionRequestSchema(actionId as LocalServiceActionRuntimeActionId).safeParse(input);
   return parsed.success ? parsed.data : null;
 }

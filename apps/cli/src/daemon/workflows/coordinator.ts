@@ -1,3 +1,5 @@
+import { LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { readRunDatabaseStartOutput } from '@/daemon/local/services/launch/runDatabase';
 import { PROJECT_SCRIPT_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { declaresWorkflowReadingReportV1, omitWorkflowReadingReportInputV1, projectWorkflowReadingReportInputV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from '@happier-dev/protocol/workflows/workflowReportDeclarationV1';
@@ -859,7 +861,8 @@ async function readInvocationResultPath(
 ): Promise<WorkflowJsonValue> {
   if (frame.readsPriorOutcomes && record?.lifecycle === 'cancelled'
     && record.result !== undefined && record.execution?.kind === 'action'
-    && WorkflowDataCreationResultSchema.safeParse(record.execution.output).success) {
+    && (WorkflowDataCreationResultSchema.safeParse(record.execution.output).success
+      || isWorkflowJsonObject(record.execution.output) && readRunDatabaseStartOutput(record.execution.output))) {
     return selectWorkflowResultPath(record.result, path, missingPathCode);
   }
   if (record?.lifecycle !== 'completed') {
@@ -4887,11 +4890,14 @@ async function executeActionBlock(
       if (actionSessionId === undefined) return await fail('target_unavailable');
     }
     const targetId = target ? formatQualifiedPluginActionId(target) : actionId;
+    const localDatabase = actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1 && Object.hasOwn(input, 'runDatabase');
     const suiteDatabaseSetup = target !== undefined && isInWorkflowSuiteSetup(frame, context, actionIntent.path);
-    if (suiteDatabaseSetup) {
+    if (localDatabase) {
+      captureResult = output => isWorkflowJsonObject(output) ? readRunDatabaseStartOutput(output) : undefined;
+    } else if (suiteDatabaseSetup) {
       captureResult = await context.holds.track(() => context.deps.action!.prepareResultCapture?.(targetId));
     }
-    const capturesSuiteDatabase = suiteDatabaseSetup && captureResult !== undefined;
+    const capturesSuiteDatabase = (localDatabase || suiteDatabaseSetup) && captureResult !== undefined;
     const runSignal = context.signal;
     const storageSignal = context.deps.storageSignal;
     // Once dispatched, only the suite create can finish settling past Stop.
@@ -5089,9 +5095,9 @@ async function executeActionBlock(
         const { code, message } = preparedTarget.setupRefusal;
         return await fail(code, 'failed', true, undefined, undefined, message);
       }
-      if (!suiteDatabaseSetup) captureResult = preparedTarget.captureResult;
+      if (!localDatabase && !suiteDatabaseSetup) captureResult = preparedTarget.captureResult;
       targetDefinition = preparedTarget.definition;
-    } else if (!suiteDatabaseSetup) {
+    } else if (!localDatabase && !suiteDatabaseSetup) {
       captureResult = await context.deps.action.prepareResultCapture?.(targetId);
     }
     targetPrepared = true;

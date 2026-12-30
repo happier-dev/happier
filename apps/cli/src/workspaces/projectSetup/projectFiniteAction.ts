@@ -56,7 +56,7 @@ import { projectActionOperationFailure } from '@/daemon/actionOperations/actionO
 import { logger } from '@/ui/logger';
 import type { ProjectScriptFailedObservationV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import { runTracedExternalActionStage, traceExternalActionStage } from '@/daemon/externalActions/externalActionPhase';
-import { resolveProjectRequesterSecretInputs, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
+import { projectInvocationEnvironmentRequirements, resolveProjectRequesterSecretInputs, selectProjectRequesterSecretBindings } from './projectSetupRequesterInputs';
 import type { RetainedCheckoutTeardownDataV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { resolveProjectToolchainSelection, inspectProjectNativeCommand, resolveProjectNativeCommand, readProjectExecutionInputs } from './projectNativeResolution';
 import { inspectProjectDefinitionExecutionFacts } from './projectDefinitionInspection';
@@ -930,8 +930,9 @@ export function createProjectFiniteAction(runtime: ProjectFiniteActionRuntime, i
             const definition = sourceReview?.sourceDefinition ?? initialSourceDefinition;
             if (!admittedTeardown) ({ secretEnvironment, environmentBindings } = await (admittedSecretInputs ??= stage('project.secret_environment.resolve', () => resolveProjectRequesterSecretInputs(runtime, {
                 project: sourceAssociation.project,
-                requirements: definition.effectiveDefinition?.effectiveManifest?.environmentVariables
+                requirements: projectInvocationEnvironmentRequirements(definition.effectiveDefinition?.effectiveManifest?.environmentVariables
                     ?? (definition.document?.status === 'valid' ? definition.document.manifest.environmentVariables ?? [] : []),
+                    request.actionId === 'projects.prepare' ? undefined : request.input.environmentBindings, args.context),
                 ...(request.actionId !== 'projects.prepare' && request.input.environmentBindings
                     ? { environmentBindings: request.input.environmentBindings } : {}),
             }, nativeExecutionSignal()))));

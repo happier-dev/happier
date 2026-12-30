@@ -1,3 +1,4 @@
+import { projectInvocationEnvironmentRequirements } from './projectSetupRequesterInputs';
 import { createHash } from 'node:crypto';
 import { readHostAdmittedReviewedRootV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { readProjectServiceMoveFromAdmittedRootV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
@@ -140,6 +141,7 @@ export type PreparedProjectSetupPlan = Readonly<{
     project: QualifiedProjectTrustProjectV1;
     purpose: 'setup' | 'teardown';
     manifest: ProjectManifestV1 | null;
+    invocationEnvironmentRequirements?: NonNullable<ProjectManifestV1['environmentVariables']>;
     fileBasis: ProjectManifestFileSnapshot['basis'];
     commands: readonly PreparedProjectSetupCommand[];
     setupHold?: ProjectSetupEnvironmentHold;
@@ -336,7 +338,8 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
         const namespaceRefusal = input.withoutSetup ? null : await readProjectSetupNamespaceRefusal(input, manifest);
         if (namespaceRefusal) return namespaceRefusal;
         const overlay = input.environmentBindings === undefined ? undefined : SecretReferenceOverlayV1Schema.parse(input.environmentBindings);
-        const requirements = manifest?.environmentVariables ?? [];
+        const manifestRequirements = manifest?.environmentVariables ?? [];
+        const requirements = projectInvocationEnvironmentRequirements(manifestRequirements, overlay, input.approvalContext);
         const secretRequirements = requirements.filter(isProjectSecretRequirement);
         const names = overlay ? listSecretReferenceOverlayV1BindingNames(overlay) : [];
         const captured = input.admittedTeardownEnvironment;
@@ -576,6 +579,7 @@ async function reviewProjectEffect(input: ProjectSetupReviewInput,
             ...(setupLeftOut ? { setupLeftOut: true as const } : {}),
             toolchainInputFiles: [...toolchainReviewInputs.map(fact => admittedInputFile(fact.file)),
                 ...(selectedToolchain.executedFiles ?? [])], ...(toolchainAdapterLease ? { toolchainAdapterLease } : {}),
+            ...(requirements === manifestRequirements ? {} : { invocationEnvironmentRequirements: requirements }),
             privateConfigEnvironment, preparedLaunchInput: privateLaunch.launchInput, dotenvPreparation,
             ...(input.runtimeEnvironment ? { runtimeEnvironment: input.runtimeEnvironment } : {}),
             configEnvironment: Object.freeze(configEnvironment), executionEnvironmentEffectDigest, reviewedEffect, reviewedEffectDigest, successBasis } };

@@ -48,6 +48,10 @@ export type LocalServiceDeclarationRunTarget = Readonly<{
     declaration: ProjectServiceDeclarationRefV1;
     title: string;
     databaseFindingMembers?: readonly string[];
+    composeDatabaseSource?: Readonly<{
+        source: Extract<ProjectServiceDeclarationRefV1['selection'], { kind: 'native' }>['source'];
+        variableNames: readonly string[];
+    }>;
     /** Naming evidence only; it never gives a detected process managed custody. */
     displayMatch?: Readonly<{ port?: number; command?: string }>;
     packageScript?: Readonly<{ packageName: string; packageManager: LocalServicePackageManager; scriptName: string }>;
@@ -210,6 +214,7 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
         const effective = effectiveByWorkspace[workspaceIndex];
         const effectiveManifest = effective ? effective.effectiveManifest : manifest.document?.status === 'valid' ? manifest.document.manifest : null;
         const manifestServices = effectiveManifest?.services ?? {};
+        const databaseFindingMembers = databaseDiscoveryEnvironmentNames(effectiveManifest?.environmentVariables ?? []);
         const slots = readProjectWorktreePortSlotsV1(effectiveManifest);
         if (slots !== null) worktreePortDefinitions.set(workspace.rootPath, slots);
         const declaredSources = new Set(Object.values(manifestServices).flatMap(service => service.source.kind === 'command'
@@ -224,9 +229,10 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
                 packageScript: { packageName: target.packageName, packageManager, scriptName: target.scriptName } });
         }
         if (effectiveManifest) {
-            const databaseFindingMembers = databaseDiscoveryEnvironmentNames(effectiveManifest.environmentVariables ?? []);
             for (const [name, service] of Object.entries(manifestServices)) {
                 declarations.push({ ...declarationTarget(workspace, { kind: 'manifest', name }), databaseFindingMembers,
+                    ...(service.source.kind === 'native' && service.source.tool === 'compose'
+                        ? { composeDatabaseSource: { source: service.source, variableNames: databaseFindingMembers } } : {}),
                     displayMatch: { ...(service.port !== undefined ? { port: service.port } : {}),
                         ...(service.source.kind === 'command' ? { command: service.source.command } : {}) } });
             }
@@ -234,7 +240,9 @@ export async function discoverLocalServiceRunTargets(input: Readonly<{
         for (const entry of detected.entries) {
             // One named declaration owns its native source even when renamed in project.json.
             if (entry.usage === 'service' && !isDeclared(entry.source)) {
-                declarations.push(declarationTarget(workspace, { kind: 'native', source: entry.source }));
+                declarations.push({ ...declarationTarget(workspace, { kind: 'native', source: entry.source }),
+                    ...(entry.source.tool === 'compose'
+                        ? { composeDatabaseSource: { source: entry.source, variableNames: databaseFindingMembers } } : {}) });
             }
         }
     }

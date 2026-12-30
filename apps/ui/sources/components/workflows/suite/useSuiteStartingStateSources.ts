@@ -23,6 +23,7 @@ import { applyNewSessionDraftSeedV1 } from '@/components/sessions/new/newSession
 import { navigateToNewSessionSeedPage } from '@/components/sessions/new/newSessionSeedNavigation';
 import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { selectLocalServiceLaunchTargets } from '@/sync/domains/local/services/launch';
+import { fetchLocalServiceLauncherSnapshotViaMachineRpc } from '@/sync/domains/local/services/launch/machineRpc';
 import { getLocalServiceLauncherState, readLocalServiceLauncherStore, subscribeLocalServiceLauncherStore } from '@/sync/domains/local/services/launch/sharedStore';
 import { isMachineOnline } from '@/sync/domains/machines/reachability/machinePresence';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
@@ -216,6 +217,15 @@ export function useSuiteStartingStateSources(place: SuitePlace | null, accountLi
             importSignIns: async ({ profile, ...page }) => {
                 const { importSuiteSignIns } = await import('@/components/browser/profile/importSuiteSignIns');
                 return importSuiteSignIns({ ...page, scope: binding.scope, machineId, profile: { profileId: profile.profileId, profileName: profile.name } });
+            },
+            readRunDatabaseVariables: async signal => {
+                const result = await fetchLocalServiceLauncherSnapshotViaMachineRpc({
+                    machineId, serverId, accountId: binding.scope.accountId,
+                    scope: 'workspace', workspaceRoot: directory, projection: 'run_database_sources', signal,
+                });
+                if (!result.ok) throw unavailable(result.reasonCode ?? result.reason);
+                return Object.fromEntries(result.snapshot.targets.flatMap(target => target.runDatabaseVariables === undefined
+                    ? [] : [[target.id, target.runDatabaseVariables] as const]));
             },
             readDatabases: signal => readAccountDatabases(binding, readWorkspaceRef()?.source?.sourceId, signal),
             readFile: async (path, signal) => (await readProjectText(path, signal)).text,

@@ -12,6 +12,7 @@ import type { LocalServiceLauncherHistoryStore } from './leaves';
 import { logger } from '@/ui/logger';
 import { type ActionFailureCauseV1, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createLocalServiceLauncherSnapshotReader } from './snapshotReader';
+import type { RunDatabaseStartOutput } from './runDatabase';
 
 export type LocalServiceLauncherStartTarget = (
     request: DaemonLocalServiceLauncherStartRequestV1,
@@ -26,7 +27,7 @@ export type LocalServiceLauncherStartResolution<TDeclaration = unknown> = Readon
 >;
 
 export type LocalServiceLauncherStartExecutionOutcome = Readonly<
-    | { status: 'succeeded'; currentTarget?: LocalServiceManagedServiceActionTargetV1; terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'] }
+    | ({ status: 'succeeded'; currentTarget?: LocalServiceManagedServiceActionTargetV1; terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'] } & Partial<RunDatabaseStartOutput>)
     | { status: 'denied' | 'failed'; reasonCode: string; requirementNames?: string[]; failureCause?: ActionFailureCauseV1; prerequisite?: LocalServiceNativePrerequisiteV1; establishmentFailure?: LocalServiceEstablishmentFailureV1; packageManagerVersion?: DaemonLocalServiceLauncherStartResponseV1['packageManagerVersion']; reviewedEffect?: JsonValue; reviewedEffectDigest?: string }
 >;
 
@@ -86,7 +87,7 @@ function response(input: Readonly<{
     currentTarget?: LocalServiceManagedServiceActionTargetV1;
     terminalView?: DaemonLocalServiceLauncherStartResponseV1['terminalView'];
     snapshot: LocalServiceLauncherSnapshotV1;
-}>): DaemonLocalServiceLauncherStartResponseV1 {
+}> & Partial<RunDatabaseStartOutput>): DaemonLocalServiceLauncherStartResponseV1 {
     return DaemonLocalServiceLauncherStartResponseV1Schema.parse({
         protocolVersion: 1,
         machineId: input.request.machineId,
@@ -100,6 +101,8 @@ function response(input: Readonly<{
         ...(input.requirementNames ? { requirementNames: input.requirementNames } : {}),
         ...(input.reviewedEffect !== undefined ? { reviewedEffect: input.reviewedEffect } : {}),
         ...(input.reviewedEffectDigest ? { reviewedEffectDigest: input.reviewedEffectDigest } : {}),
+        ...(input.correlation ? { correlation: input.correlation } : {}),
+        ...(input.environmentBindings ? { environmentBindings: input.environmentBindings } : {}),
         ...(input.currentTarget ? { currentTarget: input.currentTarget } : {}),
         ...(input.terminalView ? { terminalView: input.terminalView } : {}),
         snapshot: input.snapshot,
@@ -315,6 +318,8 @@ export function createLocalServiceLauncherStartTarget<TDeclaration = unknown>(
             ...(outcome.status !== 'succeeded' && outcome.establishmentFailure ? { establishmentFailure: outcome.establishmentFailure } : {}),
             ...(outcome.status !== 'succeeded' && outcome.packageManagerVersion ? { packageManagerVersion: outcome.packageManagerVersion } : {}),
             ...(outcome.status !== 'succeeded' && outcome.requirementNames ? { requirementNames: outcome.requirementNames } : {}),
+            ...(outcome.status === 'succeeded' && outcome.correlation ? { correlation: outcome.correlation } : {}),
+            ...(outcome.status === 'succeeded' && outcome.environmentBindings ? { environmentBindings: outcome.environmentBindings } : {}),
             ...(outcome.status === 'succeeded' && outcome.currentTarget ? { currentTarget: outcome.currentTarget } : {}),
             ...(outcome.status === 'succeeded' && outcome.terminalView ? { terminalView: outcome.terminalView } : {}),
             ...(outcome.status !== 'succeeded' && outcome.reviewedEffect !== undefined ? { reviewedEffect: outcome.reviewedEffect } : {}),

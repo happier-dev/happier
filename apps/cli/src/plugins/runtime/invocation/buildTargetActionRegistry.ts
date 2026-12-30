@@ -582,7 +582,13 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         const removal = admitted.runDataRemoval;
                         settleDataRemoval = async remove => {
                             const { settleRunDataRemoval } = await import('@/deployments/targets/settleRunDataRemoval');
-                            return settleRunDataRemoval(removal, host, context, remove);
+                            return settleRunDataRemoval(removal, host, context, remove, async accountId => {
+                                const owner = params.readRuntimeRegistry?.()?.projectManagedServices;
+                                if (!owner) throw new Error('Project service custody is unavailable');
+                                await owner.stopWorkflowRunServices({ runId: removal.runId, requester: {
+                                    serverId: host.serverId, accountId, machineId: host.machineId,
+                                } });
+                            });
                         };
                     }
                     if (admitted.input.credentialPrincipal.kind === 'account') {

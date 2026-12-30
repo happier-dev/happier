@@ -1,4 +1,8 @@
-import { readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
+import { readActionWorkflowOriginRunIdV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
+import type { EnvVarRequirement } from '@happier-dev/protocol/profiles/environmentVariables';
+import { databaseDiscoveryEnvironmentNames } from './projectDotenv';
+import { listSecretReferenceOverlayV1BindingNames, readSecretReferenceOverlayV1Reference, type SecretReferenceOverlayV1 } from '@happier-dev/protocol/profiles/secretReferenceOverlayV1';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { assertProjectSecretReferenceRequirements, isProjectSecretRequirement, type ProjectSecretReferenceEnvironmentInput } from '@/settings/secrets/secretReferenceOverlay';
 import { readSavedSecretMaterializerForOperation } from "@/settings/secrets/savedSecretCatalogRead";
@@ -59,10 +63,12 @@ export type ProjectRequesterSecretRuntime = ProjectRuntimeAccountAccess
     & Pick<ProjectFiniteActionRuntime, 'plugins' | 'resolveSecretEnvironment' | 'secretEnvironment'>;
 
 export async function resolveProjectRequesterSecretInputs(runtime: ProjectRequesterSecretRuntime,
-    input: Parameters<typeof resolveProjectRequesterSecretBindings>[1], signal?: AbortSignal): Promise<Readonly<{
+    input: Parameters<typeof resolveProjectRequesterSecretBindings>[1] & { actionContext?: ActionExecutorContext }, signal?: AbortSignal): Promise<Readonly<{
     environmentBindings?: SecretReferenceOverlayV1;
     secretEnvironment: ProjectFiniteActionRuntime['secretEnvironment'];
 }>> {
+    const requirements = projectInvocationEnvironmentRequirements(input.requirements, input.environmentBindings, input.actionContext);
+    input = { ...input, requirements };
     const environmentBindings = await resolveProjectRequesterSecretBindings(projectRuntimeAccountRowsInput(runtime), input, signal);
     const secretEnvironment = await resolveProjectRequesterSecretEnvironment(runtime, environmentBindings, signal);
     return { ...(environmentBindings ? { environmentBindings } : {}), secretEnvironment };
@@ -86,4 +92,22 @@ export async function resolveProjectRequesterSecretEnvironment(runtime: ProjectR
     return { accountSettings: snapshot.rawSettings ?? snapshot.settings, settingsSecretsReadKeys: snapshot.settingsSecretsReadKeys,
         savedSecretMaterializer: materializer,
         ...(snapshot.savedSecretResources ? { savedSecretResources: snapshot.savedSecretResources } : {}) };
+}
+
+/**
+ * A Run's admitted private references supersede its Project's ordinary database
+ * config. Keep those names out of the config layers for every child effect.
+ */
+export function projectInvocationEnvironmentRequirements(requirements: readonly EnvVarRequirement[],
+    bindings: SecretReferenceOverlayV1 | undefined, context: ActionExecutorContext | undefined): readonly EnvVarRequirement[] {
+    if (!bindings || !context || context.workflowSessionInput?.purpose !== 'invocation'
+        || readActionWorkflowOriginRunIdV1(context) !== context.workflowSessionInput.runId) return requirements;
+    const discoveryNames = new Set(databaseDiscoveryEnvironmentNames(requirements));
+    const replacementNames = new Set(listSecretReferenceOverlayV1BindingNames(bindings).filter(name => discoveryNames.has(name)));
+    if (!replacementNames.size) return requirements;
+    const declared = new Set(requirements.map(({ name }) => name));
+    return [
+        ...requirements.map(requirement => replacementNames.has(requirement.name) ? { ...requirement, kind: 'secret' as const } : requirement),
+        ...[...replacementNames].filter(name => !declared.has(name)).map(name => ({ name, kind: 'secret' as const, required: true })),
+    ];
 }

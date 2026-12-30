@@ -174,7 +174,7 @@ export type DeploymentTargetRoleAdmissionForHost<Detail extends DeploymentTarget
             assertCurrent(signal: AbortSignal): Promise<void>;
         }>;
     }>;
-    runDataRemoval?: Readonly<{ branchId: string; connections?: WorkflowDataCreationResult['connectionSave'] }>;
+    runDataRemoval?: Readonly<{ runId: string; branchId: string; connections?: WorkflowDataCreationResult['connectionSave'] }>;
     /** Existing accepted native mutation, captured once by role admission. */
     workloadControl?: MachineNativeEffectOperation;
     /** Actual effect custody selected once at ordinary daemon role admission. */
@@ -637,7 +637,7 @@ export async function admitDeploymentTargetRoleForHost<Detail extends Deployment
         ? (parentBranchRef?.success ? parentBranchRef.data.providerProjectId : input.providerIdentity?.providerResourceId)
         : undefined;
     return { input, environment: detail, ...(receipt ? { receipt } : {}),
-        ...(runCreation ? { runDataRemoval: { branchId: runCreation.result.providerIdentity.providerEnvironment,
+        ...(runCreation && runId ? { runDataRemoval: { runId, branchId: runCreation.result.providerIdentity.providerEnvironment,
             connections: runCreation.result.connectionSave } } : {}),
         ...(executionEnvironment && workloadControl && !isDeploymentTargetRoleReadOnlyV1(role) && role !== 'cancel' ? { executionEnvironment } : {}),
         ...(workloadControl ? { workloadControl } : {}),

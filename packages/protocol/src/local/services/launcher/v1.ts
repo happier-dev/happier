@@ -7,7 +7,6 @@ import { BrowserViewTargetV1Schema } from '../../../browser/target/v1.js';
 import { SessionTerminalViewTargetV1Schema } from '../../../terminal/workspace.js';
 import { LocalServiceInventoryConfidenceV1Schema } from '../inventory/v1.js';
 import { LocalServiceEstablishmentFailureV1Schema } from './establishmentFailureV1.js';
-import { EnvVarRequirementSchema } from '../../../profiles/environmentVariables.js';
 import { SecretReferenceOverlayV1Schema } from '../../../profiles/secretReferenceOverlayV1.js';
 import { ProjectExecutionChoiceV1Schema } from '../../../workspaces/projectWorkerPreferencesV1.js';
 import { ProjectServiceDeclarationRefV1Schema, LocalServiceManagedServiceActionTargetV1Schema } from '../actions/v1.js';
@@ -25,6 +24,8 @@ import {
   LocalServiceLaunchTargetSourceV1Schema,
   type LocalServiceLaunchTargetSourceV1,
 } from './kinds.js';
+import { DeploymentDataCreationReferenceV1Schema } from '../../../deployments/deploymentTeardownRequestV1.js';
+import { EnvVarRequirementSchema } from '../../../profiles/environmentVariables.js';
 export {
   LocalServiceLaunchTargetSourceV1Schema,
   type LocalServiceLaunchTargetSourceV1,
@@ -134,6 +135,7 @@ export const LocalServiceLaunchTargetV1Schema = lazyZodSchema(() => z.strictObje
     declaration: z.optional(ProjectServiceDeclarationRefV1Schema),
     /** Candidate variable names from the launcher declaration, only on the explicit source projection. */
     databaseFindingMembers: z.optional(z.array(z.string().check(z.minLength(1)))),
+    runDatabaseVariables: z.optional(z.array(EnvVarRequirementSchema.shape.name)),
     /** Admitted Environment identity; release paths and actor attribution stay host-private. */
     environment: z.optional(z.strictObject({
       environmentId: LocalServiceLauncherIdV1Schema,
@@ -238,7 +240,7 @@ export type LocalServiceLauncherSnapshotV1 = z.infer<typeof LocalServiceLauncher
 export const DaemonLocalServiceLauncherSnapshotRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     // Complete owned bindings, or candidate names from the requester's scoped declarations.
-    projection: z.optional(z.enum(['managed_bindings', 'database_finding_sources'])),
+    projection: z.optional(z.enum(['managed_bindings', 'database_finding_sources', 'run_database_sources'])),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     // Explicit scope discriminator: `workspace` keeps the session/workspaceRoot scoping,
     // `machine` requests the full machine view even when a session is supplied. Defaults to
@@ -284,6 +286,7 @@ export const ProjectOutsideServiceVariablesV1Schema = lazyZodSchema(() =>
 export const DaemonLocalServiceLauncherStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
     targetId: z.string().check(z.trim(), z.minLength(1), z.maxLength(256)),
+    runDatabase: z.optional(z.strictObject({ variable: EnvVarRequirementSchema.shape.name })),
     sessionId: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(256))),
     workspaceId: z.optional(WorkspaceRefV1WriteSchema.shape.id),
     choice: z.optional(ProjectExecutionChoiceV1Schema),
@@ -352,6 +355,8 @@ export const DaemonLocalServiceLauncherStartResponseV1Schema = lazyZodSchema(() 
     requirementNames: z.optional(ProjectEnvironmentRequirementNamesV1Schema),
     reviewedEffect: z.optional(StrictJsonValueSchema),
     reviewedEffectDigest: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+    correlation: z.optional(DeploymentDataCreationReferenceV1Schema),
+    environmentBindings: z.optional(SecretReferenceOverlayV1Schema),
     currentTarget: z.optional(LocalServiceManagedServiceActionTargetV1Schema),
     terminalView: z.optional(SessionTerminalViewTargetV1Schema),
     snapshot: LocalServiceLauncherSnapshotV1Schema,

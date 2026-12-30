@@ -282,13 +282,13 @@ export function createProjectNativeLaunchAdmission(input: Pick<ProjectSetupExecu
             requesterIdentity: input.requesterIdentity,
             assertLaunchCurrent: input.beforeNativeEffect });
     }
-    const requirements = plan.manifest?.environmentVariables ?? [];
+    const requirements = plan.invocationEnvironmentRequirements ?? plan.manifest?.environmentVariables ?? [];
     const omittedNames = plan.setupHold?.requirementNames;
     return {
         status: 'ready' as const, reviewedEffectDigest: plan.reviewedEffectDigest,
         launchEnvironment: command?.kind === 'native'
             ? composeProjectLaunchEnvironment({ originalEnvironment: projectBaseEnvironment(input, plan),
-                requirements: plan.manifest?.environmentVariables ?? [], invocationEnvironment: command.resolution.environmentOverlay,
+                requirements, invocationEnvironment: command.resolution.environmentOverlay,
                 platform: input.platform }).environment
             : projectBaseEnvironment(input, plan),
         ...(input.produceProcessEnvironment ? { produceProcessEnvironment: input.produceProcessEnvironment } : {}),
@@ -347,7 +347,7 @@ export async function authorizePreparedProjectCommand(input: ProjectSetupExecuti
         const runtime = await prepareProjectWorktreeRuntime({ workspace: plan.workspace, manifest: plan.manifest, signal });
         if (runtime.kind !== 'ready') throw Object.assign(new Error(runtime.code), { code: runtime.code, details: { reason: runtime.reason } });
         const finalInput = await prepareProjectLaunchEnvironment({ workspace: plan.workspace,
-            requirements: plan.manifest?.environmentVariables ?? [], originalEnvironment: plan.preparedLaunchInput.originalEnvironment,
+            requirements: plan.invocationEnvironmentRequirements ?? plan.manifest?.environmentVariables ?? [], originalEnvironment: plan.preparedLaunchInput.originalEnvironment,
             dotenvPreparation: plan.dotenvPreparation, projectEnvironment: plan.configEnvironment,
             runtimeEnvironment: runtime.runtimeEnvironment, profileEnvironment: input.preparation.profileEnvironment,
             invocationEnvironment: input.preparation.invocationEnvironment, platform: input.platform });

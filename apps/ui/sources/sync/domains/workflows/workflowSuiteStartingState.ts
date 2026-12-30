@@ -46,6 +46,9 @@ import {
     updateSuiteTestRows,
     type PerTestMoment,
 } from './workflowSuiteTestGroups';
+import { LOCAL_SERVICE_STOP_MANAGED_ACTION_ID_V1 as STOP } from '@happier-dev/protocol/local/services/actionIdsV1';
+import { createProjectServiceDeclarationTargetIdV1, ProjectServiceDeclarationRefV1Schema, type ProjectServiceDeclarationRefV1 } from '@happier-dev/protocol/local/services/actions/v1';
+import { WorkspaceAddressV1Schema } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 
 export { addSuiteTest, moveSuiteTest, removeSuiteTest } from './workflowSuiteTestGroups';
 
@@ -68,6 +71,7 @@ export type SuiteDatabaseLink = Readonly<{
 export type SuiteTestData =
     | Readonly<{ kind: 'app' }>
     | Readonly<{ kind: 'script'; when: 'once' | 'each'; script: string }>
+    | Readonly<{ kind: 'local'; service: ProjectServiceDeclarationRefV1['selection']; variable: string; scripts: readonly string[] }>
     | Readonly<{ kind: 'branch'; link: SuiteDatabaseLink; scripts: readonly string[] }>;
 
 export type SuiteTestDataWriteResult = Readonly<{ kind: 'updated'; draft: WorkflowEditorDraft }>
@@ -202,7 +206,7 @@ function suiteBrowserRules(draft: WorkflowEditorDraft, layout: ReturnType<typeof
 }
 
 /** The scripts that may be the suite's data. A fresh branch is the data itself, so every other script beside it is a step. */
-function suiteScripts(layout: ReturnType<typeof suiteLayout>, branch: BranchSelection) {
+function suiteScripts(layout: ReturnType<typeof suiteLayout>, branch: DatabaseSelection) {
     if (branch) return [];
     const representative = layout.testRows.rows[0]?.setup;
     const wrapped = layout.shared && representative ? placed(layout.shared.beforeEach, groupBody(representative)) : [];
@@ -239,7 +243,7 @@ export function readSuiteStartingState(draft: WorkflowEditorDraft): SuiteStartin
     const layout = suiteLayout(draft);
     const services = suiteBrowserRules(draft, layout);
     const { browser } = services;
-    const branch = readBranchSelection(layout);
+    const branch = readDatabaseSelection(layout);
     const scripts = suiteScripts(layout, branch);
     const script = scripts.length === 1 ? scripts[0] : undefined;
     const data: SuiteTestData = branch?.choice
@@ -299,19 +303,19 @@ export function setSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestDa
 
 /** Use when the caller presents the reason a data choice is unavailable. */
 export function trySetSuiteTestData(draft: WorkflowEditorDraft, choice: SuiteTestData, context?: SuiteStartingStateContext): SuiteTestDataWriteResult {
-    if (choice.kind === 'branch') return writeBranchSelection(draft, choice, context);
+    if (choice.kind === 'branch' || choice.kind === 'local') return writeDatabaseSelection(draft, choice, context);
     const next = writeNonBranchData(draft, choice, context);
     if (next === draft && choice.kind === 'script') return { kind: 'unavailable', reason: 'unsupported_data_layout', draft };
     return { kind: 'updated', draft: next };
 }
 
-function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTestData, { kind: 'branch' }>, context?: SuiteStartingStateContext): WorkflowEditorDraft {
+function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTestData, { kind: 'branch' | 'local' }>, context?: SuiteStartingStateContext): WorkflowEditorDraft {
     const layout = suiteLayout(draft);
-    const branch = readBranchSelection(layout);
+    const branch = readDatabaseSelection(layout);
     const scripts = suiteScripts(layout, branch);
     const script = scripts.length === 1 ? scripts[0] : undefined;
     if (choice.kind === 'app') {
-        return removeDataScript(removeBranchSelection(draft, branch), script);
+        return removeDataScript(removeDatabaseSelection(draft, branch), script);
     }
 
     const workspace = script?.action.input.workspace ?? branch?.app.input.workspace
@@ -320,7 +324,7 @@ function writeNonBranchData(draft: WorkflowEditorDraft, choice: Exclude<SuiteTes
         ?? context?.workspace;
     if (!workspace || scripts.length > 1 || (choice.when === 'each' && !layout.row && !layout.shared)) return draft;
 
-    const next = removeBranchSelection(draft, branch);
+    const next = removeDatabaseSelection(draft, branch);
     const input = {
         ...script?.action.input,
         workspace,
@@ -366,14 +370,15 @@ function removeMomentBlock(draft: WorkflowEditorDraft, blockId: string): Workflo
 
 /** The app among the services a suite starts: the one that already carries its outside services, else the chosen one, else each that could be it. */
 function selectSuiteApps(launches: readonly Action[], appStepId?: string, mailboxId?: string): readonly Action[] {
-    const bound = launches.filter(({ input }) => input.outsideServiceVariables);
+    const candidates = launches.filter(({ input }) => !input.runDatabase);
+    const bound = candidates.filter(({ input }) => input.outsideServiceVariables);
     if (bound.length > 0) return bound;
-    const apps = launches.filter(({ input }) => mailboxId === undefined || valueOf(input.targetId) !== mailboxId);
+    const apps = candidates.filter(({ input }) => mailboxId === undefined || valueOf(input.targetId) !== mailboxId);
     const chosen = apps.filter(({ id }) => id === appStepId);
     return chosen.length > 0 ? chosen : apps;
 }
 
-function outsideServiceApps(draft: WorkflowEditorDraft, branch: BranchSelection, appStepId?: string, mailboxId?: string) {
+function outsideServiceApps(draft: WorkflowEditorDraft, branch: DatabaseSelection, appStepId?: string, mailboxId?: string) {
     if (branch) return [branch.app];
     const launches = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft)).flatMap(block => asAction(block, LAUNCH) ?? []);
     return selectSuiteApps(launches, appStepId, mailboxId);
@@ -381,7 +386,7 @@ function outsideServiceApps(draft: WorkflowEditorDraft, branch: BranchSelection,
 
 function readOutsideServiceBindings(
     draft: WorkflowEditorDraft,
-    branch: BranchSelection,
+    branch: DatabaseSelection,
     services: BrowserRequestRulesV1['services'],
 ): SuiteOutsideServices {
     const [app, other] = outsideServiceApps(draft, branch);
@@ -413,7 +418,7 @@ export function trySetSuiteOutsideServices(draft: WorkflowEditorDraft, services:
     const selections = services.flatMap(({ id, launch }) => launch ? [{ id, launch }] : []);
     const layout = suiteLayout(draft);
     const mailboxId = selections.flatMap(({ launch }) => launch.mode === 'caught' ? [launch.serviceId] : [])[0];
-    const apps = outsideServiceApps(draft, readBranchSelection(layout), appStepId, mailboxId);
+    const apps = outsideServiceApps(draft, readDatabaseSelection(layout), appStepId, mailboxId);
     const [app, other] = apps;
     if (selections.length && !app) return refuse('missing_app_launch');
     if (selections.length && other) return { kind: 'unavailable', draft, reason: 'ambiguous_app_launch', appStepIds: apps.map(({ id }) => id) };
@@ -688,9 +693,9 @@ const result = (blockId: string, ...path: string[]) => ({
     kind: 'result' as const, producer: { blockId, scope: { kind: 'current' as const } }, path,
 });
 
-function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
+function readDatabaseSelection(layout: ReturnType<typeof suiteLayout>) {
     const creates = layout.early.flatMap(({ block, list }) => {
-        const action = asAction(block, CREATE_BRANCH);
+        const action = asAction(block, CREATE_BRANCH) ?? (asAction(block, LAUNCH)?.input.runDatabase ? asAction(block, LAUNCH) : undefined);
         return action && list.kind === 'groupBody' ? [{ action, list }] : [];
     });
     const [first] = creates;
@@ -699,18 +704,26 @@ function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
     const environmentId = valueOf(create.input.environmentId);
     const targetLinkId = valueOf(create.input.targetLinkId);
     const initialization = valueOf(create.input.initialization);
-    if (typeof environmentId !== 'string' || typeof targetLinkId !== 'string' ||
-        (create.input.initialization && initialization !== 'parent-schema' && initialization !== 'parent-data')) return undefined;
+    const isLocal = create.actionId === LAUNCH;
+    const service = ProjectServiceDeclarationRefV1Schema.safeParse(valueOf(create.input.declaration));
+    const localInput = valueOf(create.input.runDatabase);
+    const variable = localInput && typeof localInput === 'object' && 'variable' in localInput ? localInput.variable : undefined;
+    if (isLocal && (!service.success || typeof variable !== 'string')) return undefined;
+    if (!isLocal && (typeof environmentId !== 'string' || typeof targetLinkId !== 'string' ||
+        (create.input.initialization && initialization !== 'parent-schema' && initialization !== 'parent-data'))) return undefined;
 
     const compact = DeploymentRunBranchCreateInputV1Schema.safeParse(Object.fromEntries(
         Object.entries(create.input).map(([field, binding]) => [field, binding.kind === 'literal' ? binding.value : binding]),
     ));
-    const short = compact.success;
+    const short = isLocal || compact.success;
     const correlation = result(list.groupId, create.id, 'correlation');
     const removals = layout.end.flatMap(({ block }) => {
-        const remove = asAction(block, REMOVE_BRANCH);
+        const remove = asAction(block, isLocal ? STOP : REMOVE_BRANCH);
         if (!remove || !pluginJsonValuesEqual(remove.input.correlation, correlation)) return [];
-        const paired = short
+        const paired = isLocal
+            ? Object.keys(remove.input).length === 2 && pluginJsonValuesEqual(remove.input.machineId, create.input.machineId) &&
+                pluginJsonValuesEqual(remove.onlyWhen, { kind: 'exists', value: correlation })
+            : short
             ? Object.keys(remove.input).length === 2 && valueOf(remove.input.v) === 1 &&
                 pluginJsonValuesEqual(remove.onlyWhen, { kind: 'exists', value: correlation })
             : pluginJsonValuesEqual(remove.input.branchId, result(list.groupId, create.id, 'branchId')) &&
@@ -733,22 +746,26 @@ function readBranchSelection(layout: ReturnType<typeof suiteLayout>) {
     if (!app || apps.length !== 1 || consumers.length !== scripts.length + 1 ||
         (short && consumers.at(-1)?.block.id !== app.id)) return undefined;
 
-    const choice: Extract<SuiteTestData, { kind: 'branch' }> = {
-        kind: 'branch',
-        link: { environmentId, targetLinkId, copy: initialization === 'parent-data' ? 'data' : 'schema',
-            ...(compact.success && compact.data.parentBranchId !== undefined ? { parentBranchId: compact.data.parentBranchId } : {}) },
-        scripts: scripts.map(({ name }) => name),
-    };
+    const scriptNames = scripts.map(({ name }) => name);
+    const choice: Extract<SuiteTestData, { kind: 'branch' | 'local' }> | undefined =
+        isLocal && service.success && typeof variable === 'string'
+            ? { kind: 'local', service: service.data.selection, variable, scripts: scriptNames }
+            : typeof environmentId === 'string' && typeof targetLinkId === 'string'
+                ? { kind: 'branch', scripts: scriptNames,
+                    link: { environmentId, targetLinkId, copy: initialization === 'parent-data' ? 'data' : 'schema',
+                        ...(compact.success && compact.data.parentBranchId !== undefined ? { parentBranchId: compact.data.parentBranchId } : {}) } }
+                : undefined;
+    if (!choice) return undefined;
     return { choice, create, remove, app, scripts, list, bindings, short };
 }
 
-type BranchSelection = ReturnType<typeof readBranchSelection>;
+type DatabaseSelection = ReturnType<typeof readDatabaseSelection>;
 
-function branchOwnedIds(branch: BranchSelection): readonly string[] {
+function branchOwnedIds(branch: DatabaseSelection): readonly string[] {
     return branch ? [branch.create.id, branch.remove.id, ...branch.scripts.map(({ action }) => action.id)] : [];
 }
 
-function removeBranchSelection(draft: WorkflowEditorDraft, branch: BranchSelection): WorkflowEditorDraft {
+function removeDatabaseSelection(draft: WorkflowEditorDraft, branch: DatabaseSelection): WorkflowEditorDraft {
     if (!branch) return draft;
     const { environmentBindings: _branchBindings, ...appInput } = branch.app.input;
     return [branch.create, branch.remove, ...branch.scripts.map(({ action }) => action)].reduce(
@@ -772,15 +789,15 @@ function branchSeed(draft: WorkflowEditorDraft, workspace: Binding, environmentB
     };
 }
 
-function writeBranchSelection(
+function writeDatabaseSelection(
     draft: WorkflowEditorDraft,
-    choice: Extract<SuiteTestData, { kind: 'branch' }>,
+    choice: Extract<SuiteTestData, { kind: 'branch' | 'local' }>,
     context?: SuiteStartingStateContext,
 ): SuiteTestDataWriteResult {
     const unavailable = (reason: Extract<SuiteTestDataWriteResult, { kind: 'unavailable' }>['reason']): SuiteTestDataWriteResult =>
         ({ kind: 'unavailable', draft, reason });
     const layout = suiteLayout(draft);
-    const branch = readBranchSelection(layout);
+    const branch = readDatabaseSelection(layout);
     const invocations = walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(draft));
     const launches = invocations.flatMap(block => asAction(block, LAUNCH) ?? []);
     const apps = layout.early.flatMap(entry => {
@@ -791,7 +808,7 @@ function writeBranchSelection(
     const selected = selectSuiteApps(apps.map(({ app }) => app), context?.appStepId);
     if (!branch && selected.length > 1) return unavailable('ambiguous_app_launch');
     const launch = apps.find(({ app }) => app === selected[0]);
-    if (!branch && (!launch || invocations.some(block => asAction(block, CREATE_BRANCH) || asAction(block, REMOVE_BRANCH)))) {
+    if (!branch && (!launch || invocations.some(block => asAction(block, CREATE_BRANCH) || asAction(block, REMOVE_BRANCH) || asAction(block, LAUNCH)?.input.runDatabase))) {
         return unavailable('unsupported_data_layout');
     }
     if (!branch && launch?.app.input.environmentBindings) return unavailable('app_environment_already_bound');
@@ -802,12 +819,22 @@ function writeBranchSelection(
     if (choice.scripts.length > (branch?.scripts.length ?? 0) && !workspace) return unavailable('missing_project_workspace');
 
     let next = removeDataScript(draft, authoredScripts[0]);
-    const short = shortBranchInput(choice.link);
-    if (branch) {
+    const place = WorkspaceAddressV1Schema.safeParse(valueOf(workspace));
+    if (choice.kind === 'local' && (!place.success || !place.data.machineId || !workspace)) return unavailable('missing_project_workspace');
+    const createInput: Action['input'] = choice.kind === 'branch' ? shortBranchInput(choice.link) : {
+        workspace: workspace!,
+        machineId: literal(place.data!.machineId!),
+        declaration: literal({ workspaceRefId: place.data!.workspaceId, selection: choice.service }),
+        targetId: literal(createProjectServiceDeclarationTargetIdV1({
+            id: place.data!.workspaceId, serverId: place.data!.serverId, machineId: place.data!.machineId!,
+        }, choice.service)),
+        runDatabase: literal({ variable: choice.variable }),
+    };
+    if (branch && choice.kind === 'branch' && branch.choice.kind === 'branch') {
         const changedLink = choice.link.environmentId !== branch.choice.link.environmentId ||
             choice.link.targetLinkId !== branch.choice.link.targetLinkId;
-        next = patchAction(next, branch.create, branch.short || changedLink ? short : {
-            ...branch.create.input, initialization: short.initialization!,
+        next = patchAction(next, branch.create, branch.short || changedLink ? createInput : {
+            ...branch.create.input, initialization: createInput.initialization!,
         });
         if (changedLink && !branch.short) {
             const correlation = result(branch.list.groupId, branch.create.id, 'correlation');
@@ -820,7 +847,11 @@ function writeBranchSelection(
     }
 
     // Keep creation, scripts and launch in the same scope so the app receives the private connection.
-    const appPlace = launch!.list;
+    if (branch) next = removeDatabaseSelection(next, branch);
+    const unboundApp = branch ? { ...app, input: Object.fromEntries(
+        Object.entries(app.input).filter(([key]) => key !== 'environmentBindings'),
+    ) } : app;
+    const appPlace = branch?.list ?? launch!.list;
     const needsSetup = appPlace.kind === 'root';
     if (needsSetup && readsSuiteResult(draft, invocations, app.id)) return unavailable('unsupported_data_layout');
     const groupId = appPlace.kind === 'groupBody' ? appPlace.groupId : newId(next, 'setup');
@@ -830,18 +861,20 @@ function writeBranchSelection(
     }
     const create: Action = {
         kind: 'action', id: newId(next, 'create-database'), name: 'Create a database for this run',
-        actionId: CREATE_BRANCH, input: short,
+        actionId: choice.kind === 'local' ? LAUNCH : CREATE_BRANCH, input: createInput,
     };
     const index = getWorkflowBlockList(next, list)?.findIndex(block => block.id === app.id) ?? -1;
     if (index < 0) return unavailable('unsupported_data_layout');
     next = insertWorkflowBlock(next, { list, index, block: create });
     const bindings = result(create.id, 'environmentBindings');
-    next = patchAction(next, app, { ...app.input, environmentBindings: bindings });
+    next = patchAction(next, app, { ...unboundApp.input, environmentBindings: bindings });
     next = updateBranchScripts(next, list, app, bindings, workspace, [], choice.scripts);
     const correlation = result(groupId, create.id, 'correlation');
     next = insertWorkflowBlock(next, { list: END, block: {
-        kind: 'action', id: newId(next, 'remove-database'), name: "Remove the run's database", actionId: REMOVE_BRANCH,
-        onlyWhen: { kind: 'exists', value: correlation }, input: { v: literal(1), correlation },
+        kind: 'action', id: newId(next, 'remove-database'), name: "Remove the run's database",
+        actionId: choice.kind === 'local' ? STOP : REMOVE_BRANCH,
+        onlyWhen: { kind: 'exists', value: correlation },
+        input: choice.kind === 'local' ? { machineId: createInput.machineId!, correlation } : { v: literal(1), correlation },
     } });
     return { kind: 'updated', draft: next };
 }

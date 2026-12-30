@@ -71,6 +71,7 @@ const sources = (over: Partial<Sources> = {}): Sources => ({
     readRecordingHash: async () => 'absent',
     readRecordingCommit: async () => true,
     openRecordingCommit: async () => true,
+    readRunDatabaseVariables: async () => ({}),
     writeTestData: async () => true,
     ...over,
 });

@@ -149,6 +149,7 @@ export const WORKFLOW_SUITE_STARTING_STATE_SOURCES: SuiteStartingStateSources = 
     readRecordingHash: async path => path === SAVED_FILE ? 'absent' : 'a'.repeat(64),
     readRecordingCommit: async () => false,
     openRecordingCommit: async () => false,
+    readRunDatabaseVariables: async () => ({}),
     writeTestData: async () => false,
 };
 

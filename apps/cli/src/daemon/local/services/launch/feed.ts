@@ -424,10 +424,7 @@ export function createLocalServiceLauncherFeed(
                 // Undeclared inventory remains independently discoverable after Stop.
                 if (ownerId && declaredIds.has(ownerId)) correlatedInventoryIds.add(entry.id);
             }
-            return {
-                ...snapshot,
-                ...(worktreePorts ? { worktreePorts } : {}),
-                targets: [...sortTargets(projectStartingServiceTargets([
+            const targets = [...sortTargets(projectStartingServiceTargets([
                     ...snapshot.targets.filter(target => !managedIds.has(target.id)
                         && !(target.sourceClass?.kind === 'inventory_entry' && correlatedInventoryIds.has(target.sourceClass.inventoryEntryId)))
                         .map(fenceExecutableAuthority)
@@ -453,7 +450,22 @@ export function createLocalServiceLauncherFeed(
                         || target.declaration !== undefined || !input.history?.isDismissed(target.id))
                     // Here a declared Service shows its name and state, not its command.
                     .map(target => ownSession?.account === null && target.declaration && target.source === 'managed_service'
-                        ? { ...target, commandPreview: undefined } : target)],
+                        ? { ...target, commandPreview: undefined } : target)];
+            const readDatabaseSources = request?.projection === 'run_database_sources' && selectedRoot !== undefined;
+            return {
+                ...snapshot,
+                ...(worktreePorts ? { worktreePorts } : {}),
+                targets: readDatabaseSources ? await Promise.all(targets.map(async target => {
+                    const declaration = declarations.get(target.id);
+                    if (!declaration?.composeDatabaseSource || !canonicalAbsolutePathsEqual(declaration.workspace.rootPath, selectedRoot)) return target;
+                    const accountId = request?.requesterManagedServices?.accountId ?? input.accountId;
+                    const { inspectNativeComposeRunDatabaseVariables } = await import('./nativeComposeLifecycle');
+                    const runDatabaseVariables = await inspectNativeComposeRunDatabaseVariables({
+                        root: selectedRoot, ...declaration.composeDatabaseSource, signal: request?.signal,
+                        ...(accountId ? { requester: { accountId, serverId: declaration.workspace.serverId } } : {}),
+                    });
+                    return { ...target, runDatabaseVariables };
+                })) : targets,
             };
         },
     };

@@ -2984,6 +2984,23 @@ describe('managed-services SVC09 owner', () => {
         }
     });
 
+    it('owns database-bound apps separately for the admitted Run', async () => {
+        const { owner } = createLifecycleHarness([], 'daemon');
+        const input = createProjectLifecycleInput({ isCurrent: () => true });
+        try {
+            const normal = await owner.superviseProject(input);
+            const first = await owner.superviseProject({ ...input, runId: 'suite-A' });
+            const second = await owner.superviseProject({ ...input, runId: 'suite-B' });
+            expect(new Set([normal.instanceId, first.instanceId, second.instanceId]).size).toBe(3);
+            await owner.stopWorkflowRunServices({ runId: 'suite-A', requester: input.requester });
+            expect(first.snapshot().state).toBe('stopped');
+            expect(second.snapshot().state).toBe('running');
+            expect(normal.snapshot().state).toBe('running');
+        } finally {
+            await owner.dispose();
+        }
+    });
+
     it('retains an admitted Project service in the same custody owner independently of its joined caller', async () => {
         const { owner } = createLifecycleHarness([], 'daemon');
         let admitted = true;
