@@ -10,6 +10,7 @@ import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecis
 import { ApprovalDecisionBar } from '@/components/approvals/ApprovalDecisionBar';
 import { showApprovalReview } from '@/components/approvals/ApprovalReviewInPlace';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
+import { useMachineAccessApprovalNames } from '@/components/approvals/useMachineAccessApprovalNames';
 import { useApprovalArtifact } from '@/components/approvals/useApprovalArtifact';
 import { ApprovalPromptChrome } from '@/components/tools/shell/approvals/ApprovalPromptChrome';
 import { Text } from '@/components/ui/text/Text';
@@ -84,7 +85,8 @@ function WaitingCard({ open, serverId, spoken }: Readonly<{ open: OpenRequest; s
     const message = request.actionId === 'session.message.send' ? SentMessage.safeParse(request.actionArgs).data : undefined;
     const { decision, bar } = useDecision(open, serverId, testID, message ? t('common.send') : undefined);
     const { title } = useApprovalRequestTitle(readApprovalArtifactTitleInput(artifact, parsed), serverId);
-    const what = readApprovalPreviewSummary(request.preview, request);
+    const machineAccessNames = useMachineAccessApprovalNames(request, serverId);
+    const what = readApprovalPreviewSummary(request.preview, { ...request, machineAccessNames });
     // The title says where it goes; what goes along and the person's own words follow, and the rest waits behind Details.
     return <ApprovalPromptChrome testID={testID} tone="attention" title={title}
         subtitle={what === title ? null : what} subtitleNumberOfLines={3} footer={bar}>

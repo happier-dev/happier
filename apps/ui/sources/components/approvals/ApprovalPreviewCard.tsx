@@ -18,6 +18,8 @@ import { TEAM_SETUP_RUN_ACTION_ID_V1, TeamSetupBatchInputV1Schema } from '@happi
 import { presentActionApproval, readActionApprovalSubject, readApprovalPreviewSummary, readGatewayApprovalMachine, type ApprovalSummaryInput } from './actionApprovalPresentation';
 import { readSettledSessionTeamApproval, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { useApprovalPrincipalName } from './approvalPrincipalReading';
+import { isMachineAccessApproval } from './machineAccessApproval';
+import { useMachineAccessApprovalNames } from './useMachineAccessApprovalNames';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { useApprovalHomeLayoutItemReading, useApprovalReferenceReading, useApprovalTeamCredentialResource } from './approvalReferenceReading';
 import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
@@ -76,6 +78,7 @@ export const ApprovalPreviewSummary = React.memo(function ApprovalPreviewSummary
         return <HomeLayoutGroupPreview {...props} request={request} widgetIds={layoutEffect.widgetIds} />;
     }
     if (request?.actionId === 'scm.diffSummary.result.clear') return <NamedApprovalPreview {...props} request={request} />;
+    if (request && isMachineAccessApproval(request.actionId)) return <MachineAccessPreview {...props} request={request} />;
     const profileName = request?.status === 'open' && request.approval?.profile?.status === 'available'
         ? builtInApprovalProfileTitle(request.approval.profile.requestedId)
         : null;
@@ -302,6 +305,11 @@ function NamedApprovalPreview(props: Readonly<{ preview: unknown; request: Appro
     const summary = readApprovalPreviewSummary(props.preview, props.request, subject, undefined,
         props.destination ? machine.text : null);
     return <ApprovalPreviewText summary={summary && props.profileLine ? `${summary}\n${props.profileLine}` : summary ?? props.profileLine ?? null} />;
+}
+
+function MachineAccessPreview(props: Readonly<{ preview: unknown; request: ApprovalSummaryInput; serverId?: string | null }>) {
+    const machineAccessNames = useMachineAccessApprovalNames(props.request, props.serverId ?? null);
+    return <ApprovalPreviewText summary={readApprovalPreviewSummary(props.preview, { ...props.request, machineAccessNames })} />;
 }
 
 function SettledSessionTeamPreview(props: Readonly<{ request: ApprovalSummaryInput; approval: SettledSessionTeamApproval; serverId: string | null }>) {

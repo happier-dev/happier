@@ -35,6 +35,7 @@ import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/brows
 import { alertApprovalFailure, isApprovalReplayRouteUnavailable, readApprovalDecisionFailure, useApprovalDecisionHandler, useApprovalHome } from './useApprovalDecisionHandler';
 import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import { usePreferredLanguage } from '@/text/usePreferredLanguage';
+import { isMachineAccessApproval } from '@/components/approvals/machineAccessApproval';
 import { ApprovalPreviewSummary, ApprovalPreviewSummaryRenderScope } from '@/components/approvals/ApprovalPreviewCard';
 import { WorkflowApprovalReason, type WorkflowApprovalReasonHref } from '@/components/approvals/WorkflowApprovalReason';
 import { ServiceOutputDisclosure } from '@/components/sessions/localServices/ServiceOutputDisclosure';
@@ -735,7 +736,8 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
     const cardTitle = petImport?.outcome ? requestTitle : failureOutcome ? failureOutcome.headline : requestTitle;
     // A summary that only repeats the title says nothing more: the card reads it once.
     // The failure headline names the action, so a summary that only repeats that name is not a second line.
-    const failureSummary = failureOutcome && !settledFailure && !projectCommand && !petImport?.outcome ? props.approval.summary?.trim() || null : null;
+    const failureSummary = failureOutcome && !settledFailure && !projectCommand && !petImport?.outcome
+        && !isMachineAccessApproval(props.approval.actionId) ? props.approval.summary?.trim() || null : null;
     const sameWords = (left: string, right: string) => left.replace(/[.\s]+$/, '').toLowerCase() === right.replace(/[.\s]+$/, '').toLowerCase();
     const repeatsActionName = (text: string) => sameWords(text, requestTitle);
     const cardSubtitle = failureOutcome ? (failureSummary && !repeatsActionName(failureSummary) ? failureSummary : null)

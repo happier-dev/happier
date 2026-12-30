@@ -7,6 +7,7 @@ import { readTaskDeletionQuestion } from '@/components/approvals/taskDeletionRev
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readGatewayApprovalMachine, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
+import { isMachineAccessApproval, readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
@@ -135,11 +136,13 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
       return confirmed;
     }
     const destination = readGatewayApprovalMachine(presentationInput);
+    const shareRecipient = readMachineAccessApprovalPrincipal(presentationInput);
     const workflowRemoval = actionId === WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1
       ? getActionSpec(actionId).inputSchema.safeParse(input) : null;
-    const [reading, machine, removedWorkflow] = await Promise.all([
+    const [reading, machine, recipient, removedWorkflow] = await Promise.all([
       readApprovalReferenceForConfirmation(reference, accountContext, context.signal),
       destination ? readApprovalReferenceForConfirmation(destination, accountContext, context.signal) : null,
+      shareRecipient ? readApprovalReferenceForConfirmation(shareRecipient, accountContext, context.signal) : null,
       workflowRemoval?.success
         ? accountContext.readArtifactHeader(workflowRemoval.data.definitionId, { signal: context.signal, fresh: true }).catch(() => null) : null,
     ]);
@@ -177,6 +180,8 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
         teamMembersQueryKey('all'))?.data?.some(member => member.id === removedMember.data.membershipId && member.accountId === reading.text) === true;
     const present = (reviewPreview: unknown) => presentActionApproval({ ...presentationInput,
       gatewayDestination: machine?.text || null,
+      ...(isMachineAccessApproval(actionId) ? { machineAccessNames: { machine: reading.named ? reading.text : null,
+        principal: recipient?.named ? recipient.text : null } } : {}),
       preview: reviewPreview, kind: 'confirmation', accountScope: accountContext, removedAccountKey, heldByProvider, providerKeyStays, subject: reading.named && !idInDetails ? reading.text : null, role, formatPath });
     const presentation = present(preview);
     const removalNotices: (string | null)[] = [removedWorkflow?.hasOpenLinkedPublication ? t('approvals.deletePublicLinkConsequence') : null];

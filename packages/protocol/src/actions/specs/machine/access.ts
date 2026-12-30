@@ -21,8 +21,8 @@ export const MachineAccessActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_AC
 export type MachineAccessHttpActionId = typeof MACHINE_ACCESS_HTTP_ACTION_IDS[number];
 export const MachineAccessHttpActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_ACCESS_HTTP_ACTION_IDS));
 
-export function machineAccessTrustedOsDisclosure(machineId: string): string {
-  return `The owner of ${machineId} can inspect keys and selected credential material delivered there, including after members have separate operating-system users. Until member separation is observed effective, members and the owner's isolated Agent share an Agent user and can copy selected credentials, Direct-delivered keys and readable Session context. Enabled or pending setup is not proof of separation. Can manage includes trusted administration that can defeat isolation. Use a dedicated team machine and trust its administrators.`;
+export function machineAccessTrustedOsDisclosure(machine: string): string {
+  return `The owner of ${machine} can inspect keys and selected credential material delivered there, including after members have separate operating-system users. Until member separation is observed effective, members and the owner's isolated Agent share an Agent user and can copy selected credentials, Direct-delivered keys and readable Session context. Enabled or pending setup is not proof of separation. Can manage includes trusted administration that can defeat isolation. Use a dedicated team machine and trust its administrators.`;
 }
 
 export function machineAccessApprovalDisclosure(actionId: string, input: unknown) {
@@ -37,7 +37,8 @@ export function machineAccessApprovalDisclosure(actionId: string, input: unknown
     sharedAgentUidExposesSelectedMaterial: visibility.sharedUserPeerVisible,
     isolationRequiresObservedReadiness: true, trustedAdministrationCanDefeatIsolation: true,
     dedicatedMachineRecommended: true,
-    description: machineAccessTrustedOsDisclosure(parsed.data.machineId),
+    // This sentence is stored in the request and read by people: the id stays in `machineId`.
+    description: machineAccessTrustedOsDisclosure('this machine'),
   } as const;
 }
 

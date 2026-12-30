@@ -30,6 +30,8 @@ export const machineSharing = createMachineSharingTranslations({
     memberUsersDetail: "每個人都會取得自己的 Linux 使用者、家目錄和工作副本。機器擁有者可以查看傳遞到這裡的資料。獨立使用者無法收回他人已複製的金鑰或內容。",
     memberUsersPendingLead: "{machine} 已開啟獨立使用者，但尚未執行。",
     memberUsersPendingDetail: "在它們重新執行之前，其他人的工作階段無法在此啟動。安全性設定會說明如何處理。",
+    approval: { share: "這會允許{person}在 {machine} 的工作區啟動工作階段。", remove: "此後，{person}無法再透過此存取權在 {machine} 上開始新工作。正在執行的工作可以完成。透過其他方式（例如團隊）取得的存取權會保留。", prepareKeys: "這會為共用了 {machine} 的人員準備安全存取。", restrictSelf: "你在 {machine} 上的工作不會取得你的帳戶金鑰。工作階段仍可使用；部分操作不會在那裡執行。", team: "團隊「{name}」", group: "群組「{name}」",
+        unnamed: { machine: "某台機器", account: "某位使用者", team: "某個團隊", group: "某個群組" } },
     trustedOsLead: "請信任使用 {machine} 共用 Agent 使用者的所有人。",
     trustedOsDetail: "成員和擁有者的隔離 Agent 目前共用同一 Linux 使用者，因此任何一方都可以複製所選憑證、直接交付的金鑰和可讀的 Session 上下文。即使成員使用獨立使用者，擁有者仍能查看交付的資料。請使用團隊專用機器。",
     manageHelp: "也可共用和重新啟動這台機器，在其任何位置變更檔案和執行指令，使用其桌面與瀏覽器登入狀態，並變更其連線方式以及代理在其上的執行方式。",

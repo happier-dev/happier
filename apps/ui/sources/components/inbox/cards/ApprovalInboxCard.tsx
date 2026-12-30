@@ -29,6 +29,8 @@ import { readApprovalSessionName, useApprovalSessionReading } from '@/components
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
+import { useApprovalPrincipalName } from '@/components/approvals/approvalPrincipalReading';
+import { readMachineAccessApprovalPrincipal } from '@/components/approvals/machineAccessApproval';
 import { useDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalLead, readWorkspaceSyncConflictReview } from '@/components/approvals/actionApprovalPresentation';
 import { resolveHomeListDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
@@ -260,6 +262,9 @@ export const ApprovalInboxCard = React.memo(
       () => parsedApproval?.family === 'built_in' ? readApprovalLead(parsedApproval.request) : null,
       [parsedApproval],
     );
+    // Who a machine is shared with: its title names the machine, the line beneath says whose access changes and to what.
+    const shareRecipient = React.useMemo(() => parsedApproval?.family === 'built_in' ? readMachineAccessApprovalPrincipal(parsedApproval.request) : undefined, [parsedApproval]);
+    const { name: shareRecipientName } = useApprovalPrincipalName(shareRecipient, serverId || null);
     const syncConflict = parsedApproval?.family === 'built_in' ? readWorkspaceSyncConflictReview(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
@@ -278,6 +283,7 @@ export const ApprovalInboxCard = React.memo(
       draft?.firstLine,
       syncConflict?.consequence,
       // One Session can wait on several requests with the same title and source: what each is about comes first.
+      shareRecipientName,
       lead !== title ? lead : null,
       source,
       proposalFacts,
@@ -318,7 +324,7 @@ export const ApprovalInboxCard = React.memo(
       : failed ? formatApprovalStatusLabel('failed') : viewerDecision.statusLabel;
     // A failed step says why (or that it failed, when no reason was recorded), what it was about and who asked.
     // What helps a decision (which kind of step, whether it can be undone) is over.
-    const failedAbout = [lead !== title ? lead : null, source, homeFact].filter(isFact);
+    const failedAbout = [shareRecipientName, lead !== title ? lead : null, source, homeFact].filter(isFact);
     const facts = waitingForApp ? [statusLabel, ...distinguishingFacts]
       : failed ? [(failureReason ?? statusLabel).replace(/\.\s*$/u, ''), ...failedAbout] : distinguishingFacts;
     const accessibilityLabel = joinHappierFacts(

@@ -43,6 +43,7 @@ import { describeApprovalActionFields, getApprovalFieldValues, readMaintenanceAp
     type ApprovalActionReference, type SettledSessionTeamApproval } from '@happier-dev/protocol/actions/actionApprovalPresentation';
 import { resolveActionConfirmVerb, resolveActionSummary, resolveActionTitle, resolveApprovalPhrase, resolveBotDraftActionTitle } from '@/text/actionTitles';
 import { formatFieldChoice } from './approvalFieldValues';
+import { describeMachineAccessApproval, readMachineAccessApprovalLevel, type MachineAccessApprovalNames } from './machineAccessApproval';
 import { literalApprovalValue, readApprovalFieldLabel } from './approvalFieldRows';
 import { isWorkflowActionLiteralFieldV1 } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { getTranslationValue, t } from '@/text';
@@ -100,6 +101,8 @@ export type ActionApprovalPresentationInput = Readonly<{
     role?: RoleCatalogEntry | null;
     homeLayoutWidgets?: readonly string[];
     gatewayDestination?: string | null;
+    /** A sharing request's Machine and recipient, once read. */
+    machineAccessNames?: MachineAccessApprovalNames;
     sessionTeamName?: string | null;
     /** The target Machine's readable path form (home-relative), when the presenting app knows its home. */
     formatPath?: ((path: string) => string) | null;
@@ -177,7 +180,8 @@ function readGovernanceSummaryFromInput(spec: ReturnType<typeof getActionSpec>, 
 
 export type ApprovalSummaryInput = Readonly<{ actionId: string; actionArgs: unknown; status?: ApprovalRequest['status'];
     executionOriginV1?: StoredApprovalRequestV2['executionOriginV1']; execution?: ApprovalRequest['execution'];
-    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[] }>;
+    approval?: ApprovalRequest['approval']; heldByProvider?: boolean; signInPurposes?: readonly string[];
+    machineAccessNames?: MachineAccessApprovalNames }>;
 
 export function readCarriedApprovalSummary(preview: unknown): string | null {
     const { summary } = readRecord(preview);
@@ -199,6 +203,8 @@ function readApprovalCommandStart(request: Readonly<{ actionId: string; actionAr
 export function readApprovalLead(request: Pick<ApprovalRequest, 'actionId' | 'actionArgs' | 'preview' | 'status'>): string | null {
     const command = readApprovalCommandStart(request);
     if (command) return command;
+    const accessLevel = readMachineAccessApprovalLevel(request);
+    if (accessLevel) return accessLevel;
     const actionId = ActionIdSchema.safeParse(request.actionId);
     const paths = actionId.success ? getActionSpec(actionId.data).approvalPresentation?.leadInputPaths : undefined;
     if (!paths) return null;
@@ -768,7 +774,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
         }) : null;
     const detectedProvider = spec.id === 'providers.connections.enable_detected' ? readShownDetectedProviderV1(input.preview) : null;
     const detectedQuestion = detectedProvider ? t('settingsProvidersCollection.connectDetectedQuestion', detectedProvider) : null;
-    const visibleSummary = syncConflict?.summary ?? serviceShare?.summary ?? addressQuestion ?? gatewayMove ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
+    const visibleSummary = syncConflict?.summary ?? serviceShare?.summary ?? describeMachineAccessApproval(input) ?? addressQuestion ?? gatewayMove ?? detectedQuestion ?? (spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? [t('settingsAccount.deviceSignIns.logoutConsequence'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'account.credentials.forgetAll' ? [t('settingsAccount.forgetAllCredentialsSubtitle'), keyLoss].filter(Boolean).join('\n\n')
         : spec.id === 'home.accounts.disable' ? t('homeGovernance.disableBody')
