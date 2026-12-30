@@ -817,7 +817,8 @@ export const english = {
             saved: 'Saved',
             memberDefaults: {
                 title: "Defaults for members",
-                description: "New sessions start with these. Members can change anything that isn’t fixed.",
+                description: "New sessions start with these; members can change them.",
+                descriptionSomeFixed: "New sessions start with these. Members can change anything that isn’t fixed.",
                 readOnlyTeam: 'Only people who manage this Team’s settings can change these.',
                 readOnlyGroup: "Only people who manage this Group can change these.",
                 machine: "Machine",

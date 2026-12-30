@@ -12,7 +12,12 @@ export type LeveledSettingWords<Value> = Readonly<{
     field: (value: Value) => string;
     short: (value: Value) => string;
     figure?: (value: Value) => Readonly<{ amount: string; unit: string }> | null;
+    /** Only a setting that waits: how long Happier waits with this value. Null while it never does. */
+    waits?: (value: Value) => string | null;
 }>;
+
+/** Your own choice, wherever you made it. */
+export const isOwnLeveledSettingSource = (source: Source): boolean => source === 'member' || source === 'personal-project';
 
 function ownerName(source: Source, names: LeveledSettingNames): string {
     if (source === 'team') return names.teamName ?? t('leveledSettings.place.team');
@@ -46,7 +51,7 @@ export function describeLeveledSettingSource(counts: LeveledSettingDecisionV1<un
     }
 }
 
-/** The way back names what returns. `value` is already short; words such as Never stand in quotes. */
+/** The way back names what returns. `value` is already short. */
 export function describeLeveledSettingReturn(source: Source, value: string, names: LeveledSettingNames): string {
     const said = /^\d/.test(value) ? value : t('leveledSettings.quoted', { value });
     switch (source) {
@@ -58,26 +63,46 @@ export function describeLeveledSettingReturn(source: Source, value: string, name
     }
 }
 
-/** One sentence: why this value counts here. */
+/** One sentence: why this value counts here, in the words of the places that chose something. */
 export function describeWhyLeveledSettingCounts(input: Readonly<{
-    counts: LeveledSettingDecisionV1<unknown>; value: string | null; names: LeveledSettingNames; sources: readonly Source[];
+    counts: LeveledSettingDecisionV1<unknown>; names: LeveledSettingNames;
+    /** The value that counts, in its short words. */
+    value: string | null;
+    /** The places whose values it beats. */
+    sources: readonly Source[];
+    /** How long Happier waits without your own choice, when nobody else chose anything. */
+    waitsWithout?: string | null;
+    /** How many Groups want different things. */
+    apart?: number;
 }>): string {
-    const { counts, names, sources } = input;
-    const mineWaits = sources.some(source => source === 'member' || source === 'personal-project');
-    if (counts.lock) return t(mineWaits ? 'leveledSettings.why.fixedMineWaits' : 'leveledSettings.why.fixed', { name: counts.lock.organization });
+    const { counts, names, sources, value } = input;
+    const mineWaits = sources.some(isOwnLeveledSettingSource);
+    const name = counts.lock?.organization ?? ownerName(counts.source, names);
+    if (counts.lock) {
+        if (counts.source === 'team') return t(mineWaits ? 'leveledSettings.why.fixedMineWaits' : 'leveledSettings.why.fixed', { name });
+        if (sources.includes('team')) return t('leveledSettings.why.fixedByCompanyTeam', { name, team: ownerName('team', names) });
+        return t(mineWaits ? 'leveledSettings.why.fixedByCompanyMineWaits' : 'leveledSettings.why.fixedByCompany', { name });
+    }
     if (counts.status !== 'available') return t('leveledSettings.why.unreadable');
-    if (counts.groupConflict && counts.source !== 'member' && counts.source !== 'personal-project' && counts.source !== 'project') {
-        return t('leveledSettings.why.groupsDisagree');
+    if (counts.groupConflict && counts.source !== 'project') {
+        const count = input.apart ?? 2;
+        if (isOwnLeveledSettingSource(counts.source)) return t('leveledSettings.why.groupsYours', { count });
+        return counts.source === 'default' ? t('leveledSettings.why.groupsUntilYouHappier', { count })
+            : t('leveledSettings.why.groupsUntilYou', { count, name });
     }
     const project = names.projectName ?? t('leveledSettings.place.project');
     switch (counts.source) {
         case 'default': return t('leveledSettings.why.nobody');
-        case 'member': return sources.includes('team')
-            ? t('leveledSettings.why.mineBeforeTeam', { name: ownerName('team', names) }) : t('leveledSettings.why.mine');
-        case 'personal-project': return t('leveledSettings.why.mineOnlyIn', { project });
-        case 'project': return mineWaits && input.value
-            ? t('leveledSettings.why.projectBeforeMine', { project, value: /^\d/.test(input.value) ? input.value : t('leveledSettings.quoted', { value: input.value }) })
-            : t('leveledSettings.why.project', { project });
-        default: return t('leveledSettings.why.suggested', { name: ownerName(counts.source, names) });
+        case 'member':
+            if (sources.includes('team')) return t('leveledSettings.why.mineBeforeTeam', { name: ownerName('team', names) });
+            return input.waitsWithout ? t('leveledSettings.why.mineWithout', { value: input.waitsWithout }) : t('leveledSettings.why.mine');
+        case 'personal-project': return t(sources.includes('project') ? 'leveledSettings.why.mineOnlyInProject' : 'leveledSettings.why.mineOnlyIn', { project });
+        case 'project':
+            // A number is the project's own; other words read badly inside the sentence, so it is its choice.
+            if (value && /^\d/.test(value)) return t(mineWaits ? 'leveledSettings.why.projectBeforeMineValue' : 'leveledSettings.why.projectBeforeRestValue', { project, value });
+            return t(mineWaits ? 'leveledSettings.why.projectBeforeMine' : 'leveledSettings.why.projectBeforeRest', { project });
+        case 'team': return t('leveledSettings.why.suggested', { name });
+        case 'group': return t('leveledSettings.why.group');
+        default: return t('leveledSettings.why.suggestedToYou', { name });
     }
 }

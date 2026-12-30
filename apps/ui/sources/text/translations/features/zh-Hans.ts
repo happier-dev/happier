@@ -21323,7 +21323,8 @@ const simplifiedChinese: TeamsTranslationRoot = {
             saved: '已保存',
             memberDefaults: {
                 title: "成员默认值",
-                description: "新会话会以这些设置开始。未固定的内容，成员可以更改。",
+                description: "新会话会以这些设置开始；成员可以更改。",
+                descriptionSomeFixed: "新会话会以这些设置开始。未固定的内容，成员可以更改。",
                 readOnlyTeam: "只有管理此团队设置的人可以更改。",
                 readOnlyGroup: "只有管理此群组的人可以更改。",
                 machine: "机器",

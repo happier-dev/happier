@@ -1,0 +1,115 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resolveLeveledSettingV1, type LeveledSettingDecisionV1 } from '@happier-dev/protocol/teams/managedDefaults';
+
+import { renderScreen, standardCleanup } from '@/dev/testkit';
+import type { LeveledSettingState } from '@/hooks/settings/useLeveledSetting';
+
+import { HELPER_QUIET_REPORT_OPTIONS, helperQuietReportWords, type HelperQuietReportChoice } from './helperQuietReportWords';
+import { LeveledSettingPlacesContext, type LeveledSettingPlaces } from './leveledSettingPlaces';
+import { LeveledSettingRow } from './LeveledSettingRow';
+
+const id = 'coordinationHelperQuietReport';
+type State = LeveledSettingState<typeof id>;
+type Source = State['candidates'][number]['source'];
+type Counts = LeveledSettingDecisionV1<HelperQuietReportChoice>;
+
+afterEach(() => { standardCleanup(); });
+
+const shipped = resolveLeveledSettingV1({ id });
+const after = (afterMinutes: number | null) => ({ afterMinutes });
+const chose = (source: Source, afterMinutes: number | null) => ({ source, names: {}, value: after(afterMinutes) });
+
+/** A row whose places chose the given values; the first one counts unless `counts` says otherwise. */
+async function renderRow(candidates: State['candidates'], options: Readonly<{ counts?: Partial<Counts>; next?: Counts; places?: LeveledSettingPlaces; canEdit?: boolean; own?: State['own']; shared?: boolean }> = {}) {
+    const first = candidates[0];
+    const counts = { status: 'available', source: first?.source ?? 'default', value: first && 'value' in first ? first.value : after(10),
+        lock: null, groupConflict: false, ...options.counts } as Counts;
+    const setFixed = async () => {};
+    const screen = await renderScreen(<LeveledSettingPlacesContext.Provider value={options.places ?? {}}>
+        <LeveledSettingRow testID="row" title="Quiet helper" subtitle="Helper" options={HELPER_QUIET_REPORT_OPTIONS} words={helperQuietReportWords} shared={options.shared}
+            state={{ status: 'ready', own: options.own ?? { state: 'unset' }, counts, next: options.next ?? shipped, candidates: [...candidates, chose('default', 10)],
+                names: { projectName: 'shop', teamName: 'Little Kiln' }, lock: counts.lock, canEdit: options.canEdit ?? true, binding: options.shared ? { fixed: true, setFixed } : null,
+                saving: false, failure: null, choose: async () => {}, reset: async () => {}, retry: async () => {} }} />
+    </LeveledSettingPlacesContext.Provider>);
+    return screen;
+}
+
+type Screen = Awaited<ReturnType<typeof renderRow>>;
+async function openWhy(screen: Screen) {
+    await screen.pressByTestIdAsync('row.source');
+    // The sheets lie down once their width is known.
+    const sheets = screen.findByTestId('row.sheets');
+    await act(async () => { sheets?.props.onLayout?.({ nativeEvent: { layout: { width: 664, height: 150, x: 0, y: 0 } } }); });
+}
+const SHEETS = ['personal-project', 'project', 'member', 'group', 'group-0', 'group-1', 'team', 'default'];
+const lying = (screen: Screen) => SHEETS.filter(key => screen.findByTestId(`row.sheets.${key}`) !== null);
+
+describe('the way to where the value that counts can be changed', () => {
+    it('opens the shared part for a person who may change it', async () => {
+        const openShared = vi.fn();
+        const screen = await renderRow([chose('project', 5), chose('member', 20)], { places: { openShared } });
+        await openWhy(screen);
+        expect(screen.findByTestId('row.useMine')).toBeTruthy();
+        await screen.pressByTestIdAsync('row.openShared');
+        expect(openShared).toHaveBeenCalledOnce();
+    });
+
+    it('offers nothing to a person who may not, or where their own value counts', async () => {
+        const member = await renderRow([chose('project', 5), chose('member', 20)]);
+        await openWhy(member);
+        expect(member.findByTestId('row.openShared')).toBeNull();
+        await member.unmount();
+
+        const mine = await renderRow([chose('personal-project', 5), chose('project', 20)], { places: { openShared: () => {} }, own: { state: 'chosen', value: after(5) } });
+        await openWhy(mine);
+        expect(mine.findByTestId('row.back')).toBeTruthy();
+        expect(mine.findByTestId('row.openShared')).toBeNull();
+    });
+
+    it('opens the Team’s page when the Team fixed the value', async () => {
+        const openTeam = vi.fn();
+        const fixed = { counts: { lock: { organization: 'Little Kiln' } }, canEdit: false };
+        const screen = await renderRow([chose('team', 15), chose('member', 20)], { ...fixed, places: { openTeam } });
+        await openWhy(screen);
+        await screen.pressByTestIdAsync('row.openTeam');
+        expect(openTeam).toHaveBeenCalledOnce();
+        expect(screen.findByTestId('row.useMine')).toBeNull();
+        await screen.unmount();
+
+        const member = await renderRow([chose('team', 15), chose('member', 20)], fixed);
+        await openWhy(member);
+        expect(member.findByTestId('row.openTeam')).toBeNull();
+    });
+});
+
+describe('the sheets', () => {
+    it('shows the same choice of yours once', async () => {
+        const screen = await renderRow([chose('personal-project', 5), chose('member', 5)]);
+        await openWhy(screen);
+        expect(lying(screen)).toEqual(['member', 'default']);
+        await screen.unmount();
+
+        const two = await renderRow([chose('personal-project', 5), chose('member', 20)]);
+        await openWhy(two);
+        expect(lying(two)).toEqual(['personal-project', 'member', 'default']);
+    });
+
+    it('sets Groups that disagree aside and shows Groups that agree once', async () => {
+        const apart = await renderRow([chose('group', 5), chose('group', 20)], { counts: { source: 'default', value: after(10), groupConflict: true } });
+        await openWhy(apart);
+        expect(lying(apart)).toEqual(['group-0', 'group-1', 'default']);
+        await apart.unmount();
+
+        const agreed = await renderRow([chose('member', 5), chose('group', 20), chose('group', 20)]);
+        await openWhy(agreed);
+        expect(lying(agreed)).toEqual(['member', 'group', 'default']);
+    });
+});
+
+it('gives a value nobody can change here no button to press', async () => {
+    const screen = await renderRow([chose('team', 15)], { shared: true, canEdit: false, own: { state: 'chosen', value: after(15) } });
+    expect(screen.findByTestId('row')?.props.onPress).toBeUndefined();
+    expect(screen.findByTestId('row.binding')?.props.onPress).toBeUndefined();
+});

@@ -1207,7 +1207,7 @@ describe('TeamSettingsScreen defaults for members', () => {
         const screen = await renderNewMembers(serverId);
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const quietMenu = () => screen.findAllByType(DropdownMenu).find(node =>
-            node.props.itemTrigger?.itemProps?.testID === quietReportRow);
+            node.props.items.some((item: { testID?: string }) => item.testID === `${quietReportRow}:5`));
         await waitForTestId(screen, quietReportRow);
         await vi.waitFor(() => expect(quietMenu()).toBeDefined());
         await act(async () => quietMenu()!.props.onSelect('5'));
@@ -1356,8 +1356,27 @@ describe('TeamSettingsScreen defaults for members', () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         expect(screen.getTextContent(screen.findByTestId(quietReportRow)!)).toContain(t('leveledSettings.quiet.never'));
         expect(screen.findAllByType(DropdownMenu).some(node =>
-            node.props.itemTrigger?.itemProps?.testID === quietReportRow)).toBe(false);
+            node.props.items.some((item: { testID?: string }) => item.testID === `${quietReportRow}:5`))).toBe(false);
         expect(harness.requestsFor(TEAM_POLICY_PATH)).toHaveLength(0);
+    });
+
+    it.each([
+        ['nothing', undefined, 'teams.settings.memberDefaults.description'],
+        ['one value', { coordinationHelperQuietReport: { afterMinutes: 15 } }, 'teams.settings.memberDefaults.descriptionSomeFixed'],
+    ] as const)('says what members can change when the Team fixed %s', async (_fixed, fixedSettings, sentence) => {
+        const serverId = await addHomeWithTeam(teamSummaryFixture({
+            capabilities: teamCapabilitiesFixture({ manageSettings: true }),
+            policy: teamPolicyFixture({
+                managedDefaultsStatus: 'available',
+                managedDefaults: { team: { ...(fixedSettings ? { fixedSettings } : {}) }, groups: {} },
+            }),
+        }));
+
+        const screen = await renderNewMembers(serverId);
+        await waitForTestId(screen, 'team-new-members-defaults');
+        const { ItemGroup } = await import('@/components/ui/lists/ItemGroup');
+        const group = screen.findAllByType(ItemGroup).find(node => node.props.testID === 'team-new-members-defaults');
+        expect(group?.props.description).toBe(sentence);
     });
 
     it('says where Groups disagree, as the precedence reader decides it', async () => {

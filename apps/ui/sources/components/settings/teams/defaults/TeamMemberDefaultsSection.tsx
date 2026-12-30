@@ -242,7 +242,9 @@ function TeamScopeDefaults(props: TeamScopeDefaultsProps) {
     };
 
     const description = [
-      t('teams.settings.memberDefaults.description'),
+      // What the Team fixed holds in its Groups too.
+      t(Object.keys(stored?.team.fixedSettings ?? {}).length > 0
+        ? 'teams.settings.memberDefaults.descriptionSomeFixed' : 'teams.settings.memberDefaults.description'),
       access.editable
         ? null
           : access.reason === 'team' && !home && !('readOnlyReasonOnPage' in props && props.readOnlyReasonOnPage)

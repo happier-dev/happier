@@ -21383,7 +21383,8 @@ const japanese: TeamsTranslationRoot = {
             saved: '保存しました',
             memberDefaults: {
                 title: "メンバーの既定値",
-                description: "新しいセッションはこの設定で始まります。固定されていないものはメンバーが変更できます。",
+                description: "新しいセッションはこの設定で始まります。メンバーは変更できます。",
+                descriptionSomeFixed: "新しいセッションはこの設定で始まります。固定されていないものはメンバーが変更できます。",
                 readOnlyTeam: "このチームの設定を管理する人だけが変更できます。",
                 readOnlyGroup: "このグループを管理する人だけが変更できます。",
                 machine: "マシン",

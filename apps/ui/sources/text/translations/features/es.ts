@@ -21382,7 +21382,8 @@ const spanish: TeamsTranslationRoot = {
             saved: 'Guardado',
             memberDefaults: {
                 title: "Valores predeterminados para miembros",
-                description: "Las sesiones nuevas empiezan con estos valores. Los miembros pueden cambiar todo lo que no esté fijado.",
+                description: "Las sesiones nuevas empiezan con estos valores; los miembros pueden cambiarlos.",
+                descriptionSomeFixed: "Las sesiones nuevas empiezan con estos valores. Los miembros pueden cambiar todo lo que no esté fijado.",
                 readOnlyTeam: "Solo quien gestiona la configuración de este equipo puede cambiarlos.",
                 readOnlyGroup: "Solo quien gestiona este grupo puede cambiarlos.",
                 machine: "Máquina",

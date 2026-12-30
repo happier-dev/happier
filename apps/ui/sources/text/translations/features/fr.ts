@@ -21520,7 +21520,8 @@ const french: TeamsTranslationRoot = {
             saved: 'Enregistré',
             memberDefaults: {
                 title: "Valeurs par défaut des membres",
-                description: "Les nouvelles sessions démarrent avec ces valeurs. Les membres peuvent changer tout ce qui n’est pas fixé.",
+                description: "Les nouvelles sessions démarrent avec ces valeurs ; les membres peuvent les changer.",
+                descriptionSomeFixed: "Les nouvelles sessions démarrent avec ces valeurs. Les membres peuvent changer tout ce qui n’est pas fixé.",
                 readOnlyTeam: "Seules les personnes qui gèrent les réglages de cette équipe peuvent les changer.",
                 readOnlyGroup: "Seules les personnes qui gèrent ce groupe peuvent les changer.",
                 machine: "Machine",

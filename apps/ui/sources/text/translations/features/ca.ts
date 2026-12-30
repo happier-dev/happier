@@ -21460,7 +21460,8 @@ const catalan: TeamsTranslationRoot = {
             saved: 'Desat',
             memberDefaults: {
                 title: "Valors per defecte per als membres",
-                description: "Les sessions noves comencen amb aquests valors. Els membres poden canviar tot el que no estigui fixat.",
+                description: "Les sessions noves comencen amb aquests valors; els membres els poden canviar.",
+                descriptionSomeFixed: "Les sessions noves comencen amb aquests valors. Els membres poden canviar tot el que no estigui fixat.",
                 readOnlyTeam: "Només qui gestiona la configuració d’aquest equip pot canviar-los.",
                 readOnlyGroup: "Només qui gestiona aquest grup pot canviar-los.",
                 machine: "Màquina",

@@ -45,6 +45,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
         <ItemList ref={popoverBoundaryRef} style={{ paddingTop: 0 }}>
             <SettingsPageHeader description={t('settingsCoordination.pageDescription')} />
             <ShowCoordinatorsGroup />
+            <LeveledSettingPlaceLinks testID="settings-coordination-place" />
             <WhileAgentsWorkGroup popoverBoundaryRef={popoverBoundaryRef} />
             <NewCoordinatorsGroup popoverBoundaryRef={popoverBoundaryRef} />
             <CoordinationFollowPreferences popoverBoundaryRef={popoverBoundaryRef} />
@@ -53,7 +54,7 @@ export const CoordinationSettingsView = React.memo(function CoordinationSettings
     );
 });
 
-/** Where else these settings live: the session list narrowed to coordinators, and the Project's and Teams' own values. */
+/** The session list narrowed to coordinators. */
 function ShowCoordinatorsGroup() {
     const { theme } = useUnistyles();
     const router = useRouter();
@@ -72,7 +73,6 @@ function ShowCoordinatorsGroup() {
                 showChevron
                 onPress={showCoordinators}
             />
-            <LeveledSettingPlaceLinks testID="settings-coordination-place" />
         </ItemGroup>
     );
 }
