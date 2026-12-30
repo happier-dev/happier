@@ -27,6 +27,7 @@ import {
     WorkflowInvocationListResultV1Schema, WorkflowRunGetResultV1Schema, prepareCanvasDiscussionMutationV1, type PluginAccountActionContext,
 } from '@happier-dev/plugin-sdk/actions';
 import { executeCanvasEditDecisionV1, resolveConfiguredWidgetInputs } from '../../../../../apps/cli/src/plugins/testkit/pluginHostContracts.testkit.js';
+import { createPluginDeviceState } from '../../../../../apps/ui/sources/components/plugins/surfaces/pluginDeviceState';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowContextInputsV1 } from '@happier-dev/protocol/workflows/workflowStartPreparationV1';
 import { materializeWorkflowStepInput } from '../../../../../apps/cli/src/daemon/workflows/input.js';
@@ -2695,6 +2696,75 @@ describe('Design Panel journeys from the mounted card', () => {
         }
         return { element, close, click, pick };
     }
+
+    async function createVisitorBuildFixture() {
+        const home = await createDesignMixFixture({ targetSession });
+        onTestFinished(home.dispose);
+        const first = pinned('first');
+        const result = { variants: [{
+            index: 0, status: 'completed', results: { variant: { variant: { ...first.ref, revision: first.revision }, frameIds: [frameId] } },
+        }] };
+        const visitorTest = { key: 'checkout_delivery', reach: 'page', pageAddress: 'https://storefront.example/checkout',
+            environment: { serverId: targetSession.serverId, projectSourceId: 'storefront', environmentId: 'checkout-production' } };
+        const values = new Map<string, string>();
+        const handleDeviceState = createPluginDeviceState({
+            getString: key => values.get(key),
+            set: (key, value) => { values.set(key, value); },
+            delete: key => { values.delete(key); },
+        }, [scoped.serverId, scoped.accountId, DESIGN_PLUGIN_ID], DESIGN_PANEL_CARD_ID);
+        return { home, result, visitorTest, handleDeviceState };
+    }
+
+    it('shows and sends Release when the Page save is still settling', async () => {
+        const { home, result, visitorTest, handleDeviceState } = await createVisitorBuildFixture();
+        const pageAcknowledgement = Promise.withResolvers<void>();
+        let pageWritePending = false;
+        const hostApi: Parameters<typeof mountJourney>[1] = {
+            async deviceState(request) {
+                const response = handleDeviceState(request);
+                if (request.operation === 'update') {
+                    if (request.set?.visitorReach === 'page') {
+                        pageWritePending = true;
+                        await pageAcknowledgement.promise;
+                        pageWritePending = false;
+                    } else if (request.set?.visitorReach === 'release' && pageWritePending) {
+                        // Hold both replies behind Page so the host acknowledges them in request order.
+                        await pageAcknowledgement.promise;
+                    }
+                }
+                return response;
+            },
+            executeAction: (async (id: string, input: unknown) => {
+                if (id === WORKFLOW_RUN_GET_ACTION_ID_V1) return get({ finished: true, inputs: { visitorTest }, output: result });
+                if (id === DESIGN_ACTION_IDS.settings) return { preferences: {} };
+                if (id === DESIGN_ACTION_IDS.mixHandoff) return home.invoke(id, input as Parameters<typeof home.invoke>[1]);
+                return home.executeNative(id, input);
+            }) as NonNullable<Parameters<typeof mountJourney>[1]['executeAction']>,
+        };
+        let panel = await mountJourney(runId, hostApi);
+        const chooseReach = async (choice: 'page' | 'release') => {
+            await panel.click('Change');
+            const radios = panel.element.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]');
+            await act(async () => radios[choice === 'page' ? 0 : 1]!.click());
+        };
+        await chooseReach('page');
+        expect(pageWritePending).toBe(true);
+        await chooseReach('release');
+        expect(pageWritePending).toBe(true);
+        await act(async () => pageAcknowledgement.resolve());
+        await panel.click('Change');
+        const [page, release] = panel.element.querySelectorAll('[role="menuitemradio"]');
+        expect.soft(page?.getAttribute('aria-checked')).toBe('false');
+        expect.soft(release?.getAttribute('aria-checked')).toBe('true');
+
+        await panel.click('Build this');
+        expect(home.messageWrites).toHaveLength(1);
+        expect(await deliveredFrame(home)).toMatchObject({ reach: 'release' });
+        expect.soft(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
+        await act(async () => panel.close());
+        panel = await mountJourney(runId, hostApi);
+        expect(panel.element.querySelector('button[aria-label="Change"]')).toBeNull();
+    });
 
     it('retains the original Panel Mix selection across a Details launch and reopen', async () => {
         const native = await createDesignMixFixture({ targetSession });
