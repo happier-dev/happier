@@ -1,3 +1,4 @@
+import { invalidateProcessLaunchDiscovery } from '@/processes/launchNotification';
 import type { ChildExit } from '../sessions/onChildExited';
 import type { TrackedSession } from '../types';
 import type { LocalSessionHostEndResult } from '@/session/transport/rpc/localSessionRpcChannel';
@@ -32,6 +33,7 @@ export async function requestHostedStop(
   if (tracked.stopRequestedAtMs === undefined) {
     tracked.stopRequestedAtMs = Date.now();
     provisionalHostedStopCounts.set(tracked, 0);
+    invalidateProcessLaunchDiscovery();
   }
   const count = provisionalHostedStopCounts.get(tracked);
   if (count === undefined) return await request();
@@ -50,6 +52,7 @@ export async function requestHostedStop(
       } else if (pending === 1) {
         provisionalHostedStopCounts.delete(tracked);
         delete tracked.stopRequestedAtMs;
+        invalidateProcessLaunchDiscovery();
       } else {
         provisionalHostedStopCounts.set(tracked, pending - 1);
       }

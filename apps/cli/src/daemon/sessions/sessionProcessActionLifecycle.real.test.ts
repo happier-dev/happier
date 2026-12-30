@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { MachineResourcesPolicyV1Schema } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { captureProcessTree, terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { createMachineVitalsSampler } from '@/daemon/vitals/createMachineVitalsSampler';
+import { emptyVitalsHistoryStore } from '@/daemon/vitals/history/emptyVitalsHistoryStore.testkit';
+import { createMachineProcessesView } from '../processes/view/createMachineProcessesView';
+import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
+import { hostedSessionFixture } from '../testkit/hostedSession.testkit';
 import { createSessionRunnerRespawnManager } from '../processSupervision/sessionRunnerRespawn';
 import type { TrackedSession } from '../types';
 import { createStopSession } from './stopSession';
+import { waitForTrackedRunnerProcessesExit } from './waitForTrackedRunnerProcessesExit';
 import { createSessionProcessActionLifecycle } from './sessionProcessActionLifecycle';
-import { createOnChildExited } from './onChildExited';
+import { createOnChildExited, type ChildExit } from './onChildExited';
+import { writeSessionMarker } from '../sessionRegistry';
 import { createProcessActionExecutor } from '../processes/actions/processActionExecutor';
 import { createProcessOwnershipRuntime } from '../processes/ownership/processOwnershipRuntime';
 import { listHappierProcessRoots } from '../processes/roots/listHappierProcessRoots';
@@ -18,9 +26,107 @@ import { createEndOwnerRemainder } from '../processes/endOwnerRemainder';
 import { createLeftBehindPass } from '../processes/leftBehind/leftBehindPass';
 import type { HappierProcessRoot } from '../processes/ownership/types';
 import { createSessionStopOperationBarrier } from './sessionStopOperationBarrier';
-import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import { legacyPidSessionTrackingKey, mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 describe.skipIf(process.platform === 'win32')('native Session process Action intent', () => {
+  it('publishes a confirmed Stop of one command in a live shared session host', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'native-hosted-process-stop-' }, async ({ homeDir }) => {
+      const host = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'],
+        { detached: true, stdio: 'ignore' });
+      const hostExit = once(host, 'exit');
+      try {
+        await once(host, 'spawn');
+        const capture = await captureProcessTree({ pid: host.pid! });
+        if (capture.status !== 'ok') throw new Error(`fixture capture unavailable: ${capture.reason}`);
+        const nativeHost = capture.capturedTargets.find(row => row.pid === host.pid)!;
+        const targetId = 'stop-this-command';
+        const peerId = 'keep-this-command';
+        const accepted = Promise.withResolvers<void>();
+        const observed = Promise.withResolvers<void>();
+        let reportedExit: ChildExit | undefined;
+        // The local host transport acknowledges one command's End before its exit observer settles.
+        const hosted = { ...hostedSessionFixture({
+          end: async () => { accepted.resolve(); return { status: 'termination_requested' }; },
+          observed: observed.promise,
+          hasReportedCommandEnd: () => reportedExit !== undefined,
+        }), readReportedExit: () => reportedExit };
+        const tracked: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: nativeHost.pid,
+          processStartTimeMs: nativeHost.start.startTimeMs, startedBy: 'daemon', happySessionId: targetId,
+          hostedSession: hosted };
+        await writeSessionMarker({ ...tracked, happySessionId: targetId, cwd: homeDir });
+        const peer: TrackedSession = { ...tracked, trackingKey: mintSessionTrackingKey(), happySessionId: peerId,
+          hostedSession: hostedSessionFixture() };
+        const sessions = new Map([[tracked.trackingKey, tracked], [peer.trackingKey, peer]]);
+        const daemonScopeKey = resolveProcessOwnerScopeKey(homeDir);
+        const ownership = createProcessOwnershipRuntime({ daemonScopeKey,
+          listRoots: snapshot => listHappierProcessRoots({ snapshot, trackedSessions: sessions.values(), daemonScopeKey }) });
+        const leftBehind = createLeftBehindPass({ processOwnershipRuntime: ownership });
+        const sampler = createMachineVitalsSampler({ readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1,
+          monitoring: { mode: 'off', intervalMs: 2000 },
+        }), historyStore: emptyVitalsHistoryStore, readers: { read: async () => { throw new Error('Monitoring Off must not sample'); } } });
+        const requester = { accountId: 'owner', custodianAccountId: 'owner', isCustodian: true };
+        const requesterForOwner = () => ({ accountId: requester.accountId });
+        const allProcessesVisible = () => false;
+        const view = createMachineProcessesView({ processOwnershipRuntime: ownership, leftBehind, machineVitals: sampler,
+          platform: process.platform === 'darwin' ? 'darwin' : 'linux', allProcessesVisible, requesterForOwner });
+        const machineId = 'native-machine';
+        const read = async (sessionId: string, cursor?: string) => {
+          const result = await view.watchScoped({ machineId, serverId: 'home', kind: 'detail', sessionId, cursor }, requester);
+          if (!result.changed || result.answer.kind !== 'detail') throw new Error('Expected the scoped detail');
+          return { detail: result.answer, cursor: result.cursor };
+        };
+        const onExit = createOnChildExited({ trackedSessionsByKey: sessions, spawnResourceCleanupByKey: new Map(),
+          sessionAttachCleanupByKey: new Map(), getApiMachineForSessions: () => null,
+          deferUnpublishedExitToMarkerRecovery: true });
+        const lifecycle = createSessionProcessActionLifecycle({ trackedSessionsByKey: sessions,
+          registerPhysicalStopEffect: createSessionStopOperationBarrier().registerPhysicalStopEffect,
+          markStopRequested: () => {}, prepareStopIntent: async () => {}, endWaitingStart: async () => {},
+          stopSession: createStopSession({ trackedSessionsByKey: sessions, onChildExited: onExit,
+            waitForTrackedRunnersExit: ({ runners }) => waitForTrackedRunnerProcessesExit({ runners,
+              timeoutMs: configuration.daemonStopSessionWaitForExitMs,
+              pollIntervalMs: configuration.daemonStopSessionWaitForExitPollIntervalMs }) }) });
+        const actions = createProcessActionExecutor({ ownership, leftBehind, requesterForOwner, allProcessesVisible,
+          stopOwner: async (root, execution) => {
+            if (root.owner.kind !== 'session') throw new Error('Expected Stop to target a Session');
+            return await lifecycle.stopExactSession({ ...execution, sessionId: root.owner.sessionId, pid: root.pid, start: root.start });
+          } });
+        let stop: ReturnType<typeof actions.executeStop> | undefined;
+        try {
+          const { detail: before, cursor } = await read(targetId);
+          expect(before).toMatchObject({ state: 'live', total: { state: 'empty' },
+            sessionOwner: { state: 'running', hostedSession: true, members: [] } });
+          if (before.state !== 'live' || !before.sessionOwner?.root) throw new Error('Expected a stop target from Resources');
+          const { ref, level } = before.sessionOwner.root;
+          stop = actions.executeStop({ machineId, targets: [{ ref, expect: { level, owner: before.sessionOwner.owner } }] }, requester);
+          const acknowledged = await Promise.race([accepted.promise.then(() => 'accepted'), stop]);
+          expect(acknowledged).toBe('accepted');
+
+          expect.soft((await read(targetId, cursor)).detail).toMatchObject({ state: 'live', total: { state: 'empty' },
+            sessionOwner: { state: 'stopping', hostedSession: true, members: [] } });
+          expect((await read(peerId)).detail).toMatchObject({ state: 'live',
+            sessionOwner: { state: 'running', hostedSession: true, root: { ref } } });
+
+          reportedExit = { reason: 'process-exited', code: 0, signal: null, trackingKey: tracked.trackingKey };
+          await onExit(nativeHost.pid, reportedExit);
+          observed.resolve();
+          expect(await stop).toMatchObject({ status: 'ended' });
+          expect((await read(targetId)).detail).toMatchObject({ state: 'empty' });
+          expect((await read(peerId)).detail).toMatchObject({ state: 'live',
+            sessionOwner: { state: 'running', hostedSession: true, root: { ref } } });
+        } finally {
+          observed.resolve();
+          await stop;
+          view.dispose();
+          leftBehind.dispose();
+          await sampler.stop();
+        }
+      } finally {
+        await terminateProcessTree(host, { firstSignal: 'SIGKILL' });
+        await hostExit;
+      }
+    });
+  });
+
   it('lets the custodian kill a guest session through the real Action owner while actual exit retirement preserves final verification', async () => {
     const sessionId = `native-action-guest-${process.pid}`;
     const root = spawn(process.execPath, ['-e', `
