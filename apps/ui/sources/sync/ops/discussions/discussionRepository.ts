@@ -1068,15 +1068,14 @@ export function createDiscussionRepository(options: Readonly<{
         let newestHistorySeq = retained.newestHistorySeq;
         const received: DiscussionOpenedMessageV1[] = [];
         let rereadOlderPage = false;
-        // Locked content and open proposal dispositions can change without a new
-        // message sequence. Revisit their earliest retained row, even when it is
-        // older than the server's default tail page.
-        const firstMutableIndex = messages.findIndex((row) => row.content === null || row.docEditProposalDispositionV1?.state === 'open');
-        // A scoped root or exact focused row is not a history page. First load
-        // the ordinary tail, regardless of which isolated rows were opened.
-        let afterSeq = oldestHistorySeq === undefined ? undefined : firstMutableIndex >= 0
-            ? messages[firstMutableIndex]!.seq - 1
-            : newestHistorySeq;
+        // A scoped root or exact focused row does not establish a history cursor.
+        let afterSeq = oldestHistorySeq === undefined ? undefined : newestHistorySeq;
+        // Snapshot recovery already refreshes retained rows in the exact batch.
+        // Incremental refreshes still revisit content that can change in place.
+        if (oldestHistorySeq !== undefined && !snapshotRecovery) {
+            const firstMutable = messages.find((row) => row.content === null || row.docEditProposalDispositionV1?.state === 'open');
+            if (firstMutable) afterSeq = firstMutable.seq - 1;
+        }
         for (;;) {
             const announcedSeq = snapshot.threads[discussionId]?.summary?.messageSeq ?? 0;
             const outcome = await client.read(discussionId, afterSeq === undefined ? {} : { afterSeq }, signal);

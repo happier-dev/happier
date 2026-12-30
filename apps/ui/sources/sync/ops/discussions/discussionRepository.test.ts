@@ -6,7 +6,7 @@ import type {
     DiscussionOpenedMessageV1,
     DiscussionOpenedSummaryV1,
 } from '@happier-dev/protocol/discussions/actions';
-import { DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_DEFAULT_PAGE_SIZE_V1, DISCUSSION_MESSAGE_REACTIONS_ACCEPT_V1, DiscussionExactMessagesRequestV1Schema, type DiscussionMessagesResponseV1 } from '@happier-dev/protocol/discussions/api';
 import type { DiscussionDraftSubmission } from './discussionRepository';
 import { createDiscussionMessageRefV1 } from '@happier-dev/protocol/discussions/messageRefs';
 import { DiscussionListResultV1Schema, DiscussionDetailsResultV1Schema,
@@ -340,6 +340,68 @@ it.each(['remove', 'add'] as const)('reopens a Discussion after a reply and an o
     } finally {
         leaveDetail();
         leaveList();
+        repository.clear();
+    }
+});
+
+it('reopens with one incremental page and one exact batch of retained replies even with an open proposal', async () => {
+    const id = 'discussion-a';
+    const pageSize = DISCUSSION_DEFAULT_PAGE_SIZE_V1;
+    const proposalSeq = 2 * pageSize + 1;
+    const proposal = { ...storedProposalMessage(id, proposalSeq), docEditProposalDispositionV1: { state: 'open' as const } };
+    const rows: DiscussionMessagesResponseV1['messages'] = Array.from({ length: 4 * pageSize }, (_, index) =>
+        index + 1 === proposalSeq ? proposal : storedMessage(id, index + 1));
+    const messagePages: string[] = [];
+    const exactTargets: string[][] = [];
+    const repository = createDiscussionRepository({ scope, address, client: httpClient(async (path, init) => {
+        const url = new URL(path, 'https://home.invalid');
+        const discussion = { ...storedSummary(id), messageSeq: rows.length };
+        if (url.pathname === `/v1/discussions/${id}`) return response({ discussion });
+        if (url.pathname === '/v1/discussions/messages/read') {
+            const { messages } = DiscussionExactMessagesRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            const targets = messages.map(row => row.messageId);
+            exactTargets.push(targets);
+            const { encryptionMode, keyReadiness, dataEncryptionKey, taskKey, titleContent } = discussion;
+            return response({ discussions: [{ discussionId: id, titleContent,
+                keyContext: { encryptionMode, keyReadiness, dataEncryptionKey, taskKey },
+                messages: rows.filter(row => targets.includes(row.id)),
+            }] });
+        }
+        expect(url.pathname).toBe(`/v1/discussions/${id}/messages`);
+        messagePages.push(url.search);
+        const after = url.searchParams.get('afterSeq');
+        const before = url.searchParams.get('beforeSeq');
+        const messages = after !== null ? rows.filter(row => row.seq > Number(after)).slice(0, pageSize)
+            : rows.filter(row => before === null || row.seq < Number(before)).slice(-pageSize);
+        return messagePageResponse(init, discussion, { messages, hasMoreOlder: (messages[0]?.seq ?? 1) > 1, messageSeq: rows.length });
+    }) });
+    let close = repository.mount({ discussionId: id });
+    const thread = () => repository.getSnapshot().threads[id]!;
+    try {
+        await repository.refreshDiscussion(id);
+        await repository.loadOlderMessages(id);
+        const retainedIds = rows.slice(2 * pageSize).map(row => row.id);
+        expect(thread().messages.map(row => row.id)).toEqual(retainedIds);
+        expect(thread().hasMoreOlder).toBe(true);
+        expect(thread().messages[0]?.docEditProposalDispositionV1).toEqual({ state: 'open' });
+        close();
+        const decided = { state: 'declined' as const, decidedBy: { accountId: scope.accountId, atMs: 42 } };
+        rows[proposalSeq - 1] = { ...proposal, docEditProposalDispositionV1: decided };
+        const latest = storedMessage(id, rows.length + 1);
+        rows.push(latest);
+        messagePages.length = 0;
+        exactTargets.length = 0;
+
+        close = repository.mount({ discussionId: id });
+        await repository.refreshDiscussion(id);
+
+        expect(thread().messages.map(row => row.id)).toEqual([...retainedIds, latest.id]);
+        expect(thread().messages[0]?.docEditProposalDispositionV1).toEqual(decided);
+        expect(thread().hasMoreOlder).toBe(true);
+        expect.soft(messagePages).toEqual([`?afterSeq=${4 * pageSize}`]);
+        expect(exactTargets).toEqual([retainedIds]);
+    } finally {
+        close();
         repository.clear();
     }
 });

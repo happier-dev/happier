@@ -49,7 +49,7 @@ it('publishes an Account accessibility change when the participant and grant row
         .toBe('former');
 });
 
-async function fixture() {
+async function fixture(watch = true) {
     const serverId = await homes.addHome({ name: 'Review', serverUrl: 'https://management.test', accountId: 'alice', currentAccount: true });
     const features = createRootLayoutFeaturesResponse({ features: { sessions: { enabled: true, conversations: { enabled: true } } } });
     homes.answer(serverId, '/v1/features', { body: features });
@@ -80,10 +80,10 @@ async function fixture() {
         const management = useDiscussionParticipantManagement({ accountLifetime, discussionId: selectedDiscussionId, repository, enabled,
             summary: repository.getSnapshot().threads[selectedDiscussionId]?.summary ?? null });
         const { watchRoster } = management;
-        useEffect(() => enabled ? watchRoster() : undefined, [enabled, watchRoster]);
+        useEffect(() => enabled && watch ? watchRoster() : undefined, [enabled, watchRoster]);
         return management;
     }, { initialProps: discussionId });
-    await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
+    if (watch) await vi.waitFor(() => expect(hook.getCurrent().roster?.discussionId).toBe(discussionId));
     const mutation = (changed = true) => {
         const { participants: _participants, ...grants } = roster();
         return DiscussionAccessGrantMutationResponseV1Schema.parse({ ...grants, changed });
@@ -193,6 +193,45 @@ it('does not restore a removed participant when an older invalidation read arriv
         await vi.waitFor(() => expect(f.hook.getCurrent().roster?.participants).toEqual([]));
     } finally {
         held.resolve();
+        await f.hook.unmount();
+    }
+});
+
+it.each([true, false])('answers a pending roster demand from the newer membership read (watching: %s)', async watch => {
+    const f = await fixture(watch);
+    const { publishMountedDiscussionChanges } = await import('@/sync/domains/discussions/discussionChangeWatch');
+    const before = createDeferred<void>();
+    const after = createDeferred<void>();
+    const requestedBefore = createDeferred<void>();
+    let latestRequested = false;
+    const stale = f.roster();
+    const actor = { v: 1 as const, accessibility: 'current' as const, accountId: 'bob', profile: null };
+    homes.answer(f.serverId, `${f.path}/participants`, { select: () => {
+        requestedBefore.resolve();
+        return { body: stale, respondAfter: before.promise };
+    } });
+    const invalidate = (cursor: number) => publishMountedDiscussionChanges({ serverId: f.serverId, accountId: 'alice',
+        changes: [{ kind: 'discussion', entityId: stale.discussionId, cursor, changedAt: cursor, hint: null }] });
+    try {
+        if (watch) await act(async () => { invalidate(1); await requestedBefore.promise; });
+        let demanded!: ReturnType<ReturnType<typeof f.hook.getCurrent>['ensureRoster']>;
+        await act(async () => {
+            demanded = f.hook.getCurrent().ensureRoster();
+            await requestedBefore.promise;
+        });
+        homes.answer(f.serverId, `${f.path}/participants`, { select: () => {
+            latestRequested = true;
+            return { body: { ...stale, accountActors: [actor] }, respondAfter: after.promise };
+        } });
+        await act(async () => { invalidate(2); });
+        // The outstanding composer request is itself enough demand to keep the read current.
+        await vi.waitFor(() => expect(latestRequested).toBe(true));
+        await act(async () => { before.resolve(); });
+        await act(async () => { after.resolve(); await demanded; });
+        expect((await demanded)?.accountActors).toEqual([actor]);
+    } finally {
+        before.resolve();
+        after.resolve();
         await f.hook.unmount();
     }
 });

@@ -140,8 +140,17 @@ export function useDiscussionParticipantManagement(input: Readonly<{
         if (!isCurrent()) return null;
         const retained = admitted.current;
         if (retained?.accountLifetime === accountLifetime && retained.discussionId === discussionId) return retained.roster;
-        try { await (latestRead.current ?? refresh()); }
-        catch { return null; }
+        demand.current += 1;
+        try {
+            if (!latestRead.current) void refresh();
+            // The read that completes first can already have been superseded.
+            while (isCurrent() && latestRead.current) {
+                try { await latestRead.current; }
+                catch { /* refresh owns the read's failure. */ }
+            }
+        } finally {
+            demand.current -= 1;
+        }
         const currentRoster = admitted.current;
         return isCurrent() && currentRoster?.accountLifetime === accountLifetime && currentRoster.discussionId === discussionId
             ? currentRoster.roster : null;

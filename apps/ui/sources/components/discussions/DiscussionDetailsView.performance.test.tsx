@@ -27,7 +27,7 @@ import { configureConnectedServerSocketBoundary, installDisconnectedServerSocket
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { DiscussionParticipantsListResponseV1Schema } from '@happier-dev/protocol/discussions/participants';
-import { DiscussionErrorResponseV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DISCUSSION_HTTP_PATHS_V1, DiscussionErrorResponseV1Schema, DiscussionExactMessagesRequestV1Schema, DiscussionReadResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { DiscussionSettingsResponseV1Schema, DiscussionSettingsSetRequestV1Schema } from '@happier-dev/protocol/discussions/settings';
 import { SessionOrganizationSnapshotResponseSchema } from '@happier-dev/protocol/sessions/organization/snapshot';
 import { SessionMessageAccountActorV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
@@ -2188,6 +2188,15 @@ it('updates retained former rows from the current summary and exposes that autho
         producerV1: null,
     };
     fixture.messages.splice(0, fixture.messages.length, root, unrelated, bobStart, bobOlder, carolLatest);
+    homes.answer(serverId, `POST ${DISCUSSION_HTTP_PATHS_V1.exactMessages}`, { select: input => {
+        const { messages } = DiscussionExactMessagesRequestV1Schema.parse(input);
+        const { id: discussionId, titleContent, keyReadiness, encryptionMode, dataEncryptionKey, taskKey } = fixture.stored()!.discussion;
+        const requestedIds = new Set(messages.filter(row => row.discussionId === discussionId).map(row => row.messageId));
+        return { body: { discussions: [{ discussionId, titleContent,
+            keyContext: { keyReadiness, encryptionMode, dataEncryptionKey, taskKey },
+            messages: fixture.messages.filter(row => requestedIds.has(row.id)),
+        }] } };
+    } });
     setParticipantAccounts([...(roster.accountActors ?? []), bobActor]);
     setRoster({ ...roster, accountActors: [...(roster.accountActors ?? []), bobActor] });
     await repository.refreshDiscussion('committed-thread');
