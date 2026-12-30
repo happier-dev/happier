@@ -40,6 +40,7 @@ import {
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
+import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 
 import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -166,6 +167,10 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     const signedXWingRecipient = { binding, possessionSignature: encodeBase64(await signAccountMlDsa65(
         createAccountRecoveryRotationPossessionSigningInputV1(binding), signingSeed, getRandomBytes,
     ), 'base64url') };
+    // Saving a kept schedule reads the person's Projects; this encrypted Account has none.
+    if (accountEncryptionMode === 'e2ee') harness.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, {
+        body: ProjectAccountRowListResponseV1Schema.parse({ status: 'listed', coverage: 'complete', rows: [] }),
+    });
     if (accountEncryptionMode === 'e2ee') harness.answer(serverId, '/v1/account/encryption/currentness', {
         body: { ...currentness, signedXWingRecipient, recipientEd25519Pk: binding.ed25519Pk },
     });
