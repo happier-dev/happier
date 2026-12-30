@@ -98,7 +98,10 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
     projectSourceId: sourceId, ...(input.shares ? { shares: input.shares } : {}), ...(changesProjectSourceAudienceV1(input.input) ? { projectSourcePatch: publicationPatch } : {}) });
   const attached = intent?.kind === 'attach' && intent.attachment.purpose === 'setup' ? intent.attachment : undefined;
   let setup: Extract<SourceAttachmentV1, { purpose: 'setup' }> | undefined;
-  if (changesProjectSourceAudienceV1(input.input)) {
+  const move = input.versionMove;
+  const movesTo = move && patch.owner?.kind === 'team' ? patch.owner : undefined;
+  // A new setup is already selected; only a move into a Team still needs the Source itself.
+  if (changesProjectSourceAudienceV1(input.input) && (!attached || movesTo)) {
     input.signal?.throwIfAborted();
     let source = input.openedSource;
     if (!source || source.id !== sourceId || source.revision !== input.input.expectedRevision) {
@@ -107,9 +110,7 @@ export async function prepareProjectSourceUpdateV1(input: Readonly<{
       if (!current.ok) return current;
       source = current.source;
     }
-    const owner = patch.owner;
-    const move = input.versionMove;
-    if (owner?.kind === 'team' && (source.owner?.kind !== 'team' || owner.teamId !== source.owner.teamId) && move) {
+    if (move && movesTo && (source.owner?.kind !== 'team' || movesTo.teamId !== source.owner.teamId)) {
       try {
         const response = await move.list({ serverId, projectSourceId: sourceId });
         const versions = DeploymentVersionListResultV1Schema.safeParse(response);
