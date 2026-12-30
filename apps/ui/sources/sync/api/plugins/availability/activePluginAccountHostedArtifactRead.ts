@@ -1,4 +1,5 @@
 import { releaseCompletedServerRequest } from '@/sync/runtime/orchestration/serverScopedRpc/releaseCompletedServerRequest';
+import { readBundledHostedWebArtifactPolicy } from '@/sync/domains/plugins/availability/bundledAppExactArtifactSource';
 import { sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { SAVED_CONTENT_AUTHORSHIP_REQUIRED } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { PAIRING_CONTENT_RELINK_REQUIRED } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -68,9 +69,9 @@ import {
     type PackageAssetArchiveDescriptorV1,
 } from '@happier-dev/protocol/plugins/availability';
 import {
-    createPluginUiArtifactArchiveV1,
-    encodePluginUiArtifactArchiveBodyV1,
-    openPluginUiArtifactArchiveV1,
+    openPluginUiArtifactArchive,
+    preparePluginUiArtifactArchive,
+    type PreparedPluginUiArtifactArchive,
     type PluginUiArtifactArchiveOpenedV1,
 } from '@happier-dev/protocol/plugins/ui';
 
@@ -564,13 +565,24 @@ export function createActivePluginAccountHostedArtifactReader(
             if (!envelope) return unavailable('artifact_envelope_unavailable');
             if (accountCurrentness.mode === 'e2ee' && envelope.authoredBy !== 'account') return unavailable(SAVED_CONTENT_AUTHORSHIP_REQUIRED);
             const archive = typeof envelope.body.body === 'string'
-                ? openPluginUiArtifactArchiveV1({
+                ? await openPluginUiArtifactArchive({
                     pluginId: request.data.release.pluginId,
                     expectedArtifactDigest: parsed.data.link.artifactDigest,
                     header: envelope.header,
                     body: envelope.body.body,
+                    signal: controller.signal,
                 })
                 : null;
+            const currentnessAfterArchive = readCurrentnessCode({
+                requestedLifetime: input.accountLifetime,
+                capturedLifetime,
+                serverSnapshot,
+                getServerSnapshot: dependencies.getServerSnapshot,
+            });
+            if (currentnessAfterArchive) return unavailable(currentnessAfterArchive);
+            if (controller.signal.aborted) {
+                return unavailable(input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed');
+            }
             if (!archive || !archiveMatchesLink({ archive, link: parsed.data.link })) {
                 return unavailable('artifact_archive_invalid');
             }
@@ -627,10 +639,10 @@ export function createActivePluginAccountHostedArtifactPublisher(
             return unavailable('server_generation_changed');
         }
 
-        let archive: Readonly<{
+        let archive: PreparedPluginUiArtifactArchive | Readonly<{
             header: Parameters<typeof createAccountArtifactStoredEnvelope>[0]['header'];
             body: string;
-            packageDescriptor?: PackageAssetArchiveDescriptorV1;
+            packageDescriptor: PackageAssetArchiveDescriptorV1;
         }>;
         try {
             if ('archive' in input) {
@@ -643,7 +655,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 }
                 archive = { header, body: encodePackageAssetArchiveBodyV1(body), packageDescriptor: descriptor };
             } else {
-                const created = createPluginUiArtifactArchiveV1({
+                const created = preparePluginUiArtifactArchive({
                     pluginId: input.release.pluginId,
                     artifactGraph: input.artifactGraph,
                     files: input.files,
@@ -654,7 +666,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 ) {
                     return unavailable('source_archive_invalid');
                 }
-                archive = { header: created.header, body: encodePluginUiArtifactArchiveBodyV1(created.body) };
+                archive = created;
             }
         } catch {
             return unavailable('source_archive_invalid');
@@ -748,10 +760,30 @@ export function createActivePluginAccountHostedArtifactPublisher(
                 return unavailable('account_encryption_material_unavailable');
             }
 
+            let body: string;
+            if ('encodeBody' in archive) {
+                const graph = archive.header.artifactGraph;
+                const policy = accountCurrentness.mode === 'e2ee' && graph.tier === 'hostedWeb'
+                    ? await readBundledHostedWebArtifactPolicy(input.release.pluginId).catch(() => null)
+                    : null;
+                const appPinned = policy?.status === 'appPinned' && policy.artifacts.some(candidate => (
+                    candidate.pinToApp === true && candidate.artifactId === graph.artifactId && candidate.digest === graph.digest
+                ));
+                try {
+                    controller.signal.throwIfAborted();
+                    body = await archive.encodeBody({ ...(appPinned ? { compression: 'zip' } : {}), signal: controller.signal });
+                } catch {
+                    return unavailable(controller.signal.aborted
+                        ? (input.signal?.aborted ? 'operation_cancelled' : 'account_scope_changed')
+                        : 'source_archive_invalid');
+                }
+            } else {
+                body = archive.body;
+            }
             const envelope = await createAccountArtifactStoredEnvelope({
                 mode: accountCurrentness.mode,
                 header: archive.header,
-                body: { body: archive.body },
+                body: { body },
                 ...(keySealer ? { encryptDataEncryptionKey: keySealer.encryptDataEncryptionKey } : {}),
             });
             const currentnessAfterEnvelope = readCurrentnessCode({
@@ -826,6 +858,7 @@ export function createActivePluginAccountHostedArtifactPublisher(
                     link.release.pluginId !== request.data.release.pluginId
                     || link.release.version !== request.data.release.version
                     || (outcome === 'created' && link.artifactId !== request.data.artifactId)
+                    || !('packageDescriptor' in archive)
                     || JSON.stringify(normalizePackageAssetArchiveDescriptorV1(link.descriptor))
                         !== JSON.stringify(archive.packageDescriptor)
                 ) {

@@ -1790,7 +1790,8 @@ function readRendererBindingId(renderer: Readonly<Record<string, unknown>>): str
     return readOptionalString(renderer.contributionId) ?? null;
 }
 
-function resolveHostedWebProjectionMount(params: Readonly<{
+function resolvePluginRendererProjectionMount(params: Readonly<{
+    family: 'hostedWeb' | 'reactNativeBundle';
     pluginId: string;
     contributionId: unknown;
     entriesById: Readonly<Record<string, unknown>>;
@@ -1799,7 +1800,7 @@ function resolveHostedWebProjectionMount(params: Readonly<{
     contribution: Readonly<Record<string, unknown>> | null;
 }> | null {
     const contributionId = resolvePluginUiProjectionContributionId({
-        family: 'hostedWeb',
+        family: params.family,
         pluginId: params.pluginId,
         contributionId: params.contributionId,
         entriesById: params.entriesById,
@@ -1992,18 +1993,23 @@ function readPluginCodeSupplier(contribution: unknown): string {
     return readPluginUiContributionOrigin(contribution)?.machineId ?? '';
 }
 
-/**
- * The same page in the next web renderer its plugin declares, for a page whose native code belongs to another
- * person's computer. The web pane keeps its own artifact and frame admission.
- */
-function resolveNextWebRendererMount(props: PluginSurfaceHostProps): PluginSurfaceHostDestinationInput | null {
-    if (!props.descriptor || props.renderer.kind !== 'reactNative') return null;
+/** The next declared renderer in the same placement. The new mount owns its own admission. */
+function resolveNextRendererMount(
+    props: PluginSurfaceHostProps,
+    kind: 'hostedWeb' | 'reactNative',
+): PluginSurfaceHostDestinationInput | null {
+    if (!props.descriptor || props.renderer.kind === kind) return null;
     const { binding, pluginId } = props.descriptor;
     const chain = binding.rendererChain;
     const next = chain.slice(chain.findIndex(member => member.localId === binding.renderer.localId) + 1).find(member => {
-        const entry = resolveHostedWebProjectionMount({ pluginId, contributionId: member.localId,
-            entriesById: props.pluginUiProjection?.hostedWebById ?? {} })?.contribution;
+        const entry = resolvePluginRendererProjectionMount({
+            family: kind === 'hostedWeb' ? 'hostedWeb' : 'reactNativeBundle',
+            entriesById: (kind === 'hostedWeb' ? props.pluginUiProjection?.hostedWebById : props.pluginUiProjection?.reactNativeBundlesById) ?? {},
+            pluginId,
+            contributionId: member.localId,
+        })?.contribution;
         const decision = readRecord(readRecord(entry?.runtime)?.decision);
+        if (kind === 'reactNative') return decision?.state === 'load';
         return decision?.state === 'render' || decision?.state === 'load' || decision?.reason === 'hosted_web_frame_adapter_unknown';
     });
     if (!next) return null;
@@ -2011,7 +2017,7 @@ function resolveNextWebRendererMount(props: PluginSurfaceHostProps): PluginSurfa
         ? selectPluginUiDestinationBindingRendererV1(binding, [next.localId])
         : selectPluginUiInlineSurfaceBindingRendererV1(binding, [next.localId]);
     if (!nextBinding) return null;
-    const renderer = { kind: 'hostedWeb', contributionId: next.localId };
+    const renderer = { kind, contributionId: next.localId };
     return { descriptor: { ...props.descriptor, binding: nextBinding, renderer } as PluginSurfaceHostDescriptor, renderer };
 }
 
@@ -2035,7 +2041,7 @@ export function PluginSurfaceHost(props: PluginSurfaceHostProps): React.ReactEle
     // Holds only while this supplier is mounted: once the person installs the plugin, the page opens natively again.
     const [refusedSupplier, setRefusedSupplier] = React.useState<string | null>(null);
     const refused = refusedSupplier !== null && refusedSupplier === supplier;
-    const webMount = React.useMemo(() => refused ? resolveNextWebRendererMount(props) : null,
+    const webMount = React.useMemo(() => refused && props.renderer?.kind === 'reactNative' ? resolveNextRendererMount(props, 'hostedWeb') : null,
         // eslint-disable-next-line react-hooks/exhaustive-deps
         [refused, props.descriptor, props.renderer, props.pluginUiProjection?.hostedWebById]);
     if (nested) return null;
@@ -3205,7 +3211,8 @@ function PluginSurfaceHostMount(props: Readonly<(
         if (selectedEmbeddedRenderer) {
             return { contributionId: selectedEmbeddedRenderer.identity.localId, contribution: mountedRendererArtifact };
         }
-        return resolveHostedWebProjectionMount({
+        return resolvePluginRendererProjectionMount({
+            family: 'hostedWeb',
             pluginId: descriptor!.pluginId,
             contributionId: localId,
             entriesById: props.pluginUiProjection?.hostedWebById ?? {},
@@ -4584,6 +4591,14 @@ function PluginSurfaceHostMount(props: Readonly<(
             ...(composerBinding ? { composerRef: composerBinding.mount.composer } : {}),
         };
         if (contribution?.generatedV2 === true) {
+            const renderAcquisitionFallback = !hasEmbeddedRendererMount && props.binding?.openableContent
+                ? () => {
+                    const previewMount = resolveNextRendererMount(props, 'reactNative');
+                    return previewMount && <PluginSurfaceHostMount {...props}
+                        targetedMount={undefined} composerMount={undefined} ephemeralMount={undefined}
+                        {...previewMount} onCodeFromOtherComputer={undefined} />;
+                }
+                : undefined;
             return (
                 <PluginHostedWebArtifactAdoptionPane
                     paneProps={paneProps}
@@ -4596,6 +4611,7 @@ function PluginSurfaceHostMount(props: Readonly<(
                     artifactSources={readPluginUiArtifactDaemonSources(contribution)}
                     onAccountHosting={reportAccountHosting}
                     admission={hostedArtifactAdmission}
+                    renderAcquisitionFallback={renderAcquisitionFallback}
                     isCurrent={controller.isCurrent}
                 />
             );

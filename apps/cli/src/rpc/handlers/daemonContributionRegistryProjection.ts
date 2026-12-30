@@ -2459,15 +2459,19 @@ function findGeneratedHostedWebArtifactGraph(params: Readonly<{
     return resolved.entry?.digest === params.identity.artifactDigest ? resolved.entry : null;
 }
 
+type DaemonPluginUiArtifactReadFailure = Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: false }>;
+type DaemonPluginUiArtifactReadSuccess = Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: true }>;
+type DaemonPluginUiArtifactFileSetReadResult = DaemonPluginUiArtifactReadFailure | (
+    (Omit<Extract<DaemonPluginUiArtifactReadSuccess, { artifactFamily: 'reactNative' }>, 'files'>
+        | Omit<Extract<DaemonPluginUiArtifactReadSuccess, { artifactFamily: 'hostedWeb' }>, 'files'>)
+    & Readonly<{ files: readonly Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>[] }>
+);
+
 function artifactBytesError(
-    code: Extract<DaemonPluginUiArtifactBytesReadResponse, { ok: false }>['code'],
+    code: DaemonPluginUiArtifactReadFailure['code'],
     diagnostics: readonly string[],
-): DaemonPluginUiArtifactBytesReadResponse {
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
-        ok: false,
-        code,
-        diagnostics,
-    });
+): DaemonPluginUiArtifactReadFailure {
+    return { ok: false, code, diagnostics: [...diagnostics] };
 }
 
 async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
@@ -2493,7 +2497,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
         entry: Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
         files: readonly Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>[];
     }>
-    | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>
+    | Readonly<{ ok: false; response: DaemonPluginUiArtifactReadFailure }>
 > {
     params.signal?.throwIfAborted();
     const uniqueFiles = new Set(params.graph.files.map((file) => file.relativePath));
@@ -2514,7 +2518,7 @@ async function readVerifiedGeneratedPluginUiArtifactGraph(params: Readonly<{
     type LoadedArtifactFile = Readonly<{ relativePath: string; bytes: Uint8Array; digest: PluginUiArtifactDigestV1 }>;
     type ArtifactFileLoadOutcome =
         | Readonly<{ ok: true; file: LoadedArtifactFile }>
-        | Readonly<{ ok: false; response: DaemonPluginUiArtifactBytesReadResponse }>;
+        | Readonly<{ ok: false; response: DaemonPluginUiArtifactReadFailure }>;
     const fileReader = params.readArtifactFile
         ?? ((path: string) => readFile(path, params.signal ? { signal: params.signal } : undefined));
     const settled = await Promise.allSettled(
@@ -2617,7 +2621,7 @@ type GeneratedReactNativeArtifactReadParams = Readonly<{
  */
 async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
     params: GeneratedReactNativeArtifactReadParams,
-): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const graph = findGeneratedReactNativeArtifactGraph(params);
     if (!graph || graph.tier !== 'reactNative' || graph.builtWith.bundler !== 'esbuild') {
         return artifactBytesError('artifact_not_found', [
@@ -2649,13 +2653,7 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
     if (isPluginUiHermesBytecodeArtifactV1(loaded.entry.bytes)) {
         return artifactBytesError('unsupported_artifact_format', ['hermes_bytecode_unsupported']);
     }
-    const files = loaded.files.map((file) => Object.freeze({
-        relativePath: file.relativePath,
-        digest: file.digest,
-        byteSize: file.bytes.byteLength,
-        bytesBase64: Buffer.from(file.bytes).toString('base64'),
-    }));
-    const response = {
+    return {
         ok: true,
         artifactFamily: 'reactNative',
         cacheIdentity: params.identity,
@@ -2666,9 +2664,8 @@ async function readGeneratedReactNativeArtifactBytesByCacheIdentity(
             format: 'plainJs',
             byteSize: loaded.entry.bytes.byteLength,
         },
-        files,
+        files: loaded.files,
     };
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse(response);
 }
 
 async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
@@ -2676,7 +2673,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
     signal?: AbortSignal;
-}>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+}>): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const graph = findGeneratedHostedWebArtifactGraph(params);
     if (!graph || graph.tier !== 'hostedWeb' || graph.builtWith.staging !== 'staticDirectory') {
         return artifactBytesError('artifact_not_found', ['generated_hosted_web_artifact_graph_not_found']);
@@ -2700,7 +2697,7 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
     });
     if (!loaded.ok) return loaded.response;
 
-    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+    return {
         ok: true,
         artifactFamily: 'hostedWeb',
         cacheIdentity: params.identity,
@@ -2709,13 +2706,8 @@ async function readGeneratedHostedWebArtifactBytesByCacheIdentity(params: Readon
             digest: loaded.digest,
             byteSize: loaded.entry.bytes.byteLength,
         },
-        files: loaded.files.map((file) => Object.freeze({
-            relativePath: file.relativePath,
-            digest: file.digest,
-            byteSize: file.bytes.byteLength,
-            bytesBase64: Buffer.from(file.bytes).toString('base64'),
-        })),
-    });
+        files: loaded.files,
+    };
 }
 
 async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
@@ -2723,7 +2715,7 @@ async function readHostedWebArtifactBytesByCacheIdentity(params: Readonly<{
     identity: Readonly<{ artifactDigest: PluginUiArtifactDigestV1 }>;
     readArtifactFile?: (path: string) => Promise<Uint8Array>;
     signal?: AbortSignal;
-}>): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+}>): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     const generatedOwner = collectResolvedGeneratedHostedWebArtifactOwners(params.registry)
         .map((owner) => ({ owner, graph: findGeneratedHostedWebArtifactGraph({ owner, identity: params.identity }) }))
         .filter((candidate) => candidate.graph !== null)
@@ -2765,11 +2757,11 @@ function readPluginUiResourceWatchFailure(error: unknown): Readonly<{
 }
 
 /** One verified Artifact reader for prepared transfers and host-local consumers. */
-export async function readDaemonPluginUiArtifactBytes(
+export async function readDaemonPluginUiArtifactFileSet(
     raw: unknown,
     opts?: DaemonContributionRegistryProjectionRegistrationOptions,
     signal?: AbortSignal,
-): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+): Promise<DaemonPluginUiArtifactFileSetReadResult> {
     signal?.throwIfAborted();
     const request = DaemonPluginUiArtifactBytesReadRequestSchema.safeParse(raw);
     if (!request.success) {
@@ -2803,6 +2795,25 @@ export async function readDaemonPluginUiArtifactBytes(
     } finally {
         await lease.release();
     }
+}
+
+/** Legacy JSON byte envelope for App versions that omit the ZIP preference. */
+export async function readDaemonPluginUiArtifactBytes(
+    raw: unknown,
+    opts?: DaemonContributionRegistryProjectionRegistrationOptions,
+    signal?: AbortSignal,
+): Promise<DaemonPluginUiArtifactBytesReadResponse> {
+    const response = await readDaemonPluginUiArtifactFileSet(raw, opts, signal);
+    if (!response.ok) return response;
+    return DaemonPluginUiArtifactBytesReadResponseSchema.parse({
+        ...response,
+        files: response.files.map(({ relativePath, digest, bytes }) => ({
+            relativePath,
+            digest,
+            byteSize: bytes.byteLength,
+            bytesBase64: Buffer.from(bytes).toString('base64'),
+        })),
+    });
 }
 
 export function registerDaemonContributionRegistryProjectionHandler(

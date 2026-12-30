@@ -471,12 +471,15 @@ test('Metro file-map changes republish source inventory only when observed input
   // waits, publication and the refresh queue stay real.
   let compilations = 0;
   let pluginCompilations = 0;
+  let repairNativeInventory = false;
   let published;
   const compiler = `const options = JSON.parse(process.argv[1]);
     const { mkdirSync, writeFileSync } = require('node:fs');
     const { dirname, join } = require('node:path');
     mkdirSync(dirname(options.inventoryPath), { recursive: true });
     writeFileSync(options.inventoryPath, 'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = []; // ' + process.argv[2] + '\\n');
+    if (process.argv[3] === 'repair-native') writeFileSync(join(dirname(options.inventoryPath), 'inventory.native.js'),
+      'export const BUNDLED_PLUGIN_UI_APP_ARTIFACTS = []; // native\\n');
     writeFileSync(join(dirname(options.inventoryPath), 'source-assets.json'), ${JSON.stringify(record)});`;
   const nativeFork = childProcess.fork;
   t.mock.method(childProcess, 'fork', (modulePath, args, options) => {
@@ -484,10 +487,13 @@ test('Metro file-map changes republish source inventory only when observed input
       const invocation = JSON.parse(args[1]);
       const index = invocation.args?.findIndex(arg => typeof arg === 'string' && basename(arg) === 'build_source_web_ui.mjs') ?? -1;
       if (index >= 0) {
-        compilations += 1;
-        if (JSON.parse(invocation.args[index + 1]).preparePlugins !== false) pluginCompilations += 1;
+        if (!repairNativeInventory) {
+          compilations += 1;
+          if (JSON.parse(invocation.args[index + 1]).preparePlugins !== false) pluginCompilations += 1;
+        }
         args = [args[0], JSON.stringify({ ...invocation, command: process.execPath,
-          args: ['-e', compiler, invocation.args[index + 1], String(compilations)] })];
+          args: ['-e', compiler, invocation.args[index + 1], String(compilations),
+            ...(repairNativeInventory ? ['repair-native'] : [])] })];
       }
     }
     return nativeFork(modulePath, args, options);
@@ -501,7 +507,7 @@ test('Metro file-map changes republish source inventory only when observed input
   const metroConfig = { projectRoot: fixture.root, resolver: { sourceExts: ['js'], assetExts: ['bundle'] },
     watcher: { additionalExts: [] } };
   const failures = [];
-  const { watchUiSourcePluginInventory } = await import('./ensureWorkspacePackagesBuilt.mjs');
+  const { prepareUiSourcePluginInventory, watchUiSourcePluginInventory } = await import('./ensureWorkspacePackagesBuilt.mjs');
   const owner = watchUiSourcePluginInventory({ uiPackageDir, env, metroServer, metroConfig,
     logger: { info(line) { if (line === '[source-ui] phase=plugin-ui-published') published?.(); }, error: (_message, error) => failures.push(error) } });
   t.after(() => owner.close());
@@ -536,6 +542,17 @@ test('Metro file-map changes republish source inventory only when observed input
   assert.equal(pluginCompilations, beforeLocaleEdit, 'translation additions must not compile Plugin UI');
   await owner.close();
   assert.equal(compilations, 3, 'unrelated arrivals and same-byte rewrites add no preparation');
+
+  // An older private inventory may contain browser bytes only. The compiler
+  // can repair the native projection even when the browser bytes stay equal.
+  const nativePath = join(dirname(inventoryPath), 'inventory.native.js');
+  await rm(nativePath, { force: true });
+  const lastBrowser = await readFile(inventoryPath, 'utf8');
+  repairNativeInventory = true;
+  const repair = await prepareUiSourcePluginInventory({ uiPackageDir, env, metroServer, metroConfig });
+  assert.equal(repair.published, true);
+  assert.equal(await readFile(inventoryPath, 'utf8'), lastBrowser);
+  assert.match(await readFile(nativePath, 'utf8'), /\/\/ native/);
 });
 
 

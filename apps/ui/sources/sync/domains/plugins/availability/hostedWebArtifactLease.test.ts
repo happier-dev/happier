@@ -18,6 +18,7 @@ import {
 
 import { encodeBase64 } from '@/encryption/base64';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+import { installBundledPluginUiArtifactsForTests } from '@/dev/testkit/mocks/bundledPluginUiAssets';
 import {
     adaptPluginUiPersistentArtifactStoreForReactNativeBundleCache,
     createPluginReactNativeBundleCache,
@@ -104,12 +105,64 @@ it('admits the exact portable Machine installation without an Account selection 
     } finally { if (result.kind === 'available') result.lease.dispose(); }
 });
 
+function installAppPin(graph: ReturnType<typeof fixture>['graph']) {
+    return installBundledPluginUiArtifactsForTests([{
+        pluginId: slot.pluginId, artifactId: graph.artifactId, tier: 'hostedWeb', digest: graph.digest,
+        releaseVersion: '1.2.2', artifactGraph: graph, pinToApp: true, files: [],
+    }]);
+}
+
+it('refuses a different portable Machine version of an App-pinned page before fetching its bytes', async () => {
+    const app = fixture({ scriptText: 'export const version = "App";' });
+    const machine = fixture({ materialized: true, scriptText: 'export const version = "Machine";' });
+    const restoreInventory = installAppPin(app.graph);
+    const response = machine.snapshot.intentReads[0]!.response;
+    const store = createPluginAccountAvailabilityReaderStore();
+    store.replace({ scope, snapshot: { ...machine.snapshot,
+        releases: [response.release!],
+        intentReads: [{ pluginId: slot.pluginId, response: {
+            ...response, intent: null, release: null, uiArtifacts: [], hostingCapability: { enabled: false },
+        } }],
+    } });
+    const fetchDaemonArtifactBytes = vi.fn(async () => machine.daemonResponse);
+    try {
+        const result = await acquire({ reader: store.bind(scope), artifactGraph: machine.graph,
+            cacheIdentity: machine.cacheIdentity, executionOrigin: machine.origin, fetchDaemonArtifactBytes });
+        if (result.kind === 'available') result.lease.dispose();
+        expect(result).toEqual({ kind: 'unavailable', code: 'artifact_graph_mismatch' });
+        expect(fetchDaemonArtifactBytes).not.toHaveBeenCalled();
+    } finally { restoreInventory(); }
+});
+
+it.each(['without an App row', 'without an App graph'] as const)(
+    'refuses a Machine-supplied workbook %s before fetching its bytes',
+    async missing => {
+        const workbook = fixture({ pluginId: 'happier.document-previews', materialized: true });
+        const restoreInventory = installBundledPluginUiArtifactsForTests(missing === 'without an App row' ? [] : [{
+            pluginId: workbook.cacheIdentity.pluginId, artifactId: workbook.graph.artifactId, tier: 'hostedWeb',
+            digest: workbook.graph.digest, releaseVersion: '1.2.3', pinToApp: true, files: [],
+        }]);
+        const fetchDaemonArtifactBytes = vi.fn(async () => workbook.daemonResponse);
+        try {
+            const result = await acquire({
+                reader: createReader(workbook.snapshot), artifactGraph: workbook.graph,
+                cacheIdentity: workbook.cacheIdentity, executionOrigin: workbook.origin, fetchDaemonArtifactBytes,
+            });
+            if (result.kind === 'available') result.lease.dispose();
+            expect(result).toEqual({ kind: 'unavailable', code: 'artifact_graph_mismatch' });
+            expect(fetchDaemonArtifactBytes).not.toHaveBeenCalled();
+        } finally { restoreInventory(); }
+    },
+);
+
 function fixture(input: Readonly<{
+    pluginId?: string;
     materialized?: boolean;
     entryHtml?: string;
     scriptText?: string;
     extraFiles?: Readonly<Record<string, string>>;
 }> = {}) {
+    const pluginId = input.pluginId ?? slot.pluginId;
     const entryPath = 'hosted-web/hosted-artifact/index.html';
     const scriptPath = 'hosted-web/hosted-artifact/assets/app.js';
     const entryBytes = new TextEncoder().encode(input.entryHtml ?? '<!doctype html><script src="assets/app.js"></script>');
@@ -147,7 +200,7 @@ function fixture(input: Readonly<{
         packageAssets: [],
         hostingCapability: { enabled: true, maxArtifactBytes: 1024, maxAccountBytes: 2048 },
         intent: {
-            pluginId: slot.pluginId,
+            pluginId,
             desiredVersion: '1.2.3',
             enabled: true,
             offlineUiHosting: 'enabled',
@@ -155,11 +208,11 @@ function fixture(input: Readonly<{
             revision: 'intent-1',
         },
         release: PluginReleaseFactsV1Schema.parse({
-            ref: { pluginId: slot.pluginId, version: '1.2.3' },
+            ref: { pluginId, version: '1.2.3' },
             archiveDigestSha256,
             normalizedManifest: {
                 schemaVersion: 2,
-                id: slot.pluginId,
+                id: pluginId,
                 version: '1.2.3',
                 displayName: 'Hosted fixture',
                 engines: { happier: '^1.0.0' },
@@ -181,7 +234,7 @@ function fixture(input: Readonly<{
             },
         }),
         uiArtifacts: [{
-            release: { pluginId: slot.pluginId, version: '1.2.3' },
+            release: { pluginId, version: '1.2.3' },
             contributionId: slot.contributionId,
             artifactId: 'hosted-artifact',
             tier: slot.tier,
@@ -195,7 +248,7 @@ function fixture(input: Readonly<{
         serverIdentityId: 'srv_account_one',
         machineId: 'machine-a',
         materializationId: 'install-a',
-        pluginId: slot.pluginId,
+        pluginId,
         version: '1.2.3',
         sourceClass: 'versionedArchive',
         portableRelease: true,
@@ -213,7 +266,7 @@ function fixture(input: Readonly<{
         observedAt: 1,
     };
     const cacheIdentity = Object.freeze({
-        pluginId: slot.pluginId,
+        pluginId,
         contributionId: slot.contributionId,
         artifactId: 'hosted-artifact',
         artifactDigest: digest,
@@ -232,7 +285,7 @@ function fixture(input: Readonly<{
         cacheIdentity,
         snapshot: Object.freeze({
             availabilityCursor: 1,
-            intentReads: [{ pluginId: slot.pluginId, response }],
+            intentReads: [{ pluginId, response }],
             materializations: input.materialized ? [materialization] : [],
             snapshots: [{
                 serverIdentityId: materialization.serverIdentityId,
@@ -655,6 +708,49 @@ describe('hosted-web Artifact lease acquisition', () => {
         acquired.lease.dispose();
     });
 
+    it('retries an App-pinned page after Home sends altered bytes and reopens it offline after verification', async () => {
+        const current = fixture({ materialized: true });
+        const restoreInventory = installAppPin(current.graph);
+        const persistent = createPersistentStore();
+        const altered = new Map(current.bytesByPath);
+        const file = current.graph.files[0]!;
+        const changed = altered.get(file.relativePath)!.slice();
+        changed[0] = changed[0]! ^ 1;
+        altered.set(file.relativePath, changed);
+        const fetchDaemonArtifactBytes = vi.fn(async () => ({
+            ok: false as const, code: 'artifact_unavailable' as const, diagnostics: ['artifact_bytes_fetch_failed'],
+        }));
+        const accountHosted = vi.fn(async () => altered)
+            .mockResolvedValueOnce(altered)
+            .mockResolvedValueOnce(current.bytesByPath)
+            .mockRejectedValue(new Error('Home is offline'));
+        const request = {
+            reader: createReader(current.snapshot),
+            artifactGraph: current.graph,
+            cacheIdentity: current.cacheIdentity,
+            daemon: { machineId: current.origin.materializationRef.machineId, serverId: scope.serverId },
+            fetchDaemonArtifactBytes,
+            accountHosted: { kind: 'accountHosted' as const, fetch: accountHosted },
+            persistent: persistentScope(persistent),
+        };
+        try {
+            expect(await acquire(request)).toMatchObject({ kind: 'unavailable' });
+            expect(persistent.records.size).toBe(0);
+            const retry = await acquire(request);
+            expect(retry).toMatchObject({ kind: 'available', lease: { sourceKind: 'accountHosted' } });
+            if (retry.kind === 'available') retry.lease.dispose();
+            expect(persistent.records.size).toBe(1);
+
+            const reopened = await acquire({ ...request, reader: createReader(current.snapshot), daemon: undefined });
+            expect(reopened).toMatchObject({ kind: 'available', lease: { sourceKind: 'persistentCache' } });
+            if (reopened.kind === 'available') reopened.lease.dispose();
+            expect(accountHosted).toHaveBeenCalledTimes(2);
+            expect(fetchDaemonArtifactBytes).toHaveBeenCalled();
+        } finally {
+            restoreInventory();
+        }
+    });
+
     it('uses a current daemon projection to select exact app bytes without an Account release', async () => {
         const current = fixture();
         const appRead = vi.fn(async () => current.bytesByPath);
@@ -716,6 +812,7 @@ describe('hosted-web Artifact lease acquisition', () => {
             },
             family: 'hostedWeb',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
         if (acquired.kind === 'available') acquired.lease.dispose();
@@ -753,6 +850,7 @@ describe('hosted-web Artifact lease acquisition', () => {
             transport: { machineId: current.origin.materializationRef.machineId, serverId: scope.serverId },
             family: 'hostedWeb',
             digest: current.cacheIdentity.artifactDigest,
+            files: current.graph.files,
             signal: expect.any(AbortSignal),
         });
     });

@@ -1,3 +1,5 @@
+import { DOCUMENT_PREVIEWS_PLUGIN_ID } from '@happier-dev/plugins-document-previews/action-ids';
+
 import { readBundledPluginUiAppArtifactAssetBytes } from './bundledPluginUiArtifactAssetReader';
 import type {
     BundledPluginUiAppArtifact,
@@ -11,6 +13,21 @@ export type { BundledPluginUiAppArtifactInventory } from './bundledPluginUiArtif
 export type BundledPluginUiAppExactArtifactSource = PluginArtifactSourceCandidate & Readonly<{
     kind: 'appExact';
 }>;
+
+export async function readBundledHostedWebArtifactPolicy(pluginId: string): Promise<
+    | Readonly<{ status: 'installed' }>
+    | Readonly<{ status: 'appPinned'; artifacts: BundledPluginUiAppArtifactInventory }>
+> {
+    const { BUNDLED_PLUGIN_UI_APP_ARTIFACTS } = await loadBundledPluginUiArtifacts();
+    const artifacts = (BUNDLED_PLUGIN_UI_APP_ARTIFACTS ?? []).filter(artifact => (
+        artifact.pluginId === pluginId && artifact.tier === 'hostedWeb'
+    ));
+    // Managed preview pages can read decrypted files. Only the App may
+    // declare their executable graphs, regardless of the byte supplier.
+    return pluginId === DOCUMENT_PREVIEWS_PLUGIN_ID || artifacts.some(artifact => artifact.pinToApp === true)
+        ? { status: 'appPinned', artifacts }
+        : { status: 'installed' };
+}
 
 type ReadBundledAssetBytes = (
     asset: BundledPluginUiAppArtifact['files'][number]['asset'],
@@ -46,6 +63,7 @@ async function readExactArtifactFiles(
     candidate: BundledPluginUiAppArtifact,
     readAssetBytes: ReadBundledAssetBytes,
 ): Promise<Map<string, Uint8Array> | null> {
+    if (candidate.files.length === 0) return null;
     const entries = await Promise.all(
         candidate.files.map(async (file) => [file.relativePath, await readAssetBytes(file.asset)] as const),
     );

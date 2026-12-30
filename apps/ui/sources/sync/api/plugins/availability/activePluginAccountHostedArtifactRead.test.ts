@@ -28,7 +28,7 @@ import type { DataKeyAuthCredentials } from '@/auth/storage/tokenStorage';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { setServerProfileIdentityForUrl, upsertServerProfile } from '@/sync/domains/server/serverProfiles';
-import { createAccountArtifactStoredEnvelope } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { createAccountArtifactStoredEnvelope, openAccountArtifactStoredEnvelope } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { Encryption } from '@/sync/encryption/encryption';
 import * as platformDigest from '@/platform/digest';
 import {
@@ -82,6 +82,20 @@ const artifactGraph = Object.freeze({
     builtWith: Object.freeze({ staging: 'staticDirectory' as const }),
     hostUiApiRange: '^1.0.0',
 });
+
+// Supply the App-package inventory while exercising the real pin decision.
+vi.mock('@/sync/domains/plugins/availability/generatedBundledPluginUiArtifacts', () => ({
+    BUNDLED_PLUGIN_UI_APP_ARTIFACTS: [{
+        pluginId: release.pluginId,
+        releaseVersion: release.version,
+        artifactId: slot.artifactId,
+        tier: slot.tier,
+        digest: artifactDigest,
+        artifactGraph,
+        pinToApp: true,
+        files: [],
+    }],
+}));
 
 async function createResponse(encryption?: Encryption, corruptBytes = false, suite: 'legacy' | 'self' = 'self') {
     const archive = createPluginUiArtifactArchiveV1({
@@ -138,7 +152,7 @@ function createLifetime(accountScope = scope) {
     });
 }
 
-it('requires a paired device to link again before its hosted plugin archive can be published and read', async () => {
+it('publishes and reads a compressed App-pinned archive after the paired device links again', async () => {
     const serverUrl = 'https://plugin-publication.example';
     const homeId = 'srv_hosted_plugin_publication';
     const profile = await upsertServerProfile({ serverUrl, name: 'Plugin publication' });
@@ -210,6 +224,12 @@ it('requires a paired device to link again before its hosted plugin archive can 
     if (published.kind !== 'published') throw new Error('Expected the relinked device to publish');
     const written = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse(stored);
     expect(readEncryptedDataKeyEnvelopeV1Base64Tag(written.artifact.dataEncryptionKey)).toBe(ENCRYPTED_DATA_KEY_SELF_TAG);
+    const storedArchive = await openAccountArtifactStoredEnvelope({
+        mode: 'e2ee',
+        envelope: written.artifact,
+        decryptDataEncryptionKey: (value, dataKeyPurpose) => encryption.decryptEncryptionKey(value, { dataKeyPurpose }),
+    });
+    expect(JSON.parse(String(storedArchive?.body.body)).v).toBe(2);
     const candidate = createActivePluginAccountHostedArtifactSourceCandidate({ accountLifetime: lifetime, reader });
     const fetched = await candidate.fetch({
         artifact: { ...slot, pluginId: release.pluginId, digest: artifactDigest,

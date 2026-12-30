@@ -135,7 +135,7 @@ test('Metro imports every hosted file as opaque bytes at its original guest path
   await generateBundledPluginUiArtifacts({ ...options, mode: 'check' });
 });
 
-test('Metro includes browser-only hosted pages on web and keeps only the quick preview on iOS, Android and Tauri', async t => {
+test('Metro packages hosted page bytes on web and keeps their pinned declaration on iOS, Android and Tauri', async t => {
   const fixture = await createFixture();
   t.after(() => rm(fixture.repoRoot, { recursive: true, force: true }));
   const plugin = join(fixture.repoRoot, 'packages/plugins/fixture');
@@ -187,7 +187,15 @@ test('Metro includes browser-only hosted pages on web and keeps only the quick p
       const config = require(metroConfigPath);
       subtest.after(() => { delete require.cache[metroConfigPath]; });
       const { filePath } = config.resolver.resolveRequest({ originModulePath }, dependency, platform);
-      assert.deepEqual(await inspect(filePath), { artifacts: ['fixture-card', 'other-hosted'], renderer: 'fixture' });
+      assert.deepEqual(await inspect(filePath), { artifacts: ['engine', 'fixture-card', 'other-hosted'], renderer: 'editor' });
+      const source = await readFile(filePath, 'utf8');
+      const inventory = readEmittedPluginUiInventory(source, path => path).BUNDLED_PLUGIN_UI_APP_ARTIFACTS;
+      const engine = inventory.find(entry => entry.artifactId === 'engine');
+      const graphEntry = graph.entries.find(entry => entry.artifactId === 'engine');
+      assert.equal(engine.pinToApp, true);
+      assert.deepEqual(JSON.parse(JSON.stringify(engine.artifactGraph)), graphEntry);
+      assert.equal(engine.files.length, 0);
+      assert.doesNotMatch(source, /require\([^\n]*\/engine\/index\.html/);
     });
   }
 });

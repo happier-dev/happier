@@ -67,12 +67,13 @@ import {
 
 import { Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
-import { openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
+import { createAccountArtifactStoredEnvelope, openArtifactPrivateRevisionMetadata, sealArtifactPrivateRevisionMetadata } from '@/sync/domains/artifacts/accountArtifactEnvelope';
 import { AES256Encryption, SecretBoxEncryption } from '@/sync/encryption/encryptor';
 import type { MachinePublishedRowV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
 import { splitReviewCommentV1, sealReviewCommentSensitiveEnvelopeV1, buildReviewCommentEventRequestBindingV1, buildReviewCommentEventSensitivePayloadV1, bindReviewCommentEventSensitiveEnvelopeV1 } from '@happier-dev/protocol/reviews/comments/content';
 import type { ReviewCommentV1, ReviewCommentEventV1 } from '@happier-dev/protocol/reviews/comments/v1';
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from '@happier-dev/protocol/plugins/availability';
+import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1, openPluginUiArtifactArchiveV1, preparePluginUiArtifactArchive } from '@happier-dev/protocol/plugins/ui';
 import {
     MACHINE_PLAIN_DATA_KEY_MARKER,
     encodePlainMachineStoredContent,
@@ -708,6 +709,46 @@ describe('buildAccountEncryptionMigrationStorageDirectives', () => {
         await expect(buildAccountEncryptionMigrationStorageDirectives({ ...inputs,
             fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption,
             artifacts: [{ ...row, body: encodePlainArtifactStoredContent({ body: 'corrupt archive' }) }] })).rejects.toThrow();
+    });
+
+    it('converts a compressed hosted UI archive and retained revision to the plaintext reader format', async () => {
+        const pluginId = 'com.acme.archive';
+        const path = 'hosted-web/office-docx/index.html';
+        const bytes = new TextEncoder().encode('<p>Word preview</p>');
+        const files = [{ relativePath: path, bytes }];
+        const artifactDigest = computePluginUiArtifactFileSetSha256DigestV1(files);
+        const slot = { contributionId: 'office-docx', artifactId: 'office-docx', artifactDigest,
+            tier: 'hostedWeb' as const, platform: 'web' as const, hostUiApiRange: '^1.0.0' };
+        const archive = preparePluginUiArtifactArchive({ pluginId, files,
+            artifactGraph: { artifactId: slot.artifactId, tier: slot.tier, entry: path,
+                files: [{ relativePath: path, digest: computePluginUiArtifactSha256DigestV1(bytes), byteSize: bytes.byteLength }],
+                digest: artifactDigest, builtWith: { staging: 'staticDirectory' }, hostUiApiRange: slot.hostUiApiRange },
+        });
+        if (!archive) throw new Error('Invalid hosted UI fixture');
+        const encryption = await Encryption.create(new Uint8Array(32).fill(7));
+        const stored = await createAccountArtifactStoredEnvelope({
+            mode: 'e2ee', header: archive.header, body: { body: await archive.encodeBody({ compression: 'zip' }) },
+            encryptDataEncryptionKey: key => encryption.sealOwnResourceDataKey(key, { custody: 'content-root', purpose: 'plugin-archive' }),
+        });
+        if (!stored) throw new Error('Missing encrypted envelope');
+        expect(openPluginUiArtifactArchiveV1({ pluginId, expectedArtifactDigest: artifactDigest, header: archive.header,
+            body: await archive.encodeBody({ compression: 'zip' }) })).toBeNull();
+        const result = await buildAccountEncryptionMigrationStorageDirectives({ ...emptyTransitionInventories,
+            fromMode: 'e2ee', toMode: 'plain', sourceEncryption: encryption, targetEncryption: null,
+            sessionSourceCredentials: legacyCredentials, sessionTargetCredentials: null,
+            machines: [], todos: [], sessions: [],
+            artifacts: [{ ...stored, id: 'hosted-ui-archive', dataKeyPurpose: 'plugin-archive',
+                ownership: { kind: 'pluginUi', pluginId, slot }, publicAudience: 'none',
+                headerVersion: 1, bodyVersion: 2, revisions: [{ bodyVersion: 1, body: stored.body }] }],
+        });
+        if (result.artifacts.action !== 'migrate') throw new Error('Missing conversion');
+        const converted = result.artifacts.items[0]!;
+        const header = decodePlainArtifactStoredContent(converted.header);
+        for (const encoded of [converted.body, converted.revisions[0]!.body]) {
+            const body = decodePlainArtifactStoredContent(encoded);
+            expect(body).toEqual({ body: await archive.encodeBody() });
+            expect(header).toEqual(archive.header);
+        }
     });
 
     it('refuses retained Artifact links before opening content or staging private bytes', async () => {

@@ -320,7 +320,7 @@ export class PluginUiArtifactAdoptionOwner {
     }
 
     public async adoptHostedWebBrowser(
-        input: PluginUiHostedWebNativeArtifactAdoptionInput,
+        input: PluginUiHostedWebNativeArtifactAdoptionInput & Readonly<{ platform: 'web' | 'desktop' }>,
     ) {
         return await this.adopt({
             kind: 'hostedWebBrowser' as const,

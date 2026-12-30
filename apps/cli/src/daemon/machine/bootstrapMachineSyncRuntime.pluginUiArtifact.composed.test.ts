@@ -5,6 +5,7 @@ import fs from 'fs/promises';
 import { Server } from 'node:net';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
+import { openZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
 import { DaemonPluginUiArtifactBytesReadResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { computePluginUiArtifactFileSetSha256DigestV1, computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
 import { PluginUiArtifactsManifestEntryV2Schema } from '@happier-dev/protocol/plugins/ui/uiArtifactsManifest';
@@ -154,6 +155,7 @@ describe('production Machine Plugin UI Artifact export composition', () => {
             const request = { t: 'plugin_ui_artifact_download_v1', request: {
                 artifactFamily: 'hostedWeb', machineId: 'artifact-machine', cacheIdentity: { artifactDigest: digest },
             } };
+            const zipRequest = { ...request, format: 'zip' };
             const cancellation = new AbortController();
             const originalListen = Server.prototype.listen;
             const nativeListener = vi.spyOn(Server.prototype, 'listen').mockImplementationOnce(function (this: Server, ...args: unknown[]) {
@@ -165,56 +167,69 @@ describe('production Machine Plugin UI Artifact export composition', () => {
             });
             try {
                 expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE,
-                    request, { signal: cancellation.signal })).toMatchObject({ success: false });
+                    zipRequest, { signal: cancellation.signal })).toMatchObject({ success: false });
                 expect(nativeListener).toHaveBeenCalled();
                 expect(lifecycle.getState().publishedTransferCount).toBe(0);
             } finally { nativeListener.mockRestore(); }
-            const raw = await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, request);
-            expect(raw, JSON.stringify(raw)).toMatchObject({ success: true, name: 'plugin-ui-artifact.json' });
-            if (!raw || typeof raw !== 'object' || !('transferId' in raw) || typeof raw.transferId !== 'string'
-                || !('endpointCandidates' in raw) || !Array.isArray(raw.endpointCandidates)) throw new Error('Missing prepared Artifact');
-            const prepared = raw as { transferId: string; endpointCandidates: Array<{ url: string; authorizationToken: string }> };
-            const candidate = prepared.endpointCandidates[0]!;
-            const recipient = await createFiniteTransferRecipient();
-            // Home adds the caller's admission to the Machine call; without it the prepared transfer refuses.
-            const rpcContext = { callerAuthority: 'present_user' as const, verifyMachineAdmissionCurrent: async () => true,
-                machineAdmission: { machineId: 'artifact-machine', installationId: 'installation', custodianAccountId: 'owner',
-                    actorAccountId: 'owner', role: 'manage' as const, encryptionMode: 'plain' as const } };
-            const basePath = new URL(candidate.url).pathname;
-            const call = async (method: string, suffix: string, httpMethod: 'GET' | 'POST', body?: unknown) => {
-                const result = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(method, {
-                    t: 'prepared_machine_transfer_v1', path: `${basePath}/${suffix}`, httpMethod,
-                    authorizationToken: candidate.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
-                    ...(body === undefined ? {} : { body }),
-                }, { rpcContext }));
-                expect(result.status).toBe(200);
-                return result;
+            const downloadArtifact = async (artifactRequest: unknown, name: string) => {
+                const raw = await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE, artifactRequest);
+                expect(raw, JSON.stringify(raw)).toMatchObject({ success: true, name });
+                if (!raw || typeof raw !== 'object' || !('transferId' in raw) || typeof raw.transferId !== 'string'
+                    || !('endpointCandidates' in raw) || !Array.isArray(raw.endpointCandidates)) throw new Error('Missing prepared Artifact');
+                const prepared = raw as { transferId: string; endpointCandidates: Array<{ url: string; authorizationToken: string }> };
+                const candidate = prepared.endpointCandidates[0]!;
+                const recipient = await createFiniteTransferRecipient();
+                // Home adds the caller's admission to the Machine call; without it the prepared transfer refuses.
+                const rpcContext = { callerAuthority: 'present_user' as const, verifyMachineAdmissionCurrent: async () => true,
+                    machineAdmission: { machineId: 'artifact-machine', installationId: 'installation', custodianAccountId: 'owner',
+                        actorAccountId: 'owner', role: 'manage' as const, encryptionMode: 'plain' as const } };
+                const basePath = new URL(candidate.url).pathname;
+                const call = async (method: string, suffix: string, httpMethod: 'GET' | 'POST', body?: unknown) => {
+                    const result = PreparedTransferRpcResponseV1Schema.parse(await manager.invokeLocal(method, {
+                        t: 'prepared_machine_transfer_v1', path: `${basePath}/${suffix}`, httpMethod,
+                        authorizationToken: candidate.authorizationToken, recipientPublicKeyBase64: recipient.recipientPublicKeyBase64,
+                        ...(body === undefined ? {} : { body }),
+                    }, { rpcContext }));
+                    expect(result.status).toBe(200);
+                    return result;
+                };
+                const opened = JSON.parse((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST')).body) as Parameters<typeof openFiniteTransfer>[0]['manifest'];
+                const receiver = await openFiniteTransfer({ recipient, manifest: opened, context: { homeId: 'artifact-home', accountId: 'owner',
+                    transferId: prepared.transferId, grantId: prepared.transferId, direction: 'download' } });
+                const chunks: Buffer[] = [];
+                for (let sequence = 0; sequence < opened.totalChunks; sequence += 1) {
+                    const result = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, `chunks/${sequence}`, 'GET');
+                    expect(Buffer.byteLength(result.body)).toBeLessThan(1024 * 1024);
+                    const chunk = TransferChunkEnvelopeSchema.parse(JSON.parse(result.body));
+                    if (chunk.kind !== 'chunk') throw new Error('Missing Artifact chunk');
+                    const plaintext = Buffer.from(await receiver.openChunk(sequence, chunk.payloadBase64));
+                    expect(plaintext.length).toBeLessThanOrEqual(resolveDirectPeerTransferChunkBytes());
+                    chunks.push(plaintext);
+                }
+                expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
+                    { transferId: prepared.transferId }, { rpcContext })).toEqual({ success: true });
+                expect(lifecycle.getState().publishedTransferCount).toBe(0);
+                const payload = Buffer.concat(chunks);
+                expect(opened.sizeBytes).toBe(payload.byteLength);
+                return { payload, prepared, rpcContext };
             };
-            const opened = JSON.parse((await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_INIT, 'open', 'POST')).body) as Parameters<typeof openFiniteTransfer>[0]['manifest'];
-            const receiver = await openFiniteTransfer({ recipient, manifest: opened, context: { homeId: 'artifact-home', accountId: 'owner',
-                transferId: prepared.transferId, grantId: prepared.transferId, direction: 'download' } });
-            expect(opened.sizeBytes).toBeGreaterThan(5_000_000);
-            const chunks: Buffer[] = [];
-            for (let sequence = 0; sequence < opened.totalChunks; sequence += 1) {
-                const result = await call(RPC_METHODS.DAEMON_TRANSFER_DOWNLOAD_CHUNK, `chunks/${sequence}`, 'GET');
-                expect(Buffer.byteLength(result.body)).toBeLessThan(1024 * 1024);
-                const chunk = TransferChunkEnvelopeSchema.parse(JSON.parse(result.body));
-                if (chunk.kind !== 'chunk') throw new Error('Missing Artifact chunk');
-                const plaintext = Buffer.from(await receiver.openChunk(sequence, chunk.payloadBase64));
-                expect(plaintext.length).toBeLessThanOrEqual(resolveDirectPeerTransferChunkBytes());
-                chunks.push(plaintext);
-            }
-            const payload = DaemonPluginUiArtifactBytesReadResponseSchema.parse(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+            const compressed = await downloadArtifact(zipRequest, 'plugin-ui-artifact.zip');
+            expect(compressed.payload.byteLength).toBeLessThan(16 * 1024);
+            const archive = await openZipEntriesV1(compressed.payload);
+            try {
+                expect(archive.entries.map(entry => entry.path)).toEqual([relativePath]);
+                expect(Buffer.compare(Buffer.from(await archive.read(relativePath)), Buffer.from(bytes))).toBe(0);
+            } finally { await archive.close(); }
+            const { prepared, rpcContext, payload: legacy } = await downloadArtifact(request, 'plugin-ui-artifact.json');
+            expect(legacy.byteLength).toBeGreaterThan(5_000_000);
+            const payload = DaemonPluginUiArtifactBytesReadResponseSchema.parse(JSON.parse(legacy.toString('utf8')));
             expect(payload).toMatchObject({ ok: true, artifactFamily: 'hostedWeb', artifact: { digest } });
             if (!payload.ok) throw new Error('Artifact unavailable');
             expect(Buffer.compare(Buffer.from(payload.files[0]!.bytesBase64, 'base64'), Buffer.from(bytes))).toBe(0);
-            expect(await manager.invokeLocal(RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE,
-                { transferId: prepared.transferId }, { rpcContext })).toEqual({ success: true });
-            expect(lifecycle.getState().publishedTransferCount).toBe(0);
-            expect(payloadWrites.mock.calls.some(([file]) => typeof file === 'string' && file.endsWith('plugin-ui-artifact.json'))).toBe(true);
+            expect(payloadWrites.mock.calls.some(([file]) => typeof file === 'string' && file.endsWith('plugin-ui-artifact.zip'))).toBe(true);
             await vi.waitFor(async () => {
                 for (const [file] of payloadWrites.mock.calls) {
-                    if (typeof file === 'string' && file.endsWith('plugin-ui-artifact.json')) {
+                    if (typeof file === 'string' && /plugin-ui-artifact\.(json|zip)$/.test(file)) {
                         await expect(fs.access(file)).rejects.toMatchObject({ code: 'ENOENT' });
                     }
                 }

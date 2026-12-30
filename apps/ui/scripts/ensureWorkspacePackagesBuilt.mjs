@@ -6,6 +6,7 @@ import { WORKSPACE_BUILD_MODE_ENV, resolveWorkspaceBuildMode } from '../../../sc
 import { prepareUiBrowserBundles } from './prepareUiBrowserBundles.mjs';
 import { readMetroFileChanges } from './metroFileChanges.mjs';
 import localeAssetPaths from './localeAssetPaths.cjs';
+import { nativeBundledPluginUiInventoryPath } from './bundledPluginUiInventoryPaths.cjs';
 
 import { waitForDependencyRefresh } from '../../stack/scripts/utils/proc/dependency_refresh.mjs';
 import { withJsonOwnerFileLock } from '../../stack/scripts/utils/proc/jsonOwnerFileLock.mjs';
@@ -59,8 +60,10 @@ export async function waitForMetroFileMap({ graph, watcher, paths, signal }) {
 }
 
 async function waitForMetroPluginUiInventory({ metroServer, metroConfig, inventoryPath, artifactStoreDir, sourceAssetsRecordPath = resolveSourceUiAssetsRecordPath(inventoryPath), signal }) {
-  const pluginPaths = resolveBundledPluginUiArtifactsInputPaths(inventoryPath)?.slice(1);
-  if (!pluginPaths) throw new Error(`Invalid source Plugin UI inventory: ${inventoryPath}`);
+  const inventoryInputs = resolveBundledPluginUiArtifactsInputPaths(inventoryPath);
+  if (!inventoryInputs) throw new Error(`Invalid source Plugin UI inventory: ${inventoryPath}`);
+  const nativeInventoryPath = nativeBundledPluginUiInventoryPath(inventoryPath);
+  const pluginPaths = inventoryInputs.filter(path => path !== inventoryPath && path !== nativeInventoryPath);
   const pluginAssets = new Set(pluginPaths);
   const sourceAssets = readSourceUiAssetsRecord(sourceAssetsRecordPath)?.assetPaths ?? [];
   // Locale assets resolve and transform from disk even without a Metro watcher.
@@ -190,14 +193,23 @@ async function prepareUiSourcePluginInventoryInStore({ repoRoot, outputPath, art
     if (metroServer) await waitForMetroPluginUiInventory({ metroServer, metroConfig,
       inventoryPath: candidatePath, artifactStoreDir, sourceAssetsRecordPath, signal });
     signal?.throwIfAborted();
-    const candidate = await readFile(candidatePath, 'utf8');
-    const current = await readFile(outputPath, 'utf8').catch(error => { if (error.code !== 'ENOENT') throw error; return null; });
-    if (candidate !== current && !await retainBundledPluginUiArtifactsInventory({ inventoryPath: candidatePath, outputPath })) {
+    const readOptional = path => readFile(path, 'utf8').catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
+    const [candidate, current, nativeCandidate, nativeCurrent] = await Promise.all([
+      readFile(candidatePath, 'utf8'),
+      readOptional(outputPath),
+      readOptional(nativeBundledPluginUiInventoryPath(candidatePath)),
+      readOptional(nativeBundledPluginUiInventoryPath(outputPath)),
+    ]);
+    const published = candidate !== current || (nativeCandidate !== null && nativeCandidate !== nativeCurrent);
+    if (published && !await retainBundledPluginUiArtifactsInventory({ inventoryPath: candidatePath, outputPath })) {
       throw new Error('Source Plugin UI preparation produced an invalid inventory');
     }
     await publishSourceUiAssets({ recordPath: sourceAssetsRecordPath,
       outputPath: resolveSourceUiAssetsRecordPath(outputPath) });
-    return { ok: true, built: [], skipped: [], outputPath, published: candidate !== current };
+    return { ok: true, built: [], skipped: [], outputPath, published };
   } finally {
     await rm(outputDir, { recursive: true, force: true });
   }

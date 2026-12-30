@@ -1,7 +1,7 @@
 import { isSafeDirectTransferEndpointCandidate, normalizeDirectPeerTransferEndpointBaseUrl } from '@happier-dev/protocol/machines/transfer/directPeerUrls';
 import { TransferChunkEnvelopeSchema, TransferEndpointCandidateSchema, type TransferEndpointCandidate } from '@happier-dev/protocol/machines/transfer/transferStream';
 import type { RegistryDownloadRequestV1 } from '@happier-dev/protocol/registries';
-import type { DaemonPluginUiArtifactBytesReadRequest } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import type { DaemonPluginUiArtifactDownloadRequestV1 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { isMachineRpcTimeoutError, MACHINE_RPC_TIMEOUT_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 import { FilesystemDownloadOutputSchema, type FilesystemDownloadOutput } from '@happier-dev/protocol/actions/filesystemActionFamily';
@@ -42,11 +42,10 @@ import {
     type MachineCarrierHttpRequester,
 } from './machineCarrierHttpLease';
 
+export const PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED = 'plugin_ui_artifact_zip_unsupported';
+
 type DirectTransferExportPrepareRequest =
-    | Readonly<{
-        t: 'plugin_ui_artifact_download_v1';
-        request: DaemonPluginUiArtifactBytesReadRequest;
-    }>
+    | Readonly<DaemonPluginUiArtifactDownloadRequestV1>
     | Readonly<{
         t: 'prompt_asset_download_v1';
         path: string;
@@ -86,6 +85,7 @@ type DirectTransferExportPrepareResponse =
         success: false;
         error: string;
         code?: string;
+        errorCode?: string;
     }>;
 
 type DirectTransferOpenResponse = Readonly<{
@@ -298,10 +298,17 @@ async function prepareDirectTransferExport(params: Readonly<{
         }
 
         if (prepare.success !== true) {
+            const prefersArtifactZip = params.request.t === 'plugin_ui_artifact_download_v1' && params.request.format === 'zip';
+            const failureCode = prepare.code
+                ?? (params.request.t === 'plugin_ui_artifact_download_v1' ? prepare.errorCode : undefined);
+            // Older peers strictly reject the ZIP request field before preparing any transfer.
+            const zipUnsupported = prefersArtifactZip && failureCode === undefined
+                && prepare.error === 'Invalid direct transfer export request';
             return {
                 ok: false,
                 error: prepare.error,
-                ...(typeof prepare.code === 'string' ? { errorCode: prepare.code } : {}),
+                ...(zipUnsupported ? { errorCode: PLUGIN_UI_ARTIFACT_ZIP_UNSUPPORTED }
+                    : typeof failureCode === 'string' ? { errorCode: failureCode } : {}),
             };
         }
         if (typeof prepare.transferId === 'string' && prepare.transferId.length > 0) {

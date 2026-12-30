@@ -1001,6 +1001,17 @@ export type DaemonPluginUiArtifactBytesReadRequest = z.infer<
   typeof DaemonPluginUiArtifactBytesReadRequestSchema
 >;
 
+export const PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME = 'plugin-ui-artifact.zip';
+export const PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME = 'plugin-ui-artifact.json';
+
+export const DaemonPluginUiArtifactDownloadRequestV1Schema = lazyZodSchema(() => z.strictObject({
+  t: z.literal('plugin_ui_artifact_download_v1'),
+  request: DaemonPluginUiArtifactBytesReadRequestSchema,
+  /** Omitted by App versions that expect the JSON file-set envelope. */
+  format: z.optional(z.literal('zip')),
+}));
+export type DaemonPluginUiArtifactDownloadRequestV1 = z.infer<typeof DaemonPluginUiArtifactDownloadRequestV1Schema>;
+
 const DaemonPluginReactNativeArtifactBytesReadSuccessBaseShape = {
   ok: z.literal(true),
   artifactFamily: z.literal('reactNative'),

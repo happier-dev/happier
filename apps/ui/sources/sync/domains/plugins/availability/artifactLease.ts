@@ -96,6 +96,7 @@ type PluginSelectedArtifactAdmission =
  */
 export type PluginArtifactByteRequest = Readonly<{
     artifact: PluginSelectedArtifactIdentity;
+    files?: readonly PluginUiArtifactFileV1[];
     accountHostedArtifactId?: string;
     signal?: AbortSignal;
 }>;
@@ -622,6 +623,7 @@ export async function materializeVerifiedPluginArtifactSource(input: Readonly<{
         let fetched: Awaited<ReturnType<PluginArtifactSourceCandidate['fetch']>>;
         const request: PluginArtifactByteRequest = {
             artifact: input.artifact,
+            files: input.graph.files,
             ...(input.signal ? { signal: input.signal } : {}),
             ...(input.accountHostedArtifactId ? { accountHostedArtifactId: input.accountHostedArtifactId } : {}),
         };

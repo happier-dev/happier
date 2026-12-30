@@ -667,7 +667,7 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
     ' * This file is emitted by:',
     ' * - `apps/ui/scripts/generateBundledPluginUiArtifacts.mjs`',
     ' *',
-    ' * Artifact rows pre-seed immutable packaged bytes. The separate semantic',
+    ' * Artifact rows carry the packaged graph and pre-seed locally shipped bytes. The semantic',
     ' * declaration projection is owned by the CLI build-owned projector;',
     ' * packaged byte availability does not admit plugin declarations.',
     ' */',
@@ -741,6 +741,7 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
       `    digest: ${JSON.stringify(source.digest)},`,
       `    releaseVersion: ${JSON.stringify(source.packageVersion)},`,
       `    artifactGraph: /** @satisfies {NonNullable<import('./bundledPluginUiArtifactInventory').BundledPluginUiAppArtifact['artifactGraph']>} */ (${JSON.stringify(source.artifactGraph)}),`,
+      ...(source.browserOnly ? ['    pinToApp: true,'] : []),
       '    files: Object.freeze([',
     );
     for (const file of source.files) {
@@ -934,24 +935,10 @@ export async function generateBundledPluginUiArtifacts({
     return renderBundledPluginUiArtifactInventory(targetSources, declarations, collected.packagedResources,
       declarationPaths, targetedDeclarationPaths, collected.compilerRoots, brands.marks, brandMarkAssetPaths);
   };
-  const omitByPlugin = new Map();
-  for (const source of sources) {
-    if (!source.browserOnly) continue;
-    if (!omitByPlugin.has(source.pluginId)) omitByPlugin.set(source.pluginId, new Set());
-    omitByPlugin.get(source.pluginId).add(source.artifactId);
-  }
-  const nativeSources = sources.filter(source => !source.browserOnly);
-  const nativeDeclarations = await Promise.all(collected.declarations.map(declaration => {
-    const omitted = omitByPlugin.get(declaration.pluginId);
-    if (!omitted) return declaration;
-    return projectBundledPluginUiDeclaration({
-      packageName: declaration.packageName, packageVersion: declaration.pluginVersion,
-      manifest: declaration.normalizedManifest,
-      artifactGraphs: declaration.artifactGraphs.filter(artifact => artifact.tier !== 'hostedWeb' || !omitted.has(artifact.artifactId)),
-    });
-  }));
   const browserOutput = await render(sources, collected.declarations);
-  const nativeOutput = omitByPlugin.size === 0 ? browserOutput : await render(nativeSources, nativeDeclarations);
+  const nativeOutput = sources.some(source => source.browserOnly)
+    ? await render(sources.map(source => source.browserOnly ? { ...source, files: [] } : source), collected.declarations)
+    : browserOutput;
   await publishInventory(nativeBundledPluginUiInventoryPath(outputPath), nativeOutput, { mode, repoRoot });
   await publishInventory(outputPath, browserOutput, { mode, repoRoot });
   if (mode === 'write' && publicationMode === 'live') {

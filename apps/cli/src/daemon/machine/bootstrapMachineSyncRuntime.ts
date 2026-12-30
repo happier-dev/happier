@@ -34,7 +34,12 @@ import type { CliUpdateFacts } from '@happier-dev/protocol';
 import type { DaemonState, Machine, MachineMetadata } from '@/api/types';
 import { StoredMachinePublishedDaemonStateV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createFileTransferPayloadSource } from '@/machines/transfer/transferPayloadSource';
-import { readDaemonPluginUiArtifactBytes } from '@/rpc/handlers/daemonContributionRegistryProjection';
+import { writeZipEntriesV1 } from '@happier-dev/protocol/archives/zipEntriesV1';
+import {
+  PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME,
+  PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME,
+} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
+import { readDaemonPluginUiArtifactBytes, readDaemonPluginUiArtifactFileSet } from '@/rpc/handlers/daemonContributionRegistryProjection';
 import type { DirectTransferExportPrepareRequest } from '@/api/machine/rpcHandlers.directTransferExports';
 import type { DirectTransferServerLifecycle } from '@/machines/transfer/directTransferServerLifecycle';
 import type { PreparedFilesystemTransferScope } from '@/machines/transfer/preparedFilesystemTransferScope';
@@ -937,25 +942,41 @@ export async function bootstrapMachineSyncRuntime(
             });
           }
           if (input.t === 'plugin_ui_artifact_download_v1') {
-            context?.signal?.throwIfAborted();
-            const response = await readDaemonPluginUiArtifactBytes(input.request);
-            context?.signal?.throwIfAborted();
-            const body = JSON.stringify(response);
+            const signal = context?.signal;
+            let name: string;
+            let body: Uint8Array;
+            if (input.format === 'zip') {
+              const response = await readDaemonPluginUiArtifactFileSet(input.request, undefined, signal);
+              if (response.ok) {
+                name = PLUGIN_UI_ARTIFACT_ZIP_TRANSFER_NAME;
+                body = await writeZipEntriesV1(response.files.map(file => ({ path: file.relativePath, bytes: file.bytes })), {
+                  compression: 'deflate',
+                  ...(signal ? { signal } : {}),
+                });
+              } else {
+                name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+                body = Buffer.from(JSON.stringify(response), 'utf8');
+              }
+            } else {
+              const response = await readDaemonPluginUiArtifactBytes(input.request, undefined, signal);
+              name = PLUGIN_UI_ARTIFACT_JSON_TRANSFER_NAME;
+              body = Buffer.from(JSON.stringify(response), 'utf8');
+            }
+            signal?.throwIfAborted();
             const directory = createHappierTempDir({ purpose: 'plugin-ui-artifact-download' });
-            const name = 'plugin-ui-artifact.json';
             const filePath = join(directory, name);
-            const sizeBytes = Buffer.byteLength(body, 'utf8');
+            const sizeBytes = body.byteLength;
             try {
-              await fs.writeFile(filePath, body, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-              context?.signal?.throwIfAborted();
+              await fs.writeFile(filePath, body, { flag: 'wx', mode: 0o600, ...(signal ? { signal } : {}) });
+              signal?.throwIfAborted();
               const payloadSource = createFileTransferPayloadSource({ filePath, sizeBytes, name,
                 dispose: async () => { await removeHappierTempDirAsync(directory); } });
               const published = await directPeerServerLifecycle.publishTransferWhenReady({
                 transferId: `plugin-ui-artifact:${randomUUID()}`, payloadSource,
               });
-              if (context?.signal?.aborted) {
+              if (signal?.aborted) {
                 directPeerServerLifecycle.clearPublishedTransfer(published.transferId);
-                context.signal.throwIfAborted();
+                signal.throwIfAborted();
               }
               return { transferId: published.transferId, endpointCandidates: published.endpointCandidates,
                 expiresAt: published.expiresAt, name, sizeBytes };

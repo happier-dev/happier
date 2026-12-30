@@ -68,7 +68,10 @@ import type {
 } from './nativeArtifactResource';
 import type { PluginAccountAvailabilityReader } from './reader';
 import type { PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { createBundledPluginUiAppExactArtifactSource } from './bundledAppExactArtifactSource';
+import {
+    createBundledPluginUiAppExactArtifactSource,
+    readBundledHostedWebArtifactPolicy,
+} from './bundledAppExactArtifactSource';
 
 /** Semantic selected slot context around digest-only executable byte identity. */
 export type PluginHostedWebArtifactIdentity = Readonly<{
@@ -129,7 +132,13 @@ function artifactMatchesCacheIdentity(input: Readonly<{
 export async function acquirePluginHostedWebArtifactLease(
     input: PluginHostedWebArtifactLeaseInput,
 ): Promise<PluginSelectedArtifactLeaseAcquireResult> {
-    const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(input.artifactGraph);
+    const policy = await readBundledHostedWebArtifactPolicy(input.cacheIdentity.pluginId).catch(() => null);
+    if (!policy) return Object.freeze({ kind: 'unavailable', code: 'artifact_source_unavailable' });
+    const artifactGraph = policy.status === 'appPinned'
+        ? policy.artifacts.find(artifact => artifact.artifactId === input.cacheIdentity.artifactId
+            && artifact.digest === input.cacheIdentity.artifactDigest)?.artifactGraph
+        : input.artifactGraph;
+    const graph = PluginUiArtifactsManifestEntryV2Schema.safeParse(artifactGraph);
     if (
         !graph.success
         || graph.data.tier !== 'hostedWeb'
@@ -185,7 +194,7 @@ export async function acquirePluginHostedWebArtifactLease(
             platform: 'web',
         }),
         ...(daemonProjectionSelection ? { daemonProjectionSelection } : {}),
-        artifactGraph: input.artifactGraph,
+        artifactGraph: graph.data,
         sources,
         readAppExactOnDemand: input.readAppExactOnDemand,
     });

@@ -2356,6 +2356,7 @@ function createHostedWebFixturePackage(input: Readonly<{
     daemonAction?: boolean;
     mountedRender?: boolean;
     designStudio?: boolean;
+    quickPreview?: boolean;
 }> = {}) {
     const pluginId = input.pluginId ?? 'acme.encrypted-web';
     const version = input.version ?? '1.2.3';
@@ -2373,6 +2374,7 @@ function createHostedWebFixturePackage(input: Readonly<{
     const graph = { artifactId: 'panel', tier: 'hostedWeb' as const, entry: files[0]!.relativePath,
         files: files.map(file => ({ relativePath: file.relativePath, digest: computePluginUiArtifactSha256DigestV1(file.bytes), byteSize: file.bytes.byteLength })),
         digest: computePluginUiArtifactFileSetSha256DigestV1(files), builtWith: { staging: 'staticDirectory' as const }, hostUiApiRange: '^1.0.0' };
+    const previewGraph = input.quickPreview ? bundledChannelsGraph : null;
     const releaseManifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: pluginId, version,
                     displayName: 'Encrypted Account plugin', engines: { happier: '^1.0.0' }, runtime: { apiVersion: 1 },
                     contributes: { ...(input.mountedRender ? { pluginContributionPoints: [{ id: 'evidence', protocols: [{
@@ -2383,12 +2385,14 @@ function createHostedWebFixturePackage(input: Readonly<{
                         ui: { translations: [{ locale: 'en', messages: { 'continuity.title': 'Continuity Work' } }],
                             renderers: [{ id: 'panel', kind: 'hostedWeb', source: { kind: 'artifact', artifact: 'panel' },
                             requiredHostMethods: input.daemonAction ? ['executeAction'] : [],
-                            ...(input.mountedRender ? { mountedRender: true } : {}) }],
+                            ...(input.mountedRender ? { mountedRender: true } : {}) },
+                            ...(previewGraph ? [{ id: 'preview', kind: 'reactNative', artifact: previewGraph.artifactId }] : [])],
                         views: input.designStudio
                             ? designPlacements.filter(view => view.id === DESIGN_STUDIO_ID || view.id === DESIGN_HOME_ID)
                                 .map(view => ({ ...view, renderer: 'panel' }))
-                            : [{ id: 'encrypted-page', container: 'appPage', title: 'Encrypted page', target: { kind: 'app' }, renderer: 'panel' }] } } });
-    return { pluginId, version, marker, files, graph, releaseManifest };
+                            : [{ id: 'encrypted-page', container: previewGraph ? 'detailsTab' : 'appPage', title: 'Encrypted page',
+                                target: { kind: 'app' }, renderer: 'panel', ...(previewGraph ? { fallbackRenderers: ['preview'] } : {}) }] } } });
+    return { pluginId, version, marker, files, graph, previewGraph, releaseManifest };
 }
 
 // App declarations are physical package facts, acquired once by Availability
@@ -2424,14 +2428,22 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     daemonAction?: boolean;
     mountedRender?: boolean;
     designStudio?: boolean;
+    quickPreview?: boolean;
     corruptBytes?: boolean;
     hostedWebEnabled?: boolean;
     daemonOnly?: boolean;
     deferMachine?: boolean;
     daemonUnavailable?: boolean;
 }> = {}) {
-    const { pluginId, version, marker, files, graph, releaseManifest } = input.bundled
+    const { pluginId, version, marker, files, graph, previewGraph, releaseManifest } = input.bundled
         ? bundledHostedWebFixture : createHostedWebFixturePackage(input);
+    if (previewGraph) {
+        const { installBundledPluginUiArtifactsForTests } = await import('@/dev/testkit/mocks/bundledPluginUiAssets');
+        onTestFinished(installBundledPluginUiArtifactsForTests([{
+            pluginId, artifactId: graph.artifactId, tier: graph.tier, digest: graph.digest,
+            releaseVersion: version, artifactGraph: graph, pinToApp: true, files: [],
+        }]));
+    }
     let daemonTransfer: ReturnType<typeof createPluginArtifactTransferBoundary> | null = null;
     const daemonRequests: string[] = [];
     const daemonErrors: string[] = [];
@@ -2494,15 +2506,20 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
     const archive = createPluginUiArtifactArchiveV1({ pluginId, artifactGraph: graph, files });
     if (!archive) throw new Error('Expected genuine encrypted plugin archive');
     // Preserve the byte size: only a digest check can reject this corruption.
-    const body = input.corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
-        ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
-    const envelope = await createAccountArtifactStoredEnvelope({ mode: 'e2ee', header: archive.header,
-        body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'plugin-archive' }) });
-    if (!envelope) throw new Error('Expected encrypted Account Artifact envelope');
     const link = { release: { pluginId, version }, contributionId: 'panel', artifactId: 'panel', tier: 'hostedWeb', platform: 'web',
         accountArtifactId: '00000000-0000-4000-8000-000000000047', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange };
-    const response = PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({ link, artifact: { ...envelope,
-        headerVersion: 1, bodyVersion: 1, seq: 0 } });
+    const createResponse = async (corruptBytes?: boolean) => {
+        const body = corruptBytes ? { ...archive.body, files: archive.body.files.map((file, index) => index === 0
+            ? { ...file, bytesBase64: encodeBase64(files[0]!.bytes.map((byte, offset) => offset === 0 ? byte ^ 1 : byte), 'base64') } : file) } : archive.body;
+        const envelope = await createAccountArtifactStoredEnvelope(input.accountEncryptionMode === 'plain' && input.quickPreview
+            ? { mode: 'plain', header: archive.header, body: { body: JSON.stringify(body) } }
+            : { mode: 'e2ee', header: archive.header,
+                body: { body: JSON.stringify(body) }, encryptDataEncryptionKey: key => encryption.encryptEncryptionKey(key, { suite: 'self', purpose: 'plugin-archive' }) });
+        if (!envelope) throw new Error('Expected Account Artifact envelope');
+        return PluginAvailabilityUiArtifactReadActionOutputV1Schema.parse({ link, artifact: { ...envelope,
+            headerVersion: 1, bodyVersion: 1, seq: 0 } });
+    };
+    const response = await createResponse(input.corruptBytes);
     const materialization = PluginMachineMaterializationV1Schema.parse({
         serverIdentityId: 'srv_server_a', machineId: 'machine_1', materializationId: 'encrypted-web-install',
         pluginId, version, sourceClass: 'versionedArchive', portableRelease: true,
@@ -2569,7 +2586,9 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             release: state === 'withdrawn' || input.bundled ? null : { ref: { pluginId, version }, archiveDigestSha256: `sha256:${'c'.repeat(64)}`,
                 normalizedManifest: releaseManifest,
                 collectionContracts: [], uiSlots: [{ contributionId: 'panel', artifactId: graph.artifactId, tier: graph.tier,
-                    platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph }],
+                    platform: 'web', artifactDigest: graph.digest, hostUiApiRange: graph.hostUiApiRange, artifactGraph: graph },
+                    ...(previewGraph ? [{ contributionId: 'preview', artifactId: previewGraph.artifactId, tier: previewGraph.tier,
+                        platform: 'web', artifactDigest: previewGraph.digest, hostUiApiRange: previewGraph.hostUiApiRange, artifactGraph: previewGraph }] : [])],
                 packageAssetArchive: { archiveDigestSha256: `sha256:${'c'.repeat(64)}`, resources: [] } },
             packageAssets: [], uiArtifacts: state === 'withdrawn' || !accountHosted ? [] : [link],
         });
@@ -2606,7 +2625,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             loadResult: { loadedPlugins: [{ pluginId, manifest, pluginRootPath: '/plugins/encrypted-web',
                 manifestPath: '/plugins/encrypted-web/.happier-plugin/plugin.json', daemonEntryPath: null, devDaemonEntryPath: null,
                 sourceSpec: { kind: 'path', locator: '/plugins/encrypted-web', resolvedVersion: version, trustPolicy: 'local_trusted', installPolicy: 'link' },
-                generatedUiArtifactsManifest: { version: 2, entries: [graph] } }], diagnosticsByPluginId: {} } }),
+                generatedUiArtifactsManifest: { version: 2, entries: previewGraph ? [graph, previewGraph] : [graph] } }], diagnosticsByPluginId: {} } }),
         occurrenceIdsByPluginId: { [pluginId]: occurrenceId },
     });
     const daemonProjection = PluginProjectionV2Schema.parse(hostedFixtureDaemonProjectionOwners.buildPluginProjectionV2({
@@ -2685,7 +2704,7 @@ async function prepareEncryptedAccountHostedWebFixture(input: Readonly<{
             tier: 'hostedWeb', platform: 'web' }, mountedExecutionOrigin(pluginId, materialization.machineId,
             materialization.materializationId))).toMatchObject({ kind: 'available' });
     };
-    return { pluginId, marker, projection, placement, publish, response, transfer, graph, materialization, daemonRequests,
+    return { pluginId, marker, projection, placement, publish, response, createResponse, transfer, graph, materialization, daemonRequests,
         useInstallationOnly, census, daemonProjection, workArtifactId };
 }
 
@@ -9039,6 +9058,96 @@ describe('PluginSurfacePlacementHost', () => {
                 expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
                 expect(adoption!.isCurrent()).toBe(true);
             } finally { await screen.unmount(); mounts.mockRestore(); }
+        });
+
+        it.each(['temporarily_unavailable', 'artifact_archive_invalid'] as const)(
+            'keeps the packaged file preview through %s and switches after retry is ready on desktop', async failure => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ quickPreview: true });
+            const { JSDOM } = await import('jsdom');
+            const dom = new JSDOM('');
+            vi.stubGlobal('document', dom.window.document);
+            onTestFinished(() => { dom.window.close(); vi.unstubAllGlobals(); });
+            const desktop = await import('@/utils/platform/desktopHost');
+            const host = vi.spyOn(desktop, 'isDesktopHost').mockReturnValue(true);
+            const invoke = vi.spyOn(desktop, 'invokeDesktopHost').mockResolvedValue({
+                kind: 'available', capability: { platform: 'desktop', adapter: 'wry' },
+            });
+            onTestFinished(() => { host.mockRestore(); invoke.mockRestore(); });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const pending = createDeferred<Response>();
+            const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'];
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementationOnce(async (path, init) => path === readPath
+                ? await pending.promise : await serve(path, init));
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            }, 'desktop');
+            try {
+                await vi.waitFor(() => expect(pluginDataTransport.request.mock.calls.some(([path]) => path === readPath),
+                    surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBe(true));
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview')).toBeTruthy());
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                const failedResponse = failure === 'temporarily_unavailable'
+                    ? Response.json({ error: failure }, { status: 503 })
+                    : Response.json(await fixture.createResponse(true));
+                await act(async () => { pending.resolve(failedResponse); });
+                await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable-details-toggle')).toBeTruthy());
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-details-toggle');
+                expect(screen.getTextContent()).toContain(failure);
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+                await vi.waitFor(() => expect(screen.root.findAllByType('iframe')).toHaveLength(1));
+                const guest = await prepareHostedArtifactDocument(screen);
+                expect(guest.html).toContain(fixture.marker);
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                await guest.load();
+                await vi.waitFor(() => expect(screen.findByTestId('file-quick-preview')).toBeNull());
+                expect(screen.root.findAllByType('iframe')).toContain(guest.frame);
+            } finally { await screen.unmount(); }
+        });
+
+        it('renders verified App-pinned bytes on plain web after quick preview and without issuing an Account browser frame', async () => {
+            const fixture = await prepareEncryptedAccountHostedWebFixture({ accountEncryptionMode: 'plain', quickPreview: true });
+            reactNativeSurfaceRuntime.enabled = true;
+            reactNativeSurfaceRuntime.module = {
+                renderSurface: defineUiSurface(() => React.createElement('Text', { testID: 'file-quick-preview' }, 'Quick preview')),
+            };
+            const readPath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.read'];
+            const rejectedArchive = await fixture.createResponse(true);
+            const serve = pluginDataTransport.request.getMockImplementation()!;
+            pluginDataTransport.request.mockImplementationOnce(async (path, init) => path === readPath
+                ? Response.json(rejectedArchive) : await serve(path, init));
+            const screen = await mountEncryptedAccountHostedWeb(fixture, undefined, false, {
+                mountInstanceKey: 'file-viewer',
+                binding: { openableContent: {
+                    ref: { kind: 'artifact', handle: 'opened-viewer' },
+                    stat: async () => ({ status: 'unavailable' }),
+                    read: async () => ({ status: 'unavailable' }),
+                } },
+            });
+            try {
+                const frameIssuePath = PluginAvailabilityActionHttpPathsV1['account.plugins.availability.uiArtifact.browserFrame.issue'];
+                await vi.waitFor(() => expect(screen.findByTestId('plugin-hosted-web-unavailable-action'),
+                    surfaceFixtureDiagnostics(screen, fixture.pluginId)).toBeTruthy());
+                expect(screen.findByTestId('file-quick-preview')).toBeTruthy();
+                expect(screen.root.findAllByType('iframe')).toHaveLength(0);
+                await screen.pressByTestIdAsync('plugin-hosted-web-unavailable-action');
+                await vi.waitFor(() => expect({
+                    issuedAccountFrame: pluginDataTransport.request.mock.calls.some(([path]) => path === frameIssuePath),
+                    frames: screen.root.findAllByType('iframe').length,
+                }, surfaceFixtureDiagnostics(screen, fixture.pluginId)).toEqual({ issuedAccountFrame: false, frames: 1 }));
+                await loadCommittedEncryptedAccountHostedWebGuest(screen, fixture);
+                expect(screen.findByTestId('file-quick-preview')).toBeNull();
+            } finally { await screen.unmount(); }
         });
 
         it('keeps the hosted acquisition across same-bundle Availability observations before and after load', async () => {

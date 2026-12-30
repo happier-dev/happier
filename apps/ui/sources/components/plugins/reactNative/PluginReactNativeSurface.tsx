@@ -780,7 +780,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
     const replacementProbe = promotesInPlace ? null : candidateProbe;
 
     if (canonicalRenderContextDiagnostic) {
-        if (props.targetedFallback === null) return <></>;
+        if (props.targetedFallback !== undefined) return <>{props.targetedFallback}</>;
         return (
             <PluginReactNativeUnavailable
                 statePresentation={props.statePresentation}
@@ -800,7 +800,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
         || (artifactFailed && !retainedModule)
         || !loadPolicy.canLoad
     ) {
-        if (props.targetedFallback === null) return <>{candidateProbe}</>;
+        if (props.targetedFallback !== undefined) return <>{props.targetedFallback}{candidateProbe}</>;
         return (
             <>
             <PluginReactNativeUnavailable
@@ -839,7 +839,7 @@ export function PluginReactNativeSurface(props: PluginReactNativeSurfaceProps): 
                     && !isEphemeralInputMount(props.renderContext.surface.mount)
                     ? null
                     : <PluginSurfaceFallback testID="plugin-rn-ui-loading" state="loading" />
-            ) : props.targetedFallback === null ? null : (
+            ) : props.targetedFallback !== undefined ? props.targetedFallback : (
                 <PluginReactNativeUnavailable
                     statePresentation={props.statePresentation}
                     diagnostics={unavailableDiagnostics}

@@ -16,6 +16,11 @@
       "types": "./dist/manifest.d.ts",
       "default": "./dist/manifest.js"
     },
+    "./action-ids": {
+      "happier-source": "./src/office/officeActionIds.ts",
+      "types": "./dist/office/officeActionIds.d.ts",
+      "default": "./dist/office/officeActionIds.js"
+    },
     "./happier-plugin-ui/docx": "./src/ui/docx.ts",
     "./happier-plugin-ui/xlsx": "./src/ui/xlsx.ts",
     "./happier-plugin-ui/office-selection": "./src/ui/office/OfficeSelectionCutout.tsx",

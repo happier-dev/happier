@@ -33,7 +33,7 @@ import type { ArtifactAccessRecipientCensusResponseV1 } from '@happier-dev/proto
 import { ArtifactBodyEnvelopeV1StoredSchema, type ArtifactBlobReadResponseV1, type ArtifactBlobStoredContentV1, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobAccountEncryptionStageV1, type ArtifactRevisionProvenanceV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
 import type { ArtifactAccountEncryptionMigrationInventoryV1, ArtifactAccountEncryptionMigrationOwnershipV1 } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
 import { decodePackageAssetArchiveBodyV1, openPackageAssetArchiveV1 } from '@happier-dev/protocol/plugins/availability';
-import { openPluginUiArtifactArchiveV1 } from '@happier-dev/protocol/plugins/ui';
+import { openPluginUiArtifactArchive } from '@happier-dev/protocol/plugins/ui';
 
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { HappyError } from '@/utils/errors/errors';
@@ -471,23 +471,38 @@ export async function buildArtifactDirective(params: Readonly<{
             throw new Error(`Artifact data key purpose does not match the opened header (${row.id})`);
         }
         const ownership = row.ownership;
+        let body = opened.body;
+        let revisions = opened.revisions;
         if (ownership.kind !== 'ordinary') {
             // Release-owned proof comes only from the qualified migration reader.
             // Opened E2EE bytes receive the same archive verification as plain bytes.
-            for (const body of [opened.body, ...opened.revisions.map(revision => revision.body)]) {
+            const convertArchiveBody = async (body: ArtifactBody): Promise<ArtifactBody> => {
                 const archiveBody = typeof body.body === 'string' ? body.body : null;
-                const valid = ownership.kind === 'packageAsset'
-                    ? archiveBody !== null && openPackageAssetArchiveV1({ expectedDescriptor: ownership.descriptor,
-                        header: opened.header, body: decodePackageAssetArchiveBodyV1(archiveBody) }) !== null
-                    : (() => {
-                        const archive = archiveBody !== null ? openPluginUiArtifactArchiveV1({ pluginId: ownership.pluginId,
+                if (archiveBody !== null) {
+                    if (ownership.kind === 'packageAsset') {
+                        if (openPackageAssetArchiveV1({ expectedDescriptor: ownership.descriptor,
+                            header: opened.header, body: decodePackageAssetArchiveBodyV1(archiveBody) })) return body;
+                    } else {
+                        const archive = await openPluginUiArtifactArchive({ pluginId: ownership.pluginId,
                             expectedArtifactDigest: ownership.slot.artifactDigest, header: opened.header,
-                            body: archiveBody }) : null;
-                        return archive !== null && archive.artifactGraph.artifactId === ownership.slot.artifactId
-                            && archive.artifactGraph.tier === ownership.slot.tier && archive.artifactGraph.hostUiApiRange === ownership.slot.hostUiApiRange;
-                    })();
-                if (!valid) throw new Error(`Invalid qualified Artifact migration archive (${row.id})`);
+                            body: archiveBody });
+                        if (archive && archive.artifactGraph.artifactId === ownership.slot.artifactId
+                            && archive.artifactGraph.tier === ownership.slot.tier
+                            && archive.artifactGraph.hostUiApiRange === ownership.slot.hostUiApiRange) {
+                            return params.toMode === 'plain' && archive.encodeBodyV1
+                                ? { ...body, body: archive.encodeBodyV1() }
+                                : body;
+                        }
+                    }
+                }
+                throw new Error(`Invalid qualified Artifact migration archive (${row.id})`);
+            };
+            body = await convertArchiveBody(body);
+            const converted = [];
+            for (const revision of revisions) {
+                converted.push({ ...revision, body: await convertArchiveBody(revision.body) });
             }
+            revisions = converted;
         }
         const expectedRevision = { headerVersion: row.headerVersion, bodyVersion: row.bodyVersion };
         const header = workflowDefinitionArtifactSharingAdapterV1.canShare({
@@ -496,7 +511,7 @@ export async function buildArtifactDirective(params: Readonly<{
             artifactId: row.id, header: opened.header, expectedRevision,
             nextRevision: { headerVersion: row.headerVersion + 1, bodyVersion: row.bodyVersion + 1 },
         }) : opened.header;
-        const binaryBodies = [opened.body, ...opened.revisions.map(revision => revision.body)]
+        const binaryBodies = [body, ...revisions.map(revision => revision.body)]
             .map(body => body.body).filter(body => body !== null && typeof body === 'object');
         const sourceBlobs = new Map<string, (typeof binaryBodies)[number]>();
         for (const reference of binaryBodies) {
@@ -553,9 +568,9 @@ export async function buildArtifactDirective(params: Readonly<{
                 recipientKeyEnvelopes: [],
                 blobs: await convertBlobs(null),
                 header: encodePlainArtifactStoredContent(header),
-                body: encodePlainArtifactStoredContent(opened.body),
+                body: encodePlainArtifactStoredContent(body),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
-                revisions: await Promise.all(opened.revisions.map(async revision => ({
+                revisions: await Promise.all(revisions.map(async revision => ({
                     bodyVersion: revision.bodyVersion, expectedBody: revision.expectedBody,
                     body: encodePlainArtifactStoredContent(revision.body),
                     expectedProvenance: revision.expectedProvenance,
@@ -581,7 +596,7 @@ export async function buildArtifactDirective(params: Readonly<{
         }
         const dataKey = ArtifactEncryption.generateDataEncryptionKey();
         params.withArtifactDataKey?.(row.id, dataKey);
-        const provenanceDataKey = opened.provenance !== undefined || opened.revisions.some(revision => revision.provenance !== undefined)
+        const provenanceDataKey = opened.provenance !== undefined || revisions.some(revision => revision.provenance !== undefined)
             ? ArtifactEncryption.generateDataEncryptionKey() : null;
         const recipients = census?.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId) ?? [];
         const artifactEncryption = new ArtifactEncryption(dataKey);
@@ -612,14 +627,14 @@ export async function buildArtifactDirective(params: Readonly<{
             // A plugin's stored files have no recipients and keep their exact header.
             header: ownership.kind === 'ordinary' ? await sealArtifactHeader(artifactEncryption, row.id, header, { ...opened.sealedFor, ownerAccountId: params.scope.scope.accountId })
                 : await artifactEncryption.encryptHeader(header),
-            body: await artifactEncryption.encryptBody(opened.body),
+            body: await artifactEncryption.encryptBody(body),
             dataEncryptionKey: params.fromMode === 'plain'
                 && shouldSealArtifactOwnDataKeyCopyV1(header)
                 ? encodeBase64(await requireEncryption(params.targetEncryption, 'target Artifact storage')
                     .sealOwnResourceDataKey(dataKey, { custody: 'content-root',
                         ...(libraryPurpose ? { purpose: libraryPurpose, artifactId: row.id } : { purpose: dataKeyPurpose }) }), 'base64')
                 : await sealOwnerKey(dataKey, dataKeyPurpose),
-            revisions: await Promise.all(opened.revisions.map(async revision => ({
+            revisions: await Promise.all(revisions.map(async revision => ({
                 bodyVersion: revision.bodyVersion, expectedBody: revision.expectedBody,
                 body: await artifactEncryption.encryptBody(revision.body),
                 expectedProvenance: revision.expectedProvenance,
