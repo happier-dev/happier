@@ -5,6 +5,7 @@ import { Icon, type IconName, type IconProps } from '@/components/ui/icons/Icon'
 /** The catalog's mark vocabulary, each a real glyph of this host (owner 2026-11-12: one mark per built-in). */
 const builtinMarks = {
     target: 'target',
+    flask: 'flask',
     'shield-check': 'shield-check',
     'list-checks': 'list-checks',
     'git-pull-request': 'git-pull-request',

@@ -1,3 +1,5 @@
+import { readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
+import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { declaresWorkflowReadingReportV1, isWorkflowReadingReportActionV1,
   WORKFLOW_READING_RESULT_FIELD_V1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
@@ -42,7 +44,7 @@ import {
 } from './workflowV1.js';
 import {
   collectWorkflowConditionValueReferences, isWorkflowSeriesCondition,
-  selectWorkflowLexicalScope,
+  selectWorkflowLexicalScope, selectWorkflowLoopTrailingScope,
   WorkflowAuthoredResultReferenceSchema,
   WorkflowValueReferenceSchema,
   type WorkflowCondition,
@@ -84,6 +86,7 @@ const WorkflowIngressEnvelopeSchema = lazyZodSchema(() => z.strictObject({
   purpose: z.optional(WorkflowDefinitionPurposeV1Schema),
   pullRequests: z.optional(WorkflowPullRequestPolicyV1Schema),
   automaticLocatorRepair: z.optional(z.boolean()),
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   pathPatterns: z.optional(WorkflowTestPathPatternsV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   defaults: z.optional(z.unknown()),
@@ -340,6 +343,7 @@ function normalizeIngressShape(
     ...(envelope.purpose === undefined ? {} : { purpose: envelope.purpose }),
     ...(envelope.pullRequests === undefined ? {} : { pullRequests: envelope.pullRequests }),
     ...(envelope.automaticLocatorRepair === undefined ? {} : { automaticLocatorRepair: envelope.automaticLocatorRepair }),
+    ...(envelope.starterOrigin === undefined ? {} : { starterOrigin: envelope.starterOrigin }),
     ...(envelope.pathPatterns === undefined ? {} : { pathPatterns: envelope.pathPatterns }),
     inputs: envelope.inputs ?? [],
     defaults: effectiveDefaults,
@@ -388,7 +392,6 @@ type WalkState = {
   readonly triggerEvents?: readonly WorkflowTriggerEventDeclarationV1[];
   readonly issues: WorkflowValidationIssue[];
   readonly seenIds: Map<string, string>;
-  readonly inputNames: ReadonlySet<string>;
   readonly workflowInputByName: ReadonlyMap<string, WorkflowInputDefinition>;
   readonly numberInputNames: ReadonlySet<string>;
   readonly workflowDefaults: WorkflowStepSelectionV1;
@@ -542,7 +545,7 @@ function validateValueReference(
     case 'literal':
       return;
     case 'input': {
-      if (!state.inputNames.has(reference.name)) {
+      if (!state.workflowInputByName.has(reference.name)) {
         state.issues.push(issue(
           'missing_reference',
           joinPath(path, 'name'),
@@ -577,13 +580,11 @@ function validateValueReference(
       return;
     }
     case 'loop_trailing_count': {
-      let levelIndex = state.levels.length - 1;
-      while (levelIndex >= 0 && state.levels[levelIndex]!.loop === undefined) levelIndex -= 1;
-      const level = state.levels[levelIndex];
-      if (!level || reference.producer.scope.kind !== 'current'
-        || !isProducerAvailableAt(level, state.positions[levelIndex]!, reference.producer.blockId)) {
+      const selected = selectWorkflowLoopTrailingScope(state.levels, reference.producer.scope);
+      if (!selected || !isProducerAvailableAt(state.levels[selected.levelIndex]!,
+        selected.previous ? Infinity : state.positions[selected.levelIndex]!, reference.producer.blockId)) {
         state.issues.push(issue('invalid_reference_scope', path,
-          'Trailing counts require a preceding producer in the nearest loop body.', blockId));
+          'Trailing counts require an available producer in the selected loop body.', blockId));
         return;
       }
       validateClosedResultField(state, reference, path, blockId);
@@ -851,6 +852,10 @@ function validateStepExecution(state: WalkState, step: Exclude<WorkflowLeafV1, {
     );
   }
   if (execution?.workspace !== undefined) {
+    if (execution.workspace.kind === 'new_worktree' && execution.workspace.baseRevision) {
+      validateValueReference(state, execution.workspace.baseRevision, joinPath(path, 'execution', 'workspace', 'baseRevision'),
+        step.id, { allowOptionalResult: true });
+    }
     const producer = readWorkflowWorkspaceProducerRef(execution.workspace);
     if (producer !== null) {
       validateValueReference(
@@ -954,6 +959,17 @@ function validateNonAgentLeaf(
   }
   validateLeafInputContract(state, leaf, path);
   for (const [field, binding] of Object.entries(leaf.input)) {
+    const commandInput = leaf.kind === 'action' && readWorkflowShellCommandInputV1(leaf.actionId, field, binding);
+    if (commandInput) {
+      const declared = state.workflowInputByName.get(commandInput);
+      // An executable value must appear among the inputs submitted for review.
+      // An optional empty default lets a conditional command step stay inactive.
+      if (declared?.valueType !== 'string' || declared.inputType
+        || declared.default !== undefined && declared.default !== '') {
+        state.issues.push(issue('invalid_input', joinPath(path, 'input', field),
+          'A shell command must be a whole ordinary string input without an executable default.', leaf.id));
+      }
+    }
     if (binding.kind === 'text') {
       validateActionTextBinding(state, binding, joinPath(path, 'input', field), leaf.id);
       continue;
@@ -1329,6 +1345,11 @@ function validateBlockList(state: WalkState, initialLevel: ScopeLevel, initialPa
           state.issues.push(issue('invalid_input', joinPath(repetitionPath, 'maxIterations'),
             'A round limit must reference a declared number input.', block.id));
         }
+        if (repetition.kind === 'until' && typeof repetition.maxElapsedMs === 'object'
+          && !state.numberInputNames.has(repetition.maxElapsedMs.name)) {
+          state.issues.push(issue('invalid_input', joinPath(repetitionPath, 'maxElapsedMs'),
+            'An elapsed time limit must reference a declared number input.', block.id));
+        }
         if (repetition.kind === 'count') {
           validateValueReference(state, repetition.count, joinPath(repetitionPath, 'count'), block.id);
           if (repetition.count.kind === 'literal') {
@@ -1529,7 +1550,6 @@ function collectSemanticIssues(definition: WorkflowDefinitionV1, triggerEvents?:
     triggerEvents,
     issues: [],
     seenIds: new Map<string, string>(),
-    inputNames: new Set(definition.inputs.map((declared) => declared.name)),
     workflowInputByName: new Map(definition.inputs.map((declared) => [declared.name, declared])),
     numberInputNames: new Set(definition.inputs.filter((declared) => declared.valueType === 'number').map((declared) => declared.name)),
     workflowDefaults: definition.defaults,

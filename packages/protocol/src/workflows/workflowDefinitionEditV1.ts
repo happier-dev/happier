@@ -521,6 +521,15 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
     ...(selection.conversation?.kind === 'input' ? { conversation: {
       ...selection.conversation, name: rewrite.inputName(selection.conversation.name),
     } } : {}),
+    ...(selection.workspace?.kind === 'new_worktree' ? { workspace: {
+      ...selection.workspace,
+      ...(selection.workspace.source.kind === 'step' ? { source: {
+        ...selection.workspace.source, producer: producer(selection.workspace.source.producer),
+      } } : {}),
+      ...(selection.workspace.baseRevision ? { baseRevision: {
+        ...selection.workspace.baseRevision, producer: producer(selection.workspace.baseRevision.producer),
+      } } : {}),
+    } } : {}),
     ...(selection.workspace?.kind === 'from_step' ? { workspace: {
       ...selection.workspace, producer: producer(selection.workspace.producer),
     } } : {}),
@@ -557,7 +566,12 @@ export function rewriteWorkflowBlockReferences(block: WorkflowBlock, rewrite: Wo
         : 'maxIterations' in repetition ? repetition.maxIterations : undefined;
       const rewritten = repetition.kind === 'count' ? { ...repetition, count: reference(repetition.count) }
         : repetition.kind === 'items' ? { ...repetition, items: reference(repetition.items) }
-        : repetition.kind === 'until' ? { ...repetition, maxIterations: maxIterations!, stopWhen: condition(repetition.stopWhen) }
+        : repetition.kind === 'until' ? {
+          ...repetition, maxIterations: maxIterations!, stopWhen: condition(repetition.stopWhen),
+          ...(typeof repetition.maxElapsedMs === 'object' ? {
+            maxElapsedMs: { ...repetition.maxElapsedMs, name: rewrite.inputName(repetition.maxElapsedMs.name) },
+          } : {}),
+        }
         : { ...repetition, maxIterations: maxIterations!, evaluator: leaf(repetition.evaluator) };
       return { ...block, ...guarded, body: block.body.map(rewrite.child), repetition: rewritten } as WorkflowBlock;
     }
@@ -1398,7 +1412,25 @@ export function setWorkflowInputs<TDraft extends WorkflowDefinitionDraftV1>(
   draft: TDraft,
   inputs: readonly WorkflowInputDefinition[],
 ): TDraft {
-  return draft.inputs === inputs ? draft : { ...draft, inputs };
+  if (draft.inputs === inputs) return draft;
+  const previous = draft.inputs;
+  if (previous.length !== inputs.length) return { ...draft, inputs };
+  const changed = previous.flatMap((field, index) => field.name === inputs[index]?.name ? [] : [index]);
+  if (changed.length !== 1) return { ...draft, inputs };
+  const index = changed[0]!;
+  const from = previous[index]!.name;
+  const to = inputs[index]!.name;
+  if (previous.some((field, i) => i !== index && (field.name === from || field.name === to))) {
+    return { ...draft, inputs };
+  }
+  const inputName = (name: string) => name === from ? to : name;
+  const child = (block: WorkflowBlock): WorkflowBlock => rewriteWorkflowBlockReferences(block, {
+    reference: reference => reference.kind === 'input' ? { ...reference, name: inputName(reference.name) } : reference,
+    producer: keep, inputName, child,
+  });
+  return { ...draft, inputs, blocks: draft.blocks.map(child),
+    ...(draft.onRunFailure ? { onRunFailure: draft.onRunFailure.map(child) } : {}),
+    ...(draft.alwaysAtEnd ? { alwaysAtEnd: draft.alwaysAtEnd.map(child) } : {}) };
 }
 
 /** Assign only missing ids, then delegate every structural decision to the canonical schema. */

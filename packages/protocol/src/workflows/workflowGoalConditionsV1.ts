@@ -48,6 +48,7 @@ const reason = lazyZodSchema(() => z.union([WorkflowReadingUnavailableReasonV1Sc
 const outcome = {
   status,
   reason: z.optional(reason),
+  detail: z.optional(z.string()),
   value: z.optional(z.number()),
   evidence: z.optional(z.array(WorkflowGoalEvidenceReferenceV1Schema)),
 };

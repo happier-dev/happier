@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { compareWorkflowGoalCandidatesV1, type WorkflowGoalVersionV1 } from '@happier-dev/protocol/workflows/workflowGoalComparisonV1';
+import type { WorkflowGoalConditionV1 } from '@happier-dev/protocol/workflows/workflowGoalConditionsV1';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowAddressedReadingV1 } from '@happier-dev/protocol/workflows/workflowReadingV1';
 import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
     sealWorkflowProgressStoredEnvelopeV1,
@@ -6,7 +10,8 @@ import {
 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createWorkflowInvocationIndexFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import type { WorkflowProgressEnvelopeV1, WorkflowInvocationLifecycleV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
@@ -24,8 +29,10 @@ const {
     publishAppliedActiveServerSnapshot,
 } = await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
-const { readWorkflowRunInvocationProgress } = await import('./workflowInvocationReads');
+const { selectWorkflowInvocationCurrentOpened, selectWorkflowRunWindowInvocations, workflowRunStoreKey } = await import('@/sync/store/domains/workflowRuns');
+const { readWorkflowRunInvocationProgress, refreshWorkflowRunInvocationHistory } = await import('./workflowInvocationReads');
+
+const { projectExperimentRun } = await import('./experimentRun');
 
 const route = '/v3/automations/runs/workflow-storage';
 let serverId: string;
@@ -52,13 +59,17 @@ function createSealedProgressRow(params: Readonly<{
     runId: string;
     id: string;
     ordinal: number;
+    lifecycle?: WorkflowInvocationLifecycleV1;
+    parentRecordId?: string;
+    progress?: Partial<WorkflowProgressEnvelopeV1>;
 }>) {
     const index = createWorkflowInvocationIndexFixture({
         id: params.id,
         runId: params.runId,
         sequence: String(params.ordinal),
         memberOrdinal: String(params.ordinal),
-        lifecycle: 'completed',
+        lifecycle: params.lifecycle ?? 'completed',
+        ...(params.parentRecordId === undefined ? {} : { parentRecordId: params.parentRecordId }),
     });
     const envelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
         mode: 'plain',
@@ -79,7 +90,7 @@ function createSealedProgressRow(params: Readonly<{
             attempt: index.attempt,
             logicalInvocationRecordId: params.id,
             invocationPath: { blockId: params.id, scope: [] },
-            result: `result:${params.id}`,
+            ...(params.progress ?? { result: `result:${params.id}` }),
         }),
     }));
     return { index, envelope };
@@ -351,5 +362,216 @@ describe('readWorkflowRunInvocationProgress microtask batching cost contract', (
                 expect.objectContaining({ runId: runBeta, invocationId: 'beta-live' }),
             ]),
         );
+    });
+});
+
+describe('reopening experiment outcomes through Workflow invocation history', () => {
+    it('opens 2 and 20 tries in one request each and keeps a contradictory confirmation beside the original measure', async () => {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected active test Account lifetime');
+        const { accountId } = accountLifetime.scope;
+        const signal = new AbortController().signal;
+
+        async function reopen(count: number) {
+            const runId = `experiment-${count}`;
+            const settled = count - 2;
+            const best = { runId, invocationRecordId: `measure-${settled}`, invocationAttempt: '0' };
+            const rows = [
+                ...Array.from({ length: count }, (_, iteration) => {
+                    const frameId = `trial-${iteration}`;
+                    const scope = [{ kind: 'iteration' as const, blockId: 'trials', index: iteration }];
+                    const row = { accountId, runId };
+                    const isQueued = iteration === count - 1;
+                    const frame = createSealedProgressRow({
+                        ...row, id: frameId, ordinal: iteration * 3,
+                        lifecycle: isQueued ? 'waiting_for_capacity' : 'completed',
+                        progress: {
+                            blockKind: 'loop', invocationPath: { blockId: 'trials', scope },
+                            frame: { ownerBlockId: 'trials', source: { kind: 'iteration', index: String(iteration) } },
+                            container: { kind: 'body', nextBlockOrdinal: isQueued ? '0' : '2' },
+                        },
+                    });
+                    if (isQueued) return [frame];
+                    return [frame, createSealedProgressRow({
+                        ...row, id: `measure-${iteration}`, ordinal: iteration * 3 + 1, parentRecordId: frameId,
+                        progress: {
+                            invocationPath: { blockId: 'measure', scope },
+                            execution: { kind: 'session_ready', sessionId: 'measurement-session' },
+                            usage: { costUsd: 2 },
+                            result: { readings: [iteration === settled ? 7 : 12] },
+                        },
+                    }), createSealedProgressRow({
+                        ...row, id: `evaluate-${iteration}`, ordinal: iteration * 3 + 2, parentRecordId: frameId,
+                        progress: {
+                            invocationPath: { blockId: 'evaluate', scope },
+                            result: { best: iteration === settled ? best : null },
+                        },
+                    })];
+                }).flat(),
+                createSealedProgressRow({
+                    accountId, runId, id: 'confirm-result', ordinal: count * 3,
+                    progress: {
+                        invocationPath: { blockId: 'confirm', scope: [] },
+                        result: { readings: [11], verdict: 'not_met' },
+                    },
+                }),
+            ];
+            home.answer(serverId, route, {
+                body: {
+                    invocations: rows.map((row) => row.index),
+                    parentRevision: 1,
+                    keyCensus: createPlainCensus(runId, accountId),
+                    progressEnvelopesByInvocationId: Object.fromEntries(rows.map((row) => [row.index.id, row.envelope])),
+                },
+            });
+            const before = home.requestsFor(route).length;
+            await refreshWorkflowRunInvocationHistory({ runId, accountLifetime, signal, includeContent: true });
+            expect(home.requestsFor(route).length - before).toBe(1);
+            const history = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)];
+            const invocations = selectWorkflowRunWindowInvocations(history, 'history').map((index) => ({
+                index,
+                progress: selectWorkflowInvocationCurrentOpened(history, index.id)?.progress,
+            }));
+            return projectExperimentRun(createWorkflowRunSummaryFixture({ id: runId }), invocations);
+        }
+
+        for (const count of [2, 20]) {
+            const result = await reopen(count);
+            expect(result.attempts).toHaveLength(count);
+            expect(result.attempts.at(-2)).toMatchObject({ measurement: { result: { readings: [7] } },
+                usage: { costUsd: 2 }, usageCoverage: 'complete' });
+            expect(result.best).toBeUndefined();
+            expect(result.keptVersion).toEqual({ status: 'pending' });
+            expect(result.attempts.at(-1)).toMatchObject({ state: 'queued' });
+            expect(result.attempts.at(-1)?.measurement?.result).toBeUndefined();
+            expect(result.confirmation?.result).toEqual({ readings: [11], verdict: 'not_met' });
+        }
+    });
+
+    it('reopens every compared reading and the retained payment judgment, with a contradictory confirmation', async () => {
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
+        if (!accountLifetime) throw new Error('Expected active test Account lifetime');
+        const { accountId } = accountLifetime.scope;
+        const runId = 'experiment-payment-comparison';
+        const period = { from: 0, to: 300_000 };
+        const subject = 'pricing page';
+        function reading(id: string, revision: string, measure: string, unit: string, value: number): WorkflowAddressedReadingV1 {
+            return {
+                reading: { kind: 'value', measure, unit, value, subject, period, coverage: 'complete' },
+                source: { invocation: { runId, invocationRecordId: id, invocationAttempt: '0' }, revision, runner: 'bench', environment: 'pricing' },
+            };
+        }
+        const baseline = reading('baseline-price', 'original', 'load', 's', 3.4);
+        const baselinePayments = reading('baseline-payments', 'original', 'payment-success', '%', 100);
+        const first = reading('first-price', 'first-version', 'load', 's', 1.8);
+        const firstPayments = reading('first-payments', 'first-version', 'payment-success', '%', 100);
+        const second = reading('second-price', 'second-version', 'load', 's', 1.2);
+        const secondPayments = reading('second-payments', 'second-version', 'payment-success', '%', 0);
+        const confirmed = reading('fresh-price', 'first-version', 'load', 's', 2.2);
+        const conditions = [
+            { id: 'speed', name: 'Load time', kind: 'measure', measure: 'load', subject, unit: 's',
+                comparator: 'lte', target: '2', precision: 1, proof: 'self', mustStay: false },
+            { id: 'payments', name: 'Payments work', kind: 'measure', measure: 'payment-success', subject, unit: '%',
+                comparator: 'gte', target: '100', precision: 0, proof: 'self', mustStay: true },
+        ] satisfies WorkflowGoalConditionV1[];
+        function version(load: WorkflowAddressedReadingV1, payments: WorkflowAddressedReadingV1): WorkflowGoalVersionV1 {
+            const { source } = load;
+            const selected = [['speed', load], ['payments', payments]] as const;
+            const revision = 'pricing-goal';
+            return {
+                id: source.invocation.invocationRecordId,
+                expected: { revision, basis: source, selections: selected.map(([conditionId, value]) => ({
+                    conditionId, invocation: value.source.invocation, period,
+                })) },
+                evidence: selected.map(([conditionId, value]) => ({ conditionId, revision, reading: value })),
+            };
+        }
+        const comparison = compareWorkflowGoalCandidatesV1({
+            conditions,
+            baseline: version(baseline, baselinePayments),
+            candidates: [version(first, firstPayments), version(second, secondPayments)],
+            repeat: { count: 1 },
+        });
+        expect(comparison.bestCandidateIds).toEqual(['first-price']);
+        expect(comparison.candidates[1]).toMatchObject({ comparison: 'worse', reason: 'guard_failed' });
+        const coordinate = (blockId: string, index: number) => ({ kind: 'iteration' as const, blockId, index });
+        const compareFirst = coordinate('compare-trials', 0);
+        const compareSecond = coordinate('compare-trials', 1);
+        const row = { accountId, runId };
+        function report(accepted: WorkflowAddressedReadingV1, blockId: string, scope: ReturnType<typeof coordinate>[], ordinal: number) {
+            return createSealedProgressRow({ ...row, ordinal, id: accepted.source.invocation.invocationRecordId,
+                progress: { invocationPath: { blockId, scope }, reading: accepted } });
+        }
+        const rows = [
+            report(baseline, 'baseline', [coordinate('baseline-repeats', 0)], 0),
+            report(baselinePayments, 'baseline', [coordinate('baseline-repeats', 1)], 1),
+            report(first, 'measure', [compareFirst, coordinate('repeat-measure', 0)], 2),
+            report(firstPayments, 'measure', [compareFirst, coordinate('repeat-measure', 1)], 3),
+            report(second, 'measure', [compareSecond, coordinate('repeat-measure', 0)], 4),
+            report(secondPayments, 'measure', [compareSecond, coordinate('repeat-measure', 1)], 5),
+            createSealedProgressRow({ ...row, id: 'evaluate-compared', ordinal: 6, progress: {
+                invocationPath: { blockId: 'evaluate-compared', scope: [] },
+                result: StrictJsonValueSchema.parse({ mode: 'compare', best: first.source.invocation, bestRound: 0, candidates: [
+                    { index: 0, revision: first.source.revision, name: 'Checkout ready', readings: [first, firstPayments], verdict: comparison.candidates[0] },
+                    { index: 1, revision: second.source.revision, readings: [second, secondPayments], verdict: comparison.candidates[1] },
+                ] }),
+            } }),
+            report(confirmed, 'confirm-independent-after-reset', [coordinate('confirmation-repeats', 0)], 7),
+            createSealedProgressRow({ ...row, id: 'confirm-result', ordinal: 8, progress: {
+                invocationPath: { blockId: 'confirm', scope: [] },
+                result: { status: 'did_not_hold', measurementSource: 'independent', chosen: first, reading: confirmed, chosenReadings: [first, firstPayments], readings: [confirmed] },
+            } }),
+            createSealedProgressRow({ ...row, id: 'experiment-result', ordinal: 9, progress: {
+                invocationPath: { blockId: 'experiment-result', scope: [] },
+                result: { keptVersion: { status: 'none' } },
+            } }),
+        ];
+        home.answer(serverId, route, { body: {
+            invocations: rows.map((item) => item.index),
+            parentRevision: 1,
+            keyCensus: createPlainCensus(runId, accountId),
+            progressEnvelopesByInvocationId: Object.fromEntries(rows.map((item) => [item.index.id, item.envelope])),
+        } });
+        await refreshWorkflowRunInvocationHistory({ runId, accountLifetime, signal: new AbortController().signal, includeContent: true });
+        const history = storage.getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, accountLifetime.scope)];
+        const invocations = selectWorkflowRunWindowInvocations(history, 'history').map((index) => ({
+            index, progress: selectWorkflowInvocationCurrentOpened(history, index.id)?.progress,
+        }));
+        const run = createWorkflowRunSummaryFixture({ id: runId });
+        const pending = projectExperimentRun(run, invocations.filter(({ index }) =>
+            index.id !== 'confirm-result' && index.id !== 'experiment-result'));
+        expect(pending.keptVersion).toEqual({ status: 'pending' });
+        expect(pending.confirmation).toMatchObject({
+            address: confirmed.source.invocation, status: 'not_known', reading: confirmed, readings: [confirmed],
+        });
+        expect(pending.confirmation?.result).toBeUndefined();
+        expect(pending.confirmation?.measurementSource).toBeUndefined();
+
+        const result = projectExperimentRun(run, invocations);
+        expect(result.best).toBeUndefined();
+        expect(result).toMatchObject({
+            mode: 'compare', baselineReadings: [baseline, baselinePayments], keptVersion: { status: 'none' },
+            attempts: [
+                { revision: 'first-version', name: 'Checkout ready', readings: [first, firstPayments], conditions: [
+                    { id: 'speed', result: { status: 'met', value: 1.8 } },
+                    { id: 'payments', result: { status: 'met', value: 100 } },
+                ] },
+                { revision: 'second-version', readings: [second, secondPayments], conditions: [
+                    { id: 'speed', result: { status: 'met', value: 1.2 } },
+                    { id: 'payments', address: { runId, invocationRecordId: 'evaluate-compared', invocationAttempt: '0' },
+                        result: { status: 'not_met', value: 0 } },
+                ] },
+            ],
+            confirmation: { status: 'did_not_hold', measurementSource: 'independent', chosen: first, reading: confirmed,
+                chosenReadings: [first, firstPayments], readings: [confirmed] },
+        });
+
+        const reusedOnly = invocations.filter(({ progress }) => progress?.invocationPath.scope.length === 0);
+        const fromSettledEvidence = projectExperimentRun(run, reusedOnly);
+        expect(fromSettledEvidence.baselineReadings).toEqual([first, firstPayments]);
+        expect(fromSettledEvidence.attempts.map(({ state, readings }) => ({ state, readings }))).toEqual([
+            { state: 'completed', readings: [first, firstPayments] },
+            { state: 'completed', readings: [second, secondPayments] },
+        ]);
     });
 });

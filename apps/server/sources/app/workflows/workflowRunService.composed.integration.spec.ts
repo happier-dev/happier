@@ -1,4 +1,5 @@
 import { WorkflowRunUpdateNotificationV1Schema } from "@happier-dev/protocol/activity/webhookPayload";
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { deriveAccountRemoteAlertPolicyV1 } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
@@ -1924,6 +1925,59 @@ describe("workflowRunService (integration)", () => {
             await app.close();
         }
     });
+
+    it("finds accepted experiment origins through the authorized Run list and keeps encrypted titles private", async () => {
+        const { id: accountId } = await createEnrolledE2eeFixtureAccount();
+        const { id: machineId } = await db.machine.create({ data: {
+            id: randomUUID(), accountId, installationId: randomUUID(), metadata: 'encrypted-machine-metadata',
+        }, select: { id: true } });
+        const outsider = await seed();
+        const { app, headers } = await createReviewStorageApp(accountId);
+        const outsiderApp = await createReviewStorageApp(outsider.accountId);
+        const origin = IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN;
+        const title = 'Private edited experiment title';
+        const read = (request: object, service = { app, headers }) => service.app.inject({ method: 'POST',
+            url: '/v3/automations/runs/workflow-storage', headers: service.headers,
+            payload: { operation: 'list', request, pageByteLimit: EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES } });
+        try {
+            const preexisting = randomUUID();
+            await admitWorkflowRun({ accountId, machineId, runId: preexisting, origin: { kind: 'direct' },
+                acceptedEnvelope: await acceptedEnvelope({ accountId, machineId, runId: preexisting, mode: 'e2ee' }),
+                recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] });
+            const empty = await read({ starterOrigin: origin });
+            expect(empty.statusCode, empty.body).toBe(200);
+            expect(empty.json().runs).toEqual([]);
+            const runIds = [randomUUID(), randomUUID()];
+            for (const [index, runId] of runIds.entries()) {
+                const acceptedSnapshot = await acceptedSnapshotFixture({ machineId, definition: { ...definition,
+                    blocks: definition.blocks.map(block => ({ ...block, name: index ? 'Unsaved experiment' : title })),
+                    starterOrigin: origin,
+                } });
+                const envelopes = sealWorkflowRunAcceptedEnvelopesV1({ ...e2eeWorkflowContent, accountId, runId, acceptedSnapshot });
+                await admitWorkflowRun({ accountId, machineId, runId, origin: { kind: 'direct' }, ...envelopes,
+                    recipientKeyEnvelopes: [await encryptedRunOwnerEnvelope(accountId)] });
+            }
+            const found = await read({ starterOrigin: origin, limit: 1 });
+            expect(found.statusCode, found.body).toBe(200);
+            expect(found.json().runs).toEqual([expect.objectContaining({ starterOrigin: origin })]);
+            expect(found.body).not.toContain(title);
+            expect(found.body).not.toContain('Unsaved experiment');
+            const cursor = found.json().nextCursor;
+            expect(typeof cursor).toBe('string');
+            const next = await read({ starterOrigin: origin, limit: 1, cursor });
+            expect(next.statusCode, next.body).toBe(200);
+            expect(new Set([...found.json().runs, ...next.json().runs].map(run => run.id))).toEqual(new Set(runIds));
+            const wrongScope = await read({ cursor });
+            expect(wrongScope.statusCode).toBe(422);
+            expect(wrongScope.json()).toEqual({ error: 'invalid_input' });
+            expect((await read({ starterOrigin: '/private/project' })).statusCode).toBe(400);
+            expect((await read({ starterOrigin: origin }, outsiderApp)).json().runs).toEqual([]);
+        } finally {
+            await app.close();
+            await outsiderApp.app.close();
+        }
+    });
+
 
     it("keeps authored titles sealed in addressed summaries on an encrypted Home", async () => {
         const { id: accountId } = await createEnrolledE2eeFixtureAccount();

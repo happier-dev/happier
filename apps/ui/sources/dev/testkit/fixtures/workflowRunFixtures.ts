@@ -1,5 +1,6 @@
 import { roleInstructionsFromTextV1 } from '@happier-dev/protocol/prompts/roles/roleInstructionsV1';
 import { AutomationV3RunListItemSchema } from '@happier-dev/protocol/automations/automationApiV3';
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WorkflowDefinitionV1Schema, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import {
     WorkflowRunInvocationIndexV1Schema,
@@ -211,6 +212,7 @@ export function createCompleteWorkflowDefinitionFixture(): WorkflowDefinitionV1 
     if (step?.kind !== 'step') throw new Error('Expected the workflow fixture to start with a step');
     return createWorkflowDefinitionFixture({
         purpose: 'test',
+        starterOrigin: IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN,
         pathPatterns: ['src/**/*.ts', 'tests/**/*.ts'],
         pullRequests: { status: false, comment: 'off' },
         automaticLocatorRepair: false,

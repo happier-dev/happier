@@ -1,6 +1,10 @@
+import { MACHINES_COMMAND_RUN_ACTION_ID_V1 } from '../actions/actionIds.js';
+import type { WorkflowActionFieldBindingV1 } from './workflowActionFieldBindingV1.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
+import { WorkflowExperimentInputV1Schema, WorkflowExperimentResultV1Schema } from './workflowExperimentV1.js';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from './workflowEffectActionIdsV1.js';
 import type { PreNormalizedActionSpec } from '../actions/actionSpecs.js';
 import { WorkflowBlockIdProtocolSchema } from './workflowBlockIdProtocol.js';
 import { WorkflowDiscussionRoundProjectInputV1Schema, WorkflowDiscussionRoundProjectResultV1Schema } from './workflowDiscussionRoundV1.js';
@@ -11,9 +15,9 @@ import {
 import { WorkflowReadingReportDeclarationV1Schema } from './workflowReportDeclarationV1.js';
 export {
   CommandSuccessExitCodesV1Schema,
-  WorkflowMachineCommandOutputV1Schema,
   getWorkflowActionOutputKindV1,
   isAcceptedCommandExitCodeV1,
+  WorkflowMachineCommandOutputV1Schema,
   type CommandSuccessExitCodesV1,
   type WorkflowMachineCommandOutputV1,
 } from './commandOutputV1.js';
@@ -53,21 +57,40 @@ function readWorkflowCodeStepCommandInputV1(input: unknown): unknown {
   const review = WorkflowCodeStepReviewV1Schema.safeParse(parsed.data.stdin);
   return review.success ? { workflow: review.data.runId, step: review.data.step, code: review.data.code } : input;
 }
-/** Authored shell syntax is never resolved from event/input/result data. */
+/** Shell commands are authored literally or selected as one admitted Run input. */
 export function isWorkflowActionLiteralFieldV1(actionId: string, field: string): boolean {
-  return actionId === 'machines.command.run' && field === 'command'
+  return actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && field === 'command'
     || actionId === 'machines.services.exec' && field === 'argv';
 }
 
+export function readWorkflowShellCommandInputV1(
+  actionId: string, field: string, binding: WorkflowActionFieldBindingV1 | undefined,
+): string | undefined {
+  if (actionId === MACHINES_COMMAND_RUN_ACTION_ID_V1 && field === 'command'
+    && binding?.kind === 'input' && !binding.path?.length) return binding.name;
+}
+
+export function readEmptyOptionalWorkflowCommandInputV1(
+  leaf: { actionId: string; input: Readonly<Record<string, WorkflowActionFieldBindingV1>> },
+  definition: { inputs: readonly { name: string; required: boolean }[] },
+  values: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const name = readWorkflowShellCommandInputV1(leaf.actionId, 'command', leaf.input.command);
+  if (name && (values[name] === '' || values[name] === undefined)
+    && definition.inputs.some(field => field.name === name && !field.required)) return name;
+}
+
 export const WorkflowEffectActionInputSchemasV1 = {
+  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: WorkflowExperimentInputV1Schema,
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectInputV1Schema),
   'webhooks.call': WorkflowWebhookInputV1Schema,
   'machines.command.run': WorkflowMachineCommandInputV1Schema,
 } as const;
 export const WorkflowEffectActionOutputSchemasV1 = {
+  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: WorkflowExperimentResultV1Schema,
   'workflow.discussion.round.project': lazyZodSchema(() => WorkflowDiscussionRoundProjectResultV1Schema),
   'webhooks.call': WorkflowWebhookOutputV1Schema,
-  'machines.command.run': WorkflowMachineCommandRunnerOutputV1Schema,
+  'machines.command.run': lazyZodSchema(() => WorkflowMachineCommandRunnerOutputV1Schema),
 } as const;
 
 const MACHINE_COMMAND_FIELD = { path: 'command', title: 'Command', widget: 'textarea' } as const;
@@ -77,6 +100,13 @@ const MACHINE_COMMAND_INPUT_FIELDS = [
 ] as const;
 
 export const WORKFLOW_EFFECT_ACTION_SPECS_V1 = [
+  {
+    id: WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1, returnsContent: 'none', approval: { result: 'none' },
+    title: 'Evaluate experiment readings', description: 'Read admitted experiment rules and compare retained readings.',
+    safety: 'safe', sideEffectClass: 'read', requiredAuthority: 'account_automation', executionPlacement: 'account', placements: [],
+    surfaces: { ui: false, voice: false, agent: false, mcp: false, cli: false, rpc: false },
+    inputSchema: WorkflowExperimentInputV1Schema, outputSchema: WorkflowExperimentResultV1Schema,
+  },
   {
     id: 'workflow.discussion.round.project', returnsContent: 'none', approval: { result: 'required' }, title: 'Read Discussion round outcomes',
     description: 'Project completed participant outcomes in the current accepted Workflow frame. Pass and next speakers come from exact reply custody, never prose.',

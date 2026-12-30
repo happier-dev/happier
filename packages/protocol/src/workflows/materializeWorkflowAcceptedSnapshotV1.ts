@@ -1,3 +1,4 @@
+import { readEmptyOptionalWorkflowCommandInputV1, readWorkflowShellCommandInputV1, WorkflowMachineCommandInputV1Schema } from './stepActionsV1.js';
 import { projectWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { readWorkflowBrowserDefaultFieldsV1 } from '../actions/specs/browser.js';
 import { isNormalizedStrictPluginJsonObject } from '../plugins/contributions/strictJsonValue.js';
@@ -150,6 +151,8 @@ export type MaterializeWorkflowAcceptedSnapshotV1Input = Readonly<{
   sessionContentPlacement?: WorkflowSessionContentPlacementV1;
   /** Custody on a shared computer includes the Run key only. */
   holdsOnlyRunKey?: boolean;
+  /** From the Start owner after review preparation or a present-person decision. */
+  allowsSuppliedShellCommand?: true;
   /** Trigger writes preview the same target decision as a scheduled claim. */
   useScheduledRoleAgentDefaults?: boolean;
   admission: WorkflowMaterializationAdmissionV1; effects: WorkflowMaterializationEffectsV1;
@@ -164,7 +167,8 @@ export type WorkflowMaterializationErrorV1 = AgentStartRefusalV1 | WorkflowTarge
 export type WorkflowReadyAcceptedSnapshotV1 = WorkflowAcceptedSnapshotV1;
 type WorkflowMaterializationFailure = Readonly<{ ok: false; error: WorkflowMaterializationErrorV1 }>;
 export type MaterializeWorkflowAcceptedSnapshotV1Result =
-  | Readonly<{ ok: true; snapshot: WorkflowReadyAcceptedSnapshotV1; agentStartLeaves: readonly MaterializedWorkflowLeafV1[] }>
+  | Readonly<{ ok: true; snapshot: WorkflowReadyAcceptedSnapshotV1; agentStartLeaves: readonly MaterializedWorkflowLeafV1[];
+    hasSuppliedShellCommand?: true }>
   | WorkflowMaterializationFailure;
 export type MaterializeWorkflowDefinitionAuthorityV1Result =
   | Readonly<{ ok: true; agentStartLeaves: readonly MaterializedWorkflowLeafV1[];
@@ -637,15 +641,23 @@ export function freezeWorkflowLoopLimitsV1(
   const definition = structuredClone(authored);
   const declaredInputsByName = new Map(authored.inputs.map((input) => [input.name, input] as const));
   for (const block of walkWorkflowBlocks(workflowDefinitionInvocationBlocksV1(definition))) {
-    if (block.kind === 'loop') {
-      const repetition = block.repetition;
-      if ((repetition.kind === 'until' || repetition.kind === 'evaluate') && typeof repetition.maxIterations !== 'number') {
-        const name = repetition.maxIterations.name;
-        const declared = declaredInputsByName.get(name);
-        const value = Object.prototype.hasOwnProperty.call(inputs, name) ? inputs[name] : declared?.default;
-        if (declared?.valueType !== 'number' || typeof value !== 'number' || !Number.isSafeInteger(value) || value <= 0) return null;
-        Object.assign(block, { repetition: { ...repetition, maxIterations: value } });
-      }
+    if (block.kind !== 'loop') continue;
+    const repetition = block.repetition;
+    if (repetition.kind !== 'until' && repetition.kind !== 'evaluate') continue;
+    const resolveBound = (bound: typeof repetition.maxIterations): number | undefined => {
+      if (typeof bound === 'number') return bound;
+      const declared = declaredInputsByName.get(bound.name);
+      const value = Object.prototype.hasOwnProperty.call(inputs, bound.name) ? inputs[bound.name] : declared?.default;
+      if (declared?.valueType === 'number' && typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
+    };
+    const maxIterations = resolveBound(repetition.maxIterations);
+    if (maxIterations === undefined) return null;
+    if (repetition.kind === 'until' && repetition.maxElapsedMs !== undefined) {
+      const maxElapsedMs = resolveBound(repetition.maxElapsedMs);
+      if (maxElapsedMs === undefined) return null;
+      Object.assign(block, { repetition: { ...repetition, maxIterations, maxElapsedMs } });
+    } else {
+      Object.assign(block, { repetition: { ...repetition, maxIterations } });
     }
   }
   return definition;
@@ -804,6 +816,16 @@ export async function readHeldScheduleWorkflowPlacementRefusalV1(input: Readonly
   return readBoundWorkflowPlacementRefusalV1(definitions, 'unavailable', sourceInputs, context, 'definition');
 }
 
+/** Identifies the root command binding for the Start owner's Machine admission. */
+export function readSuppliedWorkflowShellCommandV1(definition: WorkflowDefinitionV1, inputs: WorkflowResolvedInputsV1): string | undefined {
+  return leavesOf(definition).find(leaf => {
+    if (leaf.kind !== 'action') return false;
+    const name = readWorkflowShellCommandInputV1(leaf.actionId, 'command', leaf.input.command);
+    const command = name === undefined ? undefined : inputs[name];
+    return typeof command === 'string' && command.length > 0;
+  })?.id;
+}
+
 /** The one pre-effect pass for direct, saved, inline and trigger admission. */
 export async function materializeWorkflowAcceptedSnapshotV1(input: MaterializeWorkflowAcceptedSnapshotV1Input): Promise<MaterializeWorkflowAcceptedSnapshotV1Result> {
   return materializeWorkflowV1(input, 'run');
@@ -895,6 +917,32 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
     } : input.effects.readWorkflowDefinition,
   });
   if (!forest.ok) return forest;
+  let hasSuppliedShellCommand = false;
+  // Validate the admitted text before materializing any effectful leaf.
+  if (purpose === 'run') {
+    for (const [sourceKey, definition] of forest.definitions) {
+      for (const leaf of leavesOf(definition)) {
+        if (leaf.kind !== 'action' || sourceKey === '$root' && includeRootLeaf && !includeRootLeaf(leaf)) continue;
+        const name = readWorkflowShellCommandInputV1(leaf.actionId, 'command', leaf.input.command);
+        if (!name) continue;
+        if (sourceKey !== '$root' || input.admission.kind === 'trigger' || input.testStepPath || input.context.testSelection) {
+          return invalidInput(leaf.id);
+        }
+        const command = input.context.inputs[name];
+        if (replay && !sameStrictJsonValue(command ?? null, replay.snapshot.inputs[name] ?? null)) {
+          return invalidInput(leaf.id, workflowInputErrorV1(name, 'invalid_input').issues);
+        }
+        if (readEmptyOptionalWorkflowCommandInputV1(leaf, definition, input.context.inputs)) continue;
+        if (!replay && !input.allowsSuppliedShellCommand && (input.admission.kind !== 'user' || input.context.actionCaller)) {
+          return invalidInput(leaf.id);
+        }
+        if (!WorkflowMachineCommandInputV1Schema.shape.command.safeParse(command).success) {
+          return invalidInput(leaf.id, workflowInputErrorV1(name, 'invalid_input').issues);
+        }
+        hasSuppliedShellCommand = true;
+      }
+    }
+  }
   const { definitions } = forest;
   const concrete = new Map<string, WorkflowDefinitionV1>();
   let sourceInputs: Awaited<ReturnType<typeof collectWorkflowSourceInputsV1>>;
@@ -1833,7 +1881,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         }
         if (!isJsonObject(contract.inputSchema)) return invalidInput(leaf.id);
         const validate = compileActionInputJsonSchema(contract.inputSchema);
-        if (!hasDeferredBinding) {
+        if (!hasDeferredBinding && !readEmptyOptionalWorkflowCommandInputV1(leaf, authored, bindingContext.inputs)) {
           if (sidecar.actionInput !== undefined) {
             sidecar.actionInput = completeActionSchemaConditionalInput(contract.inputSchema, sidecar.actionInput);
           }
@@ -2083,5 +2131,5 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       ...(callerLimits ? { callerLimits } : {}) },
   });
   if (!snapshot.success) return invalidInput();
-  return { ok: true, snapshot: snapshot.data, agentStartLeaves };
+  return { ok: true, snapshot: snapshot.data, agentStartLeaves, ...(hasSuppliedShellCommand ? { hasSuppliedShellCommand: true } : {}) };
 }

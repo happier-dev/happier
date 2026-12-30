@@ -1,3 +1,4 @@
+import { WorkflowStarterOriginV1Schema, type WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { WorkflowReadingReportDeclarationV1Schema, isWorkflowReadingReportActionV1,
   omitWorkflowReadingReportInputV1 } from './workflowReportDeclarationV1.js';
 import { DISCUSSION_CREATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
@@ -47,7 +48,7 @@ import {
 } from '../plugins/contributions/publicTypes.js';
 import { InputTypeReferenceV1Schema } from '../inputs/inputTypes.js';
 import { createStoredReadSchema, defineStoredReadProjection } from '../json/storedReadSchema.js';
-import { isWorkflowActionLiteralFieldV1 } from './stepActionsV1.js';
+import { isWorkflowActionLiteralFieldV1, readWorkflowShellCommandInputV1 } from './stepActionsV1.js';
 import { AgentSessionProviderResumeV1Schema } from '../runtime/agentSessionV1.js';
 import { readCapabilitySelectionCarrierV1 } from '../reach/sessionCapabilitySelectionV1.js';
 import { findInvalidWorkflowResultFieldName } from './workflowResultFieldsV1.js';
@@ -524,8 +525,8 @@ function refineWorkflowActionBindings(value: Readonly<{ actionId: string; input:
     if (!isWorkflowActionLiteralFieldV1(value.actionId, field)) continue;
     const literal = binding.kind === 'literal'
       || field === 'argv' && binding.kind === 'list' && binding.items.every(item => item.kind === 'literal');
-    if (!literal) {
-      context.addIssue({ code: 'custom', path: ['input', field], message: 'Command text and argv elements must be literal' });
+    if (!literal && !readWorkflowShellCommandInputV1(value.actionId, field, binding)) {
+      context.addIssue({ code: 'custom', path: ['input', field], message: 'Use literal shell syntax or a whole declared string input for a command' });
     }
   }
 }
@@ -670,7 +671,7 @@ export type WorkflowRepetition =
     failurePolicy: WorkflowFailurePolicy;
     maxConcurrent?: number;
   }>
-  | Readonly<{ kind: 'until'; maxIterations: WorkflowMaxIterationsV1; stopWhen: WorkflowCondition }>
+  | Readonly<{ kind: 'until'; maxIterations: WorkflowMaxIterationsV1; maxElapsedMs?: WorkflowMaxIterationsV1; stopWhen: WorkflowCondition }>
   | Readonly<{
     kind: 'evaluate';
     maxIterations: WorkflowMaxIterationsV1;
@@ -750,6 +751,7 @@ function createWorkflowRepetitionSchema(
     z.strictObject({
       kind: z.literal('until'),
       maxIterations,
+      maxElapsedMs: z.optional(maxIterations),
       stopWhen,
     }),
     lazyZodSchema(() => z.extend(WorkflowEvaluateRepetitionFieldsSchema, { evaluator, maxIterations })),
@@ -1046,6 +1048,7 @@ const WorkflowTestFieldsSchema = lazyZodSchema(() => z.object({
 export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
   version: z.literal(1),
   ...WorkflowTestFieldsSchema.shape,
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   inputs: z._default(z.array(WorkflowInputDefinitionSchema), []),
   defaults: z._default(WorkflowStepSelectionV1Schema, {}),
   roles: z.optional(z.array(WorkflowRoleV1Schema)),
@@ -1059,6 +1062,7 @@ export const WorkflowDefinitionBaseSchema = lazyZodSchema(() => z.strictObject({
 
 export type WorkflowDefinitionV1 = Readonly<{
   version: 1;
+  starterOrigin?: WorkflowStarterOriginV1;
   inputs: readonly WorkflowInputDefinition[];
   defaults: WorkflowStepSelectionV1;
   roles?: readonly WorkflowRoleV1[];
@@ -1140,6 +1144,7 @@ export const WorkflowIngressBlockSchema = lazyZodSchema(() => createWorkflowBloc
 export const WorkflowIngressSchema = lazyZodSchema(() => z.strictObject({
   version: z.optional(z.literal(1)),
   ...WorkflowTestFieldsSchema.shape,
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   inputs: z.optional(z.array(WorkflowInputDefinitionSchema)),
   // The normalization owner treats null defaults as omitted authoring input.
   defaults: z.optional(z.nullable(WorkflowStepSelectionV1Schema)),

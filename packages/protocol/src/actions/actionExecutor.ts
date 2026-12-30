@@ -58,7 +58,7 @@ import { buildApprovalOriginFailure } from '../approvals/approvalStaleReason.js'
 import type { StampedStartV1 } from '../account/settings/admitAgentStartV1.js';
 import { APPROVAL_RESULT_LOCAL_ID_PREFIX, isApprovalRequestV2InFlightStatus } from '../approvals/approvalRequestV1.js';
 import { isPluginActionInvokeConfirmationV1 } from './invocationAuthority.js';
-import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1, AUTOMATION_EVENT_ADMIT_ACTION_ID_V1, isApprovalRequestObservationActionIdV1, isCurrentUiContextActionId, isSessionMessageApprovalActionV1, isWorkspaceSyncRelationshipWriteActionId, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_INPUT_HANDOFF_ACTION_ID_V1, WORKFLOW_ACTIVITY_LIST_ACTION_ID_V1, WORKFLOW_RUN_GET_ACTION_ID_V1, WORKFLOW_RUN_INVOCATIONS_RETRY_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1, WORKFLOW_ANOMALY_BACKTEST_ACTION_ID_V1 } from './actionIds.js';
 import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js';
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
@@ -509,7 +509,11 @@ import {
   type ActionSurfaceAvailability,
 } from './actionSurfaceAvailability.js';
 import { isComputerVoiceShareActionId, isPluginDevLoopActionIdV1, isRuntimeActionIdV1, isSessionAccessActionId, isSessionListActionId, SESSION_SPAWN_NEW_ACTION_ID_V1, ActionIdSchema, type ActionId, WorkflowActionIdV1Schema } from './actionIds.js';
-import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema } from '../workflows/actionsV1.js';
+import { WorkflowActionInputSchemasV1, WorkflowActionOutputSchemasV1, WorkflowDefinitionGetResultV1Schema, type WorkflowRunGetResultV1 } from '../workflows/actionsV1.js';
+import { executeWorkflowExperimentV1, WorkflowExperimentInputV1Schema } from '../workflows/workflowExperimentV1.js';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
+import { readActionWorkflowInvocationContextV1 } from './executor/workflowSessionScope.js';
+import { readWorkflowInvocationMembersV1 } from '../workflows/workflowInvocationMembersV1.js';
 import { executeWorkflowDiscussionRoundProjectV1 } from './executor/workflowDiscussionRound.js';
 import { ArtifactAccessActionIdV1Schema, ArtifactAccessActionInputSchemasV1, ArtifactAccessActionOutputSchemasV1, canDeleteArtifactV1 } from '../artifacts/artifactAccessV1.js';
 import { ArtifactActionIdV1Schema, ArtifactActionInputSchemasV1, ArtifactActionOutputSchemasV1, ArtifactDeleteInputV1Schema } from '../artifacts/artifactActionsV1.js';
@@ -7246,6 +7250,45 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         return { ok: true, result: ReportsBoardDigestResultV1Schema.parse({ ...report, ...delivery }) };
       }
 
+      if (actionId === WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1) {
+        const evidenceRuns = new Map<string, Promise<WorkflowRunGetResultV1>>();
+        const readEvidenceRun = (runId: string) => {
+          const existing = evidenceRuns.get(runId);
+          if (existing) return existing;
+          const opened = executeHostChild(WORKFLOW_RUN_GET_ACTION_ID_V1, { runId, includeUsage: false }, ctx).then(result => {
+            if (!result.ok) throw createActionExecuteFailureError(result);
+            return WorkflowActionOutputSchemasV1[WORKFLOW_RUN_GET_ACTION_ID_V1].parse(result.result);
+          });
+          evidenceRuns.set(runId, opened);
+          return opened;
+        };
+        const result = await executeWorkflowExperimentV1(WorkflowExperimentInputV1Schema.parse(parsed.data), async address => {
+          const opened = await executeHostChild('workflow.run.invocations.get',
+            { runId: address.runId, invocationId: address.invocationRecordId }, ctx);
+          if (!opened.ok) throw createActionExecuteFailureError(opened);
+          const { invocation } = WorkflowActionOutputSchemasV1['workflow.run.invocations.get'].parse(opened.result);
+          if (invocation.index.runId === address.runId && invocation.index.id === address.invocationRecordId
+            && invocation.index.attempt === address.invocationAttempt) {
+            return { row: invocation, readRun: () => readEvidenceRun(address.runId) };
+          }
+        }, async checker => {
+          const binding = await readActionWorkflowInvocationContextV1(actionId, ctx, deps);
+          if (!binding) return;
+          const { frame, rootConversationOwnerRecordId } = binding.structure;
+          const ordinal = frame.blocks.findIndex(block => block.id === checker && block.kind === 'step');
+          if (ordinal < 0) return;
+          const parent = frame.structuralKey ?? rootConversationOwnerRecordId;
+          const slot = String(ordinal);
+          const members = await readWorkflowInvocationMembersV1({ parentRecordIds: [parent], memberOrdinal: slot,
+            readParent: binding.readInvocation,
+            readChildren: parents => Promise.all(parents.map(id => binding.readMembers(id, slot))).then(pages => pages.flat()),
+            indexOf: row => row.index,
+          });
+          const row = members.get(parent)?.find(row => row.progress.invocationPath.blockId === checker);
+          if (row) return { row, readRun: async () => binding.opened };
+        });
+        return { ok: true, result: projectNativeJsonValueForTransport(result) };
+      }
       if (actionId === 'workflow.discussion.round.project') return await executeWorkflowDiscussionRoundProjectV1(parsed.data, ctx, deps);
       if (actionId === 'webhooks.call' || actionId === 'machines.command.run') {
         if (actionId === 'machines.command.run'

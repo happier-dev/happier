@@ -22,7 +22,7 @@ import type { createWorkflowTriggerActions } from './workflowTriggerActions.js';
 import { EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES, measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '../externalActionLimits.js';
 import { measureSerializedValidatedStrictPluginJsonUtf8Bytes } from '../../plugins/contributions/strictJsonValue.js';
 import { validateWorkflowDefinition } from '../../workflows/workflowValidationV1.js';
-import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowActionFieldBindingV1,
+import { walkWorkflowBlocks, workflowChildLists, workflowDefinitionInvocationBlocksV1, type WorkflowActionFieldBindingV1,
   type WorkflowActionValueReferenceV1,
   type WorkflowDefinitionV1, type WorkflowIngressContextV1 } from '../../workflows/workflowV1.js';
 import { readWorkflowValuePathV1 } from '../../workflows/workflowReferenceV1.js';
@@ -49,6 +49,7 @@ import { readArtifactSavedByV1, type ArtifactAuthorFactsV1 } from '../../artifac
 import { workflowDefinitionArtifactSharingAdapterV1 } from '../../artifacts/artifactSharingV1.js';
 import { isWorkflowPublicationHeaderV1 } from '../../artifacts/artifactKindV1.js';
 import { isJsonObject, projectNativeJsonValueForTransport, sameStrictJsonValue, type JsonValue } from '../../json/strictJsonValue.js';
+import { retainStoredFields } from '../../json/retainStoredFields.js';
 import { computeCanonicalDomainSeparatedDigest } from '../../crypto/canonicalDigest.js';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorTimeV1 } from '../../pagination/keysetCursorV1.js';
 import { sameWorkflowDefinitionAuthoringContentV1 } from '../../workflows/workflowAuthoringEqualityV1.js';
@@ -228,7 +229,7 @@ function contentUnavailable(reason: WorkflowDefinitionContentUnavailableReasonV1
     details: { reason: code === 'history_not_readable' ? code : reason } });
 }
 
-function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDefinitionV1 {
+function openDefinitionBody(body: ArtifactBodyV1 | null | undefined) {
   if (body === null || body === undefined) throw contentUnavailable('missing_body');
   if (typeof body !== 'string') throw contentUnavailable('invalid_body');
   let candidate: unknown;
@@ -237,7 +238,21 @@ function openDefinitionBody(body: ArtifactBodyV1 | null | undefined): WorkflowDe
   if (!parsedBody.success) throw contentUnavailable('history_not_readable');
   const validation = validateWorkflowDefinition(parsedBody.data.definition);
   if (!validation.valid || !validation.normalizedDefinition) throw contentUnavailable('history_not_readable');
-  return validation.normalizedDefinition;
+  return { definition: validation.normalizedDefinition, previous: parsedBody.data, raw: candidate };
+}
+
+/** Save pairs extensions only for the Workflow lists that declare row identity. */
+function workflowStoredListIdentityFields(definition: WorkflowDefinitionV1) {
+  const fields = new Map<readonly unknown[], string>([[definition.inputs, 'name']]);
+  for (const root of [definition.blocks, definition.onRunFailure, definition.alwaysAtEnd]) {
+    if (!root) continue;
+    fields.set(root, 'id');
+    for (const block of walkWorkflowBlocks(root)) {
+      if (block.kind === 'parallel') fields.set(block.branches, 'id');
+      for (const { blocks } of workflowChildLists(block)) fields.set(blocks, 'id');
+    }
+  }
+  return fields;
 }
 
 /** Runtime references contribute no saved bytes. An authored input default does. */
@@ -446,10 +461,11 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }, parsedHeader.data)) {
       throw contentUnavailable('revision_mismatch');
     }
-    const definition = openDefinitionBody(artifact.body);
+    const body = openDefinitionBody(artifact.body);
     const saver = readArtifactSavedByV1(artifact, {
       accountId: params.artifactStore.readListScope?.()?.accountId, accountMode: artifact.readerAccountMode });
-    return { definitionId, revision: artifact.revision, definition, metadata: parsedHeader.data.metadata, access: artifact.access,
+    return { definitionId, revision: artifact.revision, definition: body.definition, metadata: parsedHeader.data.metadata, access: artifact.access,
+      stored: { body, header: { raw: artifact.header, previous: parsedHeader.data } },
       ...(artifact.owner ? { owner: artifact.owner }
         : artifact.ownerAccountId ? { owner: { kind: 'account' as const, accountId: artifact.ownerAccountId } } : {}),
       ...(saver ? { savedBy: saver } : {}),
@@ -475,16 +491,19 @@ export function createWorkflowDefinitionActions(params: Readonly<{
     }
   });
   // A write receipt describes committed root content; execution discovery is a read concern.
-  const receipt = ({ owner: _owner, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
+  const receipt = ({ owner: _owner, stored: _stored, ...value }: Awaited<ReturnType<typeof read>>) => ({ ...value,
     destinations: deriveWorkflowDestinationsV1({ definition: value.definition }) });
   const get = async (input: WorkflowDefinitionRead, options?: Readonly<{ includeDestinations?: boolean }>) => {
-    const { owner: _owner, ...value } = await read(input);
+    const { owner: _owner, stored: _stored, ...value } = await read(input);
     const { definition, editability } = prepareEditableWorkflowDefinitionV1(value.definition);
     return { ...value, definition, ...(editability ? { editability } : {}),
       destinations: options?.includeDestinations === false ? deriveWorkflowDestinationsV1({ definition }) : await destinations(definition, input.signal ? { signal: input.signal } : {}) };
   };
-  const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, definition: WorkflowDefinitionV1,
+  const save = async (input: Pick<UpdateInput, 'definitionId' | 'expectedRevision' | 'metadata'>, nextDefinition: WorkflowDefinitionV1,
     existing: Awaited<ReturnType<typeof read>>, caller?: DefinitionCaller) => {
+    const starterOrigin = existing.definition.starterOrigin;
+    const definition = starterOrigin === undefined || nextDefinition.starterOrigin === starterOrigin
+      ? nextDefinition : { ...nextDefinition, starterOrigin };
     const metadata = {
       ...input.metadata,
       ...(input.metadata.storeCopy !== undefined
@@ -512,9 +531,13 @@ export function createWorkflowDefinitionActions(params: Readonly<{
       });
     }
     const nextRevision = { headerVersion: input.expectedRevision.headerVersion + 1, bodyVersion: input.expectedRevision.bodyVersion + 1 };
+    const { header: storedHeader, body: storedBody } = existing.stored;
+    const nextHeader = retainStoredFields(storedHeader.raw, storedHeader.previous,
+      header(input.definitionId, nextRevision, metadata, definition));
+    const nextBody = retainStoredFields(storedBody.raw, storedBody.previous, { kind: 'workflow-definition.v1', definition },
+      workflowStoredListIdentityFields(storedBody.previous.definition));
     const result = await params.artifactStore.update({ artifactId: input.definitionId,
-      expectedRevision: input.expectedRevision, header: header(input.definitionId, nextRevision, metadata, definition),
-      body: JSON.stringify({ kind: 'workflow-definition.v1', definition }), savedBy: savedBy(caller) });
+      expectedRevision: input.expectedRevision, header: nextHeader, body: JSON.stringify(nextBody), savedBy: savedBy(caller) });
     if (!result.ok) throw createActionExecuteFailureError({
       ok: false, error: result.error,
       errorCode: result.errorCode === 'version_mismatch' ? 'currentness_conflict' : result.errorCode,
@@ -735,7 +758,7 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             else {
               try {
                 // An exact read already carries its body; a listed legacy row opens it through the batch owner.
-                const opened = exactSelection ? openDefinitionBody(artifact.body) : (() => {
+                const opened = exactSelection ? openDefinitionBody(artifact.body).definition : (() => {
                   const legacy = legacyOpenings.get(artifact.artifactId)!;
                   if (!legacy.ok) throw legacy.error;
                   return legacy.definition;

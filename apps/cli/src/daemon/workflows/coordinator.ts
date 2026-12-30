@@ -47,7 +47,7 @@ import { randomUUID } from 'node:crypto';
 import { createHash } from 'node:crypto';
 import { decideWorkflowMetricAlertObservation, foldWorkflowMetricAlertObservations, formatWorkflowMetricAlertPeriod, readWorkflowMetricAlertSeries, usesOrderedWorkflowMetricAlert } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { findWorkflowResultPathProducer, resolveWorkflowResultPathTarget } from '@happier-dev/protocol/workflows/workflowDefinitionEditV1';
-import { isWorkflowSeriesCondition } from '@happier-dev/protocol/workflows/workflowReferenceV1';
+import { isWorkflowSeriesCondition, selectWorkflowLoopTrailingScope } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import { readWorkflowJudgedGoalRevisionV1 } from '@happier-dev/protocol/workflows/workflowSessionContextV1';
 import { listWorkflowMetricSeriesSeasonalities } from '@happier-dev/protocol/workflows/workflowPaidWorkActionV1';
 import { NOTIFICATION_NOTIFY_ME_ACTION_ID } from '@happier-dev/protocol/actions/notificationConfigurationActionIds';
@@ -78,7 +78,7 @@ import { readWorkflowInvocationActionApprovalV1, WORKFLOW_CODE_RUNTIME_PROBE_PHA
 import { MACHINE_SETUP_APPLY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { projectMachineSetupAcceptedAppBlockIds } from '@/machines/setup/acceptedAppRuns';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
-import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
+import { createWorkflowCodeStepCommandInputV1, getWorkflowActionOutputKindV1, isAcceptedCommandExitCodeV1, readEmptyOptionalWorkflowCommandInputV1, WorkflowMachineCommandOutputV1Schema } from '@happier-dev/protocol/workflows/stepActionsV1';
 import { isWorkflowExecutionRunStartAndWaitV1, PAID_AUTOMATIC_WORK_REQUIRES_PERSON, readWorkflowActionOutputRefusalV1 } from '@happier-dev/protocol/workflows/workflowActionOutputRefusalV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { runWorkflowCodeStep, type RunWorkflowCodeStepParams, type WorkflowCodeStepPlacement } from '@/codeMode/runWorkflowCodeStep';
@@ -418,6 +418,7 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   invocation: WorkflowCoordinatorInvocation;
   scope: WorkflowInvocationPath['scope'];
   producerBinding: WorkflowProducerBinding;
+  resolveBaseRevision?: (reference: Extract<WorkflowValueReference, { kind: 'result' }>) => Promise<WorkflowJsonValue>;
   conversationBinding?: WorkflowConversationBinding;
   defaultWorkspaceOwner?: WorkflowCoordinatorInvocation;
   useConversationWorkspace?: boolean;
@@ -982,15 +983,19 @@ function createResolutionRuntime(
       return workspace;
     },
     resolveLoopTrailingCount: async (reference) => {
-      let loopFrame: WorkflowScopeFrame | undefined = frame;
-      while (loopFrame && !loopFrame.loop) loopFrame = loopFrame.parent;
-      if (!loopFrame?.loop) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      const levels: WorkflowScopeFrame[] = [];
+      for (let level: WorkflowScopeFrame | undefined = frame; level; level = level.parent) levels.unshift(level);
+      const selected = selectWorkflowLoopTrailingScope(levels, reference.producer.scope);
+      if (!selected) throw new WorkflowInputResolutionError('invalid_reference_scope');
+      const loopFrame = levels[selected.levelIndex]!;
+      const loop = loopFrame.loop!;
       const authoredProducer = findWorkflowResultPathProducer(loopFrame.blocks, reference.producer.blockId);
       const target = resolveWorkflowResultPathTarget(authoredProducer, reference.path);
       const valuePath = target ? reference.path.slice(target.pathIndex) : undefined;
       let count = 0;
-      for (let index = loopFrame.loop.index; index >= 0; index -= 1) {
-        const body = index === loopFrame.loop.index ? loopFrame
+      const firstIndex = loop.index - (selected.previous ? 1 : 0);
+      for (let index = firstIndex; index >= 0; index -= 1) {
+        const body = index === loop.index ? loopFrame
           : await readWorkflowLoopBodyFrame({ runId, store, frame: loopFrame, index });
         if (!body) break;
         const record = await resolveWorkflowProducerInFrame({ runId, store, frame: body, blockId: reference.producer.blockId });
@@ -2158,9 +2163,10 @@ async function executeBodyFrame(params: Readonly<{
   parentKey: string;
   memberOrdinal: string;
   failStopReason?: string;
+  admitUntilMs?: number;
   onFrameStarted?: (frameKey: string) => Promise<void>;
   afterBlocks?: (frameKey: string) => Promise<void>;
-}>): Promise<void> {
+}>): Promise<'time_limit' | void> {
   if (params.context.seed && !params.context.seed.shouldExecute({ blockId: params.owner.id, scope: params.scope })) {
     await params.onFrameStarted?.(workflowInvocationKey({ runId: params.context.runId, blockId: params.owner.id, scope: params.scope, attempt: 0 }));
     return;
@@ -2196,6 +2202,8 @@ async function executeBodyFrame(params: Readonly<{
   // New frames and pending frames still pass the admission check below.
   assertWorkflowAbortSignal(params.context);
   if (!existing) {
+    const acceptedAtMs = Date.now();
+    if (params.admitUntilMs !== undefined && acceptedAtMs >= params.admitUntilMs) return 'time_limit';
     try {
       await params.context.deps.store.ensureIntent({
         key,
@@ -2207,7 +2215,7 @@ async function executeBodyFrame(params: Readonly<{
         memberOrdinal: params.memberOrdinal,
         path: { blockId: params.owner.id, scope: params.scope },
         attempt: 0,
-        acceptedAtMs: Date.now(),
+        acceptedAtMs,
         lifecycle: 'running',
         frame: { ownerBlockId: params.owner.id, source: params.source },
         container: { kind: 'body', nextBlockOrdinal: '0' },
@@ -2340,7 +2348,8 @@ async function skipWorkflowBlock(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  reason: typeof FALSE_CONDITION_SKIP_REASONS[number] | 'not_selected',
+  reason: typeof FALSE_CONDITION_SKIP_REASONS[number] | 'not_selected' | 'missing_command',
+  reasonMessage?: string,
 ): Promise<void> {
   assertWorkflowAbortSignal(context);
   const key = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
@@ -2349,11 +2358,13 @@ async function skipWorkflowBlock(
     key, recordId: context.deps.allocateInvocationRecordId(), acceptedAtMs: Date.now(), runId: context.runId,
     blockId: block.id, blockKind: block.kind, memberOrdinal, ...(parentKey ? { parentKey } : {}),
     path: { blockId: block.id, scope }, attempt: 0, lifecycle: 'skipped', reason,
+    ...(reasonMessage === undefined ? {} : { reasonMessage }),
     ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
   });
   if (admitted.lifecycle !== 'skipped') {
     await context.deps.store.commitFact({
       key, lifecycle: 'skipped', reason,
+      ...(reasonMessage === undefined ? {} : { reasonMessage }),
       ...(advances ? { advanceFrontierTo: Number(memberOrdinal) + 1 } : {}),
     });
   }
@@ -3505,6 +3516,7 @@ async function resolveLeafWorkspace(
   const resolution = await context.deps.resolveWorkspace({ runId: context.runId, definition: context.definition,
     step: selected, invocation: row, scope,
     producerBinding: createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame, resolveIndex }),
+    resolveBaseRevision: resolveIndex,
     ...(publishProjectWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission } : {}),
     ...(ensurePersisted ? { ensurePersisted } : {}),
     defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
@@ -4073,6 +4085,13 @@ async function executeActionBlock(
     ? ActionApprovalRequestCreatedResultSchema.safeParse(row.execution.output) : null;
   let approvalHold = pendingApproval?.success === true;
   if (row && !setupConsentHold) { const failure = persistedFailure(row, context.automationCause); if (failure) throw failure; }
+  const missingCommand = isWorkflowBlockUnstarted(row)
+    && readEmptyOptionalWorkflowCommandInputV1(leaf, context.definition, context.inputs);
+  if (missingCommand) {
+    await skipWorkflowBlock(leaf, scope, context, parentKey, memberOrdinal, 'missing_command',
+      `No command was supplied for ${missingCommand}.`);
+    return null;
+  }
   const frozen = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey
     && candidate.blockId === leaf.id && candidate.kind === 'action');
   const actionId = frozen?.actionId;
@@ -5515,6 +5534,8 @@ async function executeStepBlock(
       invocation: admitted,
       scope,
       producerBinding,
+      resolveBaseRevision: reference => resolveWorkflowValueReference(reference,
+        createResolutionRuntime(context.inputs, frame, context.deps.store, context.deps.sessionContext)),
       conversationBinding,
       ...(canPublishWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission: true } : {}),
       ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}),
@@ -6077,6 +6098,9 @@ async function executeLoop(
   await ensureAndCommitContainer(block, scope, context, parentKey, memberOrdinal, async (activeLoopKey) => {
     const loopRecord = await context.deps.store.read(activeLoopKey);
     if (!loopRecord) throw new WorkflowRuntimeInterruption();
+    const elapsedLimit = repetition.kind === 'until' ? repetition.maxElapsedMs : undefined;
+    if (elapsedLimit !== undefined && typeof elapsedLimit !== 'number') throw new WorkflowInputResolutionError('invalid_input');
+    const admitUntilMs = elapsedLimit === undefined ? undefined : loopRecord.acceptedAtMs + elapsedLimit;
     const failStopReason = `container_fail_stop:${loopRecord.recordId}`;
     const nextLoopProgress = (
       nextMemberIndex: number,
@@ -6235,8 +6259,9 @@ async function executeLoop(
         : repetition.history === 'latest'
           ? evaluatorOutcomes?.slice(-1) ?? []
           : [...(evaluatorOutcomes ?? [])];
-      await executeBodyFrame({
+      const admission = await executeBodyFrame({
         owner: block,
+        admitUntilMs,
         source: { kind: 'iteration', index: String(index) },
             blocks: block.body,
         scope: iterationScope,
@@ -6252,6 +6277,10 @@ async function executeLoop(
             }
           : undefined,
       });
+      if (admission === 'time_limit') {
+        loopProgress = nextLoopProgress(index, 0, { kind: 'time_limit', rounds: index });
+        return loopProgress;
+      }
       if (iterationFrame.collectedFailures) frame.collectedFailures = true;
       if (seedPosition === 'enclosing' && context.seed?.kind === 'test_step') {
         loopProgress = nextLoopProgress(index + 1, 0);

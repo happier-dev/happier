@@ -7,10 +7,20 @@ function readStoredRecord(value: unknown): Readonly<Record<string, unknown>> | n
     : null;
 }
 
-function retainStoredList(raw: readonly unknown[], previous: readonly unknown[], next: readonly unknown[]): readonly unknown[] {
+type StoredListIdentityFields = ReadonlyMap<readonly unknown[], string>;
+
+function retainStoredList(
+  raw: readonly unknown[], previous: readonly unknown[], next: readonly unknown[],
+  listIdentityFields?: StoredListIdentityFields,
+): readonly unknown[] {
   const comparison = { omitUndefinedObjectMembers: true } as const;
   if (sameStrictJsonValue(previous, next, comparison)) return raw;
-  const equalityKey = (item: unknown) => JSON.stringify(cloneCanonicalStrictPluginJsonValue(item, 'stored list element', comparison));
+  const identityField = listIdentityFields?.get(previous);
+  const equalityKey = (item: unknown) => {
+    const identity = identityField === undefined ? undefined : readStoredRecord(item)?.[identityField];
+    return typeof identity === 'string' ? `id:${identity}`
+      : JSON.stringify(cloneCanonicalStrictPluginJsonValue(item, 'stored list element', comparison));
+  };
   const matches = new Map<string, number[]>();
   // Reverse insertion lets each match consume the earliest remaining element with pop().
   for (let index = previous.length - 1; index >= 0; index--) {
@@ -21,16 +31,15 @@ function retainStoredList(raw: readonly unknown[], previous: readonly unknown[],
   }
   return next.map((item) => {
     const index = matches.get(equalityKey(item))?.pop();
-    // If the older writer changed the known fields of an element, its old extensions are discarded.
-    return index === undefined ? item : retainStoredFields(raw[index], previous[index], item);
+    return index === undefined ? item : retainStoredFields(raw[index], previous[index], item, listIdentityFields);
   });
 }
 
 /** Carry only extensions of the admitted source, keeping known removals and replacements. */
-export function retainStoredFields<T>(raw: unknown, previous: unknown, next: T): T {
+export function retainStoredFields<T>(raw: unknown, previous: unknown, next: T, listIdentityFields?: StoredListIdentityFields): T {
   if (Array.isArray(raw) && Array.isArray(previous) && Array.isArray(next)) {
     // The stored read projection preserves list order and pairs each row with its raw element.
-    return raw.length === previous.length ? retainStoredList(raw, previous, next) as T : next;
+    return raw.length === previous.length ? retainStoredList(raw, previous, next, listIdentityFields) as T : next;
   }
   const rawRecord = readStoredRecord(raw);
   const previousRecord = readStoredRecord(previous);
@@ -41,7 +50,7 @@ export function retainStoredFields<T>(raw: unknown, previous: unknown, next: T):
     if (!Object.hasOwn(previousRecord, key) && !Object.hasOwn(nextRecord, key)) {
       fields.push([key, value]);
     } else if (Object.hasOwn(previousRecord, key) && Object.hasOwn(nextRecord, key)) {
-      const retained = retainStoredFields(value, previousRecord[key], nextRecord[key]);
+      const retained = retainStoredFields(value, previousRecord[key], nextRecord[key], listIdentityFields);
       if (retained !== nextRecord[key]) fields.push([key, retained]);
     }
   }

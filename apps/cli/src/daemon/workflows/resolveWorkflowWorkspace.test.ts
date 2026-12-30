@@ -1,7 +1,7 @@
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { describe, expect, it, vi } from 'vitest';
 import { execFile } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -197,6 +197,39 @@ describe('resolveWorkflowWorkspace', () => {
     expect(await resolveWorkflowWorkspace({ selection: { kind: 'inherit' }, defaultSelection: { kind: 'project_checkout' },
       projectWorkspace: project, inheritedWorkspace: { descriptor: expected.workspace }, runId, logicalInvocationRecordId: 'unbound', deps: {} }))
       .toEqual({ ok: false, code: 'workspace_conflict' });
+  });
+
+  it('refuses a selected base revision absent from the Git checkout before creating a worktree', async () => {
+    const fixture = await createTemporaryGitProject();
+    try {
+      const scm = createGitWorkflowWorkspaceTestDependencies();
+      const namesBefore = (await readdir(fixture.root)).sort();
+      const worktreesBefore = (await execFileAsync('git', ['worktree', 'list', '--porcelain'], { cwd: fixture.root })).stdout;
+      const unavailableRevision = 'e'.repeat(fixture.revision.length);
+
+      await expect(resolveWorkflowWorkspace({
+        selection: {
+          kind: 'new_worktree',
+          source: { kind: 'original' },
+          baseRevision: {
+            kind: 'result',
+            producer: { blockId: 'selected-version', scope: { kind: 'current' } },
+            path: ['revision'],
+          },
+        },
+        defaultSelection: { kind: 'project_checkout' },
+        projectWorkspace: { machineId: 'machine-1', directory: fixture.projectDirectory, checkoutRootPath: fixture.root },
+        originalCommittedRevision: fixture.revision,
+        runId: 'confirmed-workspace',
+        logicalInvocationRecordId: 'confirmation',
+        deps: { ...scm, resolveBaseRevision: async () => unavailableRevision },
+      })).resolves.toEqual({ ok: false, code: 'committed_revision_unavailable' });
+      expect((await readdir(fixture.root)).sort()).toEqual(namesBefore);
+      expect((await execFileAsync('git', ['worktree', 'list', '--porcelain'], { cwd: fixture.root })).stdout)
+        .toBe(worktreesBefore);
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
   });
 
   it('keeps the chosen name and base ref, and gives every Run its own worktree that a Retry finds again', async () => {

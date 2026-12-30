@@ -1,3 +1,5 @@
+import { IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN } from './workflowStarterOriginV1.js';
+import { WorkflowCommittedRevisionV1Schema } from './workflowWorkspaceV1.js';
 import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import type { JsonValue } from '../json/strictJsonValue.js';
@@ -120,7 +122,7 @@ export function resolveWorkflowContextInputDefaultsV1(definition: Pick<WorkflowD
   return inputs;
 }
 
-type WorkflowInputStepsV1 = Pick<WorkflowDefinitionV1, 'inputs'> & Partial<Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd'>>;
+type WorkflowInputStepsV1 = Pick<WorkflowDefinitionV1, 'inputs'> & Partial<Pick<WorkflowDefinitionV1, 'blocks' | 'defaults' | 'onRunFailure' | 'alwaysAtEnd' | 'starterOrigin'>>;
 
 /** Refuses an existing Session chosen for a step that works somewhere else. A Run and a saved trigger ask the same. */
 export function assertWorkflowInputSessionsV1(definition: WorkflowInputStepsV1, inputs: Readonly<Record<string, JsonValue>> | undefined): void {
@@ -463,7 +465,7 @@ export function prepareWorkflowRunStartV1(params: Readonly<{
 }
 
 /** Declared input/default admission shared by every start surface. */
-export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
+export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinitionV1, 'inputs' | 'starterOrigin'>, supplied: Readonly<Record<string, JsonValue>> | undefined): Record<string, JsonValue> {
   const inputs: Record<string, JsonValue> = {};
   const known = new Set(definition.inputs.map(input => input.name));
   for (const key of Object.keys(supplied ?? {})) if (!known.has(key)) throw workflowInputErrorV1(key, 'invalid_input');
@@ -478,6 +480,12 @@ export function resolveWorkflowRunStartInputsV1(definition: Pick<WorkflowDefinit
       || (input.valueType === 'boolean' && typeof value !== 'boolean')
       || (input.enum !== undefined && (typeof value !== 'string' || !input.enum.includes(value)))) throw workflowInputErrorV1(input.name, 'invalid_input');
     inputs[input.name] = value;
+  }
+  if (definition.starterOrigin === IMPROVE_THROUGH_EXPERIMENTS_STARTER_ORIGIN && inputs.keepVersion) {
+    const { keepVersion, mode, versions } = inputs;
+    if (mode !== 'compare' || !WorkflowCommittedRevisionV1Schema.safeParse(keepVersion).success
+      || !Array.isArray(versions) || !versions.some(version => version && typeof version === 'object'
+        && !Array.isArray(version) && version.revision === keepVersion)) throw workflowInputErrorV1('keepVersion', 'invalid_input');
   }
   return inputs;
 }

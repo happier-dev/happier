@@ -114,6 +114,22 @@ export function selectWorkflowLexicalScope(
   return { kind: 'invalid', code: 'invalid_reference_scope' };
 }
 
+/** Select the loop and the first occurrence included in a trailing count. */
+export function selectWorkflowLoopTrailingScope(
+  levels: readonly WorkflowLexicalScope[],
+  scope: WorkflowReferenceScope,
+): Readonly<{ levelIndex: number; previous: boolean }> | undefined {
+  if (scope.kind === 'previous_iteration') {
+    const selected = selectWorkflowLexicalScope(levels, scope);
+    if (selected.kind === 'previous_iteration') return { levelIndex: selected.levelIndex, previous: true };
+  } else if (scope.kind === 'current') {
+    for (let levelIndex = levels.length - 1; levelIndex >= 0; levelIndex -= 1) {
+      if (levels[levelIndex]!.loop) return { levelIndex, previous: false };
+    }
+  }
+  return undefined;
+}
+
 /**
  * Authored producer reference. This exists before any invocation row does, so
  * it names the authored block plus the scope that selects which occurrence of

@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
+import * as processBoundary from '@happier-dev/cli-common/process';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { describe, expect, it, vi } from 'vitest';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
@@ -249,6 +250,31 @@ describe('registerBashHandler', () => {
             expect(await readFile(resumed, 'utf8')).toBe('executed');
         } finally {
             await rm(directory, { recursive: true, force: true });
+        }
+    });
+    it('runs the complete quoted command through the native default shell', async () => {
+        const { handlers, registrar } = createRegistrar();
+        registerBashHandler(registrar as never, process.cwd());
+        const command = `"${process.execPath}" -e "process.stdout.write(process.argv[1])" "price page"`;
+        await expect(handlers.get(RPC_METHODS.BASH)!({ command, timeout: 0 }, ownerContext()))
+            .resolves.toMatchObject({ success: true, exitCode: 0, stdout: 'price page' });
+    });
+
+    it('hands the complete command to the OS shell when selecting Windows', async () => {
+        const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform')!;
+        // The worker has no Windows shell. Capture its planned launch at the native process boundary.
+        const launch = vi.spyOn(processBoundary, 'execFileWithDeadline').mockResolvedValue({ stdout: '', stderr: '' });
+        try {
+            Object.defineProperty(process, 'platform', { value: 'win32' });
+            const { handlers, registrar } = createRegistrar();
+            registerBashHandler(registrar as never, process.cwd());
+            const command = 'npm run bench -- --json --suite "price page"';
+            await expect(handlers.get(RPC_METHODS.BASH)!({ command, timeout: 0 }, ownerContext()))
+                .resolves.toMatchObject({ success: true });
+            expect(launch).toHaveBeenCalledWith(command, [], expect.objectContaining({ shell: true }));
+        } finally {
+            launch.mockRestore();
+            Object.defineProperty(process, 'platform', platformDescriptor);
         }
     });
     it.each(['native', 'windows'] as const)('applies explicit environment values with %s key identity through a real process', async mode => {

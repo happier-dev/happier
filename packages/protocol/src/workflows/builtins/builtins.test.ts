@@ -122,6 +122,7 @@ describe('built-in workflow catalog', () => {
   it('makes built-ins discoverable without a saved Artifact or UI loader', () => {
     expect(catalog.getBuiltinWorkflowCatalogV1().map((entry) => entry.id)).toEqual([
       'builtin:keep-going',
+      'builtin:improve-through-experiments',
       'builtin:review-and-converge', 'builtin:plan-with-a-panel', 'builtin:open-a-pull-request',
       'builtin:fresh-opinions', 'builtin:parallel-implementations', 'builtin:answer-and-review', 'builtin:debate', 'builtin:repository-review', 'builtin:review-pull-request',
     ]);

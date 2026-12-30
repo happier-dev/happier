@@ -1,3 +1,4 @@
+import type { WorkflowStarterOriginV1 } from '@happier-dev/protocol/workflows/workflowStarterOriginV1';
 import { WORKFLOW_ADMISSION_REVIEW_SLOT_V1, isWorkflowAdmissionReviewInvocationV1, isWorkflowActionApprovalInvocationV1, workflowAdmissionReviewIdV1, type WorkflowPaidWorkObservationV1 } from '@happier-dev/protocol/workflows/workflowRunStorageV1';
 import { serializeUsageCostUsd } from '@happier-dev/protocol/usage/usageMoney';
 import { readSettledPaidAutomaticWorkMonthInTx } from '@/app/usage/usageQueryService';
@@ -618,6 +619,7 @@ export type AdmitWorkflowRunInput = Readonly<{
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     sourceArtifactId?: string | null;
     repositoryWorkflowLookupKey?: string;
+    starterOrigin?: WorkflowStarterOriginV1;
     visibleTeamId?: string | null;
     executionAdmission?: WorkflowRunExecutionAdmissionV1;
     authentication?: TeamOperationAuthenticationContext;
@@ -815,6 +817,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput, 
                     managedCreationId: params.brokerRental?.managedId ?? params.managedCreation?.managedId ?? null,
                     sourceArtifactId: params.sourceArtifactId ?? null,
                     repositoryWorkflowLookupKey: params.sourceArtifactId == null ? params.repositoryWorkflowLookupKey : undefined,
+                    starterOrigin: params.starterOrigin,
                     visibleTeamId,
                     originKind: rentalWorkflow ? "automation" : "direct",
                     automationId: rentalWorkflow?.automationId ?? null,
@@ -1157,6 +1160,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
     resultDelivery?: AdmitWorkflowRunInput["resultDelivery"];
     sourceArtifactId?: string | null;
     repositoryWorkflowLookupKey?: string;
+    starterOrigin?: WorkflowStarterOriginV1;
     visibleTeamId?: string | null;
     authentication?: TeamOperationAuthenticationContext;
     artifactAuthentication?: SessionAccessAuthentication;
@@ -1305,6 +1309,7 @@ export async function resolveAutomationWorkflowAcceptedSnapshot(params: Readonly
             originDeliveryAckRevision: params.resultDelivery ? 0 : null,
             sourceArtifactId: params.sourceArtifactId ?? null,
             repositoryWorkflowLookupKey: params.sourceArtifactId == null ? params.repositoryWorkflowLookupKey : undefined,
+            starterOrigin: params.starterOrigin,
             visibleTeamId, revision: { increment: 1 } } });
         if (changed.count !== 1) throw new WorkflowRunServiceError("currentness_conflict");
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
@@ -2213,6 +2218,7 @@ function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
     starter?: WorkflowRunListRequestV1['starter'];
+    starterOrigin?: WorkflowStarterOriginV1;
     subjectIndex?: WorkflowRunTriageSubjectIndexV1;
     runIds?: readonly string[];
     addressedSummaries?: true;
@@ -2260,6 +2266,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         origin: params.origin ?? null, states: [...(params.states ?? [])].sort(), attention: params.attention ?? null, originSessionId: params.originSessionId ?? null, targetSessionId: params.targetSessionId ?? null, underSessionId: params.underSessionId ?? null, automationId: params.automationId ?? null, machineId: params.machineId ?? null,
         ...(params.triggerId ? { triggerId: params.triggerId } : {}),
         ...(params.starter ? { starter: params.starter } : {}),
+        ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.includeActiveWaits ? { includeActiveWaits: true } : {}),
         ...(subject ? { subjectKey: subject.subjectKey } : {}),
         ...(params.originDiscussionId ? { originDiscussionId: params.originDiscussionId } : {}),
@@ -2283,6 +2290,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const filters = (pageAfterDate: string | null, pageAfterId: string | null) => ({
         ...sourceWhere,
         ...subject,
+        ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
         ...(params.runId ? { id: params.runId } : {}),
         ...(params.origin ? { originKind: params.origin } : {}),
         ...(params.states ? { state: { in: [...params.states] } } : {}),
@@ -2313,6 +2321,10 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                 authentication: params.authentication }))
             : readWorkflowRunCandidateVisibilityInTx(tx, accountId, [filters(afterDate, afterId)], triggerAudience, params.authentication);
     };
+    const projectListRun = (row: WorkflowRunRow): WorkflowRunSummaryV1 => ({
+        ...projectRun(row, params.accountId),
+        ...(params.starterOrigin === undefined ? {} : { starterOrigin: params.starterOrigin }),
+    });
     const captureBatch = async (tx: Tx, callerScope: Prisma.AutomationRunWhereInput,
         readPageKeys: ReturnType<typeof createWorkflowRunKeyProjectionReader> | null,
         pageAfterDate: string | null, pageAfterId: string | null, remaining: number) => {
@@ -2462,8 +2474,8 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
                         byteLimit: params.pageByteLimit,
                         // Each Run occupies the `runs` array and the private accepted
                         // sidecar object, so it contributes both exact members.
-                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId))] : [
-                            JSON.stringify(projectRun(row as WorkflowRunRow, params.accountId)),
+                        serializeMembers: (row) => !row.keyCensus ? [JSON.stringify(projectListRun(row as WorkflowRunRow))] : [
+                            JSON.stringify(projectListRun(row as WorkflowRunRow)),
                             ...(shipsAcceptedEnvelope(row) ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowAcceptedSnapshotEnvelope)}`] : []),
                             ...(row.workflowDisplaySummaryEnvelope !== null ? [`${JSON.stringify(row.id)}:${JSON.stringify(row.workflowDisplaySummaryEnvelope)}`] : []),
                             `${JSON.stringify(row.id)}:${JSON.stringify(row.keyCensus)}`,
@@ -2497,7 +2509,7 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     const workflowRows = page.rows.filter(row => row.workflowCustodyState !== null);
     return {
         ...(publicSelection ? { projection: params.projection } : {}),
-        runs: page.rows.map(row => projectRun(row as WorkflowRunRow, params.accountId)),
+        runs: page.rows.map(row => projectListRun(row as WorkflowRunRow)),
         ...(page.triggerDispositions === undefined ? {} : { triggerDispositions: page.triggerDispositions }),
         acceptedEnvelopesByRunId: Object.fromEntries(page.rows.flatMap((row) => row.keyCensus && shipsAcceptedEnvelope(row) ? [[row.id, row.workflowAcceptedSnapshotEnvelope] as const] : [])),
         ...(displayEnvelopes.length > 0 ? { displayEnvelopesByRunId: Object.fromEntries(displayEnvelopes) } : {}),

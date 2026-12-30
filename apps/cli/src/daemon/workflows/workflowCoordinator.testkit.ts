@@ -152,7 +152,10 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         progress: { kind: 'happier.workflow-progress.v1', invocationPath: record.path, blockKind,
           attempt: String(record.attempt), logicalInvocationRecordId: record.logicalInvocationRecordId ?? record.recordId,
           ...(record.execution ? { execution: record.execution } : {}),
+          ...(record.workspace ? { workspace: record.workspace } : {}),
+          ...(record.input ? { input: record.input } : {}),
           ...(record.result !== undefined ? { result: record.result } : {}),
+          ...(record.reading === undefined ? {} : { reading: record.reading }),
           ...(record.reason === undefined ? {} : { reason: { code: record.reason,
             ...(record.reasonMessage === undefined ? {} : { message: record.reasonMessage }),
             ...(record.failureCause === undefined ? {} : { failureCause: record.failureCause }) } }),
@@ -225,6 +228,7 @@ export function createInMemoryWorkflowCoordinatorStore(): InMemoryWorkflowCoordi
         || existing.lifecycle === 'outcome_uncertain') {
         if (existing.lifecycle !== lifecycle
           || !sameOptionalJson(existing.result, result)
+          || JSON.stringify(existing.reading) !== JSON.stringify(reading)
           || JSON.stringify(existing.usage) !== JSON.stringify(usage)) {
           throw new Error('workflow_invocation_fact_conflict');
         }

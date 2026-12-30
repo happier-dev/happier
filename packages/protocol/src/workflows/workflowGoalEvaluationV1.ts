@@ -27,6 +27,8 @@ export type WorkflowGoalEvidenceV1 = CriterionAddress & Readonly<{ revision: str
   | Readonly<{ reading: WorkflowAddressedReadingV1 }>
   | Readonly<{ observation: { source: Source; passed: boolean } }>
   | Readonly<{ opinion: { source: Source; verdict: 'agree' | 'disagree' } }>
+  | Readonly<{ independentCheck: { invocation: InvocationAddress; revision: string;
+      status: WorkflowGoalConditionVerdictV1['status']; detail: string } }>
   | Readonly<{ review: { round: ReviewRoundBindingV1; reviewedHead: string; reviewerId: string; verdict: ReviewVerdictKindV1 } }>
   | Readonly<{ disposition: 'skipped' | 'cancelled' }>
 );
@@ -125,6 +127,16 @@ function evaluateSelectedProof(
   if (proof === 'independent' && selection.opinion
     && (!selection.invocation || !sameInvocation(selection.invocation, selection.opinion))) {
     const selectedOpinion = selection.opinion;
+    const verified = evidence.filter(item => 'independentCheck' in item)
+      .find(item => sameInvocation(item.independentCheck.invocation, selectedOpinion))?.independentCheck;
+    if (verified) {
+      if (verified.revision !== basis.revision) return unknown('basis_changed');
+      const reference = [{ kind: 'invocation', invocation: verified.invocation }] satisfies WorkflowGoalEvidenceReferenceV1[];
+      const outcome = verified.status === 'met' ? { status: 'met' } as const
+        : verified.status === 'not_met' ? { status: 'not_met', reason: 'opinion_disagreed' } as const
+          : unknown('proof_missing');
+      return { ...outcome, detail: verified.detail, evidence: reference };
+    }
     const opinion = evidence.filter(item => 'opinion' in item)
       .find(item => sameInvocation(item.opinion.source.invocation, selectedOpinion));
     if (opinion) {
@@ -149,7 +161,7 @@ function evaluateSelectedProof(
       return { ...unknown('proof_missing'), evidence: reference };
     }
   }
-  return unknown(evidence.some(item => 'review' in item || 'opinion' in item) ? 'proof_changed' : 'proof_missing');
+  return unknown(evidence.some(item => 'review' in item || 'opinion' in item || 'independentCheck' in item) ? 'proof_changed' : 'proof_missing');
 }
 
 function evaluateSelection(
@@ -193,6 +205,7 @@ function aggregateOutcomes(outcomes: readonly Outcome[]): Outcome {
   return {
     status: decisive?.status ?? 'met',
     ...(decisive?.reason === undefined ? {} : { reason: decisive.reason }),
+    ...(decisive?.detail === undefined ? {} : { detail: decisive.detail }),
     ...(decisive?.value === undefined ? {} : { value: decisive.value }),
     ...(evidence.length ? { evidence } : {}),
   };
@@ -239,6 +252,7 @@ export function assessWorkflowGoalV1({ conditions, expected, evidence }: Workflo
       conditionId: condition.id,
       status: outcomes.status,
       ...(outcomes.reason === undefined ? {} : { reason: outcomes.reason }),
+      ...(outcomes.detail === undefined ? {} : { detail: outcomes.detail }),
       ...(outcomes.value === undefined ? {} : { value: outcomes.value }),
       ...(outcomes.evidence === undefined ? {} : { evidence: outcomes.evidence }),
       ...(condition.caseIds ? {

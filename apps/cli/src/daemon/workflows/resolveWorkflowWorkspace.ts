@@ -10,7 +10,7 @@ import type {
   WorkflowProjectTargetV1,
 } from '@happier-dev/protocol/workflows';
 import { workflowDefinitionInvocationBlocksV1 } from '@happier-dev/protocol/workflows/workflowV1';
-import { WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import { WorkflowCommittedRevisionV1Schema, WORKFLOW_ACTION_INVOCATION_DIRECTORY_V1, WORKFLOW_PROJECT_FILES_COPY_UNAVAILABLE_V1, withoutUnchosenWorkflowCloneV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { PULL_REQUEST_REVIEW_TRIAGE_ACTION_IDS } from '@happier-dev/protocol/workflows/workflowEffectActionIdsV1';
@@ -45,6 +45,7 @@ import {
   type WorkflowWorkspaceResolver,
 } from './coordinator';
 import { walkWorkflowBlocks } from './workflowDefinitionTraversal';
+import { WorkflowInputResolutionError, type WorkflowJsonValue } from './input';
 
 export type WorkflowWorkspaceDescriptor = WorkflowWorkspaceDescriptorV1;
 export type WorkflowWorkspaceCreationIntent = WorkflowWorkspaceCreationIntentV1;
@@ -60,6 +61,7 @@ export type WorkflowWorkspaceRestoreResult = Readonly<{ ok: true }> | Readonly<{
 
 type Dependencies = Readonly<{
   resolveProducerWorkspace?: (producer: WorkflowAuthoredProducerRef) => Promise<WorkflowWorkspaceSource | null>;
+  resolveBaseRevision?: NonNullable<Parameters<WorkflowWorkspaceResolver>[0]['resolveBaseRevision']>;
   inspectLocation?: (input: Readonly<{ candidatePath: string }>) => Promise<Readonly<{
     inspection: Readonly<{ rootPath: string }>;
   }> | null>;
@@ -638,7 +640,25 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   const intent = input.recorded?.creationIntent ?? (() => null)();
   let creationIntent = intent;
   if (!creationIntent) {
-    const baseRef = expectedHeadSha ?? selection.baseRef ?? (selection.source.kind === 'original'
+    let computedRevision: string | undefined;
+    if (selection.baseRevision && expectedHeadSha === undefined) {
+      if (!input.deps.resolveBaseRevision) return { ok: false, code: 'committed_revision_unavailable' };
+      let value: WorkflowJsonValue | undefined;
+      try {
+        value = await input.deps.resolveBaseRevision(selection.baseRevision);
+      } catch (error) {
+        const missing = error instanceof WorkflowInputResolutionError
+          && (error.code === 'missing_reference' || error.code === 'referenced_step_did_not_run');
+        if (!missing) throw error;
+        if (!selection.baseRevision.optional) return { ok: false, code: 'committed_revision_unavailable' };
+      }
+      if (value !== undefined) {
+        const revision = WorkflowCommittedRevisionV1Schema.safeParse(value);
+        if (!revision.success) return { ok: false, code: 'committed_revision_unavailable' };
+        computedRevision = revision.data;
+      }
+    }
+    const baseRef = expectedHeadSha ?? computedRevision ?? selection.baseRef ?? (selection.source.kind === 'original'
       ? input.originalCommittedRevision ?? null
       : await (input.deps.inspectCommittedRevision ?? inspectCommittedRevision)(sourceWorkspace.checkoutRootPath));
     if (!baseRef) return { ok: false, code: 'committed_revision_unavailable' };
@@ -652,7 +672,8 @@ export async function resolveWorkflowWorkspace(input: Readonly<{
   try {
     realized = await (input.deps.realizeWorktree ?? realizeWorktree)(creationIntent);
   } catch (error) {
-    if (expectedHeadSha && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
+    if ((expectedHeadSha || selection.baseRevision)
+      && error && typeof error === 'object' && 'code' in error && error.code === 'ref_unavailable') {
       return { ok: false, code: 'committed_revision_unavailable' };
     }
     throw error;
@@ -825,6 +846,7 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
           frameProjectWorkspace: { ...current.container.frameProjectWorkspace, ...progress } } });
     };
     const dependencies = (owner: WorkflowCoordinatorInvocation, selectedProject = false): Dependencies => ({
+      resolveBaseRevision: params.resolveBaseRevision,
       ...(input.scm?.inspectCommittedRevision ? { inspectCommittedRevision: input.scm.inspectCommittedRevision } : {}),
       ...(input.scm?.realizeWorktree ? { realizeWorktree: input.scm.realizeWorktree } : {}),
       resolveProducerWorkspace: async (producer) => {

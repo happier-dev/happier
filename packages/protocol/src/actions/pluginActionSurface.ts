@@ -5,6 +5,7 @@ import {
   ACCOUNT_HOSTED_WORKFLOWS_SET_ACTION_ID_V1, ACTION_ID_FAMILIES_V1, ACTION_IDS, ActionIdSchema, MCP_APP_RESOURCE_READ_ACTION_ID_V1, MCP_APP_TOOL_CALL_ACTION_ID_V1, SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
   REVIEW_SETTLE_ROUND_ACTION_ID_V1, SESSION_WAKE_ACTION_IDS_V1, SUPPORTER_GITHUB_LINK_ACTION_ID_V1, type ActionId } from './actionIds.js';
 import { DISCUSSION_REACTION_MUTATE_ACTION_ID_V1 } from '../discussions/idsV1.js';
+import { WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1 } from '../workflows/workflowEffectActionIdsV1.js';
 import { REVIEW_HUMAN_ACTION_IDS_V1 } from './actionIdsReviewHumanV1.js';
 import { HOME_DEVICE_CERTIFICATE_ACTIONS, type HomeDeviceCertificateActionId } from './specs/machineConnectionActionIdsV1.js';
 
@@ -29,6 +30,7 @@ export const INTERNAL_ACTION_REASONS = Object.freeze({
   [MCP_APP_RESOURCE_READ_ACTION_ID_V1]: 'Only the mounted Session tool item opens its MCP App resource.',
   [MCP_APP_TOOL_CALL_ACTION_ID_V1]: 'Only the live Session MCP App host admits its guest tool calls.',
   [REVIEW_SETTLE_ROUND_ACTION_ID_V1]: 'Only an admitted Workflow step settles the Review round from reviewer receipts.',
+  [WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1]: 'Only an admitted Workflow step evaluates the experiment’s retained readings.',
   'teams.invitations.accept.prepareApproval': 'Authenticated host preparation exchanges an invitation bearer for Account-bound deferred-approval custody; callers invoke teams.invitations.accept.',
 } as const satisfies Readonly<Partial<Record<ActionId, string>>>);
 
@@ -45,7 +47,7 @@ export function isInternalActionId(actionId: string): actionId is InternalAction
 }
 
 export function isWorkflowStepOnlyActionIdV1(actionId: string): boolean {
-  return actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1;
+  return actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1 || actionId === WORKFLOW_EXPERIMENT_EVALUATE_ACTION_ID_V1;
 }
 
 /** Interactive Account operations whose inputs or outputs contain human credentials. */

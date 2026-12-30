@@ -474,7 +474,7 @@ Not covered:
 - Tokens created before this version have no second part. They keep their earlier
   behaviour, and the refusal says to create a new token.
 
-For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch.
+For encrypted Accounts, the Home can tell which repository Workflow Runs belong together within an Account without seeing their file, Project or branch. It can also read a Run's optional public catalog starter key. The Workflow definition, display summary, and results use the Run's encrypted content path.
 
 ## Account-mode invariant
 

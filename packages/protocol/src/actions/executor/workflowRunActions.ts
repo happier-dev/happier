@@ -2802,7 +2802,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       const prepared = await prepareWorkflowRunDataKeyV1({ accountId, encryption: enc, ...(census ? { census } : {}),
         ...(confirmedTeamId ? { visibleTeamId: confirmedTeamId } : {}),
         homeId: context.serverIdentityId ?? await resolveCensusHome(census, args.context.signal), randomBytes: deps.randomBytes });
-      const { acceptedEnvelope, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
+      const { acceptedEnvelope, displayEnvelope, hasCleanup, starterOrigin } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: enc.witness, runCrypto: prepared.runCrypto }, deps.randomBytes),
         accountId, runId: input.runId, acceptedSnapshot: accepted,
       });
@@ -2834,6 +2834,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
           ...(subjectIndex === undefined ? {} : { subjectIndex }),
           ...(input.managedCreation ? { managedCreation: input.managedCreation } : {}),
           accountCurrentness: enc.witness, acceptedEnvelope, displayEnvelope, hasCleanup,
+          ...(starterOrigin === undefined ? {} : { starterOrigin }),
           sourceArtifactId,
           ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
           recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,

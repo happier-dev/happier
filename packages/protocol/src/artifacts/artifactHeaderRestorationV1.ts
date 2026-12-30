@@ -3,7 +3,7 @@ import { buildCrewArtifactHeaderV1, readCrewArtifactV1 } from '../sessions/crews
 import type { ArtifactRevisionV1 } from './artifactActionsV1.js';
 import type { ArtifactBodyV1 } from './artifactBinaryV1.js';
 import { artifactKindRequiresTextBodyV1, getArtifactUseTargetV1, type ArtifactSharingResourceV1 } from './artifactSharingV1.js';
-import { WorkflowDefinitionArtifactBodyV1Schema, WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1Schema, retargetWorkflowDefinitionArtifactHeaderV1 } from '../workflows/workflowDefinitionV1.js';
+import { WorkflowDefinitionArtifactBodyV1ReadSchema, WorkflowDefinitionArtifactHeaderV1ReadSchema, retargetWorkflowDefinitionArtifactHeaderV1 } from '../workflows/workflowDefinitionV1.js';
 import { projectWorkflowDefinitionPreviewV1 } from '../workflows/workflowStepLabel.js';
 import { LaunchProfileArtifactV1Schema, buildLaunchProfileArtifactHeaderV1 } from '../launchProfiles/launchProfileArtifactV1.js';
 import { RoleArtifactV1Schema, buildRoleArtifactHeaderV1 } from '../prompts/roles/roleArtifactV1.js';
@@ -12,6 +12,7 @@ import { buildWorkBoardArtifactHeaderV1 } from '../boards/workBoardArtifactV1.js
 import { buildWidgetDefinitionArtifactHeaderV1, readWidgetDefinitionArtifactV1 } from '../widgets/widgetDefinitionArtifactV1.js';
 import { WidgetDefinitionV1Schema } from '../widgets/widgetDefinitionV1.js';
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
+import { retainStoredFields } from '../json/retainStoredFields.js';
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, readAccountNoticeArtifactV1 } from '../activity/usageNoticeArtifactV1.js';
 import { readSkillBundleContentV1 } from '../prompts/library/promptBundleShapeV1.js';
 import { buildSkillListSummaryV1 } from '../prompts/library/skills/skillListSummaryV1.js';
@@ -68,9 +69,12 @@ export function prepareArtifactHeaderForBodyV1(header: Readonly<Record<string, u
       else if (header.kind === 'widget-definition.v1') {
         header = { ...header, ...buildWidgetDefinitionArtifactHeaderV1(WidgetDefinitionV1Schema.parse(JSON.parse(body))) };
       } else {
-        const parsed = WorkflowDefinitionArtifactBodyV1Schema.parse(JSON.parse(body));
-        const { purpose: _purpose, ...workflowHeader } = WorkflowDefinitionArtifactHeaderV1Schema.parse(header);
-        header = { ...workflowHeader, ...projectWorkflowDefinitionPreviewV1(parsed.definition) };
+        const parsed = WorkflowDefinitionArtifactBodyV1ReadSchema.parse(JSON.parse(body));
+        const storedHeader = WorkflowDefinitionArtifactHeaderV1ReadSchema.parse(header);
+        const { savedBy: _legacySaver, ...rawHeader } = header;
+        const { purpose: _purpose, ...workflowHeader } = storedHeader;
+        header = retainStoredFields(rawHeader, storedHeader,
+          { ...workflowHeader, ...projectWorkflowDefinitionPreviewV1(parsed.definition) });
       }
     } catch {
       throw Object.assign(new Error('artifact_content_unavailable'), { code: 'content_unavailable' });

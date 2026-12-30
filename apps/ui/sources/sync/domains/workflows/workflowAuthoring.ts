@@ -63,6 +63,7 @@ export function toWorkflowRunDefinition({ onRunFailure, alwaysAtEnd, pathPattern
 export function buildWorkflowDefinitionCandidate(draft: WorkflowEditorDraft): WorkflowDefinitionV1 {
   return {
     version: 1,
+    ...(draft.starterOrigin === undefined ? {} : { starterOrigin: draft.starterOrigin }),
     ...(draft.pathPatterns === undefined ? {} : { pathPatterns: draft.pathPatterns }),
     ...(draft.purpose === undefined ? {} : { purpose: draft.purpose }),
     ...(draft.pullRequests === undefined ? {} : { pullRequests: draft.pullRequests }),

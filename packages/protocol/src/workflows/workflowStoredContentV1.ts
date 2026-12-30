@@ -1,3 +1,4 @@
+import type { WorkflowStarterOriginV1 } from './workflowStarterOriginV1.js';
 import { lazyZodSchema  } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { sha256 } from '@noble/hashes/sha2.js';
@@ -463,7 +464,7 @@ export function openWorkflowRunDisplaySummaryStoredEnvelopeV1(params: Readonly<{
  */
 export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
   accountId: string; runId: string; acceptedSnapshot: WorkflowRunAcceptedContentV1;
-}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean }> {
+}> & WorkflowStoredEnvelopeSealModeV1): Readonly<{ acceptedEnvelope: string; displayEnvelope: string; hasCleanup: boolean; starterOrigin?: WorkflowStarterOriginV1 }> {
   const { accountId, runId, acceptedSnapshot } = params;
   const hasCleanup = [acceptedSnapshot.authoredDefinition, ...Object.values(acceptedSnapshot.frozenChildren)]
     .some(definition => Boolean(definition.alwaysAtEnd?.length)
@@ -471,6 +472,8 @@ export function sealWorkflowRunAcceptedEnvelopesV1(params: Readonly<{
         .some(block => block.kind === 'group' && Boolean(block.always?.length)));
   return {
     hasCleanup,
+    ...(acceptedSnapshot.authoredDefinition.starterOrigin === undefined ? {}
+      : { starterOrigin: acceptedSnapshot.authoredDefinition.starterOrigin }),
     acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
       ...params, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
     })),

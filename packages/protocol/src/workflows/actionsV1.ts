@@ -1,4 +1,5 @@
 import { RegistryItemPointerV1Schema } from '../registries/registryContentRefV1.js';
+import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WorkflowLocatorRepairAcceptV1Schema, WorkflowLocatorRepairSearchV1Schema, WorkflowLocatorV1Schema } from './workflowLocatorRepairV1.js';
 import { WORKFLOW_LOCATOR_REPAIR_SEARCH_ACTION_ID_V1, WORKFLOW_LOCATOR_REPAIR_ACCEPT_ACTION_ID_V1 } from '../actions/actionIds.js';
 // These names come first: the imports below can load this file again, and a star export then reads every name here.
@@ -374,6 +375,7 @@ export const WorkflowRunListRequestV1Schema = lazyZodSchema(() => z.strictObject
   sourceArtifactIds: z.optional(z.array(WorkflowDefinitionIdV1Schema)),
   /** Select the authenticated starter while retaining the server-owned Run audience. */
   starter: z.optional(z.literal('current_account')),
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   origin: z.optional(z.enum(['automation', 'direct'])),
   states: z.optional(z.array(WorkflowRunStateV1Schema).check(z.minLength(1))),
   attention: z.optional(WorkflowRunAttentionFilterV1Schema),

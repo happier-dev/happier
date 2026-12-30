@@ -192,6 +192,18 @@ describe('workflow definition normalization', () => {
     expect(WorkflowBlockSchema.safeParse({ kind: 'action', id: 'host', actionId: 'machines.command.run',
       input: { command: { kind: 'list', items: [{ kind: 'literal', value: 'echo hello' }] } } }).success).toBe(false);
   });
+  it('allows only a whole declared ordinary string Run input as shell syntax', () => {
+    const command = { kind: 'input', name: 'measure' };
+    const definition = { defaults: {}, inputs: [{ name: 'measure', valueType: 'string', required: true }],
+      blocks: [{ kind: 'action', id: 'measure', actionId: 'machines.command.run', input: { command } }] };
+    expect(validateWorkflowDefinition(definition).valid).toBe(true);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], valueType: 'json' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, inputs: [{ ...definition.inputs[0], default: 'bench' }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { ...command, path: ['shell'] } } }] }).valid).toBe(false);
+    expect(validateWorkflowDefinition({ ...definition, blocks: [{ ...definition.blocks[0],
+      input: { command: { kind: 'event', path: ['command'] } } }] }).valid).toBe(false);
+  });
   it('admits inputless fresh Session creation while refusing reused conversations and hidden input', () => {
     const definition = { defaults: { agentTarget: CLAUDE_AGENT_TARGET, conversation: { kind: 'fresh' } },
       blocks: [textStep('create', '', { inputMode: 'none' })] };
@@ -1023,7 +1035,7 @@ describe('workflow reference scopes', () => {
     expect(codesOf(outside)).toContain('invalid_reference_scope');
   });
 
-  it('keeps trailing-count producers inside the nearest loop and types counts as numbers', () => {
+  it('validates trailing counts of current and previous iterations as numbers within their loop', () => {
     const count = {
       kind: 'loop_trailing_count', producer: { blockId: 'check', scope: { kind: 'current' } },
       path: ['verdict'], equals: 'no_progress',
@@ -1047,8 +1059,12 @@ describe('workflow reference scopes', () => {
     expect(codesOf(build({
       ...count, producer: { blockId: 'outer-check', scope: { kind: 'outer', levels: 1 } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
-    expect(codesOf(build({
+    const previous = {
       ...count, producer: { blockId: 'check', scope: { kind: 'previous_iteration', loopBlockId: 'inner-loop' } },
+    };
+    expect(build(previous, { kind: 'literal', value: 2 }).issues).toEqual([]);
+    expect(codesOf(build({
+      ...previous, producer: { ...previous.producer, scope: { kind: 'previous_iteration', loopBlockId: 'missing-loop' } },
     }, { kind: 'literal', value: 2 }))).toContain('invalid_reference_scope');
   });
 

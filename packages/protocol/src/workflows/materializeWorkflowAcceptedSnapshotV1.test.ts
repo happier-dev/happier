@@ -8,7 +8,8 @@ import { deriveAutomationOccurrenceKeyV1 } from '../automations/automationOccurr
 import type { ActionCaller, ActionExecutorContext } from '../actions/executor/types.js';
 import { resolveActionCurrentSessionScopeFailure } from '../actions/executor/sessionListAccess.js';
 import { actionSpecToActionDefinitionV1, freezeWorkflowActionContractV1, readCompleteActionSpecV1 } from '../actions/actionCatalog.js';
-import { ActionIdSchema } from '../actions/actionIds.js';
+import { ActionIdSchema, WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
+import { describeApprovalActionFields } from '../actions/actionApprovalPresentation.js';
 import { databaseActionLocalIdV1, DATABASE_STATEMENT_RUN_ACTION_ID_V1 } from '../actions/actionIdsDatabaseV1.js';
 import { getActionSpec, listActionSpecsForSurface } from '../actions/actionSpecs.js';
 import { MACHINE_VITALS_GET_ACTION_ID_V1, MACHINE_VITALS_HISTORY_GET_ACTION_ID_V1 } from '../actions/specs/machineVitalsActionIdsV1.js';
@@ -82,6 +83,50 @@ async function finiteContract(actionId: 'projects.script.run' | 'projects.comput
 function materialize(overrides: Partial<MaterializeWorkflowAcceptedSnapshotV1Input> = {}) {
   return materializeWorkflowAcceptedSnapshotV1({ definition, context, admission: { kind: 'user' }, effects: { resolveTargetAvailability: available }, ...overrides });
 }
+
+it('pins the exact shell text from a direct Run and refuses invalid and triggered command inputs', async () => {
+  const actionId = 'machines.command.run';
+  const measure = './bench --suite "price page"';
+  const commandDefinition = { version: 1, inputs: [{ name: 'measure', valueType: 'string', required: true }],
+    blocks: [{ kind: 'action', id: 'shell', actionId, input: { command: { kind: 'input', name: 'measure' } } }] };
+  const admittedContext = { ...context, inputs: { measure } };
+  const approval = describeApprovalActionFields({
+    actionId: WORKFLOW_RUN_START_ACTION_ID_V1,
+    actionArgs: {
+      runId: '344a1e73-9fd5-46a9-8287-daee97bad1d2',
+      source: { kind: 'inline', definition: commandDefinition },
+      inputs: admittedContext.inputs,
+    },
+  });
+  const inputSummary = approval.rows.find(field => field.path === 'inputs');
+  expect(JSON.parse(inputSummary?.value ?? 'null')).toEqual({ measure });
+  const effects = { resolveTargetAvailability: available,
+    readActionContract: async () => freezeWorkflowActionContractV1(actionSpecToActionDefinitionV1(getActionSpec(actionId))) };
+  const accepted = await materialize({ definition: commandDefinition, context: admittedContext, effects });
+  expect(accepted).toMatchObject({ ok: true, snapshot: { inputs: { measure },
+    materializedLeaves: [{ blockId: 'shell', actionInput: { command: measure } }] } });
+  if (!accepted.ok) throw new Error('Expected the direct command to be admitted');
+  const replay = { snapshot: accepted.snapshot };
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects, replay }))
+    .resolves.toMatchObject({ ok: true, snapshot: { materializedLeaves: [{ actionInput: { command: measure } }] } });
+  await expect(materialize({ definition: commandDefinition, context: { ...context, inputs: { measure: './different' } }, effects, replay }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects,
+    testStepPath: { blockId: 'shell', scope: [] } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  for (const actionCaller of [
+    { kind: 'plugin', pluginId: 'channels', originSurface: 'background' },
+    { kind: 'plugin', pluginId: 'board', originSurface: 'ui' },
+  ] as const) {
+    await expect(materialize({ definition: commandDefinition, context: { ...admittedContext, actionCaller }, effects }))
+      .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  }
+  await expect(materialize({ definition: commandDefinition, context: { ...context, inputs: { measure: 'invalid\0command' } }, effects }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+  await expect(materialize({ definition: commandDefinition, context: admittedContext, effects,
+    admission: { kind: 'trigger', workDepth: 0, admitLeaf: async () => { throw new Error('command input must be refused first'); } } }))
+    .resolves.toMatchObject({ ok: false, error: { code: 'invalid_input', blockId: 'shell' } });
+});
 
 it('names only Target when Run SQL is given a malformed saved connection', async () => {
   const actionId = DATABASE_STATEMENT_RUN_ACTION_ID_V1;

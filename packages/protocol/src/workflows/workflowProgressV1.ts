@@ -1,3 +1,4 @@
+import { WorkflowStarterOriginV1Schema } from './workflowStarterOriginV1.js';
 import { WORKFLOW_REPOSITORY_CHECKOUT_REQUIRED_V1, WORKFLOW_REPOSITORY_SCHEDULE_REQUIRED_V1, WORKFLOW_REPOSITORY_SIGN_IN_REQUIRED_V1 } from './workflowDefinitionRefV1.js';
 import { installationKeyRefusedMessage, INSTALLATION_KEY_REFUSAL_CODES_V1 } from '../sessions/creation/sessionMachineEncryptionAdmission.js';
 import { HAPPIER_CLOUD_TERMS_REQUIRED_MESSAGE } from '../auth/hostedTermsAcceptance.js';
@@ -302,6 +303,8 @@ export type WorkflowRunMachineEndCodeV1 = typeof WORKFLOW_RUN_MACHINE_ENDED_V1
   | typeof WORKFLOW_RUN_MACHINE_HOURS_USED_V1 | typeof WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1 | 'spend_limit_reached';
 
 export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
+  /** Public origin projected by the authorized starter-origin list. */
+  starterOrigin: z.optional(WorkflowStarterOriginV1Schema),
   /** Display-only attribution from this occurrence's opened, frozen accepted source. */
   sourceSavedBy: z.optional(ArtifactSavedByV1Schema),
   /** Repository reference from the authorized list host's opened accepted source. */
@@ -567,6 +570,7 @@ export const WorkflowLoopOutcomeV1Schema = lazyZodSchema(() => z.discriminatedUn
   z.strictObject({ kind: z.literal('decision'), value: z.string(), reason: z.optional(z.string()) }),
   z.strictObject({ kind: z.literal('stop_condition'), arm: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())) }),
   z.strictObject({ kind: z.literal('exhausted'), rounds: z.number().check(z.int(), z.positive(), z.int()) }),
+  z.strictObject({ kind: z.literal('time_limit'), rounds: z.number().check(z.int(), z.nonnegative()) }),
 ]));
 export type WorkflowLoopOutcomeV1 = z.infer<typeof WorkflowLoopOutcomeV1Schema>;
 

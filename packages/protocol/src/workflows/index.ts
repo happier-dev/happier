@@ -13,6 +13,7 @@ export * from './builtins/machineUpdatesV1.js';
 export * from './triggers/triggerTargetV1.js';
 export * from './workflowWorkspaceV1.js';
 export * from './workflowV1.js';
+export * from './workflowStarterOriginV1.js';
 export * from './workflowStepLabel.js';
 export * from './workflowLeafV1.js';
 export * from './stepActionsV1.js';

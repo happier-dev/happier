@@ -3605,7 +3605,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         ? readTriggerApprovedOperationForRun(storedDefinition.data, triggerCause.triggerId, params.accountId)
         : undefined;
       if (approvedOperation) created = { ...created, snapshot: { ...created.snapshot, approvedOperation } };
-      const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup } = sealWorkflowRunAcceptedEnvelopesV1({
+      const { acceptedEnvelope: candidate, displayEnvelope, hasCleanup, starterOrigin } = sealWorkflowRunAcceptedEnvelopesV1({
         ...sealMode({ witness: accountWitness, runCrypto: prepared.runCrypto }),
         accountId: params.accountId, runId: claim.runId, acceptedSnapshot: created.snapshot,
       });
@@ -3632,6 +3632,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           && canPublishPendingWorkflowPullRequestStatus(created.snapshot)),
         sourceArtifactId,
         ...(repositoryWorkflowLookupKey === undefined ? {} : { repositoryWorkflowLookupKey }),
+        ...(starterOrigin === undefined ? {} : { starterOrigin }),
         ...(created.snapshot.origin?.originSessionId ? { originSessionId: created.snapshot.origin.originSessionId } : {}),
         ...(created.snapshot.resultDelivery ? { resultDelivery: { kind: created.snapshot.resultDelivery.kind } } : {}),
         recipientKeyEnvelopes: prepared.recipientKeyEnvelopes,

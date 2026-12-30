@@ -98,7 +98,7 @@ function generateProviderSchemaFromPostgres(
     let body = normalizeSchemaText(rawBody)
         .replace(/^\s+/, '')
         .replace(/^([ \t]*@@index[^\n]*?)$/gm, line => {
-            if (line.includes('map: "workflow_repo_lookup"')) return line;
+            if (line.includes('map: "workflow_repo_lookup"') || line.includes('map: "workflow_starter_origin"')) return line;
             return line.replace(/(\w+)\(\s*sort\s*:\s*\w+\s*\)/g, '$1');
         });
 
@@ -108,7 +108,7 @@ function generateProviderSchemaFromPostgres(
         body = stripRelationMapArguments(body);
         // SQLite String already maps to TEXT and has no native @db.Text annotation.
         body = body.replace(/[ \t]+@db\.Text\b/g, "");
-        body = body.replace(/^([ \t]*repositoryWorkflowLookupKey\s+String\?)[ \t]+@db\.VarChar\(64\)/m, "$1");
+        body = body.replace(/^([ \t]*(?:repositoryWorkflowLookupKey|starterOrigin)\s+String\?)[ \t]+@db\.VarChar\(64\)/gm, "$1");
         body = body.replace(/^model\s+Usage(?:AccountingProjection|Counted(?:Conversation|Source)?)\s+\{[\s\S]*?^\}/gm,
             model => model.replace(/[ \t]+@db\.VarChar\(\d+\)/g, "").replace(/[ \t]+$/gm, ""));
     }
