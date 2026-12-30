@@ -41,9 +41,9 @@ export function createTriageTaskPersonTake(attachment: Attachment, text: string)
                 }
                 const { delivery, deliveryResult, deliveryFailure } = result;
                 if (delivery === 'accepted' || delivery === 'alreadyAccepted' || delivery === 'replied') return { kind: 'taken' };
-                const code = deliveryResult && 'code' in deliveryResult ? deliveryResult.code : undefined;
+                const refusal = deliveryResult && 'code' in deliveryResult ? deliveryResult.code : undefined;
                 return { kind: 'notDelivered', reason: deliveryFailure?.failureCause?.errorCode
-                    ?? deliveryFailure?.diagnostic.codes[0] ?? code ?? delivery };
+                    ?? deliveryFailure?.diagnostic.codes[0] ?? (typeof refusal === 'string' ? refusal : delivery) };
             }
         }
     };
