@@ -19,7 +19,7 @@ import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { artifactOrdinarySqlPredicate, artifactVisibleWhere } from './artifactClassification';
 import { isProjectSourceContentStoredKind } from '@/app/projects/sources/projectSourceContentReferences';
-import { withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
+import { readDirectSourceContentReadersInTx, withArtifactSourceReadersInTx, type ArtifactSourceReader } from './artifactSourceReaders';
 import { artifactKindAllowsFolderInheritance } from './artifactFolderKindPolicy';
 import { artifactFolderAccessSqlPredicate, artifactFolderInheritedGrants, readArtifactSharedFolderPathsInTx, withoutRefusedFolderGrants, type ArtifactSharedFolderPath } from './artifactSharedFolderStorage';
 import { resourceGrantCredentialRelationsSelect } from '@/app/teams/resourceGrantRelationsSelect';
@@ -75,19 +75,19 @@ export type ArtifactPublicationAudience = Readonly<{
 export async function readArtifactAudiencesForPublicationInTx(
     tx: Tx,
     artifactIds: readonly string[],
-    admittingKindWrite = false,
+    options: Readonly<{ includeDirectSourceReaders?: boolean }> = {},
 ): Promise<Map<string, ArtifactPublicationAudience>> {
     const uniqueIds = [...new Set(artifactIds)];
     const result = new Map<string, ArtifactPublicationAudience>();
     if (uniqueIds.length === 0) return result;
-    const rows: StoredArtifactAudienceFacts[] = [];
+    const rows: (StoredArtifactAudienceFacts & Readonly<{ headerVersion: number; bodyVersion: number }>)[] = [];
     for (const ids of portableQueryChunks({ values: uniqueIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         rows.push(...await tx.artifact.findMany({
             where: { id: { in: [...ids] }, ...artifactVisibleWhere },
-            select: artifactAudienceFactsSelect(),
+            select: { ...artifactAudienceFactsSelect(), headerVersion: true, bodyVersion: true },
         }));
     }
-    const enrichedRows: StoredArtifactAudienceFacts[] = [];
+    const enrichedRows: typeof rows = [];
     for (const row of rows) {
         const owner = resolveArtifactOwnerFromFacts(row);
         if (owner?.kind === 'account' && row.sharedFolderId === null && !isProjectSourceContentStoredKind(row.kind)) {
@@ -102,11 +102,15 @@ export async function readArtifactAudiencesForPublicationInTx(
         }
     }
     if (enrichedRows.length > 0) {
+        const directReaders = options.includeDirectSourceReaders
+            ? await readDirectSourceContentReadersInTx(tx, { artifacts: enrichedRows, scope: 'owner-audience' }) : undefined;
         for (const facts of await withArtifactAccessFactsInTx(tx, enrichedRows)) {
             const owner = resolveArtifactOwnerFromFacts(facts);
             if (!owner) continue;
+            const attachedReaders = directReaders?.get(facts.id);
             result.set(facts.id, {
-                accountIds: resolveArtifactAudienceFromFacts(facts, admittingKindWrite),
+                accountIds: resolveArtifactAudienceFromFacts(attachedReaders
+                    ? { ...facts, sourceReaderAccounts: [...facts.sourceReaderAccounts, ...attachedReaders] } : facts),
                 ...(owner.kind === 'account' ? { ownerAccountId: owner.accountId } : {}),
             });
         }

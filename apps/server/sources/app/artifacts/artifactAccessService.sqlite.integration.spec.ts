@@ -30,7 +30,7 @@ import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { buildWidgetSurfaceArtifactHeaderV1, buildWidgetSurfaceArtifactIdV1, readWidgetSurfaceArtifactHeaderV1 } from '@happier-dev/protocol/widgets';
-import { artifactReadWithoutCurrentCensusV1, type ArtifactAccessGrantSetStorageInputV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1, ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1, artifactReadWithoutCurrentCensusV1, type ArtifactAccessGrantSetStorageInputV1, ArtifactAccessGrantMutationResponseV1Schema, ArtifactAccessGrantsListResponseV1Schema, ArtifactHttpReadV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactReadHeadersBatchResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { featuresRoutes } from '@/app/api/routes/features/featuresRoutes';
 import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
@@ -89,6 +89,130 @@ describe("Artifact document grants (real SQLite)", () => {
                 && typeof args.query === 'string' && /\bCOUNT\(\*\) AS n FROM "Artifact"/i.test(args.query)) await after();
         } });
     }
+
+    const audienceAccept = ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1;
+
+    it('projects sharedWithOthers to the owner and wakes selected reads when a direct share changes', async () => {
+        const owner = await plainAccount();
+        const reader = await plainAccount();
+        await makeShareEligibleForTest(owner.id, reader.id);
+        const artifact = await plainArtifact(owner.id);
+        const url = `/v1/artifacts/${artifact.id}`;
+        const ownerHeaders = { ...protocolHeaders, 'x-test-user-id': owner.id, accept: audienceAccept };
+        const emitted = vi.spyOn(eventRouter, 'emitUpdate');
+        try {
+            await withAuthenticatedTestApp(artifactsRoutes, async app => {
+                const exact = (headers = ownerHeaders) => app.inject({ method: 'GET', url, headers });
+                const selected = (headers = ownerHeaders, projection?: 'headers') => app.inject({
+                    method: 'POST', url: '/v1/artifacts/read', headers: { ...headers,
+                        'content-type': ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
+                        [artifactReadWithoutCurrentCensusV1.headerName]: artifactReadWithoutCurrentCensusV1.headerValue },
+                    payload: { artifactIds: [artifact.id], projection },
+                });
+                const setShare = (method: 'PUT' | 'DELETE') => app.inject({ method, url: `${url}/access/grants`,
+                    headers: ownerHeaders, payload: { artifactId: artifact.id,
+                        principal: { kind: 'account', accountId: reader.id }, ...(method === 'PUT' ? { accessLevel: 'view' } : {}) },
+                });
+                const initial = await exact();
+                expect(initial.statusCode, initial.body).toBe(200);
+                expect.soft(initial.json()).toMatchObject({ sharedWithOthers: false });
+                expect.soft((await selected(ownerHeaders, 'headers')).json().items[0].artifact).toMatchObject({ sharedWithOthers: false });
+                const added = await setShare('PUT');
+                expect(added.statusCode, added.body).toBe(200);
+                expect.soft((await exact()).json()).toMatchObject({ sharedWithOthers: true });
+                expect.soft((await selected()).json().items[0].artifact).toMatchObject({ sharedWithOthers: true });
+                const list = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5', headers: ownerHeaders });
+                expect.soft(list.json()).toContainEqual(expect.objectContaining({ id: artifact.id, sharedWithOthers: true }));
+                const conditional = await app.inject({ method: 'GET', url, headers: { ...ownerHeaders, 'if-none-match': String(initial.headers.etag) } });
+                expect.soft(conditional.statusCode).toBe(200);
+                expect.soft(String(conditional.headers.vary).toLowerCase()).toContain('accept');
+                const readerHeaders = { ...ownerHeaders, 'x-test-user-id': reader.id };
+                const foreign = await exact(readerHeaders);
+                expect(foreign.statusCode, foreign.body).toBe(200);
+                expect(foreign.json()).not.toHaveProperty('sharedWithOthers');
+                expect((await selected(readerHeaders, 'headers')).json().items[0].artifact).not.toHaveProperty('sharedWithOthers');
+                const readerList = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5', headers: readerHeaders });
+                expect(readerList.json()).toContainEqual(expect.objectContaining({ id: artifact.id }));
+                expect(readerList.json().find((row: { id: string }) => row.id === artifact.id)).not.toHaveProperty('sharedWithOthers');
+                expect((await exact({ ...ownerHeaders, accept: 'application/json' })).json()).not.toHaveProperty('sharedWithOthers');
+                const legacySelected = await app.inject({ method: 'POST', url: '/v1/artifacts/read', headers: ownerHeaders,
+                    payload: { artifactIds: [artifact.id], projection: 'headers' } });
+                expect(legacySelected.json().items[0].artifact).not.toHaveProperty('sharedWithOthers');
+                const removed = await setShare('DELETE');
+                expect(removed.statusCode, removed.body).toBe(200);
+                expect.soft((await selected(ownerHeaders, 'headers')).json().items[0].artifact).toMatchObject({ sharedWithOthers: false });
+            });
+            const ownerWakes = emitted.mock.calls.map(([event]) => event).filter(event => {
+                const body = event.payload.body;
+                return event.userId === owner.id && body.t === 'account-change'
+                    && body.changeKinds?.includes('artifact') && body.entityIds?.includes(artifact.id);
+            });
+            expect(ownerWakes).toHaveLength(2);
+        } finally { emitted.mockRestore(); }
+    });
+
+    it('uses the effective Team, folder and live link audience for sharedWithOthers', async () => {
+        const owner = await plainAccount();
+        const member = await plainAccount();
+        const team = await db.team.create({ data: { name: 'Artifact audience' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const teamArtifact = await plainArtifact(owner.id);
+        const folderArtifact = await plainArtifact(owner.id);
+        const publicArtifact = await plainArtifact(owner.id);
+        const inviteArtifact = await plainArtifact(owner.id);
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: teamArtifact.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Shared prompts' } });
+        await db.artifactSharedFolderGrant.create({ data: { principalKind: 'team', folderId: folder.id, teamId: team.id,
+            accessLevel: 'view', createdByAccountId: owner.id } });
+        await db.artifact.update({ where: { id: folderArtifact.id }, data: { sharedFolderId: folder.id,
+            kind: encodeArtifactKindV1({ kind: 'prompt', kindHint: null }) } });
+        const publication = await db.publicSessionShare.create({ data: { artifactId: publicArtifact.id, createdByUserId: owner.id,
+            keyDerivation: 'fragment_v1', tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        const invite = await db.artifactSignedInLink.create({ data: { artifactId: inviteArtifact.id, createdByUserId: owner.id,
+            tokenHash: crypto.getRandomValues(new Uint8Array(32)) } });
+        const ids = [teamArtifact.id, folderArtifact.id, publicArtifact.id, inviteArtifact.id];
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const read = async () => {
+                const response = await app.inject({ method: 'GET', url: '/v1/artifacts?limit=5',
+                    headers: { ...protocolHeaders, 'x-test-user-id': owner.id, accept: audienceAccept } });
+                expect(response.statusCode, response.body).toBe(200);
+                const rows = new Map<string, boolean>(response.json().map((row: { id: string; sharedWithOthers: boolean }) => [row.id, row.sharedWithOthers]));
+                return ids.map(id => rows.get(id));
+            };
+            expect.soft(await read()).toEqual([false, false, true, true]);
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: 'member' } });
+            await db.publicSessionShare.update({ where: { id: publication.id }, data: { expiresAt: new Date(0) } });
+            await db.artifactSignedInLink.delete({ where: { artifactId: invite.artifactId } });
+            expect.soft(await read()).toEqual([true, true, false, false]);
+        });
+    });
+
+    it('reads sharedWithOthers in a grouped page for encrypted Artifacts', async () => {
+        const { owner, ids } = await encryptedHintArtifacts(Array.from({ length: 50 }, () => 'v1:other:markdown'));
+        const reader = await artifactRecipient();
+        await db.artifactGrant.createMany({ data: ids.map(artifactId => ({ principalKind: 'account', artifactId,
+            accountId: reader.id, accessLevel: 'view', createdByAccountId: owner.id })) });
+        await withAuthenticatedTestApp(artifactsRoutes, async app => {
+            const count = async (limit: number, accept: string) => {
+                const { result, summary } = await captureSqlTelemetry(() => app.inject({ method: 'GET', url: `/v1/artifacts?limit=${limit}`,
+                    headers: { ...protocolHeaders, 'x-test-user-id': owner.id, accept } }));
+                expect(result.statusCode, result.body).toBe(200);
+                const rows = result.json();
+                expect(rows).toHaveLength(limit);
+                if (accept === audienceAccept) expect.soft(rows.every((row: { sharedWithOthers?: boolean }) => row.sharedWithOthers === true)).toBe(true);
+                if (!summary) throw new Error('Expected request SQL telemetry');
+                return { sql: summary.sqlCount, orm: summary.ormCount };
+            };
+            const old5 = await count(5, 'application/json');
+            const old50 = await count(50, 'application/json');
+            const new5 = await count(5, audienceAccept);
+            const new50 = await count(50, audienceAccept);
+            console.info('Artifact audience page queries', { old5, old50, new5, new50 });
+            expect(new5).toEqual(new50);
+            expect(new5.orm).toBe(old5.orm + 1);
+        });
+    });
 
     it.each(['workflow-definition.v1', 'bot_template.v1'])('returns the admitted %s grant roster without a response access reload', async kind => {
         const owner = await plainAccount();

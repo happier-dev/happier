@@ -40,7 +40,7 @@ export function artifactStorageIdentity(artifact: Pick<Artifact, 'dataEncryption
 }
 
 export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptionKey' | 'provenanceDataEncryptionKey' | 'header'>
-    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience' | 'hasOpenDesignPreviewLink' | 'hasOpenLinkedPublication' | 'bodyWrittenBy'>>, previous?: DecryptedArtifact) {
+    & Partial<Pick<Artifact, 'kind' | 'kindHint' | 'access' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'storedSizeBytes' | 'ownerDisplayName' | 'sharedTeamIds' | 'publicAudience' | 'sharedWithOthers' | 'hasOpenDesignPreviewLink' | 'hasOpenLinkedPublication' | 'bodyWrittenBy'>>, previous?: DecryptedArtifact) {
     const identity = previous?.storageIdentity;
     return { kind: artifact.kind, ...(Object.hasOwn(artifact, 'kindHint') ? { kindHint: artifact.kindHint } : {}),
         access: artifact.access, ...projectArtifactOwnerFacts(artifact),
@@ -49,6 +49,7 @@ export function artifactAccessProjection(artifact: Pick<Artifact, 'dataEncryptio
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
         ...(artifact.bodyWrittenBy === undefined ? {} : { bodyWrittenBy: artifact.bodyWrittenBy }),
         publicAudience: ArtifactPublicAudienceV1ReadSchema.parse(artifact.publicAudience),
+        sharedWithOthers: artifact.sharedWithOthers,
         hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
         hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         storageIdentity: identity?.contentKeyEnvelope === artifact.dataEncryptionKey

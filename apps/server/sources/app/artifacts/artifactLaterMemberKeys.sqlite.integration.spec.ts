@@ -401,6 +401,9 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     };
     const source = await createSource('web');
     const withdrawnSource = await createSource('api');
+    const artifactChangeCursor = async (artifactId: string) => (await db.accountChange.findUniqueOrThrow({
+      where: { accountId_kind_entityId: { accountId: publisher.id, kind: 'artifact', entityId: artifactId } },
+    })).cursor;
 
     await withAuthenticatedTestApp(artifactsRoutes, async app => {
       const publish = async (target: typeof source | null) => {
@@ -416,23 +419,27 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
         expect(created.statusCode, created.body).toBe(200);
         if (!target) return { id, document, revision: 0 };
         const { headerVersion, bodyVersion } = created.json();
+        const beforeAttach = await artifactChangeCursor(id);
         const attached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: target.id, expectedRevision: target.revision,
           patch: { attachment: { kind: 'attach', attachment: { purpose: 'setup', ref: { kind: 'doc', artifactId: id },
             contentRevision: { headerVersion, bodyVersion } } } } }));
         assert(attached.ok, JSON.stringify(attached));
+        expect.soft(await artifactChangeCursor(id)).toBeGreaterThan(beforeAttach);
         return { id, document, revision: attached.source.revision };
       };
       const setup = await publish(source);
       const withdrawn = await publish(withdrawnSource);
+      const beforeDetach = await artifactChangeCursor(withdrawn.id);
       const detached = await inTx(tx => updateProjectSourceInTx(tx, publisher.id, { serverId, sourceId: withdrawnSource.id, expectedRevision: withdrawn.revision,
         patch: { attachment: { kind: 'detach', purpose: 'setup', ref: { kind: 'doc', artifactId: withdrawn.id } } } }));
       assert(detached.ok, JSON.stringify(detached));
+      expect.soft(await artifactChangeCursor(withdrawn.id)).toBeGreaterThan(beforeDetach);
       const personal = await publish(null);
       await db.teamMembership.createMany({ data: [
         { teamId: team.id, accountId: later.id, role: 'member' }, { teamId: team.id, accountId: guest.id, role: 'guest' }] });
 
       const read = (accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${setup.id}?projectSourceId=${source.id}`,
-        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders, accept: 'application/vnd.happier.artifact-audience+json' } });
       const waiting = await read(later.id);
       expect(waiting.statusCode, waiting.body).toBe(409);
       expect.soft(waiting.json()).toEqual({ error: 'artifact_content_unavailable', reason: 'key_not_held' });
@@ -450,19 +457,47 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       assert(dataKey);
       expect(await openSessionDataKeyBundleV0(privacyKit.decodeBase64(opened.json().body), dataKey))
         .toEqual({ status: 'authenticated', value: setup.document });
+      expect(opened.json()).not.toHaveProperty('sharedWithOthers');
       for (const other of [guest, outsider]) expect((await read(other.id)).statusCode).toBe(404);
       expect((await db.artifactKeyEnvelope.findMany({ where: { artifactId: { in: [setup.id, withdrawn.id, personal.id] } } }))
         .map(row => [row.artifactId, row.recipientAccountId])).toEqual([[setup.id, later.id]]);
+
+      for (const [artifact, sharedWithOthers] of [[setup, true], [withdrawn, false], [personal, false]] as const) {
+        const ownerRead = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifact.id}`, headers: {
+          'x-test-user-id': publisher.id, ...protocolHeaders, accept: 'application/vnd.happier.artifact-audience+json',
+        } });
+        expect(ownerRead.statusCode, ownerRead.body).toBe(200);
+        expect.soft(ownerRead.json()).toHaveProperty('sharedWithOthers', sharedWithOthers);
+      }
 
       const idle = createWake(app, publisher);
       await idle.run();
       expect(idle.requests).toEqual(['GET /v1/artifacts/access/recipients/owed']);
 
-      // A key that is there doesn't make damaged content a missing key.
-      await db.artifact.update({ where: { id: setup.id }, data: { headerVersion: { increment: 1 } } });
-      const damaged = await read(later.id);
-      expect(damaged.statusCode, damaged.body).toBe(409);
-      expect(damaged.json()).toEqual({ error: 'project_setup_review_unavailable' });
+      // An ordinary content edit makes the still-attached Source pin stale.
+      const updated = await app.inject({ method: 'POST', url: `/v1/artifacts/${setup.id}`,
+        headers: { 'x-test-user-id': publisher.id, ...protocolHeaders },
+        payload: { body: privacyKit.encodeBase64(await sealSessionDataKeyBundleV0({ ...setup.document, updated: true }, dataKey)),
+          expectedBodyVersion: opened.json().bodyVersion } });
+      expect(updated.statusCode, updated.body).toBe(200);
+      expect(updated.json()).toMatchObject({ success: true, bodyVersion: opened.json().bodyVersion + 1 });
+      const stale = await read(later.id);
+      expect(stale.statusCode, stale.body).toBe(409);
+      expect(stale.json()).toEqual({ error: 'project_setup_review_unavailable' });
+      const ownerRead = await app.inject({ method: 'GET', url: `/v1/artifacts/${setup.id}`, headers: {
+        'x-test-user-id': publisher.id, ...protocolHeaders, accept: 'application/vnd.happier.artifact-audience+json',
+      } });
+      expect(ownerRead.statusCode, ownerRead.body).toBe(200);
+      expect(ownerRead.json()).toHaveProperty('sharedWithOthers', false);
+
+      const next = await currentRecipientAccount();
+      await db.teamMembership.create({ data: { teamId: team.id, accountId: next.id, role: 'member' } });
+      const response = await app.inject({ method: 'GET', url: '/v1/artifacts/access/recipients/owed',
+        headers: { 'x-test-user-id': publisher.id, ...protocolHeaders } });
+      expect(response.statusCode, response.body).toBe(200);
+      const owed = ArtifactOwedRecipientCensusPageV1Schema.parse(response.json());
+      expect(owed.items.find(item => item.artifactId === setup.id)?.recipients)
+        .toEqual(expect.arrayContaining([expect.objectContaining({ recipientAccountId: next.id })]));
     });
   });
 

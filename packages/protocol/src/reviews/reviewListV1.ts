@@ -183,7 +183,7 @@ export const ReviewContentArtifactTagV1Schema = z.string().check(z.regex(/^[a-f0
 
 /** The admitted header includes the current body revision, content key envelope and caller's access. */
 export function computeReviewContentArtifactTagV1(
-  { body: _body, ...header }: Omit<ArtifactHttpReadV1, 'body'> & { body?: string },
+  { body: _body, sharedWithOthers: _sharedWithOthers, ...header }: Omit<ArtifactHttpReadV1, 'body'> & { body?: string },
 ): string {
   return computeCanonicalDomainSeparatedHexDigest('happier.review.content-artifact.v1', [createCanonicalJsonSigningInput(header)]);
 }

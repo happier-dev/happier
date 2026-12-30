@@ -31,7 +31,8 @@ import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readCachedServerIdentityIdForHotPath } from '@/app/serverIdentity/serverIdentity';
-import { markAccountChangesBatch, markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { markAccountChangesBatch, markAccountProjectionChanges, markAccountsChanged } from '@/app/changes/markAccountChanged';
+import { artifactVisibleWhere } from '@/app/artifacts/artifactClassification';
 import { acquireArtifactPublicationLocksInTx, readArtifactForCallerInTx, readArtifactHeaderForCallerInTx } from '@/app/artifacts/artifactAccessService';
 import { retireDeploymentPreviewsForSourceReplacementInTx, type DeploymentPreviewRetirementPoolSelections } from '@/app/deployments/deploymentPreviewRetirement';
 import {
@@ -49,7 +50,7 @@ import { projectSourceAccessCaptureSql, resolveProjectSourceAccessFromCapture, t
 import { lockProjectSourceForDefaultsInTx } from './projectSourceWriteLock';
 import { readProjectSourceSessionDefaultsInTx, readProjectSourcesSessionDefaultsInTx, prepareProjectSourceSessionDefaultsInTx } from './projectSourceSessionDefaults';
 import { projectSourceListFiltersSql, readProjectSourceAccountReferencesInTx, readProjectSourceRepositorySetterCandidatesInTx, readScopedTeamProjectSourceCountsInTx, readTeamOwnedProjectSourceIdsInTx, resolveProjectSourceQueryScopeInTx } from './projectSourceQuery';
-import { mayPublishProjectSourceDirectArtifact } from './projectSourceContentReferences';
+import { mayPublishProjectSourceDirectArtifact, projectSourceDirectContentReference, projectSourceDirectContentStoredKinds } from './projectSourceContentReferences';
 
 const storedAudience = createStoredReadSchema(z.array(ProjectSourceGrantV1Schema));
 // Sources with no additional content settings use the original attachment array representation.
@@ -311,6 +312,32 @@ export async function resolveProjectSourceAudienceInTx(
 /** Content-free AccountChange invalidation reuses the existing commit-boundary publisher. */
 async function publishInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<void> {
     await markAccountsChanged(tx, { accountIds: await resolveProjectSourceAudienceInTx(tx, sources), entityId: PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1 });
+}
+
+/** Direct attachments can change an Artifact's audience after its publisher leaves the Project. */
+async function publishDirectSourceArtifactAudienceChangesInTx(
+    tx: Tx,
+    previous: ProjectSourceV1,
+    replacement?: Readonly<{ source: ProjectSourceV1; audienceChanged: boolean }>,
+): Promise<void> {
+    const affectedKindsById = new Map<string, string>();
+    for (const kind of projectSourceDirectContentStoredKinds) {
+        const before = projectSourceDirectContentReference(previous, kind);
+        const after = replacement ? projectSourceDirectContentReference(replacement.source, kind) : null;
+        if (!replacement?.audienceChanged && isDeepStrictEqual(before, after)) continue;
+        if (before) affectedKindsById.set(before.contentArtifactId, kind);
+        if (after) affectedKindsById.set(after.contentArtifactId, kind);
+    }
+    if (affectedKindsById.size === 0) return;
+    const rows = await tx.artifact.findMany({
+        where: { ...artifactVisibleWhere, id: { in: [...affectedKindsById.keys()] }, accountId: { not: null }, ownerTeamId: null },
+        select: { id: true, accountId: true, kind: true },
+    });
+    const recipientsByArtifactId = new Map<string, readonly string[]>();
+    for (const { id, accountId, kind } of rows) {
+        if (accountId !== null && kind === affectedKindsById.get(id)) recipientsByArtifactId.set(id, [accountId]);
+    }
+    await markAccountProjectionChanges(tx, 'artifact', recipientsByArtifactId);
 }
 
 function sourceTeamPrincipals(source: ProjectSourceV1) {
@@ -899,11 +926,13 @@ export async function updateProjectSourceInTx(tx: Tx, actorAccountId: string, in
     }
     if (changed) {
         const metadataOnly = !defaults?.write && isDeepStrictEqual(sourceStructure(source), sourceStructure(next));
+        const audienceChanged = ownerChanged || !isDeepStrictEqual(source.audience, next.audience);
         next.revision++;
         if (metadataOnly) await publishSourceRowInTx(tx, { kind: 'metadata', sourceId: next.id, revision: next.revision }, [next]);
-        else if (!defaults?.write && (ownerChanged || !isDeepStrictEqual(source.audience, next.audience))) {
+        else if (!defaults?.write && audienceChanged) {
             await publishSourceCatalogRowInTx(tx, next, source);
         } else await publishInTx(tx, [source, next]);
+        await publishDirectSourceArtifactAudienceChangesInTx(tx, source, { source: next, audienceChanged });
     }
     if (defaults?.ok && defaults.write) await defaults.write();
     const leaf = defaults?.ok ? { ok: true as const, sessionDefaults: defaults.sessionDefaults }
@@ -926,6 +955,7 @@ export async function deleteProjectSourceInTx(tx: Tx, actorAccountId: string, in
         return current.ok ? { ok: false, error: 'source_conflict', current: current.source } : current.failure;
     }
     await publishInTx(tx, [loaded.source]);
+    await publishDirectSourceArtifactAudienceChangesInTx(tx, loaded.source);
     return { ok: true, sourceId: loaded.source.id, revision: loaded.source.revision };
 }
 

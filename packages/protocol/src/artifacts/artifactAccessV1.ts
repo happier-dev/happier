@@ -212,6 +212,12 @@ export const ArtifactKeyNotHeldReadRefusalV1Schema = lazyZodSchema(() => z.stric
   reason: z.literal('key_not_held'),
 }));
 
+/** Request the owner-only audience fact on Artifact inventory and exact reads. */
+export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1 = 'application/vnd.happier.artifact-audience+json';
+
+/** Request the owner-only audience fact without changing the selected POST path, body or Accept. */
+export const ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1 = 'application/json; artifact-audience=1';
+
 /** Exact authenticated HTTP read, shared by single and selected batch reads. Closed V1 objects;
  * header/body/provenance strings remain opaque content owned by their existing codecs. */
 export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
@@ -228,6 +234,8 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
   kindHint: z.optional(z.nullable(z.string())),
   header: z.string(), headerVersion: z.number(), body: z.string(), bodyVersion: z.number(),
   publicAudience: z.enum(['retained', 'none']),
+  /** Only the Account owner receives this. Omitted when the audience is unknown. */
+  sharedWithOthers: z.optional(z.boolean()),
   hasOpenDesignPreviewLink: z.optional(z.literal(true)),
   hasOpenLinkedPublication: z.optional(z.literal(true)),
   sharedTeamIds: z.optional(z.array(z.string().check(z.minLength(1)))),

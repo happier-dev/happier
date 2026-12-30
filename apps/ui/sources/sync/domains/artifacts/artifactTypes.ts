@@ -36,6 +36,7 @@ export interface Artifact {
     access: ArtifactCallerAccessV1;
     encryptionMode: 'plain' | 'e2ee';
     publicAudience?: ArtifactPublicAudienceV1;
+    sharedWithOthers?: boolean;
     hasOpenDesignPreviewLink?: true;
     hasOpenLinkedPublication?: true;
     sharedTeamIds?: readonly string[];
@@ -126,6 +127,8 @@ export interface DecryptedArtifactBase {
     sharedTeamIds?: readonly string[];
     /** Authenticated exact-read exposure; missing/socket/list facts never establish privacy. */
     publicAudience?: ArtifactPublicAudienceV1;
+    /** Home owner projection. True means another person can open it, false means owner-only. Omission is unknown. */
+    sharedWithOthers?: boolean;
     hasOpenDesignPreviewLink?: true;
     hasOpenLinkedPublication?: true;
     id: string;

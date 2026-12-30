@@ -8,7 +8,7 @@ import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels,
     readProjectSourceContentReferencesInTx, projectSourceDirectContentReference, isProjectSourceDirectContentKind, projectSourceDirectContentStoredKinds,
-    mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
+    matchesProjectSourceContentRevision, mayPublishProjectSourceDirectArtifact } from '@/app/projects/sources/projectSourceContentReferences';
 import { resolveResourceGrantContributedAudienceLevelsFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
 import { artifactVisibleWhere } from './artifactClassification';
 import { isHostedDeploymentArtifactStoredKind, isPlainArtifactDataKeyBytes } from './artifactStoredContent';
@@ -555,26 +555,35 @@ async function readSourceReaderAccountsInTx(tx: Tx, accountIds: readonly string[
 /**
  * Who may read the actor's own setups and telemetry pins through the Sources that carry them now, as when they were published.
  * The key repair names no Source, so it finds them here; an ordinary read is addressed by its Source.
+ * The owner projection counts only pins for the current content. Existing key repair follows the attached pin.
  */
 export async function readDirectSourceContentReadersInTx(tx: Tx, input: Readonly<{
-    actorAccountId: string; artifacts: readonly ArtifactIdentity[]; authentication?: SessionAccessAuthentication;
-}>): Promise<ReadonlyMap<string, readonly ArtifactSourceReader[]>> {
+    artifacts: readonly (Pick<ArtifactIdentity, 'id' | 'kind' | 'accountId' | 'ownerTeamId' | 'grants'>
+        & Readonly<{ headerVersion: number; bodyVersion: number }>)[];
+}> & Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication } | { scope: 'owner-audience' }>): Promise<ReadonlyMap<string, readonly ArtifactSourceReader[]>> {
+    const isKeyRepair = 'actorAccountId' in input;
     const contents = new Map(input.artifacts.flatMap(artifact => isProjectSourceDirectContentKind(artifact.kind)
-        && mayPublishProjectSourceDirectArtifact(input.actorAccountId, artifact.accountId) ? [[artifact.id, artifact] as const] : []));
+        && (!isKeyRepair || mayPublishProjectSourceDirectArtifact(input.actorAccountId, artifact.accountId))
+        ? [[artifact.id, artifact] as const] : []));
     const readersByArtifact = new Map<string, readonly ArtifactSourceReader[]>();
     if (contents.size === 0) return readersByArtifact;
     const { readProjectSourceDirectContentIdsInTx } = await import('@/app/projects/sources/projectSourceQuery');
-    const { resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx } = await import('@/app/projects/sources/projectSourceService');
-    const sources = await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, await readProjectSourceDirectContentIdsInTx(tx, [...contents.keys()]),
-        teamOperationAuthenticationFromSessionAccess(input.authentication));
-    const attached = [...sources.values()].flatMap(admitted => {
-        if (!admitted.ok) return [];
-        return projectSourceDirectContentStoredKinds.flatMap(kind => {
-            const reference = projectSourceDirectContentReference(admitted.source, kind);
-            const artifact = reference && contents.get(reference.contentArtifactId);
-            return artifact ? [{ admitted, reference, artifact }] : [];
-        });
-    });
+    const { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx }
+        = await import('@/app/projects/sources/projectSourceService');
+    const sourceIds = await readProjectSourceDirectContentIdsInTx(tx, [...contents.keys()]);
+    // Source custody can survive the publisher losing access. Key repair still requires admission.
+    const sources = isKeyRepair
+        ? [...(await resolveProjectSourcesAccessInTx(tx, input.actorAccountId, sourceIds,
+            teamOperationAuthenticationFromSessionAccess(input.authentication))).values()].filter(admitted => admitted.ok)
+        : [...(await readProjectSourcesCustodyInTx(tx, sourceIds)).values()];
+    const attached = sources.flatMap(source => projectSourceDirectContentStoredKinds.flatMap(kind => {
+        const reference = projectSourceDirectContentReference(source.source, kind);
+        const artifact = reference && contents.get(reference.contentArtifactId);
+        return reference && artifact && (isKeyRepair || (
+            matchesProjectSourceContentRevision(reference, 'header', artifact.headerVersion)
+            && matchesProjectSourceContentRevision(reference, 'body', artifact.bodyVersion)))
+            ? [{ admitted: source, reference, artifact }] : [];
+    }));
     const audiences = await resolveProjectSourceAudiencesInTx(tx, attached.map(({ admitted }) => admitted.source));
     const accounts = await readSourceReaderAccountsInTx(tx, audiences.flat());
     attached.forEach(({ admitted, reference, artifact }, index) => {

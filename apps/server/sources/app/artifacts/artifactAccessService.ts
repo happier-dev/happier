@@ -46,7 +46,7 @@ import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAc
     resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFacts, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
-    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
+    matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, readArtifactAudiencesForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, resolveArtifactOwnerFromFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
 import { readCurrentTeamMemberDisplayNamesInTx } from '@/app/teams/memberships/memberAdministration';
@@ -75,7 +75,7 @@ import { hasResourceAccessLevelV1, type ResourceTeamShareScopeV1 } from '@happie
 export { countTeamSharedArtifactsInTx } from './artifactTeamResourceQuery';
 import { publishWorkflowActionIndexChangedInTx } from '@/app/automations/automationActionIndex';
 import type { ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
-import { isProjectSourceContentStoredKind, projectSourceDeploymentContentStoredKinds, projectSourceDirectContentStoredKinds, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
+import { isProjectSourceDirectContentKind, isProjectSourceContentStoredKind, projectSourceDeploymentContentStoredKinds, projectSourceDirectContentStoredKinds, matchesProjectSourceContentRevision, type ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
 import { mayAdmitReviewExternalGrantInTx } from '@/app/reviews/reviewCreationPolicy';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 
@@ -91,6 +91,41 @@ export type ArtifactPublicLinkReadFacts = Readonly<{
     hasOpenDesignPreviewLink?: true;
     hasOpenLinkedPublication?: true;
 }>;
+
+type ArtifactReadAudienceProjection = Readonly<{ sharedWithOthers?: boolean }>;
+
+async function readArtifactOwnerAudienceProjectionInTx(tx: Tx, actorAccountId: string,
+    rows: readonly (Pick<ArtifactForCaller, 'id' | 'owner' | 'access'> & Pick<ArtifactPublicLinkReadFacts, 'publicAudience'>)[],
+    knownAudiences?: ReadonlyMap<string, readonly string[]>,
+) {
+    const projected = new Map<string, boolean>();
+    const unresolved: string[] = [];
+    for (const row of rows) {
+        if (row.owner.kind !== 'account' || row.owner.accountId !== actorAccountId || row.access !== 'owner') continue;
+        if (row.publicAudience === 'retained') {
+            projected.set(row.id, true);
+            continue;
+        }
+        const audience = knownAudiences?.get(row.id);
+        if (audience) {
+            projected.set(row.id, audience.some(id => id !== actorAccountId));
+        } else {
+            unresolved.push(row.id);
+        }
+    }
+    const audiences = await readArtifactAudiencesForPublicationInTx(tx, unresolved, { includeDirectSourceReaders: true });
+    for (const [id, audience] of audiences) {
+        if (audience.ownerAccountId === actorAccountId) projected.set(id, audience.accountIds.some(id => id !== actorAccountId));
+    }
+    return projected;
+}
+
+function withArtifactOwnerAudienceProjection<T extends Pick<ArtifactForCaller, 'id'>>(
+    artifact: T, projected: ReadonlyMap<string, boolean>,
+): T & ArtifactReadAudienceProjection {
+    const sharedWithOthers = projected.get(artifact.id);
+    return sharedWithOthers === undefined ? artifact : { ...artifact, sharedWithOthers };
+}
 
 type LinkedPublicationSource = 'design' | 'workflow';
 
@@ -624,13 +659,13 @@ function artifactWithheld(facts: Parameters<typeof resolveArtifactSignInTeamIdFr
     return { ok: false, error: 'artifact_not_found', ...(signInTeamId ? { signInTeamId } : {}) };
 }
 export type ArtifactReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller }> | ArtifactReadFailure;
-export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & ArtifactPublicLinkReadFacts }> | ArtifactReadFailure;
+export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & ArtifactPublicLinkReadFacts & ArtifactReadAudienceProjection }> | ArtifactReadFailure;
 export type ArtifactHeaderForCaller = Omit<ArtifactForCaller, "body" | "bodyVersion" | "provenance">;
 export type ArtifactListItemForCaller = ArtifactHeaderForCaller & Pick<ArtifactForCaller, "bodyVersion" | "provenance">
-    & Partial<Pick<ArtifactForCaller, "body">> & ArtifactPublicLinkReadFacts & Readonly<{ hasBinaryBody?: true }>;
+    & Partial<Pick<ArtifactForCaller, "body">> & ArtifactPublicLinkReadFacts & ArtifactReadAudienceProjection & Readonly<{ hasBinaryBody?: true }>;
 export type ArtifactLockedListItemForCaller = Pick<ArtifactListItemForCaller,
     'id' | 'kind' | 'kindHint' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope'
-    | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt'> & ArtifactPublicLinkReadFacts
+    | 'headerVersion' | 'bodyVersion' | 'seq' | 'createdAt' | 'updatedAt'> & ArtifactPublicLinkReadFacts & ArtifactReadAudienceProjection
     & Readonly<{ availability: ArtifactLockedAvailabilityV1; encryptionMode?: 'plain' | 'e2ee' }>;
 export type ArtifactInventoryItemForCaller = ArtifactListItemForCaller | ArtifactLockedListItemForCaller;
 export type ArtifactHeaderReadResult = Readonly<{ ok: true; artifact: ArtifactHeaderForCaller }> | ArtifactReadFailure;
@@ -949,7 +984,7 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
         }
         return header;
     }
-    if (row.projectSourceContentReference && row.projectSourceContentReference.contentBodyVersion !== row.bodyVersion) {
+    if (row.projectSourceContentReference && !matchesProjectSourceContentRevision(row.projectSourceContentReference, 'body', row.bodyVersion)) {
         return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId,
             ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
@@ -1027,9 +1062,14 @@ export async function readArtifactContentAvailabilityForCallerInTx(tx: Tx, input
 }
 
 export async function readArtifactForCaller(input: Readonly<{ actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string;
-    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; requireProjectSourceReference?: boolean }>): Promise<ArtifactFullReadResult> {
-    return await captureReadSnapshot<ArtifactFullReadResult>(
-        tx => readArtifactForCallerInTx(tx, input), { transactionClass: "artifact-read" });
+    admittedContent?: ArtifactContentReadAdmission; projectSourceId?: string; requireProjectSourceReference?: boolean;
+    includeSharedWithOthers?: boolean }>): Promise<ArtifactFullReadResult> {
+    return await captureReadSnapshot<ArtifactFullReadResult>(async tx => {
+        const read = await readArtifactForCallerInTx(tx, input);
+        if (!read.ok || !input.includeSharedWithOthers) return read;
+        const projected = await readArtifactOwnerAudienceProjectionInTx(tx, input.actorAccountId, [read.artifact]);
+        return { ok: true, artifact: withArtifactOwnerAudienceProjection(read.artifact, projected) };
+    }, { transactionClass: "artifact-read" });
 }
 
 export function artifactRecipientEnvelopesSelect(actorAccountId?: string) {
@@ -1148,7 +1188,7 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
     recipientReadiness?: AccountRecipientEnvelopeReadiness, admittedAccess?: ArtifactAccess): ArtifactHeaderReadResult {
     const access = admittedAccess ?? resolveArtifactAccessFromFacts(row, actorAccountId);
     if (!access) return { ok: false, error: 'artifact_not_found' };
-    if (row.projectSourceContentReference && row.projectSourceContentReference.contentHeaderVersion !== row.headerVersion) {
+    if (row.projectSourceContentReference && !matchesProjectSourceContentRevision(row.projectSourceContentReference, 'header', row.headerVersion)) {
         return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId,
             ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
@@ -1523,6 +1563,7 @@ async function countUnclassifiedArtifactsInTx(tx: Tx, input: Readonly<{
 /** The filtered page and its completeness witness share the canonical stable read snapshot. */
 export async function listArtifactHeaderPageForCaller(input: Parameters<typeof listArtifactHeadersForCallerInTx>[1] & {
     includeStoredSize?: boolean;
+    includeSharedWithOthers?: boolean;
 }): Promise<{
     items: (ArtifactInventoryItemForCaller & { storedSizeBytes?: number })[]; hasUnclassified: boolean; coverage: ArtifactKindCoverageV1;
 }> {
@@ -1542,7 +1583,11 @@ export async function listArtifactHeaderPageForCaller(input: Parameters<typeof l
     const capture = async (tx: Tx) => {
         // The page and its completeness witness share one candidate access resolution in this snapshot.
         const candidateAccess = await resolveArtifactListCandidateAccessInTx(tx, input);
-        const items = await listArtifactHeadersForCallerInTx(tx, input, candidateAccess);
+        let items = await listArtifactHeadersForCallerInTx(tx, input, candidateAccess);
+        if (input.includeSharedWithOthers) {
+            const projected = await readArtifactOwnerAudienceProjectionInTx(tx, input.actorAccountId, items);
+            items = items.map(item => withArtifactOwnerAudienceProjection(item, projected));
+        }
         const unclassifiedCount = await readCount(tx, candidateAccess);
         const coverage: ArtifactKindCoverageV1 = unclassifiedCount === 0
             ? { status: 'complete', unclassifiedCount: 0 }
@@ -1644,7 +1689,7 @@ async function readPlainArtifactOwnerAudiencesInTx(tx: Tx, rows: readonly (Pick<
 async function readArtifactAudienceRowsInTx(tx: Tx, artifactIds: readonly string[]) {
     const readAudienceRows = (ids: readonly string[]) => tx.artifact.findMany({ where: { id: { in: [...ids] }, ...artifactVisibleWhere },
         select: { ...artifactAccessFactsSelect(), dataEncryptionKey: true, provenanceDataEncryptionKey: true,
-            keyEnvelopes: artifactRecipientReadSelect().keyEnvelopes } });
+            headerVersion: true, bodyVersion: true, keyEnvelopes: artifactRecipientReadSelect().keyEnvelopes } });
     const audienceRows: Awaited<ReturnType<typeof readAudienceRows>> = [];
     for (const ids of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         audienceRows.push(...await readAudienceRows(ids));
@@ -1737,6 +1782,7 @@ export async function readArtifactsForCallerInTx(tx: Tx, actorAccountId: string,
 /** Capture the same admission and census facts for the whole request in one snapshot. */
 async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; artifactIds: readonly string[]; projection?: 'headers'; authentication?: SessionAccessAuthentication;
+    includeSharedWithOthers?: boolean;
 }>, includeContent: boolean) {
     const admittedRows = await readArtifactBatchRowsInTx(tx, input.actorAccountId, input.artifactIds,
         includeContent && input.projection !== 'headers', includeContent, input.authentication);
@@ -1779,7 +1825,17 @@ async function captureArtifactBatchInTx(tx: Tx, input: Readonly<{
     const publications = includeContent ? await readArtifactBatchPublicationsInTx(tx, admittedRows.map(row => row.id)) : new Map();
     const openLinkedSources = includeContent
         ? await readOpenLinkedPublicationSourcesInTx(tx, input.actorAccountId, admittedRows) : new Map<string, LinkedPublicationSource>();
-    return { rows: admittedRows, openLinkedSources, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts, publications };
+    const publicLinks = new Map(admittedRows.map(row => [row.id, projectArtifactPublicLinkReadFacts(publications.get(row.id) ?? null,
+        row.signedInLink !== null, openLinkedSources.get(row.id))]));
+    const sharedWithOthers = input.includeSharedWithOthers
+        ? await readArtifactOwnerAudienceProjectionInTx(tx, input.actorAccountId, admittedRows.flatMap(row => {
+            const access = accessByArtifact.get(row.id);
+            return access ? [{ id: row.id, owner: access.owner, access: access.level, publicAudience: publicLinks.get(row.id)!.publicAudience }] : [];
+        }), new Map(fullAudienceIds.flatMap(id => {
+            const audience = audienceByArtifact.get(id);
+            return audience && !isProjectSourceDirectContentKind(byId.get(id)!.kind) ? [[id, audience] as const] : [];
+        }))) : new Map<string, boolean>();
+    return { rows: admittedRows, publicLinks, sharedWithOthers, accessByArtifact, audienceByArtifact, audienceProjectionIds, ownerAudienceByArtifact, provenanceRecipientsByArtifact, accounts };
 }
 
 type ArtifactBatchCapture = Awaited<ReturnType<typeof captureArtifactBatchInTx>>;
@@ -1823,8 +1879,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const access = captured.accessByArtifact.get(artifactId);
         if (!access) return { artifactId, read: artifactWithheld(row, input.actorAccountId), census: null };
         const header = projectArtifactAdmittedHeader(row, input.actorAccountId, accounts.get(input.actorAccountId)?.readiness, access);
-        const publicLinks = projectArtifactPublicLinkReadFacts(captured.publications.get(artifactId) ?? null,
-            row.signedInLink !== null, captured.openLinkedSources.get(artifactId));
+        const publicLinks = captured.publicLinks.get(artifactId)!;
         const unavailable = (failure: ArtifactReadFailure): ArtifactBatchReadItem<ArtifactInventoryItemForCaller> => {
             // A recipient whose key hasn't arrived learns that, instead of a failed read. An owner's failure is their own recovery.
             if (includeLocked && input.projection === 'headers' && (access.owner.kind === 'team' || access.level !== 'owner')
@@ -1840,7 +1895,8 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const audience = captured.audienceProjectionIds.has(row.id)
             ? projectArtifactReadAudienceV1(access.level, captured.ownerAudienceByArtifact.get(artifactId), publicLinks.publicAudience)
             : undefined;
-        return { artifactId, read: { ok: true, artifact: { ...content.artifact, ...publicLinks } },
+        const artifact = withArtifactOwnerAudienceProjection({ ...content.artifact, ...publicLinks }, captured.sharedWithOthers);
+        return { artifactId, read: { ok: true, artifact },
             audience,
             census: input.projection !== 'headers' && header.artifact.encryptionMode === 'e2ee'
                 && (access.owner.kind === 'account' || access.canManageGrants)
@@ -1858,6 +1914,7 @@ export async function readArtifactHeadersForCallerInTx(tx: Tx, input: Readonly<{
 
 export async function readArtifactBatchForCaller(input: ArtifactBatchSelection & Readonly<{
     authentication?: SessionAccessAuthentication;
+    includeSharedWithOthers?: boolean;
 }>): Promise<ArtifactBatchReadItem<ArtifactInventoryItemForCaller>[]> {
     return await captureReadSnapshot<ArtifactBatchReadItem<ArtifactInventoryItemForCaller>[], ArtifactBatchCapture>({
         capture: tx => captureArtifactBatchInTx(tx, input, true),
@@ -2486,7 +2543,7 @@ export async function commitArtifactRecipientKeyEnvelopesInTx(tx: Tx, input: Art
     const scoped = input.projectSourceId !== undefined || input.versionEnvironmentId !== undefined;
     const sourceRow = await tx.artifact.findFirst({ where: { ...artifactAddress(input.artifactId),
         ...(scoped ? {} : { kind: { in: [...projectSourceDirectContentStoredKinds] }, accountId: input.actorAccountId }) },
-        select: artifactAccessFactsSelect() });
+        select: { ...artifactAccessFactsSelect(), headerVersion: true, bodyVersion: true } });
     const publicationReaders = !sourceRow ? [] : scoped
         ? await readArtifactSourcePublicationReadersInTx(tx, { ...input, artifact: sourceRow })
         : (await readDirectSourceContentReadersInTx(tx, { actorAccountId: input.actorAccountId, artifacts: [sourceRow],

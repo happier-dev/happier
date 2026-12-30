@@ -12,7 +12,7 @@ export function projectArtifactHttpAuthority(artifact: Pick<ArtifactForCaller, '
 type ArtifactHttpReadInput = Omit<ArtifactForCaller, ArtifactHttpByteField>
     & Record<Exclude<ArtifactHttpByteField, 'provenance' | 'provenanceDataEncryptionKey'>, Uint8Array>
     & Record<'provenance' | 'provenanceDataEncryptionKey', Uint8Array | null>
-    & ArtifactPublicLinkReadFacts;
+    & ArtifactPublicLinkReadFacts & Readonly<{ sharedWithOthers?: boolean }>;
 
 /** Reads and create acknowledgements project the same caller-authorized bytes and exposure facts. */
 export function projectArtifactHttpRead(artifact: ArtifactHttpReadInput) {
@@ -25,6 +25,7 @@ export function projectArtifactHttpHeaderRead(artifact: Omit<ArtifactHttpReadInp
         id: artifact.id, kind: artifact.kind, ...(artifact.kindHint === undefined ? {} : { kindHint: artifact.kindHint }), ...projectArtifactHttpAuthority(artifact), encryptionMode: artifact.encryptionMode,
         header: privacyKit.encodeBase64(artifact.header), headerVersion: artifact.headerVersion,
         bodyVersion: artifact.bodyVersion, publicAudience: artifact.publicAudience,
+        ...(artifact.sharedWithOthers === undefined ? {} : { sharedWithOthers: artifact.sharedWithOthers }),
         ...(artifact.hasOpenDesignPreviewLink === undefined ? {} : { hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink }),
         ...(artifact.hasOpenLinkedPublication === undefined ? {} : { hasOpenLinkedPublication: artifact.hasOpenLinkedPublication }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: [...artifact.sharedTeamIds] }),

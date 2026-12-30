@@ -589,6 +589,7 @@ function createLockedArtifactView(params: Readonly<{
         ...(artifact.ownerDisplayName === undefined ? {} : { ownerDisplayName: artifact.ownerDisplayName }),
         ...(artifact.access === undefined ? {} : { access: artifact.access }),
         ...(artifact.sharedTeamIds === undefined ? {} : { sharedTeamIds: artifact.sharedTeamIds }),
+        sharedWithOthers: artifact.sharedWithOthers,
         hasOpenDesignPreviewLink: artifact.hasOpenDesignPreviewLink,
         hasOpenLinkedPublication: artifact.hasOpenLinkedPublication,
         ...(artifact.publicAudience === undefined ? {} : {
@@ -1435,7 +1436,7 @@ export async function fetchAndApplyArtifactChanges(params: Readonly<{
         if (!previous) continue;
         params.artifactDataKeys.delete(read.artifactId);
         artifacts.push(createLockedArtifactView({
-            artifact: previous,
+            artifact: { ...previous, sharedWithOthers: undefined },
             reason: 'invalid_stored_content',
             storageMode: previous.storageMode ?? 'e2ee',
         }));
@@ -2560,6 +2561,7 @@ export async function updateArtifactWithHeaderViaApi(params: {
         ownerDisplayName: grantProjection.ownerDisplayName,
         sharedTeamIds: grantProjection.sharedTeamIds,
         publicAudience: grantProjection.publicAudience,
+        sharedWithOthers: (published ?? currentArtifact).sharedWithOthers,
         hasOpenDesignPreviewLink: grantProjection.hasOpenDesignPreviewLink,
         hasOpenLinkedPublication: grantProjection.hasOpenLinkedPublication,
         ...deriveArtifactKindV1(rawHeader),
@@ -2965,7 +2967,10 @@ export async function handleUpdateArtifactSocketUpdate(params: {
             body,
         });
 
-        updateArtifact(updatedArtifact);
+        // Content events can finish opening after a newer audience projection has arrived.
+        const sharedWithOthers = getExistingArtifact(artifactId)?.sharedWithOthers;
+        updateArtifact(updatedArtifact.sharedWithOthers === sharedWithOthers
+            ? updatedArtifact : { ...updatedArtifact, sharedWithOthers });
         log.log(`📦 Updated artifact ${artifactId} in storage`);
     } catch (error) {
         log.log(`Failed to process artifact update ${artifactId}: ${error}`);

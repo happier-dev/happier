@@ -27,6 +27,15 @@ export interface ProjectSourceContentReference {
     readonly hostedDeploymentAuthorAccountId?: string;
 }
 
+/** Source content is available only at its admitted revision. Header-only reads check the header pin. */
+export function matchesProjectSourceContentRevision(
+    reference: Pick<ProjectSourceContentReference, 'contentHeaderVersion' | 'contentBodyVersion'>,
+    part: 'header' | 'body',
+    version: number,
+): boolean {
+    return version === (part === 'header' ? reference.contentHeaderVersion : reference.contentBodyVersion);
+}
+
 const contentSelect = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
 
 /** Read access never permits widening another person's private content through a Source. */

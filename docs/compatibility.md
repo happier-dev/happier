@@ -21949,6 +21949,20 @@ Personal records omits that row on older snapshots until a fresh projection
 supplies the in-period count. Use matching Protocol, Home, and UI readers when
 publishing this optional field because older strict 0.3 readers reject it.
 
+## Artifact owner audience projection (unreleased 0.3)
+
+Artifact inventory and exact reads accept
+`Accept: application/vnd.happier.artifact-audience+json`. Selected batch reads
+accept `Content-Type: application/json; artifact-audience=1` alongside the
+existing census media type. The path and request body retain their existing shape.
+A participating Home may send `sharedWithOthers` to the owning Account.
+`true` means a current
+non-owner audience can receive the Artifact, including through a live link.
+`false` means the Home established that no such audience exists. Omission
+means the caller cannot see the fact or the Home cannot provide it. Earlier
+strict readers keep the original response shape, and a current App accepts
+omission from an earlier Home.
+
 ## Shared Artifact folders (unreleased 0.3)
 
 Shared folders add server-owned placement and grants across all three storage

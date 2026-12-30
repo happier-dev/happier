@@ -30,7 +30,8 @@ import { ArtifactPublicAudienceV1ReadSchema, ArtifactRevisionHeadersResponseV1Sc
     createStorageInventoryQueryV1, parseStorageInventoryResultV1, readArtifactRevisionTrimHttpFailureV1, readStorageInventoryHttpRefusalV1, storageInventoryAcceptV1,
     type StorageInventoryInputV1, type ArtifactRevisionV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { ArtifactBlobReadResponseV1Schema, ArtifactBlobAccountEncryptionStageV1Schema, type ArtifactBlobStoredContentV1, type ArtifactBlobAccountEncryptionStageV1 } from '@happier-dev/protocol/artifacts/artifactBinaryV1';
-import { artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
+import { ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1, ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
+    artifactReadWithoutCurrentCensusV1, ArtifactBinaryBodyPresenceV1Schema, ArtifactCreateHttpResponseV1Schema, ArtifactHttpLockedListItemV1Schema, ArtifactHttpReadV1Schema, ArtifactPlainRecipientReadRefusalV1Schema, ArtifactReadBatchInputV1Schema, ArtifactReadBatchResponseV1Schema, ArtifactStoredSizeBytesV1Schema,
     ArtifactReadHeadersBatchResponseV1Schema, type ArtifactReadBatchResponseV1,
     type ArtifactReadHeadersBatchResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { createServerHttpRequestBodyItemBudgetV1 } from '@happier-dev/protocol/server/http/requestBodyBoundsV1';
@@ -139,7 +140,7 @@ async function readWriteRefusal(response: Response, fallback: string): Promise<H
 const artifactCreationProjectionSchema = pick(ArtifactCreateHttpResponseV1Schema, { created: true });
 
 const artifactAuthorityProjectionSchema = pick(ArtifactHttpReadV1Schema, {
-    ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true, encryptionMode: true,
+    ownerAccountId: true, owner: true, access: true, canManageGrants: true, canDelete: true, encryptionMode: true, sharedWithOthers: true,
 });
 
 /** Released Homes send the owner Account alone. A second owner fact must agree with it, never replace it. */
@@ -444,7 +445,8 @@ export function prepareArtifactReadBatch(credentials: AuthCredentials,
                             return read;
                         };
                         const { headerName, headerValue } = artifactReadWithoutCurrentCensusV1;
-                        const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`, 'Content-Type': 'application/json',
+                        const init = { method: 'POST', headers: { Authorization: `Bearer ${credentials.token}`,
+                            'Content-Type': ARTIFACT_SHARED_WITH_OTHERS_HTTP_CONTENT_TYPE_V1,
                             ...(opts.projection === 'headers' ? {} : { [headerName]: headerValue }) },
                             body: JSON.stringify({ ...inputShell, artifactIds: ids }), signal: sharedSignal };
                         const page = await binding.read('/v1/artifacts/read', init, consume);
@@ -814,6 +816,7 @@ export async function fetchArtifactListPage(credentials: AuthCredentials,
                 headers: {
                     Authorization: `Bearer ${credentials.token}`,
                     'Content-Type': 'application/json',
+                    Accept: ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1,
                     ...(cached ? { 'If-None-Match': cached.etag } : {}),
                 },
             }, async response => {
@@ -913,6 +916,7 @@ export async function fetchArtifact(
                 headers: {
                     Authorization: `Bearer ${credentials.token}`,
                     'Content-Type': 'application/json',
+                    Accept: ARTIFACT_SHARED_WITH_OTHERS_HTTP_PROJECTION_V1,
                     ...(cached ? { 'If-None-Match': cached.etag } : {}),
                 },
             }, async response => {
