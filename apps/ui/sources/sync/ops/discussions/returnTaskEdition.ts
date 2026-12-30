@@ -15,7 +15,7 @@ import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { readTodoResponsibleAccountIdV1, resolveTodoStateV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
 import type { TaskResourceAddressV1 } from '@happier-dev/protocol/todos/taskResourceAddressV1';
 
-import type { DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
+import { createDiscussionClient, type DiscussionClientOutcome } from '@/sync/api/discussions/discussionActions';
 import { readScopedAccountEncryptionMode } from '@/components/settings/account/useAccountEncryptionMode';
 import { sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import { createArtifactEditionShare, type EditionOpened } from '@/components/sharing/documents/artifactEditionShare';
@@ -47,6 +47,7 @@ type ReturnInput = Readonly<{
     edition: Omit<Parameters<typeof createArtifactEditionShare>[0], 'copyId' | 'scope'>;
     text: string;
     recipients: readonly PrincipalRefV1[];
+    reviewedAudience: string;
     localId: string;
     copyId: string;
     /** A replay of this submission after an uncertain post. */
@@ -199,7 +200,10 @@ async function sendEditionMessage(input: EditionMessage & Readonly<{
     }
     const unprepared = await input.prepare();
     if (unprepared) return notSent(unprepared);
-    return readSentEdition(await execute('discussion.post', post, context), input, result => DiscussionPostResultV1Schema.safeParse(result).data?.message);
+    const sent = readSentEdition(await execute('discussion.post', post, context), input, result => DiscussionPostResultV1Schema.safeParse(result).data?.message);
+    // The first request may have committed after the lookup. The next one finds it.
+    return input.retry && sent.kind === 'failed' && sent.failure.errorCode === 'discussion_idempotency_conflict'
+        ? { ...sent, postMayHaveReachedHome: true } : sent;
 }
 
 type EditionPostResult = Readonly<{ kind: 'posted'; discussionId: string }>
@@ -275,12 +279,20 @@ export function createPersonEditionPost({ scope, person, edition }: Readonly<{ s
     });
 }
 
+function taskReturnAnchor(task: TaskResourceAddressV1) {
+    return { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+}
+
+export function readTaskReturnAudience(scope: ServerAccountScope, task: TaskResourceAddressV1, signal?: AbortSignal, reviewedAudience?: string) {
+    return createDiscussionClient({ scope, availability: 'available' }).taskAudience(taskReturnAnchor(task), signal, reviewedAudience);
+}
+
 export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal): Promise<ReturnResult> {
     const { scope, task, edition, copyId, localId } = input;
     const context = editionContext(scope, signal);
-    const anchorTask = { source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(task.taskId, task.ownerAccountId) };
+    const anchorTask = taskReturnAnchor(task);
     const post = DiscussionPostActionInputV1Schema.safeParse({
-        anchorTask, localId, content: { v: 1, parts: [
+        anchorTask, localId, reviewedAudience: input.reviewedAudience, content: { v: 1, parts: [
             { t: 'text', text: input.text.normalize('NFC') },
             buildReturnedTaskEditionPart(copyId, edition.shown.title ?? undefined),
         ] },
@@ -315,12 +327,22 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
     };
     try {
         const sent = await sendEditionMessage({ scope, post: post.data, localId, copyId, retry: input.retry === true, prepare: async () => {
+            // After a lookup miss the original post may still commit. Let the Home settle the replay.
             if (input.retry) return undefined;
             const read = await execute(INTERNAL_TASK_READ_ACTION_ID_V1, task, context);
             if (!read.ok) return read;
             const current = InternalTaskReadOutputSchema.parse(read.result);
             if (current.status !== 'applied') return refusal('reason' in current ? current.reason : 'task_storage_unavailable');
             if (readTodoResponsibleAccountIdV1(current.todo) !== scope.accountId) return refusal('task_not_responsible');
+
+            const readers = await readTaskReturnAudience(scope, task, signal, input.reviewedAudience);
+            if (readers.kind === 'failed') {
+                return { ok: false, errorCode: readers.errorCode, error: readers.errorCode, effectAttempted: false,
+                    requestId: readers.requestId, failureCause: readers.failureCause };
+            }
+            const matches = readers.kind === 'succeeded' ? readers.value.audiencePreview?.matchesReviewedAudience : undefined;
+            if (matches === false) return refusal('discussion_audience_changed');
+            if (matches !== true) return refusal('discussion_publication_context_unavailable');
 
             const shared = await createArtifactEditionShare({ ...edition, copyId, scope })
                 .share({ recipients: input.recipients, signedInLink: false }, signal);
@@ -332,7 +354,7 @@ export async function returnTaskEdition(input: ReturnInput, signal?: AbortSignal
             await setReadyForReview(sent.message).catch(() => undefined);
             return { kind: 'returned', message: sent.message, edition: copy };
         }
-        postMayHaveReachedHome ||= sent.postMayHaveReachedHome;
+        postMayHaveReachedHome = sent.postMayHaveReachedHome;
         return failed(sent.failure);
     } catch (error) {
         const cause = parseActionExecuteFailure(error);

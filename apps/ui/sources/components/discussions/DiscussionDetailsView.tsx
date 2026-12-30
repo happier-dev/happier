@@ -145,6 +145,7 @@ import { t } from '@/text';
 import { DiscussionHeldDraft } from './DiscussionHeldDraft';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { describeDiscussionAudience, useDiscussionReviewedAudience, type DiscussionReviewedAudience } from './discussionAudience';
+import { DiscussionAudienceLine } from './DiscussionAudienceLine';
 import { resolveAccountActorPresentation, resolveAccountActorWrittenName } from '@/sync/domains/account/accountActorPresentation';
 import { formatSessionPresenceViewerNames } from '@/components/sessions/collaboration/sessionPresenceNames';
 import { STALE_PRESENCE_OPACITY } from '@/components/sessions/collaboration/SessionViewerFacepile';
@@ -2360,16 +2361,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     title={outwardReply ? t('session.collaboration.discussion.outwardReply', { conversation: outwardReply.conversationDisplayName })
                         : describeDiscussionGuestReply(publicReviewLink, guestName ?? '')}
                 /></View> : null}
-            {refusedPostLocalId === null && reviewedAudience.status === 'ready' ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
-                    testID="session-discussion-visible-to" size="line" kind="empty" iconName="eye" accessibilitySemantics="status"
-                    title={describeDiscussionAudience(reviewedAudience.preview, props.scope.accountId)}
-                    reason={reviewedAudience.preview.homeReadable ? t('session.collaboration.discussion.reviewedAudience.homeReadable') : undefined}
-                /></View>
-                : refusedPostLocalId === null && reviewedAudience.status === 'unavailable' ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard
-                    testID="session-discussion-visible-to-unavailable" size="line" kind="warning" accessibilitySemantics="status"
-                    title={t('session.collaboration.discussion.reviewedAudience.unavailable')}
-                    action={{ testID: 'session-discussion-visible-to-retry', label: t('common.retry'), onPress: retryAudience }}
-                /></View> : null}
+            {refusedPostLocalId === null && (reviewedAudience.status === 'ready' || reviewedAudience.status === 'unavailable')
+                ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}>
+                    <DiscussionAudienceLine testID="session-discussion-visible-to" audience={reviewedAudience}
+                        viewerAccountId={props.scope.accountId} onRetry={retryAudience} />
+                </View> : null}
             {discussion.archivedAt !== null
                 ? <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-archived" size="line" kind="unavailable" iconName="archive" title={t('session.collaboration.discussion.archivedNotice')} /></View>
                 : discussion.capabilities.postMessages

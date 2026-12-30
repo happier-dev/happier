@@ -8035,6 +8035,14 @@ Discussion-ID requests keep their shape. Task-ref requests require matching
 development producers and verifiers because older strict carriers do not accept
 the new field.
 
+Reviewed Task returns read the current or prospective thread audience from
+`GET /v1/discussions/task-audience`. The Home uses its existing Discussion
+audience receipt for that preview and for the optional
+`firstMessage.reviewedAudience` in a Task-anchored create. Existing create
+requests may omit the field. A client that needs the reviewed preview blocks
+a new return when an older Home cannot provide it. A committed post can
+still be recovered by its original sender and local ID.
+
 For Account encryption conversion, a managed Task discussion inventory entry
 identifies its Task KV key. Ordinary Discussion entries keep their recipient
 census. The converting client opens and wraps keys locally and submits the

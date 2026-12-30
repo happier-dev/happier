@@ -18,7 +18,7 @@ import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvi
 import type { PublicShareReviewCommentInputV1 } from '@happier-dev/protocol/sharing/storedContentPublicShareV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, teamReachAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { allowsReviewedDiscussionAudienceInTx } from './reviewedAudience';
+import { allowsReviewedDiscussionAudienceInTx, allowsReviewedFirstTaskDiscussionAudienceInTx } from './reviewedAudience';
 import { evaluateCurrentResourceContextForSessionsInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getActivePrismaRuntime, getDbProviderFromEnv } from '@/storage/prisma';
@@ -56,7 +56,7 @@ import { resolveTaskAnchorInTx, resolveTaskGrantAccessForAccountsInTx, type Task
 import { promoteTaskResourceInTx } from '@/app/todos/taskAccessService';
 import { lockTaskMutationInTx } from '@/app/todos/taskResourceService';
 import { deriveDiscussionIdV1, personalExternalTaskDiscussionIdV1 } from '@happier-dev/protocol/discussions/sealedIdentityV1';
-import { isManagedTaskDiscussionId, taskDiscussionId } from './taskDiscussionIdentity';
+import { isManagedTaskDiscussionId, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
 
 import { readDiscussionCreationItemInTx } from './docPassages';
 type Actor = Readonly<{ actorAccountId: string; authentication: SessionAccessAuthentication }>;
@@ -339,6 +339,10 @@ export async function createDiscussionInTx(
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     let request = parsed.data;
+    const reviewedAudience = request.firstMessage.reviewedAudience;
+    if (reviewedAudience !== undefined && (request.anchor?.kind !== 'task' || !isInternalTaskReferenceV1(request.anchor.entry))) {
+        return discussionFailure('discussion_invalid_content');
+    }
     const creationAdmission = preparedAdmission ?? await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
     if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
@@ -392,6 +396,10 @@ export async function createDiscussionInTx(
         createdByAccountId: input.actorAccountId, creationLocalId: request.creationLocalId,
     } }, select: { id: true, createdByAccountId: true, creationEqualityEvidenceV1: true } });
     if (existing) {
+        if (request.anchor?.kind === 'task'
+            && existing.id !== await readTaskDiscussionIdForAnchorInTx(tx, input.actorAccountId, request.anchor.entry)) {
+            return discussionFailure('discussion_idempotency_conflict');
+        }
         const refusals = new Map<string, DiscussionFailure>();
         const context = await resolveDiscussionContextInTx(tx, { discussionId: existing.id, accountId: input.actorAccountId,
             authentication: creatorAuthentication, refusals });
@@ -475,7 +483,7 @@ export async function createDiscussionInTx(
     const { commentedArtifactId } = commentedItem.value;
     const itemMode = task?.access.encryptionMode ?? commentedItem.value.encryptionMode;
     if (itemMode !== undefined && request.titleContent.t !== (itemMode === 'plain' ? 'plain' : 'encrypted')) {
-        return discussionFailure('discussion_encryption_mode_mismatch');
+        return discussionFailure(reviewedAudience === undefined ? 'discussion_encryption_mode_mismatch' : 'discussion_audience_changed');
     }
     const initial = task && itemMode ? discussionSuccess({ storageMode: itemMode,
         dataEncryptionKey: itemMode === 'plain' ? privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)
@@ -586,6 +594,10 @@ export async function createDiscussionInTx(
         discussionId: row.id, mentionedSessionIds: intent.mentionedSessionIds, producer,
         canvasComment: intent.canvasComment, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
+    if (reviewedAudience !== undefined && task && !await allowsReviewedFirstTaskDiscussionAudienceInTx(tx, task,
+        input.actorAccountId, reviewedAudience, addressed.value.addressedSessionIds)) {
+        throw new DiscussionCreationRejectedError('discussion_audience_changed');
+    }
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
     await bindDiscussionAttachmentsInTx(tx, first.id, input.preparedAttachments);

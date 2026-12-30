@@ -562,7 +562,6 @@ export function createDiscussionActionDeps(options: Readonly<{
         let retryLocalId: string | undefined;
         if (taskThread === null && actionId === 'discussion.post' && !workflowReturn && !protectedDiscussionContext) {
           const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].parse(parsed.data);
-          if (post.reviewedAudience !== undefined) return failure('discussion_audience_changed');
           const localId = post.localId ?? omittedLocalId('post');
           const createInput = projectDiscussionTaskFirstPostV1(parsed.data, localId);
           const created = await discussionAction({ actionId: 'discussion.create', input: createInput, context, signal });
@@ -715,7 +714,8 @@ export function createDiscussionActionDeps(options: Readonly<{
             expectedOwnerContentPublicKeyFingerprint: ownerContentPublicKeyFingerprint } : {}),
           ...(commentedItem?.mode === 'e2ee' && createdId && key.mode === 'e2ee' && ownerContentPublicKeyFingerprint ? { artifactWrappedKey: await sealDiscussionArtifactWrappedKeyV1(createdId, key.dataKey,
             commentedItem.dataKey, async (value, itemKey) => encodeBase64(encryptWithDataKey(value, itemKey))) } : {}),
-          firstMessage: { ...firstMessage, authoredContent: firstMessage.content, content: sealSessionStoredContent({ ...crypto, payload: firstMessage.content }),
+          firstMessage: { ...firstMessage, reviewedAudience: args.firstMessage.reviewedAudience,
+            authoredContent: firstMessage.content, content: sealSessionStoredContent({ ...crypto, payload: firstMessage.content }),
             requestEqualityEvidenceV1: equality(serializeDiscussionMutationEqualityIntentV1({ kind: 'post', ...firstMessage })) },
         });
         let value;

@@ -440,7 +440,7 @@ describe('Home Discussion resource transport', () => {
     expect(result).toMatchObject({ message: { localId, discussionId, content }, messageSeq: 2 });
   });
 
-  it('starts a shared Task Discussion with the editor’s retained key', async () => {
+  it.each([undefined, 'reviewed-task-readers'])('starts a shared Task Discussion with the editor’s retained key (%s)', async reviewedAudience => {
     const homeId = 'srv_first_task_comment';
     const accountId = 'account-1';
     const ownerAccountId = 'task-owner';
@@ -487,6 +487,7 @@ describe('Home Discussion resource transport', () => {
       if (request.method === 'GET' && path === '/v1/discussions') return { status: 200, data: { discussions: [], nextCursor: null } };
       if (request.method === 'POST' && path === '/v1/discussions') {
         const create = DiscussionCreateRequestV1Schema.parse(JSON.parse(request.data));
+        expect(create.firstMessage.reviewedAudience).toBe(reviewedAudience);
         if (!create.taskKey) throw new Error('Expected a key wrapped by the Task');
         const discussionKey = await openDiscussionTaskWrappedKeyV1(create.taskKey.wrappedDiscussionKey, dataKey,
           async (ciphertext, key) => decryptWithDataKey(decodeBase64(ciphertext), key));
@@ -498,9 +499,15 @@ describe('Home Discussion resource transport', () => {
       }
       throw new Error(`Unexpected request: ${request.method} ${path}`);
     });
-    await expect(action({ credentials: caller, serverHttpBaseUrl, serverIdentityId: homeId })({
-      actionId: 'discussion.create', input: { ...createInput, anchor }, context,
-    })).resolves.toMatchObject({ discussion: { id }, firstMessage: { content } });
+    const deps = action({ credentials: caller, serverHttpBaseUrl, serverIdentityId: homeId });
+    if (reviewedAudience === undefined) {
+      await expect(deps({ actionId: 'discussion.create', input: { ...createInput, anchor }, context }))
+        .resolves.toMatchObject({ discussion: { id }, firstMessage: { content } });
+    } else {
+      await expect(deps({
+        actionId: 'discussion.post', input: { anchorTask: anchor.entry, localId: 'message-1', content, reviewedAudience }, context,
+      })).resolves.toMatchObject({ message: { content }, messageSeq: 1 });
+    }
   });
 
   it('applies the existing Session answer policy to a Task-addressed post', async () => {

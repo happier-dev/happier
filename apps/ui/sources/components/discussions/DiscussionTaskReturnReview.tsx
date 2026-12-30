@@ -52,6 +52,7 @@ export function useDiscussionTaskReturnReview(draft: DiscussionDraftApproval | n
         discussionTitle: title ?? t('session.collaboration.discussion.encryptedTitle'),
         readers: audience.status === 'ready' && accountId ? describeDiscussionAudience(audience.preview, accountId) : null,
         homeReadable: audience.status === 'ready' && audience.preview.homeReadable,
+        draftUnavailable: editions === null,
         loading: audience.status === 'loading' || !repository && supportResolving,
         prepareApprove: audience.status !== 'ready' || !editions ? null
             : editions.every(edition => omitted.has(edition.copyId)) ? async () => ({ narrowedInput: {
@@ -126,6 +127,8 @@ function DiscussionTaskReturnFacts(props: Readonly<{ testID: string; review: Dis
                         <Fact testID={`${testID}-readers`} icon="eye" text={t('session.collaboration.discussion.reviewedAudience.unavailable')} />
                         <TextLinkButton testID={`${testID}-readers-retry`} size="meta" label={t('common.retry')} onPress={review.retry} />
                     </View>}
+            {review.draftUnavailable ? <Fact testID={`${testID}-draft-unavailable`} icon="warning-circle"
+                text={t('approvals.cannotRun')} /> : null}
         </View>;
 }
 

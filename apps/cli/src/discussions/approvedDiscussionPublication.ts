@@ -292,7 +292,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
     if ('operation' in params.request) {
       if (actionId === 'discussion.post') {
         const post = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.post'].safeParse(actionInput);
-        if (!post.success || !('anchorTask' in post.data) || post.data.reviewedAudience !== undefined) return null;
+        if (!post.success || !('anchorTask' in post.data)) return null;
         const localId = post.data.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'post' });
         actionInput = projectDiscussionTaskFirstPostV1(post.data, localId);
         actionId = 'discussion.create';
@@ -301,6 +301,7 @@ export async function readApprovedDiscussionPublication(params: Readonly<{
       const input = DiscussionCreateInputV1Schema.safeParse(actionInput);
       if (!input.success || !sameStrictJsonValue(input.data.attachmentSources ?? [], params.request.attachmentSources ?? [])) return null;
       const body = params.request.request;
+      if (body.firstMessage.reviewedAudience !== input.data.firstMessage.reviewedAudience) return null;
       if ((input.data.creationLocalId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'creation' })) !== body.creationLocalId
         || (input.data.firstMessage.localId ?? deriveApprovedDiscussionMutationLocalId({ requestId: origin.requestId, purpose: 'first_message' })) !== body.firstMessage.localId) return null;
       const approvedCreate = withDiscussionCreationAnchorV1(input.data);

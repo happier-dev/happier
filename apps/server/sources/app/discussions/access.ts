@@ -181,6 +181,8 @@ export interface DiscussionContext {
     audienceAccountIds?: readonly string[];
     /** Complete explicit grants in the read snapshot, with direct grants ordered by Account ID. */
     explicitGrantFacts?: ResourceGrantAccessFacts;
+    /** Inherited by a managed Discussion from the admitted Task grant roster. */
+    taskAudienceGrantFacts?: ResourceGrantAccessFacts;
     /** Selected Discussion row when the caller requests it alongside access resolution. */
     discussionRow?: DiscussionRow;
 }
@@ -474,9 +476,10 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             const admitted = ref && (params.taskAdmissions?.get(row.id) ?? taskAdmissions?.get(ref));
             if (!admitted?.ok) {
                 if (admitted?.error === 'team_authentication_required') params.refusals?.set(row.id, discussionFailure(admitted.error));
+                else if (admitted?.error === 'task_content_unavailable') params.refusals?.set(row.id, discussionFailure('discussion_content_unavailable'));
                 continue;
             }
-            const { row: taskRow, access, key, audienceAccountIds } = admitted.value;
+            const { row: taskRow, access, key, audienceAccountIds, audienceGrantFacts } = admitted.value;
             if (taskRow.id !== taskId || admitted.value.address.ownerAccountId !== row.ownerAccountId || access.encryptionMode !== row.encryptionMode) continue;
             const wrapped = access.encryptionMode === 'e2ee' ? DiscussionWrappedKeyV1Schema.safeParse(new TextDecoder().decode(row.dataEncryptionKey)) : undefined;
             const taskKey = wrapped?.success && key?.kind === 'task' && key.encryptedDataKey ? {
@@ -487,6 +490,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
                 access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
                 keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
                 ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(audienceGrantFacts ? { taskAudienceGrantFacts: audienceGrantFacts } : {}),
                 ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }

@@ -36,13 +36,14 @@ import { z } from "zod/mini";
 import { type Fastify } from "../../types";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 import { DiscussionAccessGrantsListResponseV1Schema, DiscussionAccessGrantSetRequestV1Schema, DiscussionAccessGrantRemoveRequestV1Schema, DiscussionAccessGrantMutationResponseV1Schema, DiscussionLeaveResponseV1Schema, DiscussionAccessRecipientCensusResponseV1Schema, DiscussionRecipientKeyEnvelopeCommitInputV1Schema, DiscussionRecipientKeyEnvelopeCommitResponseV1Schema } from "@happier-dev/protocol/discussions/access";
-import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
+import { DiscussionParticipantsProjectionQueryV1Schema, DISCUSSION_AUDIENCE_ACCEPT_V1, DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1, DiscussionAudiencePreviewV1Schema, DiscussionInviteRequestV1Schema, DiscussionInviteResponseV1Schema, DiscussionRemoveParticipantResponseV1Schema, DiscussionOwnerTransferRequestV1Schema, DiscussionParticipantRouteParamsV1Schema, DiscussionParticipantsListResponseV1Schema, DiscussionRemoveParticipantRequestV1Schema, DiscussionParticipantPolicySetRequestV1Schema } from "@happier-dev/protocol/discussions/participants";
 import { listDiscussionGrants, setDiscussionGrant, removeDiscussionGrant, listDiscussionParticipants, inviteDiscussionParticipant, removeDiscussionParticipant, setDiscussionParticipantPolicy, leaveDiscussion, transferDiscussionOwner, readDiscussionRecipientCensus, commitDiscussionRecipientKeyEnvelopes } from "@/app/discussions/accessService";
 import { DISCUSSION_SECOND_OPINION_PREVIEW_HTTP_PATH_V1, DiscussionSecondOpinionPreviewInputV1Schema,
     DiscussionSecondOpinionPreviewResponseV1Schema } from '@happier-dev/protocol/discussions/secondOpinion';
 import { previewDiscussionSecondOpinion } from '@/app/discussions/secondOpinion';
-import { DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
+import { DiscussionTaskAudienceQueryV1Schema, DiscussionAttentionQueryV1Schema, DiscussionAttentionResponseV1Schema, DiscussionReadBatchRequestV1Schema, DiscussionReadBatchResponseV1Schema } from '@happier-dev/protocol/discussions/api';
 import { readDiscussionAttention } from '@/app/discussions/attentionFacts';
+import { readTaskDiscussionAudience } from '@/app/discussions/taskDiscussionAudience';
 import { DiscussionSettingsSetRequestV1Schema, DiscussionSettingsNegotiatedResponseV1Schema, type DiscussionSettingsNegotiatedResponseV1 } from '@happier-dev/protocol/discussions/settings';
 import { getDiscussionSettings, setDiscussionSettings } from '@/app/discussions/settings';
 import { registerDiscussionAttachmentRoutes } from './registerDiscussionAttachmentRoutes';
@@ -475,6 +476,21 @@ export function registerDiscussionRoutes(app: Fastify) {
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
         if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        return reply.send(result.value);
+    });
+
+    discussionsApp.get(DISCUSSION_HTTP_PATHS_V1.taskAudience, {
+        preHandler: app.authenticate, config: { allowApiToken: true, rateLimit }, errorHandler: discussionRouteErrorHandler,
+        schema: { querystring: DiscussionTaskAudienceQueryV1Schema, response: { 200: DiscussionAudiencePreviewV1Schema, ...DiscussionErrorResponses } },
+    }, async (request, reply) => {
+        reply.header('Cache-Control', 'no-store');
+        const reviewedAudience = request.headers[DISCUSSION_REVIEWED_AUDIENCE_HEADER_V1];
+        const result = await readTaskDiscussionAudience({
+            actorAccountId: request.userId, ref: request.query.anchorTask,
+            authentication: readSessionAccessAuthenticationFromRequest(request),
+            ...(typeof reviewedAudience === 'string' ? { reviewedAudience } : {}),
+        });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         return reply.send(result.value);
     });
 

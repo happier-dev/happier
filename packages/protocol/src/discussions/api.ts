@@ -13,6 +13,7 @@ import { readDiscussionAttachmentReferencesV1 } from './content.js';
 import { readCommentedArtifactIdV1 } from './artifactCommentRecipientsV1.js';
 import { DiscussionErrorCodeV1Schema, MESSAGE_REACTION_MUTATION_ERROR_CODES_V1 } from './errors.js';
 import { TaskResourcePromotionV1Schema } from '../todos/taskResourceV1.js';
+import type { TriageEntryRefV1 } from '../tasks/entryRefV1.js';
 export { DISCUSSION_ERROR_CODES_V1, DiscussionErrorCodeV1Schema } from './errors.js';
 export type { DiscussionErrorCodeV1 } from './errors.js';
 
@@ -52,6 +53,7 @@ export {
   DISCUSSION_MAX_PAGE_SIZE_V1,
   DiscussionListQueryV1Schema,
   DiscussionMessagesQueryV1Schema,
+  DiscussionTaskAudienceQueryV1Schema,
   isDiscussionMessagesSelectionValidV1,
 } from './query.js';
 export type {
@@ -91,6 +93,7 @@ export const DiscussionReactionErrorResponseV1Schema = lazyZodSchema(() => z.uni
  */
 export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   collection: '/v1/discussions',
+  taskAudience: '/v1/discussions/task-audience',
   attention: '/v1/discussions/attention',
   readBatch: '/v1/discussions/read-batch',
   discussion: '/v1/discussions/:discussionId',
@@ -113,6 +116,10 @@ export const DISCUSSION_HTTP_PATHS_V1 = Object.freeze({
   recipientCensus: '/v1/discussions/:discussionId/data-key/recipients',
   recipientEnvelopes: '/v1/discussions/:discussionId/data-key/envelopes',
 } as const);
+
+export function discussionTaskAudiencePathV1(anchorTask: TriageEntryRefV1): string {
+  return `${DISCUSSION_HTTP_PATHS_V1.taskAudience}?anchorTask=${encodeURIComponent(JSON.stringify(anchorTask))}`;
+}
 
 export const DISCUSSION_LIST_DOC_PROPOSAL_ACCEPT_V1 = 'application/vnd.happier.discussion-list-doc-proposal+json';
 export const DISCUSSION_LIST_ARCHIVE_ACCEPT_V1 = 'application/vnd.happier.discussion-list-archive+json';
@@ -284,12 +291,17 @@ const DiscussionTaskKeyWriteV1Schema = lazyZodSchema(() => z.strictObject({
   promotion: z.optional(TaskResourcePromotionV1Schema),
 }));
 
+export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionMessageWriteV1Schema, {
+  reviewedAudience: z.optional(DiscussionReviewedAudienceV1Schema),
+}));
+export type DiscussionPostRequestV1 = z.infer<typeof DiscussionPostRequestV1Schema>;
+
 export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObject({
   creationLocalId: DiscussionLocalIdSchema,
   replayOnly: z.optional(z.literal(true)),
   creationEqualityEvidenceV1: z.optional(SessionMutationEqualityEvidenceV1Schema),
   titleContent: StrictSessionStoredMessageContentEnvelopeSchema,
-  firstMessage: DiscussionMessageWriteV1Schema,
+  firstMessage: DiscussionPostRequestV1Schema,
   anchor: z.optional(DiscussionAnchorV1Schema),
   participants: z.optional(DiscussionInitialParticipantsV1Schema),
   dataEncryptionKey: z.optional(SessionDataKeyEnvelopeBytesV1Schema),
@@ -336,11 +348,6 @@ export const DiscussionCreateRequestV1Schema = lazyZodSchema(() => z.strictObjec
   }
 })));
 export type DiscussionCreateRequestV1 = z.infer<typeof DiscussionCreateRequestV1Schema>;
-
-export const DiscussionPostRequestV1Schema = lazyZodSchema(() => z.safeExtend(DiscussionMessageWriteV1Schema, {
-  reviewedAudience: z.optional(DiscussionReviewedAudienceV1Schema),
-}));
-export type DiscussionPostRequestV1 = z.infer<typeof DiscussionPostRequestV1Schema>;
 
 /**
  * Session-scoped runtime carrier for one Agent-authored Discussion post.
@@ -472,6 +479,7 @@ export type DiscussionCreateMutationRequestBodyInputV1 = Readonly<{
   artifactWrappedKey?: DiscussionCreateRequestV1['artifactWrappedKey'];
   firstMessage: Readonly<{
     localId: string;
+    reviewedAudience?: DiscussionPostRequestV1['reviewedAudience'];
     requestEqualityEvidenceV1?: DiscussionE2eeEqualityEvidenceV1;
     content: StrictSessionStoredMessageContentEnvelope;
     authoredContent: DiscussionMessageContentV1;
@@ -540,6 +548,7 @@ export function buildDiscussionMutationRequestBodyV1(
       ...(input.artifactWrappedKey === undefined ? {} : { artifactWrappedKey: input.artifactWrappedKey }),
       firstMessage: {
         localId: input.firstMessage.localId,
+        ...(input.firstMessage.reviewedAudience === undefined ? {} : { reviewedAudience: input.firstMessage.reviewedAudience }),
         ...(input.firstMessage.requestEqualityEvidenceV1
           ? { requestEqualityEvidenceV1: input.firstMessage.requestEqualityEvidenceV1 }
           : {}),

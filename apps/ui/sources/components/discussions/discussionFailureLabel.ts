@@ -61,6 +61,7 @@ export function discussionFailureLabel(errorCode: string | undefined, inSession 
         case 'discussion_post_denied': return inSession ? t('session.collaboration.discussion.postDenied') : t('errors.permissionDenied');
         case 'discussion_task_share_required': return t('session.collaboration.discussion.controls.taskShareRequired');
         case 'discussion_access_forbidden':
+        case 'discussion_publication_read_only':
         case 'discussion_manage_denied': return t('errors.permissionDenied');
         case 'discussion_invalid_mention': return t('session.collaboration.discussion.invalidMention');
         case 'discussion_participant_start_requires_inviter': return t('session.collaboration.discussion.controls.crewInviterFirst');

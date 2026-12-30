@@ -7,9 +7,12 @@ import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/pr
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { ResourceRecipientReadinessSummaryV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { readTodoResponsibleAccountIdV1 } from '@happier-dev/protocol/todos/todoSessionLinkV1';
+import { HappierBodyEdgeContext } from '@happier-dev/plugin-ui/presentation';
 import { buildTriageEntryPageV1 } from '@happier-dev/triage-protocol/v1';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { DiscussionAudienceLine } from '@/components/discussions/DiscussionAudienceLine';
+import { useDiscussionReviewedAudience } from '@/components/discussions/discussionAudience';
 import { buildPluginAppPageRoutePath } from '@/components/plugins/pages/pluginPageRoute';
 import { ReturnedEdition } from '@/components/results/ReturnedEdition';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
@@ -21,7 +24,7 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
+import { readTaskReturnAudience, returnTaskEdition } from '@/sync/ops/discussions/returnTaskEdition';
 import { t } from '@/text';
 import { joinList } from '@/utils/text/joinList';
 
@@ -94,7 +97,14 @@ function useTaskReaders(task: ReturnableTask | null, scope: ServerAccountScope):
 }
 
 /** `copied`: this version went out as its own document to the people in `given`, although it isn't on the Task yet: `saved` until all of them can open it. */
-type Submission = Readonly<{ localId: string; copyId: string; sent?: string; retry?: boolean; copied?: 'saved' | 'shared'; given?: readonly string[] }>;
+type Submission = Readonly<{
+    localId: string;
+    copyId: string;
+    sent?: string;
+    uncertainReceipt?: string;
+    copied?: 'saved' | 'shared';
+    given?: readonly string[];
+}>;
 const newSubmission = (): Submission => ({ localId: randomUUID(), copyId: randomUUID() });
 
 /** One version back to the Task: the person's sentence and exactly this version, under their own name. */
@@ -111,25 +121,48 @@ export function ReturnVersionToTask(props: Readonly<{
     const [returned, setReturned] = React.useState<Readonly<{ artifactId: string; bodyVersion: number }> | null>(null);
     const [pending, setPending] = React.useState(false);
     const held = pending || returned !== null;
+    const { serverId, accountId } = scope;
+    const taskId = task?.taskId;
+    const ownerAccountId = task?.ownerAccountId;
+    const readAudience = React.useCallback((signal?: AbortSignal) => taskId && ownerAccountId
+        ? readTaskReturnAudience({ serverId, accountId }, { taskId, ownerAccountId }, signal)
+        : Promise.resolve(null), [serverId, accountId, taskId, ownerAccountId]);
+    const { audience, retry: retryAudience } = useDiscussionReviewedAudience({
+        subject: task && !returned ? JSON.stringify([serverId, accountId, task.key]) : null,
+        readAudience, requirePreview: true,
+    });
+    const text = words.trim();
+    const sentTo = (people: string[]) => JSON.stringify([task?.key, text, people.sort()]);
+    const readyReceipt = readers !== null && audience.status === 'ready' ? audience.receipt : undefined;
+    const ready = (selected: readonly SharePrincipalPresentation[]) => Boolean(task && text && (readyReceipt ||
+        (submission.uncertainReceipt && submission.sent === sentTo(selected.map(person => person.key)))));
 
     const onSubmit = async ({ recipients }: DocumentShareSelection) => {
         if (!task) return undefined;
-        const text = words.trim();
-        const people = recipients.map(sharePrincipalKey).sort();
-        const sent = JSON.stringify([task.key, text, people]);
+        const people = recipients.map(sharePrincipalKey);
+        const sent = sentTo(people);
+        // Replay the reviewed intent before asking for a new review. The previous post may be on the Task already.
+        const replayReceipt = submission.sent === sent ? submission.uncertainReceipt : undefined;
+        const reviewedAudience = replayReceipt ?? readyReceipt;
+        if (reviewedAudience === undefined) return { failure: t('session.collaboration.discussion.reviewedAudience.unavailable') };
         // The same words to the same people go on where they stopped; anything changed is a post of its own, with the copy that went out already.
         const current: Submission = submission.sent === undefined || submission.sent === sent ? submission
-            : submission.copied ? { ...submission, localId: randomUUID(), retry: false } : newSubmission();
+            : submission.copied ? { ...submission, localId: randomUUID(), uncertainReceipt: undefined } : newSubmission();
         setPending(true);
         setSubmission({ ...current, sent });
         try {
             const result = await returnTaskEdition({ scope, task: { taskId: task.taskId, ownerAccountId: task.ownerAccountId },
                 edition: { artifactId: version.artifact.id, bodyVersion: version.bodyVersion, shown: version.artifact },
-                text, recipients, localId: current.localId, copyId: current.copyId, ...(current.retry ? { retry: true } : {}) });
+                text, recipients, reviewedAudience, localId: current.localId, copyId: current.copyId, ...(replayReceipt ? { retry: true } : {}) });
             if (result.kind === 'returned') { setReturned(result.edition); return undefined; }
             const { failure, postMayHaveReachedHome, copied } = result;
-            setSubmission({ ...current, sent, retry: postMayHaveReachedHome, ...(copied ? { copied, given: people } : {}) });
+            setSubmission({ ...current, sent, uncertainReceipt: postMayHaveReachedHome ? reviewedAudience : undefined,
+                ...(copied ? { copied, given: people } : {}) });
             if (postMayHaveReachedHome) return { failure: t('sessionWork.cameBack.toTask.unknown') };
+            if (failure.errorCode === 'discussion_audience_changed') {
+                retryAudience();
+                return { failure: t('session.collaboration.discussion.reviewedAudience.changed') };
+            }
             if (failure.errorCode === 'task_not_responsible') return { failure: t('sessionWork.cameBack.toTask.givenAway') };
             // The reason first, where the Home gave one, then what it means for this return.
             const reason = resolveActionExecutionErrorMessage(createActionExecuteFailureError(failure), '', { closedCodesOnly: true });
@@ -174,16 +207,19 @@ export function ReturnVersionToTask(props: Readonly<{
             <FieldTextInput testID="document-return:words" value={words} onChangeText={setWords} multiline minLines={2} growWithText
                 editable={!held} autoCapitalize="sentences" accessibilityLabel={t('sessionWork.cameBack.toTask.words')}
                 placeholder={t('sessionWork.cameBack.toTask.words')} />
-            <Text variant="meta" style={styles.readers} accessibilityLiveRegion="polite" testID="document-return:readers">
+            <HappierBodyEdgeContext.Provider value>
+                <DiscussionAudienceLine testID="document-return:visible-to" audience={audience} viewerAccountId={accountId} onRetry={retryAudience} />
+            </HappierBodyEdgeContext.Provider>
+            {readers !== null ? <Text variant="meta" style={styles.readers} accessibilityLiveRegion="polite" testID="document-return:readers">
                 {reach(selected, readiness)}
-            </Text>
+            </Text> : null}
             {submission.copied ? <VersionCopyNote stage={submission.copied} copyId={submission.copyId} scope={scope} onRequestClose={props.onRequestClose} /> : null}
         </>}
     </View>;
     return <ReviewedDocumentShareSheet testID="document-return" artifactId={submission.copyId} kind={props.kind}
         scope={scope} presentation="full" onRequestClose={props.onRequestClose}
-        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, given: submission.given, open: submission.copied === 'shared', again: submission.copied !== undefined && !submission.retry,
-            ready: task !== null && readers !== null && words.trim().length > 0 } } }} />;
+        reviewedSelection={{ onSubmit, version: { shown, toTask: { suggested: readers ?? NO_READERS, given: submission.given, open: submission.copied === 'shared', again: submission.copied !== undefined && !submission.uncertainReceipt,
+            ready } } }} />;
 }
 
 const styles = StyleSheet.create((theme) => ({

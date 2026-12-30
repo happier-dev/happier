@@ -147,6 +147,7 @@ export type TaskAnchorContext = Readonly<{
     row: Readonly<{ id: string; key: string }>;
     access: ResourceGrantAccess & Readonly<{ encryptionMode: 'plain' | 'e2ee' }>;
     audienceAccountIds?: readonly string[];
+    audienceGrantFacts?: ResourceGrantAccessFacts;
     key?: Readonly<{ kind: 'plain' }> | Readonly<{ kind: 'promotion_required' }> | Readonly<{ kind: 'task'; encryptedDataKey: string | null }>;
 }>;
 export type TaskAnchorAdmission = TaskGrantRefusal | Readonly<{ ok: false; error: 'task_content_unavailable' }>
@@ -199,9 +200,10 @@ export async function resolveTaskAnchorsInTx(
         const { encryptionMode, level, ownerAccountId } = admission.value;
         const unavailable = { ok: false, error: 'task_content_unavailable' } as const;
         if (!encryptionMode) { result.set(ref, unavailable); continue; }
+        const audienceGrantFacts = input.includeAudience ? taskGrantFacts(row) : undefined;
         const value: TaskAnchorContext = { address, row: { id: row.id, key: row.key },
             access: { ownerAccountId, level, encryptionMode },
-            ...(input.includeAudience ? { audienceAccountIds: resolveResourceGrantAudienceFromFacts(taskGrantFacts(row)) } : {}),
+            ...(audienceGrantFacts ? { audienceAccountIds: resolveResourceGrantAudienceFromFacts(audienceGrantFacts), audienceGrantFacts } : {}),
         };
         if (!input.includeKey) { result.set(ref, { ok: true, value }); continue; }
         if (!row.value) { result.set(ref, unavailable); continue; }

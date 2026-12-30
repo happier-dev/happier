@@ -620,6 +620,7 @@ describe('session discussion API schemas', () => {
       attachmentUpload: '/v1/discussions/attachments/uploads/:uploadId',
       read: '/v1/discussions/:discussionId/read',
       participants: '/v1/discussions/:discussionId/participants',
+      taskAudience: '/v1/discussions/task-audience',
       invite: '/v1/discussions/:discussionId/participants/invite',
       participant: '/v1/discussions/:discussionId/participants',
       participantPolicy: '/v1/discussions/:discussionId/participants/policy',

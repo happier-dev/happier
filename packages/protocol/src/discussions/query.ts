@@ -7,6 +7,14 @@ import { DiscussionIdSchema, DiscussionLocalIdSchema } from './content.js';
 import { DiscussionListAnchorKindsV1Schema } from './listing/discussionListFilterV1.js';
 
 const PageLimitSchema = lazyZodSchema(() => z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)));
+const DiscussionTaskAnchorQueryV1Schema = lazyZodSchema(() => z.pipe(z.transform(value => {
+  if (typeof value !== 'string') return value;
+  try { return JSON.parse(value) as unknown; } catch { return undefined; }
+}), asProtocolZod(TriageEntryRefV1Schema)));
+
+export const DiscussionTaskAudienceQueryV1Schema = lazyZodSchema(() => z.strictObject({
+  anchorTask: DiscussionTaskAnchorQueryV1Schema,
+}));
 
 /**
  * Discussion pages reuse the Session listing/transcript query-budget
@@ -32,10 +40,7 @@ export const DiscussionListQueryV1Schema = lazyZodSchema(() => z.strictObject({
   producerRunId: z.optional(WorkflowRunIdV1Schema),
   /** Owner-scoped public review history for one Artifact in the authenticated Home. */
   publicReviewArtifactId: z.optional(DiscussionIdSchema),
-  anchorTask: z.optional(z.pipe(z.transform(value => {
-    if (typeof value !== 'string') return value;
-    try { return JSON.parse(value) as unknown; } catch { return undefined; }
-  }), asProtocolZod(TriageEntryRefV1Schema))),
+  anchorTask: z.optional(DiscussionTaskAnchorQueryV1Schema),
   /** Reconciliation is always bound to the authenticated original creator. */
   creationLocalId: z.optional(DiscussionLocalIdSchema),
 }).check(z.refine(value => value.anchorDocArtifactId === undefined || value.state !== 'archived',

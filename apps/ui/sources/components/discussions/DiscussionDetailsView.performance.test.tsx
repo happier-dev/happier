@@ -4229,7 +4229,7 @@ it.each(['waiting card', 'request page', 'Session card'] as const)('reviews the 
     }
 });
 
-it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply'] as const)(
+it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'reader removed', 'first Team message', 'lost reply', 'missing source preview'] as const)(
     'reviews the Task’s named edition before deciding (%s)', async scenario => {
         const { serverId, serverIdentityId, fixture, client, roster } = await prepareDiscussionHome(undefined, { signedInActions: true });
         const { DiscussionWaitingApprovalCard } = await import('./DiscussionWaitingApprovalCard');
@@ -4262,7 +4262,7 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
         const request = ApprovalRequestV2Schema.parse({
             v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1, createdBy: { surface: 'agent', sessionId },
             requestedSurface: 'agent', discussionDraftReview: true, actionId: 'discussion.post', summary: 'Review the result',
-            preview: { taskReturnEditions: editions },
+            ...(scenario === 'missing source preview' ? {} : { preview: { taskReturnEditions: editions } }),
             actionArgs: { discussionId, localId, content: { ...content, parts } },
             executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent',
                 caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 },
@@ -4324,11 +4324,24 @@ it.each(['post', 'omit on older Home', 'copy refused', 'audience changed', 'read
                 return scenario === 'lost reply' && decisions.length === 1 ? lost : { status: 'approved' };
             },
         });
+        const { sync } = await import('@/sync/sync');
+        await sync.hydrateSessionApprovalArtifacts(serverId, [artifactId]);
         const prefix = 'session-discussion-waiting-approval';
         const screen = await renderScreen(<AppPaneProvider>
             <DiscussionWaitingApprovalCard approvalId={artifactId} serverId={serverId} />
         </AppPaneProvider>);
         try {
+            if (scenario === 'missing source preview') {
+                const { t } = await import('@/text');
+                await vi.waitFor(() => {
+                    expect(screen.getTextContent()).toContain(taskResultWords);
+                    expect(screen.findHostByTestId(`${prefix}-approve`)?.props.accessibilityState?.disabled).toBe(true);
+                    expect(screen.getTextContent()).toContain(t('approvals.cannotRun'));
+                });
+                expect(fixture.messages).toHaveLength(1);
+                expect(store.read(copyId)).toBeNull();
+                return;
+            }
             await vi.waitFor(() => {
                 expect(screen.findByTestId(`${prefix}-draft-edition-${copyId}`)).not.toBeNull();
                 expect(screen.getTextContent()).toContain(title);

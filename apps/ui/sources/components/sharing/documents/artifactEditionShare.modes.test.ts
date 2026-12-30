@@ -65,6 +65,8 @@ it.each([
     { mode: 'plain', binary: false, scenario: 'message to one person' },
     { mode: 'e2ee', binary: false, scenario: 'message to one person' },
     { mode: 'e2ee', binary: false, scenario: 'return and archived refusal' },
+    { mode: 'e2ee', binary: false, scenario: 'return committed during retry' },
+    { mode: 'e2ee', binary: false, scenario: 'return conflict on retry' },
     { mode: 'e2ee', binary: false, scenario: 'return after a grant failure' },
     { mode: 'e2ee', binary: false, scenario: 'return with a long title' },
     { mode: 'e2ee', binary: false, scenario: 'return to completed Task' },
@@ -178,7 +180,9 @@ it.each([
     let failCopy = false;
     let failGrant = scenario === 'return after a grant failure';
     let archived = false;
+    let reviewedAudience = 'initial-readers';
     let storedReturn: DiscussionCreateResponseV1 | undefined;
+    let pendingReturn: DiscussionCreateResponseV1 | undefined;
     setRuntimeFetch(async (url, init) => {
         const target = new URL(String(url));
         const path = target.pathname;
@@ -288,16 +292,32 @@ it.each([
         if (returning && path === '/v1/artifacts' && method === 'POST' && failCopy) {
             return Response.json({ error: 'artifact_access_forbidden' }, { status: 403 });
         }
+        if (returning && path === '/v1/discussions/task-audience' && method === 'GET') {
+            if (archived) return Response.json({ error: 'discussion_archived' }, { status: 409 });
+            const review = new Headers(init?.headers).get('x-happier-reviewed-discussion-audience');
+            return Response.json({ reviewedAudience, namedReaders: [], homeReadable: true,
+                hasUnnamedReaders: false, includesFutureTeamMembers: false, matchesReviewedAudience: review === reviewedAudience });
+        }
         if (returning && path === '/v1/discussions' && method === 'GET') {
             const creationLocalId = target.searchParams.get('creationLocalId');
             const discussions = storedReturn && (!creationLocalId || storedReturn.discussion.creationLocalId === creationLocalId)
                 ? [storedReturn.discussion] : [];
+            if (pendingReturn && scenario === 'return committed during retry') {
+                storedReturn = pendingReturn;
+                pendingReturn = undefined;
+            }
             return Response.json({ discussions, nextCursor: null });
         }
         if (returning && path === '/v1/discussions' && method === 'POST') {
-            if (storedReturn) throw new Error('Return already committed');
             expect(envelopes.has(copyId)).toBe(true);
             const body = DiscussionCreateRequestV1Schema.parse(JSON.parse(String(init?.body)));
+            if (pendingReturn) {
+                storedReturn = pendingReturn;
+                pendingReturn = undefined;
+                // Each encrypted creation has a key of its own, so the Home sees another request under the same ID.
+                return Response.json({ error: 'discussion_idempotency_conflict' }, { status: 409 });
+            }
+            if (storedReturn) throw new Error('Return already committed');
             const id = 'return-task-discussion';
             const message = { id: 'returned-message', discussionId: id, localId: body.firstMessage.localId,
                 seq: 1, authorAccountId: owner, accountActor: { v: 1, accountId: owner, profile: null },
@@ -313,6 +333,11 @@ it.each([
                 firstMessage: message,
             });
             if (scenario === 'return and archived refusal') throw new TypeError('response lost after commit');
+            if (scenario === 'return committed during retry' || scenario === 'return conflict on retry') {
+                pendingReturn = storedReturn;
+                storedReturn = undefined;
+                throw new TypeError('response lost');
+            }
             return Response.json(storedReturn);
         }
         if (returning && storedReturn && path === `/v1/discussions/${storedReturn.discussion.id}`) {
@@ -320,6 +345,13 @@ it.each([
         }
         if (returning && storedReturn && path === `/v1/discussions/${storedReturn.discussion.id}/messages`) {
             if (method === 'POST' && archived) return Response.json({ error: 'discussion_archived' }, { status: 409 });
+            if (method === 'POST' && scenario === 'return committed during retry') {
+                const body = JSON.parse(String(init?.body));
+                if (body.localId !== storedReturn.firstMessage.localId || body.reviewedAudience !== 'initial-readers') {
+                    return Response.json({ error: 'discussion_audience_changed' }, { status: 409 });
+                }
+                return Response.json({ message: storedReturn.firstMessage, messageSeq: 1 });
+            }
             const localId = target.searchParams.get('localId');
             return Response.json({ messageSeq: 1, hasMoreOlder: false,
                 messages: !localId || localId === storedReturn.firstMessage.localId ? [storedReturn.firstMessage] : [] });
@@ -489,7 +521,16 @@ it.each([
         expect(starting.bodies.join()).not.toContain(sourceId);
     } else if (returning) {
         const { returnTaskEdition } = await import('@/sync/ops/discussions/returnTaskEdition');
-        const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId };
+        const submission = { scope, task, edition, text: 'Ready to review.', recipients, localId: 'return-selected-edition', copyId,
+            reviewedAudience };
+        if (scenario === 'return and archived refusal') {
+            reviewedAudience = 'additional-reader';
+            const changed = await returnTaskEdition(submission);
+            expect(changed).toMatchObject({ kind: 'refused', failure: { errorCode: 'discussion_audience_changed' }, postMayHaveReachedHome: false });
+            expect(boundary.read(copyId)).toBeNull();
+            expect(storedReturn).toBeUndefined();
+            submission.reviewedAudience = reviewedAudience;
+        }
         const attempt = (retry?: true) => returnTaskEdition({ ...submission, ...(retry ? { retry } : {}) });
         if (scenario === 'return and archived refusal') {
             personAssignee = reader;
@@ -517,6 +558,7 @@ it.each([
             const lost = await attempt();
             expect(lost, JSON.stringify({ lost, requests })).toMatchObject({ kind: 'unknown', postMayHaveReachedHome: true });
             personAssignee = reader;
+            reviewedAudience = 'another-reader';
             const sinceCommit = requests.length;
             const replay = await attempt(true);
             expect(replay, JSON.stringify({ replay, requests: requests.slice(sinceCommit), stored: Boolean(storedReturn) })).toMatchObject({ kind: 'returned',
@@ -527,13 +569,30 @@ it.each([
             personAssignee = owner;
             const archivedCopyId = '6473dc35-59a6-48d3-90e5-82049c1cc7d2';
             const archivedSubmission = { ...submission, localId: 'return-to-archived-discussion', copyId: archivedCopyId };
-            const expected = { kind: 'refused', failure: { errorCode: 'discussion_archived' }, postMayHaveReachedHome: false,
-                copied: 'shared', edition: { artifactId: archivedCopyId, bodyVersion: 1 } };
+            const expected = { kind: 'refused', failure: { errorCode: 'discussion_archived' }, postMayHaveReachedHome: false };
             const archivedReturn = await returnTaskEdition(archivedSubmission);
             expect(archivedReturn).toMatchObject(expected);
-            expect(envelopes.has(archivedCopyId)).toBe(true);
+            expect(envelopes.has(archivedCopyId)).toBe(false);
             expect(await returnTaskEdition(archivedSubmission)).toMatchObject(expected);
-            expect(boundary.read(archivedCopyId)).toMatchObject({ ownerAccountId: owner, bodyVersion: 1 });
+            expect(boundary.read(archivedCopyId)).toBeNull();
+        } else if (scenario === 'return committed during retry') {
+            expect(await attempt()).toMatchObject({ kind: 'unknown', postMayHaveReachedHome: true });
+            expect(storedReturn).toBeUndefined();
+            reviewedAudience = 'additional-reader';
+            const beforeRetry = requests.length;
+            expect(await attempt(true)).toMatchObject({ kind: 'returned', message: { id: 'returned-message', seq: 1 } });
+            expect(requests.slice(beforeRetry).filter(request => request.includes('POST /v1/discussions')))
+                .toEqual([`${owner}: POST /v1/discussions/return-task-discussion/messages`]);
+            expect(requests.filter(request => request.endsWith('POST /v1/artifacts'))).toHaveLength(1);
+        } else if (scenario === 'return conflict on retry') {
+            expect(await attempt()).toMatchObject({ kind: 'unknown', postMayHaveReachedHome: true });
+            // It is on the Task already, so it can't be called refused: the next press finds it.
+            expect(await attempt(true), JSON.stringify(requests)).toMatchObject({ kind: 'unknown', postMayHaveReachedHome: true,
+                failure: { errorCode: 'discussion_idempotency_conflict' } });
+            const beforeRetry = requests.length;
+            expect(await attempt(true)).toMatchObject({ kind: 'returned', message: { id: 'returned-message', seq: 1 } });
+            expect(requests.slice(beforeRetry).filter(request => request.includes('POST /v1/discussions'))).toEqual([]);
+            expect(requests.filter(request => request.endsWith('POST /v1/artifacts'))).toHaveLength(1);
         } else {
             if (failGrant) {
                 const failedGrant = await attempt();

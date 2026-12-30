@@ -193,6 +193,7 @@ export const DiscussionCreateInputV1Schema = lazyZodSchema(() => z.strictObject(
   )),
   firstMessage: z.strictObject({
     localId: DiscussionActionLocalIdSchema,
+    reviewedAudience: DiscussionPostRequestV1Schema.shape.reviewedAudience,
     content: DiscussionMessageContentV1Schema,
     mentionedAccountIds: z.optional(DiscussionMessageWriteV1Schema.shape.mentionedAccountIds),
     mentionedSessionIds: DiscussionMessageWriteV1Schema.shape.mentionedSessionIds,

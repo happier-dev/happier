@@ -2,7 +2,7 @@ import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
 import { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 export { readDiscussionAccessGrantsForAccountErasureInTx } from "./accountErasureGrants";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
-import { projectDiscussionAudiencePreviewInTx } from './reviewedAudience';
+import { projectDiscussionAudiencePreviewInTx, taskDiscussionNamedReaderIds } from './reviewedAudience';
 import { isDeepStrictEqual } from "node:util";
 import { isDiscussionCrewParticipantLaunch, DiscussionReservedParticipantLaunchV1Schema, modelParticipantLaunchesEqual, projectDiscussionModelParticipantDisplayV1,
     type DiscussionReservedParticipantLaunchV1 } from "@happier-dev/protocol/discussions/modelParticipantLaunch";
@@ -16,7 +16,7 @@ import { DiscussionInviteRequestV1Schema, DiscussionRemoveParticipantRequestV1Sc
     DiscussionParticipantPolicySetRequestV1Schema, type DiscussionParticipantPolicySetRequestV1,
     type DiscussionAnswerPolicyV1, type DiscussionInviteRequestV1, type DiscussionOwnerTransferRequestV1, type DiscussionRemoveParticipantRequestV1,
     type DiscussionInviteResponseV1, type DiscussionRemoveParticipantResponseV1, type DiscussionModelParticipantV1,
-    type DiscussionParticipantsListResponseV1 } from "@happier-dev/protocol/discussions/participants";
+    type DiscussionAudiencePreviewV1, type DiscussionParticipantsListResponseV1 } from "@happier-dev/protocol/discussions/participants";
 import type { DiscussionAccessGrantSetRequestV1, DiscussionAccessGrantRemoveRequestV1,
     DiscussionAccessGrantsListResponseV1, DiscussionAccessGrantMutationResponseV1, DiscussionLeaveResponseV1,
     DiscussionAccessRecipientCensusResponseV1, DiscussionRecipientKeyEnvelopeCommitInputV1,
@@ -154,9 +154,10 @@ export async function applyInitialDiscussionGrantsInTx(tx: Tx, input: Readonly<{
 }
 
 /** Everyone entitled to the resource may inspect its explicit grant roster. */
-function readDiscussionRosterContextInTx(tx: Tx, input: DiscussionActorInput, includeDiscussionRow = false) {
+function readDiscussionRosterContextInTx(tx: Tx, input: DiscussionActorInput, includeDiscussionRow = false,
+    refusals?: Map<string, DiscussionFailure>) {
     return resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
-        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow });
+        authentication: input.authentication, includeActorAudience: true, includeDiscussionRow, refusals });
 }
 
 export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput): Promise<DiscussionResult<DiscussionAccessGrantsListResponseV1>> {
@@ -164,30 +165,15 @@ export async function listDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInp
     return context ? discussionSuccess(await projectDiscussionGrantsInTx(tx, input, context)) : discussionFailure("discussion_not_found");
 }
 
-async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, context: DiscussionContext):
-    Promise<DiscussionAccessGrantsListResponseV1> {
+async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, context: DiscussionContext,
+    includeTaskAudienceActors = false): Promise<DiscussionAccessGrantsListResponseV1> {
     const storedGrants = await tx.discussionGrant.findMany({ where: { discussionId: input.discussionId }, include: {
         team: { select: { name: true } }, teamGroup: { select: { name: true, teamId: true } },
     } });
-    const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, [input.discussionId]);
-    const reactorIds = await loadDiscussionReactionActorIdsInTx(tx, input.discussionId);
-    const audience = new Set(context.audienceAccountIds ?? []);
-    const knownSubjects = knownActors.subjectsByDiscussion.get(input.discussionId) ?? [];
     const { accountGrants: accounts, teamGrants: teams, groupGrants: groups } = projectResourceGrantRows(storedGrants);
-    const knownAccounts = new Set([context.ownerAccountId, ...accounts.map(row => row.accountId)]);
-    for (const subject of knownSubjects) {
-        if (subject.serverId === undefined) knownAccounts.add(subject.accountId);
-    }
-    const subjects: DiscussionAccountActorSubject[] = [
-        { discussionId: input.discussionId, accountId: context.ownerAccountId },
-        ...accounts.map(row => ({ discussionId: input.discussionId, accountId: row.accountId })),
-        ...knownSubjects,
-        ...reactorIds.filter(accountId => audience.has(accountId) && !knownAccounts.has(accountId))
-            .map(accountId => ({ discussionId: input.discussionId, accountId })),
-    ];
-    const projected = await projectDiscussionAccountActorsInTx(tx, [], subjects,
-        new Map([[input.discussionId, context.audienceAccountIds ?? []]]));
-    const actorsByAccountId = new Map(projected.participants.flatMap(actor => actor ? [[actor.accountId, actor] as const] : []));
+    const directlySharedAccountIds = accounts.map(row => row.accountId);
+    if (includeTaskAudienceActors) directlySharedAccountIds.push(...taskDiscussionNamedReaderIds(new Set(context.audienceAccountIds), context.taskAudienceGrantFacts));
+    const actorsByAccountId = await projectDiscussionRosterActorsInTx(tx, input.discussionId, context, directlySharedAccountIds);
     const accountActors = [...actorsByAccountId.values()];
     const grantRows: DiscussionAccessGrantsListResponseV1['grants'] = [
         ...accounts.map(row => {
@@ -209,6 +195,27 @@ async function projectDiscussionGrantsInTx(tx: Tx, input: DiscussionActorInput, 
         : grantRows;
     return { discussionId: input.discussionId, ownerAccountId: context.ownerAccountId,
         access: context.access.level, accountActors, grants };
+}
+
+async function projectDiscussionRosterActorsInTx(tx: Tx, discussionId: string, context: DiscussionContext, directlySharedAccountIds: readonly string[]) {
+    const knownActors = await loadDiscussionKnownAccountActorFactsInTx(tx, [discussionId]);
+    const reactorIds = await loadDiscussionReactionActorIdsInTx(tx, discussionId);
+    const audience = new Set(context.audienceAccountIds ?? []);
+    const knownSubjects = knownActors.subjectsByDiscussion.get(discussionId) ?? [];
+    const knownAccounts = new Set([context.ownerAccountId, ...directlySharedAccountIds]);
+    for (const subject of knownSubjects) {
+        if (subject.serverId === undefined) knownAccounts.add(subject.accountId);
+    }
+    const subjects: DiscussionAccountActorSubject[] = [
+        { discussionId, accountId: context.ownerAccountId },
+        ...directlySharedAccountIds.map(accountId => ({ discussionId, accountId })),
+        ...knownSubjects,
+        ...reactorIds.filter(accountId => audience.has(accountId) && !knownAccounts.has(accountId))
+            .map(accountId => ({ discussionId, accountId })),
+    ];
+    const projected = await projectDiscussionAccountActorsInTx(tx, [], subjects,
+        new Map([[discussionId, context.audienceAccountIds ?? []]]));
+    return new Map(projected.participants.flatMap(actor => actor ? [[actor.accountId, actor] as const] : []));
 }
 
 /** Grant-entry and revocation share one private-state baseline and AccountChange publication path. */
@@ -507,12 +514,39 @@ export async function removeDiscussionParticipantInTx(tx: Tx, input: DiscussionA
             participantSlotId: row.participantSlotId, sessionId: row.sessionId } }) : result;
 }
 
+function admitDiscussionAudiencePreview(context: DiscussionContext) {
+    const row = context.discussionRow;
+    if (row?.archivedAt) return discussionFailure('discussion_archived');
+    if (context.access.level === 'view' || context.plainReplyBlockedByItemMode) return discussionFailure('discussion_publication_read_only');
+    if (!row || !context.keyReadiness) return discussionFailure('discussion_content_unavailable');
+    return discussionSuccess(row);
+}
+
+export async function readExistingTaskDiscussionAudienceInTx(tx: Tx, input: DiscussionActorInput & { reviewedAudience?: string }):
+    Promise<DiscussionResult<DiscussionAudiencePreviewV1>> {
+    const refusals = new Map<string, DiscussionFailure>();
+    const context = await readDiscussionRosterContextInTx(tx, input, true, refusals);
+    if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_not_found');
+    const admitted = admitDiscussionAudiencePreview(context);
+    if (!admitted.ok) return admitted;
+    const directReaders = taskDiscussionNamedReaderIds(new Set(context.audienceAccountIds), context.taskAudienceGrantFacts);
+    const actors = await projectDiscussionRosterActorsInTx(tx, input.discussionId, context, directReaders);
+    const participants = await tx.discussionParticipant.findMany({
+        where: { discussionId: input.discussionId, removedAt: null, sessionId: { not: null } }, select: { sessionId: true },
+    });
+    const preview = await projectDiscussionAudiencePreviewInTx(tx, context, admitted.value, input.actorAccountId, [...actors.values()],
+        participants.flatMap(row => row.sessionId === null ? [] : [row.sessionId]), input.reviewedAudience);
+    return preview.reviewedAudience ? discussionSuccess(preview) : discussionFailure('discussion_content_unavailable');
+}
+
 /** Human membership remains the grant roster; executable participants expose their actual Session identity. */
-export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & { includeAudience?: boolean; reviewedAudience?: string; includeInviters?: boolean }):
-    Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
+export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionActorInput & {
+    includeAudience?: boolean; reviewedAudience?: string; includeInviters?: boolean;
+}): Promise<DiscussionResult<DiscussionParticipantsListResponseV1>> {
     const context = await readDiscussionRosterContextInTx(tx, input, input.includeAudience);
     if (!context) return discussionFailure("discussion_not_found");
-    const grants = await projectDiscussionGrantsInTx(tx, input, context);
+    const audienceAdmission = input.includeAudience ? admitDiscussionAudiencePreview(context) : undefined;
+    const grants = await projectDiscussionGrantsInTx(tx, input, context, audienceAdmission?.ok === true);
     const rows = await tx.discussionParticipant.findMany({ where: { discussionId: input.discussionId, removedAt: null },
         // In the order they were invited, as everywhere the participants are listed.
         orderBy: [{ createdAt: "asc" }, { participantSlotId: "asc" }] });
@@ -542,9 +576,8 @@ export async function listDiscussionParticipantsInTx(tx: Tx, input: DiscussionAc
         if (!parsed.success) return discussionFailure("discussion_invalid_content");
         participants.push(parsed.data);
     }
-    const audiencePreview = input.includeAudience && context.discussionRow && !context.discussionRow.archivedAt
-        && context.keyReadiness && context.access.level !== 'view' && !context.plainReplyBlockedByItemMode
-        ? await projectDiscussionAudiencePreviewInTx(tx, context, context.discussionRow, input.actorAccountId, grants.accountActors,
+    const audiencePreview = audienceAdmission?.ok
+        ? await projectDiscussionAudiencePreviewInTx(tx, context, audienceAdmission.value, input.actorAccountId, grants.accountActors,
             rows.flatMap(row => row.sessionId === null ? [] : [row.sessionId]), input.reviewedAudience)
         : undefined;
     return discussionSuccess({ ...grants, participants, ...(audiencePreview ? { audiencePreview } : {}) });
