@@ -1,10 +1,10 @@
 import * as React from 'react';
 import {
-  Collection, EmptyState, Form, Row, Select, Stack, Text, useHappierCollection, usePluginTheme,
+  Button, Collection, EmptyState, Form, Row, Select, Stack, Text, useHappierCollection, usePluginTheme,
   Icon, Item, type CollectionAnatomy, type CollectionRowActions, type HappierCollectionGrouping,
 } from '@happier-dev/plugin-ui';
 import { HappierFilterChip, PIECE_GROUP_ORDER, PieceMark, PiecePictureMini, type PieceGroup } from '@happier-dev/plugin-ui/components';
-import { isShortTriageJob, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
+import { isShortTriageJob, phaseNeighbours, type TriageJobModel, type TriageJobPhase, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import type { TriageJobEditing } from './JobEditing.js';
 import { TriageJobFlow } from './JobFlow.js';
 import { TRIAGE_JOB_ROW_MARK_PX } from './JobTop.js';
@@ -77,7 +77,7 @@ const STANDING: ReadonlySet<PieceGroup> = new Set(['can_start', 'working', 'wait
 const keyOf = (item: Readonly<{ key: string }>) => item.key;
 
 export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactElement {
-  const { model, words, view, filter, viewerAccountId } = props;
+  const { model, words, view, filter, viewerAccountId, editing } = props;
   const { text } = words;
   const [find, setFind] = React.useState('');
   const query = find.trim().toLocaleLowerCase();
@@ -94,7 +94,8 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
   const short = isShortTriageJob(model);
   const pieces = React.useMemo(() => model.pieces.filter(visible), [model, visible]);
   const byPhase = model.phases.length > 1 || model.phases[0]?.task != null;
-  const phasesShown = view === 'list' && byPhase && query === '' && filter === 'all';
+  const narrowed = query !== '' || filter !== 'all';
+  const phasesShown = view === 'list' && byPhase && !narrowed;
   const others = React.useMemo(() => [...new Set(model.pieces.flatMap(piece =>
     piece.assignee?.kind === 'person' && piece.assignee.accountId !== viewerAccountId ? [piece.assignee.accountId] : []))], [model, viewerAccountId]);
   const filters: ReadonlyArray<readonly [TriageJobFilterV1, string]> = [
@@ -107,10 +108,14 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
     }).slice(0, PEOPLE_FILTERS),
     ['agents', text('plugins.triage.tasks.job.filterAgents', 'Agents’')],
   ];
+  const at = editing?.at ?? null;
+  const rows: readonly Readonly<{ key: string }>[] = view !== 'list' ? [] : phasesShown ? model.phases : pieces;
+  // A row that isn't on the screen can't hold its own field or notice, so they stand under the list.
+  const below = at === null || at.key === model.root.key || rows.some(row => row.key === at.key) ? null : at.content;
   const findLabel = text('plugins.triage.tasks.job.find', 'Find a Task');
   return (
     <Stack gap="small" testID={TRIAGE_JOB_SUB_TASKS_TEST_ID_V1}>
-      {short ? null : (
+      {short && !narrowed ? null : (
         <Row gap="small" align="center" justify="space-between" wrap>
           <Stack style={FIND_WIDTH}>
             <Form.TextField presentation="field" label={findLabel} placeholder={findLabel} value={find} onChange={setFind} autoCapitalize="none" autoCorrect={false}
@@ -119,23 +124,32 @@ export function TriageJobSubTasks(props: TriageJobSubTasksProps): React.ReactEle
           <Filters options={filters} value={filter} onChange={props.onFilterChange} />
         </Row>
       )}
-      {view === 'flow' ? <TriageJobFlow model={model} words={words} visible={visible} onOpen={props.onOpen} renderWho={props.renderWho} editing={props.editing} />
-        : phasesShown ? <JobPhases {...props} />
-          : pieces.length === 0 && model.pieces.length > 0
-            ? <Text tone="secondary" value={text('plugins.triage.tasks.job.noneFound', 'No Task fits this.')} />
-            : <JobPieces {...props} pieces={pieces} />}
-      {props.editing?.foot}
-      {props.editing === null || props.editing.naming ? null : (
+      {pieces.length === 0 && narrowed ? <EmptyState titleKey="plugins.triage.tasks.job.noneLike" title="No Task like this"
+        action={<Button size="small" variant="secondary" title={text('plugins.triage.tasks.job.showAll', 'Show all')}
+          onPress={() => { setFind(''); props.onFilterChange('all'); }} />} />
+        : view === 'flow' ? <TriageJobFlow model={model} words={words} visible={visible} onOpen={props.onOpen} renderWho={props.renderWho} editing={editing} />
+          : phasesShown ? <JobPhases {...props} /> : <JobPieces {...props} pieces={pieces} />}
+      {below}
+      {editing?.foot}
+      {editing === null || editing.adding || narrowed ? null : (
         <Stack gap="none">
-          {props.editing.addPhase === null || props.isPhase ? null
-            : <AddRow title={text('plugins.triage.tasks.job.addPhase', 'Add a phase')} onPress={props.editing.addPhase} />}
-          {props.editing.addTask === null || (byPhase && phasesShown) ? null
-            : <AddRow title={text('plugins.triage.tasks.job.addTask', 'Add a Task')} onPress={() => props.editing!.addTask!(model.root)} />}
+          {editing.addPhase === null || props.isPhase ? null
+            : <AddRow title={text('plugins.triage.tasks.job.addPhase', 'Add a phase')} onPress={editing.addPhase} />}
+          {editing.addTask === null || (byPhase && phasesShown) ? null
+            : <AddRow title={text('plugins.triage.tasks.job.addTask', 'Add a Task')} onPress={() => editing.addTask!(model.root)} />}
         </Stack>
       )}
     </Stack>
   );
 }
+
+/** A row's own field takes the row's place beside its mark; what a change did stands right under the row. */
+function wrapJobRow(at: TriageJobEditing['at'], key: string, mark: React.ReactNode, content: React.ReactNode): React.ReactNode {
+  if (at === null || at.key !== key) return content;
+  return at.instead ? <Row gap="small" align="center" style={ROW_FIELD_STYLE}>{mark}<Stack grow>{at.content}</Stack></Row>
+    : <Stack gap="xsmall">{content}{at.content}</Stack>;
+}
+const ROW_FIELD_STYLE = Object.freeze({ minHeight: 48 });
 
 function AddRow(props: Readonly<{ title: string; onPress: () => void }>): React.ReactElement {
   return <Item title={props.title} icon={<Icon name="add" tone="secondary" />} onPress={props.onPress} />;
@@ -153,8 +167,11 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
       if (task != null) onOpen(task);
     },
   });
+  const { editing } = props;
+  const at = editing?.at ?? null;
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPhase>>(() => ({
     glyph: phase => <PieceMark state={triageJobPhaseMark(phase.pieces, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />,
+    wrapItem: (phase, content) => wrapJobRow(at, phase.key, <PieceMark state={triageJobPhaseMark(phase.pieces, model.complete)} size={TRIAGE_JOB_ROW_MARK_PX} />, content),
     columnTitles: { title: text('plugins.triage.tasks.job.phase', 'Phase') },
     title: phase => phase.task?.title ?? text('plugins.triage.tasks.job.noPhase', 'Without a phase'),
     byline: phase => {
@@ -174,20 +191,31 @@ function JobPhases(props: TriageJobSubTasksProps): React.ReactElement {
       );
     },
     accessibilityLabel: phase => [phase.task?.title ?? '', words.phaseCount(phase), words.now(phase.pieces)].filter(part => part !== '').join(', '),
-  }), [model.complete, pictured, text, width, words]);
-  const { editing } = props;
+  }), [at, model.complete, pictured, text, width, words]);
   const useRowActions = React.useCallback((phase: TriageJobPhase): CollectionRowActions => {
     const { task } = phase;
-    return editing === null || task === null ? {} : {
+    if (editing === null || task === null) return {};
+    const { before, after } = phaseNeighbours(model, phase.key);
+    const { place } = editing;
+    return {
       secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: task.title }),
       secondaryActions: [
-        { id: 'add', label: text('plugins.triage.tasks.job.addTask', 'Add a Task') },
         { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
-        { id: 'delete', label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'), destructive: true },
+        ...(place === null || before?.task == null ? []
+          : [{ id: 'before', label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: before.task.title }) }]),
+        ...(place === null || after?.task == null ? []
+          : [{ id: 'after', label: text('plugins.triage.tasks.job.moveAfter', 'Move after {name}', { name: after.task.title }) }]),
+        { id: 'delete', label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'),
+          subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') },
       ],
-      onSecondaryAction: id => { if (id === 'add') editing.addTask?.(task); else if (id === 'rename') editing.rename(task); else editing.remove(task); },
+      onSecondaryAction: id => {
+        if (id === 'rename') editing.rename(task);
+        else if (id === 'before') { if (before?.task != null) place?.(task, before.task, 'before'); }
+        else if (id === 'after') { if (after?.task != null) place?.(task, after.task, 'after'); }
+        else editing.remove(task);
+      },
     };
-  }, [editing, text]);
+  }, [editing, model, text]);
   return <Stack gap="none" onLayout={event => setWidth(Math.round(event.nativeEvent.layout.width))}>
     <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.job.phases', 'Phases')}
       presentation="list" scroll="page" detail="none" minListWidth={280} minDetailWidth={320} preferredListRatio={1} />
@@ -221,11 +249,14 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
       if (piece !== undefined) onOpen(piece);
     },
   });
+  const { editing } = props;
+  const at = view === 'list' ? editing?.at ?? null : null;
   const anatomy = React.useMemo<CollectionAnatomy<TriageJobPiece>>(() => {
     const line = (piece: TriageJobPiece) => [phases.get(piece.phaseKey), words.pieceReason(piece) ?? (piece.group === 'can_start' ? words.group.can_start : undefined)]
       .filter(part => part !== undefined && part !== '').join(' · ');
     return {
       glyph: piece => <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />,
+      wrapItem: (piece, content) => wrapJobRow(at, piece.key, <PieceMark state={piece.group} size={TRIAGE_JOB_ROW_MARK_PX} />, content),
       columnTitles: { title: text('plugins.triage.tasks.job.task', 'Task') },
       title: piece => piece.title,
       byline: piece => line(piece) === '' ? null : <Text variant="meta" tone="secondary" value={line(piece)} numberOfLines={1} />,
@@ -233,21 +264,20 @@ function JobPieces(props: TriageJobSubTasksProps & Readonly<{
       needsYou: piece => piece.group === 'needs_you' ? { unopened: true } : null,
       accessibilityLabel: piece => [piece.title, words.group[piece.group], line(piece)].filter(part => part !== '').join(', '),
     };
-  }, [phases, renderWho, text, words]);
-  const { editing } = props;
-  const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => editing === null ? {} : {
-    secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: piece.title }),
-    secondaryActions: [
-      { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
-      ...model.phases.flatMap(phase => phase.task === null || phase.key === piece.phaseKey ? []
-        : [{ id: `move:${phase.key}`, label: text('plugins.triage.tasks.job.moveTo', 'Move to {name}', { name: phase.task.title }) }]),
-      { id: 'delete', label: text('plugins.triage.tasks.job.deleteTask', 'Delete the Task'), destructive: true },
-    ],
-    onSecondaryAction: id => {
-      const to = id.startsWith('move:') ? model.phases.find(phase => phase.key === id.slice(5)) : undefined;
-      if (to !== undefined) editing.move(piece, to); else if (id === 'rename') editing.rename(piece); else editing.remove(piece);
-    },
-  }, [editing, model, text]);
+  }, [at, phases, renderWho, text, words]);
+  const useRowActions = React.useCallback((piece: TriageJobPiece): CollectionRowActions => {
+    if (editing === null) return {};
+    const move = editing.move(piece);
+    return {
+      secondaryActionAccessibilityLabel: text('plugins.triage.tasks.job.moreFor', 'More for {name}', { name: piece.title }),
+      secondaryActions: [
+        { id: 'rename', label: text('plugins.triage.tasks.job.rename', 'Rename') },
+        ...(move === null ? [] : [{ id: 'move', label: text('plugins.triage.tasks.job.moveTitle', 'Move to another phase') }]),
+        { id: 'delete', label: text('plugins.triage.tasks.job.delete', 'Delete') },
+      ],
+      onSecondaryAction: id => { if (id === 'move') move?.(); else if (id === 'rename') editing.rename(piece); else editing.remove(piece); },
+    };
+  }, [editing, text]);
   return <Collection model={collection} anatomy={anatomy} useRowActions={useRowActions} accessibilityLabel={text('plugins.triage.tasks.relations.subTasks', 'Sub-tasks')}
     presentation={view === 'board' ? 'board' : 'list'} scroll="page" detail="none" withinSection
     {...(view === 'board' ? { minCardWidth: BOARD_CARD_MIN_WIDTH_PX } : {})}

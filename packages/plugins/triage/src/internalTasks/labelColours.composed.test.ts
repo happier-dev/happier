@@ -25,7 +25,7 @@ it('rereads an inherited pause, clears it, and deletes with a freshly reviewed g
     expect(await executor.execute('tasks.internal.edit', { taskId: 'other', fields: { hold: null } }, context))
       .toMatchObject({ ok: true, result: { status: 'applied' } });
     expect(await readPause()).toBeUndefined();
-    expect(await deleteTriageTask(f.host, f.ref('old'))).toEqual({ kind: 'deleted', parent: { taskId: 'other', title: 'Renamed job' } });
+    expect(await deleteTriageTask(f.host, f.ref('old'))).toEqual({ kind: 'deleted', parent: { taskId: 'other', title: 'Renamed job' }, children: 0, group: false, released: [] });
     expect(f.previews).toHaveLength(2);
     expect(f.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' }, children: 0 });
     expect(f.previews[1]).not.toEqual(f.previews[0]);

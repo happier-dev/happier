@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '../../../internalTasks/identity.js';
 import { projectInternalTaskSessionLinks, type TaskList } from '../../../internalTasks/source.js';
-import { buildTriageJob } from './jobModel.js';
+import { triageEntryRowKey } from '../../../projection/listWindow.js';
+import { buildTriageJob, buildTriageJobContext, phaseNeighbours } from './jobModel.js';
 
 export const scope = { serverId: 'home', accountId: 'owner' };
 export const ref = (id: string, owner?: string) => ({ source: INTERNAL_TASK_SOURCE_V1, ...internalTaskLocalRefV1(id, owner) });
@@ -98,4 +99,31 @@ describe('Triage job model', () => {
     ] });
     expect(buildTriageJob(list, ref('a'))).toBeNull();
   });
+});
+
+it('offers only real unfinished neighbours in the saved phase order', () => {
+  const phase = (id: string, fields: Partial<TaskList['todos'][number]> = {}) => task(id, { group: true, parentId: 'job', ...fields });
+  const list = inventory([
+    task('job', { group: true }), phase('b'), phase('a'), task('loose-piece', { parentId: 'job' }),
+    phase('closed', { done: true, state: 'completed' }), phase('cancelled', { state: 'canceled' }),
+  ]);
+  const model = buildTriageJob({ ...list, undoneOrder: ['job', 'loose-piece', 'a', 'b'] }, ref('job'))!;
+  const [loose, closed, cancelled, first, second] = model.phases;
+  expect(model.phases.map(phase => phase.task?.ref.entryId)).toEqual([undefined, 'closed', 'cancelled', 'a', 'b']);
+  expect(phaseNeighbours(model, first!.key)).toEqual({ before: null, after: second });
+  expect(phaseNeighbours(model, second!.key)).toEqual({ before: first, after: null });
+  for (const phase of [loose!, closed!, cancelled!]) {
+    expect(phaseNeighbours(model, phase.key)).toEqual({ before: null, after: null });
+  }
+});
+
+it('offers only Parent candidates with a known chain outside the opened subtree', () => {
+  const list = inventory([
+    task('job', { group: true }), task('phase', { parentId: 'job', group: true }),
+    task('child', { parentId: 'phase' }), task('grandchild', { parentId: 'child' }),
+    task('sibling', { parentId: 'job' }), task('hidden-link', { parentId: 'unreadable' }),
+    task('hidden-link-child', { parentId: 'hidden-link' }),
+  ]);
+  const context = buildTriageJobContext(list, ref('phase'));
+  expect(context.readParentKeys?.()).toEqual(new Set(['job', 'sibling'].map(id => triageEntryRowKey(ref(id)))));
 });

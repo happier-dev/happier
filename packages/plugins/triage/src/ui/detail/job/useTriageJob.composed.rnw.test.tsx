@@ -130,6 +130,8 @@ it('uses the real source child evidence, reads once on presentation, and retains
   const refused = { kind: 'refused', reason: 'task_version_conflict' } as const;
   let resolveRefresh!: (value: TaskList) => void;
   let reads = 0;
+  let rereads = 0;
+  let reorderResult: { status: 'applied' } | { status: 'refused' | 'unknown'; reason: string } | { status: 'unavailable' } = { status: 'applied' };
   const sessionReads: string[] = [];
   let setOpen!: (open: boolean) => void;
   let setPresented!: (open: boolean) => void;
@@ -140,7 +142,7 @@ it('uses the real source child evidence, reads once on presentation, and retains
     setPresented = changePresented;
     const inventory = useTriageTaskInventory(open && hasChildren ? entryRef.entryId : null, presented);
     current = useTriageJob({ entryRef, inventory, presented });
-    edits = useTriageJobEdits(current.parent, sourceInstanceId, async () => {});
+    edits = useTriageJobEdits(current.parent, sourceInstanceId, async () => { rereads += 1; });
     return null;
   }
   const dataClient = { async watchAccountData(selection, next) {
@@ -155,7 +157,7 @@ it('uses the real source child evidence, reads once on presentation, and retains
     authorPlugin: { id: 'happier.triage', version: '0.0.0' },
     surface: renderContext => React.cloneElement(surface({ ...renderContext, activity: { active: true } }) as React.ReactElement<{ dataClient?: PluginUiDataClient }>,
       { dataClient: dataClient as PluginUiDataClient }),
-    surfaceContext: createSurfaceContextFixture(),
+    surfaceContext: createSurfaceContextFixture({ accountScope: scope }),
     adapter: createPluginUiRnwSemanticSurfaceAdapter(),
     handlers: { readSession({ sessionId }) {
       sessionReads.push(sessionId);
@@ -163,8 +165,12 @@ it('uses the real source child evidence, reads once on presentation, and retains
         runtime: 'idle', operational: 'failed', workStatus: { state: 'failed', bucket: 'needs_you', tone: 'danger',
           attentionType: null, word: 'Failed' }, pendingPermissions: [] };
     }, async executeAction({ action, input }) {
+      if (action === 'tasks.internal.reorder') {
+        expect(input).toEqual({ scope, sourceId: 'phase', position: { anchorId: 'sibling', placement: 'after' } });
+        return reorderResult;
+      }
       if (action === 'tasks/edit-v1') {
-        expect(input).toMatchObject({ entryRef: { entryId: 'piece' }, expectedVersion: 3, fields: { parent: { entryId: 'sibling' } } });
+        expect(input).toMatchObject({ entryRef: { entryId: 'piece' }, expectedVersion: 3, fields: { parent: { entryId: 'job' } } });
         return refused;
       }
       expect(action).toBe('tasks.internal.list');
@@ -186,7 +192,17 @@ it('uses the real source child evidence, reads once on presentation, and retains
     expect(current!.parent?.phases.map(item => item.task?.ref.entryId)).toEqual(['phase', 'sibling']);
     expect(current!.path.map(item => item.ref.entryId)).toEqual(['job']);
     await act(async () => {
-      expect(await edits!.movePiece(before!.pieces[0]!, current!.parent!.phases[1]!.task!)).toEqual(refused);
+      const job = current!.parent!;
+      expect(await edits!.movePiece(before!.pieces[0]!, job.root)).toEqual(refused);
+      const place = () => edits!.placePhase!(job.phases[0]!.task!, job.phases[1]!.task!, 'after');
+      expect(await place()).toMatchObject({ status: 'applied' });
+      reorderResult = { status: 'refused', reason: 'task_order_anchor_not_found' };
+      expect(await place()).toEqual({ kind: 'refused', reason: 'task_order_anchor_not_found' });
+      reorderResult = { status: 'unavailable' };
+      expect(await place()).toMatchObject({ kind: 'failed' });
+      reorderResult = { status: 'unknown', reason: 'server_unreachable' };
+      expect(await place()).toMatchObject({ kind: 'uncertain', failure: { code: 'server_unreachable' } });
+      expect(rereads).toBe(1);
     });
     await act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); });
     expect(reads).toBe(2);

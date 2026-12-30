@@ -452,10 +452,11 @@ function writeResult(result: HostWriteResult | ActionApprovalRequestCreatedResul
   if (result.status === 'applied') return { kind: 'applied', observation: observation(result.todo, result) };
   return internalTaskWriteFailureV1(result);
 }
-type HostWriteFailure = Exclude<HostWriteResult, { status: 'applied' }>;
+type HostWriteFailure = Exclude<HostWriteResult | PluginActionResultById['tasks.internal.reorder'], { status: 'applied' }>;
 /** What stopped a write of the host's own Task Actions, with the reason its owner gave. */
 export function internalTaskWriteFailureV1(result: HostWriteFailure): Exclude<TriageTaskWriteResultV1, { kind: 'applied' }> {
   if (result.status === 'uncertain') return { kind: 'uncertain', failure: UNAVAILABLE };
+  if (result.status === 'unknown') return { kind: 'uncertain', failure: { class: 'transient', code: result.reason } };
   if (result.status === 'refused') return { kind: 'refused', reason: result.reason };
   return { kind: 'failed', failure: result.status === 'failed' ? { class: 'transient', code: result.reason } : UNAVAILABLE };
 }

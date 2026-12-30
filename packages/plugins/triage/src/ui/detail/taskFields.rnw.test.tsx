@@ -2722,3 +2722,21 @@ it('starts with the configured issue type and permits switching it before create
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved).toEqual([expect.objectContaining({ placeId: '100/story', fields: { title: 'Fix it' } })]);
 });
+
+it('withholds Parent choices when only a partial window is available', async () => {
+  const scope = { serverId: 'fixture-home', accountId: 'reader' };
+  const entry = (id: string) => internalTaskRef(id, scope.accountId, scope.accountId);
+  const oldParent = otherTaskRow('40', 'Old parent', 1, entry('40'));
+  const child = otherTaskRow('41', 'Sort the photos', 2, entry('41'));
+  const grandchild = otherTaskRow('42', 'Take the photos', 3, entry('42'));
+  const { fixture } = await mountEditor({
+    internal: true, viewerAccountId: scope.accountId, version: 1, entryRef: entry('phase'),
+    readRelations: async () => ({ status: 'failed', reason: 'task_storage_unavailable' }),
+    fields: ['parent'], values: { parent: oldParent.entryRef }, childrenRelations: { entries: [child.entryRef], total: 1 },
+    relationRows: [oldParent, child, grandchild],
+  });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Parent, #40 Old parent' })); });
+  const menu = [...document.querySelectorAll<HTMLElement>('[role="menuitemradio"], [role="menuitem"]')].map(node => node.textContent);
+  expect(menu).toEqual(expect.arrayContaining([expect.stringContaining('Clear')]));
+  expect(menu.join(' ')).not.toMatch(/Sort the photos|Take the photos/);
+});

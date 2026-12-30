@@ -7,6 +7,7 @@ import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import type { PluginUiDataClient } from '@happier-dev/plugin-ui/data';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
+import { TodoReorderInputV1Schema } from '@happier-dev/protocol/actions';
 import { InternalTaskEditInputSchema } from '@happier-dev/protocol/actions/internalTaskActions';
 import type { TriageDataActionContext } from '../../../actions/dataContext.js';
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1, TriageEditTaskActionInputV1Schema } from '../../../actions/tasksProtocol.js';
@@ -32,21 +33,26 @@ function task(id: string, title: string, fields: Partial<Task> = {}): Task {
   return { id, title, state: 'unstarted', done: false, createdAt: 1, updatedAt: 1, ...fields };
 }
 
-async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>) {
+async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner', address?: ReturnType<typeof internalTaskRef>, failFirstList = false) {
   const scope = { serverId: 'home', accountId: viewer };
   let todos = [...inventory];
   let listener: Parameters<PluginUiDataClient['watchAccountData']>[1] | undefined;
   let lists = 0;
+  let jobMenu: Parameters<NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']>>[0] = [];
+  const onJobMenu: NonNullable<React.ComponentProps<typeof TriageTaskStory>['onJobMenu']> = items => { jobMenu = items; };
   let refuseEdit = false;
   let offline = false;
   const opens: unknown[] = [];
   const edits: Writes = [];
   const creates: Writes = [];
+  const notifications: string[] = [];
+  const reorders: Array<ReturnType<typeof TodoReorderInputV1Schema.parse>> = [];
+  let undoneOrder = inventory.filter(item => !item.done).map(item => item.id);
   const deletions: Array<{ action: unknown; input: unknown }> = [];
   let cancelDelete = false;
   const expected = { children: 1, released: [], revision: 'phase-preview', group: true,
     parent: { taskId: job.id, title: job.title } } as const;
-  const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder: [], completedOrder: [] });
+  const list = (items: Task[] = todos): TaskList => ({ status: 'ok', scope, todos: items, undoneOrder, completedOrder: [] });
   async function observe(item: Task) {
     const ref = internalTaskRef(item.id, item.ownerAccountId ?? viewer, viewer);
     const { source: _source, ...localRef } = ref;
@@ -66,7 +72,7 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     const entryRef = address ?? ref;
     const inventory = useTriageTaskInventory(entryRef.entryId);
     const job = useTriageJob({ entryRef, inventory });
-    return <TriageTaskStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job}
+    return <TriageTaskStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} jobRead={job} onJobMenu={onJobMenu}
       task={{ lead: null, controls: null, form: null,
         edit: open.access === 'view' ? null : { label: 'Edit notes', disabled: false, open() {} },
         relations: { blockedBy: null, subTasks: (relations?.children?.entries.length ?? 0) === 0 ? null
@@ -90,10 +96,22 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
     adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
     handlers: { presentActionFailure: async ({ failure }) => ({
       reason: failure.errorCode === 'server_unreachable' ? 'Can’t reach this Home' : null, nextStep: null, technicalDetails: [],
-    }), openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
+    }), notify: async ({ message }) => { notifications.push(message); }, openSurface: ({ view }: { view: unknown }) => { opens.push(view); }, async executeAction({ action, input }) {
       if (action === 'tasks.internal.list') {
         lists += 1;
+        if (failFirstList && lists === 1) return { status: 'failed', reason: 'server_unreachable' };
         return list();
+      }
+      if (action === 'tasks.internal.reorder') {
+        const request = TodoReorderInputV1Schema.parse(input);
+        reorders.push(request);
+        if (!('anchorId' in request.position)) throw new Error('Expected a move relative to a phase');
+        const next = undoneOrder.filter(id => id !== request.sourceId);
+        const anchor = next.indexOf(request.position.anchorId);
+        if (anchor < 0) return { status: 'refused', reason: 'task_order_anchor_not_found' };
+        next.splice(anchor + (request.position.placement === 'after' ? 1 : 0), 0, request.sourceId);
+        undoneOrder = next;
+        return { status: 'applied' };
       }
       if (action === 'tasks.internal.delete' || action === 'tasks.internal.read' || action === TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1) {
         deletions.push({ action, input });
@@ -129,15 +147,23 @@ async function openStory(open: Task, inventory: readonly Task[], viewer = 'owner
           expect(id).toBe('tasks.internal.edit');
           const edit = InternalTaskEditInputSchema.parse(input);
           const entry = todos.find(item => item.id === edit.taskId)!;
-          if (refuseEdit || entry.version !== edit.expectedVersion) return { status: 'refused', reason: 'task_version_conflict' };
-          const todo = { ...entry, blockedBy: edit.fields.blockedBy ?? entry.blockedBy, version: (entry.version ?? 0) + 1 };
+          if (refuseEdit || (edit.expectedVersion !== undefined && entry.version !== edit.expectedVersion)) {
+            return { status: 'refused', reason: 'task_version_conflict' };
+          }
+          const parent = edit.fields.parentId;
+          const parentId = parent === undefined ? entry.parentId : typeof parent === 'string' ? parent : parent?.entryId;
+          const { parentId: _oldParent, ...rest } = entry;
+          const todo = { ...rest, ...(parentId === undefined ? {} : { parentId }), title: edit.fields.title ?? entry.title,
+            ...(edit.fields.blockedBy == null ? {} : { blockedBy: edit.fields.blockedBy }),
+            updatedAt: entry.updatedAt + 1, version: (entry.version ?? 0) + 1 };
           todos = todos.map(item => item === entry ? todo : item);
           return { status: 'applied', scope, todo };
         } } },
       } as unknown as TriageDataActionContext);
     } },
   }); });
-  return { listReads: () => lists, opens, edits, creates, deletions, expected, declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
+  return { listReads: () => lists, opens, edits, creates, deletions, expected, notifications, reorders, getMenu: () => jobMenu,
+    recoverHome: () => act(async () => { listener?.({ kind: 'internalTasks' } as Parameters<NonNullable<typeof listener>>[0]); }), declineDelete: () => { cancelDelete = true; }, refuseEdits: () => { refuseEdit = true; }, goOffline: () => { offline = true; },
     dispose: () => act(async () => { await fixture.dispose(); }) };
 }
 
@@ -238,7 +264,7 @@ it('opens an empty phase and creates a Task within it', async () => {
     expect(section('triage-job-path').textContent).toContain(job.title);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/nothing in it yet/i);
     await pressLabel('Add a Task');
-    const input = document.querySelector<HTMLInputElement>('input[placeholder="Name of the Task"]')!;
+    const input = document.querySelector<HTMLInputElement>('input[placeholder="What has to be done?"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'New Task');
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -281,6 +307,7 @@ it.each([true, false])('asks to delete a phase from its job row and leaves a dec
     ]);
     if (cancelled) {
       expect(ui.listReads()).toBe(before);
+      expect(ui.notifications).toEqual([]);
       const tasks = section('triage-job-sub-tasks');
       expect(tasks.textContent).toContain(build.title);
       expect(tasks.querySelector('[role="alert"]')).toBeNull();
@@ -289,6 +316,8 @@ it.each([true, false])('asks to delete a phase from its job row and leaves a dec
     } else {
       expect(ui.listReads()).toBeGreaterThan(before);
       expect(section('triage-job-sub-tasks').textContent).not.toContain(build.title);
+      expect(ui.notifications).toEqual([`“${build.title}” is deleted
+Its Task stands directly in the job.`]);
     }
   } finally { await ui.dispose(); }
 });
@@ -304,12 +333,12 @@ it.each(['a new name', 'a new Task'])('says that the Home is out of reach and ke
     } else {
       await pressLabel('Add a Task');
     }
-    const field = document.querySelector<HTMLInputElement>('input[aria-label="New name"], input[aria-label="Name of the Task"]')!;
+    const field = document.querySelector<HTMLInputElement>('input[aria-label="New name"], input[aria-label="What has to be done?"]')!;
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'Try it twice');
       field.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await pressLabel(what === 'a new name' ? 'Save' : 'Add');
+    await pressLabel(what === 'a new name' ? 'Rename' : 'Add');
     expect(section('triage-job-sub-tasks').textContent).toContain('Can’t reach this Home');
     expect(section('triage-job-sub-tasks').textContent).not.toMatch(/could not save|couldn’t be saved/i);
     expect(field.isConnected && field.value).toBe('Try it twice');
@@ -353,5 +382,172 @@ it('draws dependency edges, edits only the chosen blocker, and explains refused 
     await connect(serverBlocker, draft);
     expect(ui.edits).toHaveLength(3);
     expect(section('triage-job-sub-tasks').textContent).toMatch(/changed while you were editing/i);
+  } finally { await ui.dispose(); }
+});
+
+function menuItems(): HTMLElement[] {
+  return [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+}
+
+async function pressMenuItem(label: string) {
+  const item = menuItems().find(node => node.textContent?.trim() === label);
+  if (item === undefined) throw new Error(`Missing menu entry ${label}`);
+  await act(async () => { item.click(); });
+}
+
+async function typeIn(input: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+it('replaces a row during Rename and saves a name only on submission', async () => {
+  const ui = await openStory(job, [job, build, review, empty]);
+  const rows = section('triage-job-sub-tasks');
+  async function rename() {
+    await pressLabel(`More for ${build.title}`);
+    await pressMenuItem('Rename');
+    const field = rows.querySelector<HTMLInputElement>('input[aria-label="New name"]')!;
+    expect(field.value).toBe(build.title);
+    expect(rows.textContent).not.toContain(build.title);
+    expect(rows.textContent).toContain(empty.title);
+    return field;
+  }
+  try {
+    const field = await rename();
+    await typeIn(field, 'Discard this name');
+    await act(async () => { field.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' })); });
+    expect(rows.textContent).toContain(build.title);
+    await typeIn(await rename(), 'Discard this too');
+    await pressLabel('Cancel');
+    expect(rows.textContent).toContain(build.title);
+    expect(ui.edits).toEqual([]);
+    await typeIn(await rename(), 'Ship the build');
+    const before = ui.listReads();
+    await pressLabel('Rename');
+    expect(ui.listReads()).toBeGreaterThan(before);
+    expect(ui.edits).toEqual([expect.objectContaining({ entryRef: internalTaskRef(build.id, 'owner', 'owner'), fields: { title: 'Ship the build' } })]);
+    expect(section('triage-job-sub-tasks').textContent).toContain('Ship the build');
+  } finally { await ui.dispose(); }
+});
+
+it('marks the current phase and undoes a move after the Task version changes', async () => {
+  const ui = await openStory(build, [job, build, { ...review, version: 3 }, empty]);
+  const ref = (item: Task) => internalTaskRef(item.id, 'owner', 'owner');
+  try {
+    await pressLabel(`More for ${review.title}`);
+    await pressMenuItem('Move to another phase');
+    const window = section('triage-job-move');
+    const choices = [...window.querySelectorAll<HTMLElement>('[role="button"], button')]
+      .filter(node => [build.title, empty.title, 'No phase'].some(title => node.textContent?.startsWith(title)));
+    expect(choices.map(node => node.textContent)).toEqual([build.title, empty.title, expect.stringMatching(/^No phase/)]);
+    expect(choices[0].matches('[aria-selected="true"], [aria-pressed="true"], [aria-current="true"]')).toBe(true);
+    await act(async () => { choices[1].click(); });
+    expect(ui.edits[0]).toMatchObject({ entryRef: ref(review), expectedVersion: 3, fields: { parent: ref(empty) } });
+    expect(document.body.textContent).toContain(`“${review.title}” is in ${empty.title} now`);
+    expect(section('triage-job-sub-tasks').querySelector(`[aria-label^="${review.title},"]`)).toBeNull();
+    await pressLabel('Undo');
+    expect(ui.edits[1]).toMatchObject({ entryRef: ref(review), fields: { parent: ref(build) } });
+    expect(ui.edits[1]?.expectedVersion).toBeUndefined();
+    expect(section('triage-job-sub-tasks').textContent).toContain(review.title);
+  } finally { await ui.dispose(); }
+  const direct = { ...review, parentId: job.id };
+  const withoutPhases = await openStory(job, [job, direct]);
+  try {
+    await pressLabel(`More for ${direct.title}`);
+    expect(menuItems().map(item => item.textContent)).not.toContain('Move to another phase');
+  } finally { await withoutPhases.dispose(); }
+});
+
+it('moves a phase only beside an unfinished neighbour and restores its place with Undo', async () => {
+  const done = task('finished', 'Finished phase', { group: true, parentId: job.id, done: true, state: 'completed' });
+  const ui = await openStory(job, [job, done, build, review, empty]);
+  const phaseOrder = () => section('triage-job-sub-tasks').textContent ?? '';
+  try {
+    await pressLabel(`More for ${build.title}`);
+    expect(menuItems().map(item => item.textContent)).not.toContain(`Move before ${done.title}`);
+    await act(async () => {
+      menuItems()[0].dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'Escape' }));
+    });
+    await pressLabel(`More for ${empty.title}`);
+    expect(menuItems().map(item => item.textContent)).not.toContain('Add a Task');
+    await pressMenuItem(`Move before ${build.title}`);
+    expect(phaseOrder().indexOf(empty.title)).toBeLessThan(phaseOrder().indexOf(build.title));
+    await pressLabel('Undo');
+    expect(phaseOrder().indexOf(build.title)).toBeLessThan(phaseOrder().indexOf(empty.title));
+    expect(ui.reorders).toEqual(['before', 'after'].map(placement => ({
+      scope: { serverId: 'home', accountId: 'owner' }, sourceId: empty.id, position: { anchorId: build.id, placement },
+    })));
+  } finally { await ui.dispose(); }
+});
+
+it('keeps focus and the cursor when searching a job with phases switches the phase list to Tasks', async () => {
+  const pieces = [review, ...Array.from({ length: 7 }, (_, index) => task(`piece-${index}`, `Extra work ${index}`, { parentId: build.id }))];
+  const ui = await openStory(job, [job, build, empty, ...pieces]);
+  const rows = section('triage-job-sub-tasks');
+  const search = () => rows.querySelector<HTMLInputElement>('input[placeholder="Find a Task"]');
+  try {
+    expect(rows.textContent).toContain(empty.title);
+    expect(rows.textContent).not.toContain(review.title);
+    const field = search()!;
+    await act(async () => { field.focus(); });
+    await typeIn(field, 'Check');
+    expect(search()).toBe(field);
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(5);
+    expect(rows.textContent).toContain(review.title);
+    expect(rows.textContent).not.toContain(pieces[1].title);
+    await typeIn(field, 'No matching task title');
+    expect(rows.textContent).toContain('No Task like this');
+    await pressLabel('Show all');
+    expect(field.value).toBe('');
+    expect(rows.textContent).toContain(empty.title);
+    await typeIn(field, 'Extra work');
+    expect(rows.textContent).toContain(pieces[7].title);
+  } finally { await ui.dispose(); }
+  const short = await openStory(job, [job, ...pieces.slice(0, 3).map(piece => ({ ...piece, parentId: job.id }))]);
+  try {
+    expect(section('triage-job-sub-tasks').querySelector('input[placeholder="Find a Task"]')).toBeNull();
+  } finally { await short.dispose(); }
+});
+
+it('offers the job’s real phase and Task actions on their own opened pages', async () => {
+  const ui = await openStory(empty, [job, build, review, empty]);
+  try {
+    expect(ui.getMenu().map(item => item.label)).toEqual(['Rename', `Move before ${build.title}`]);
+  } finally { await ui.dispose(); }
+  const piece = await openStory(review, [job, build, review, empty]);
+  try {
+    const move = piece.getMenu().find(item => item.label === 'Move to another phase…');
+    expect(move).toBeDefined();
+    await act(async () => { move!.onPress(); });
+    expect(section('triage-job-move').textContent).toContain(empty.title);
+  } finally { await piece.dispose(); }
+});
+
+it('recovers the open job when its Home reconnects without a Task change', async () => {
+  const ui = await openStory(job, [job, build, review, empty], 'owner', undefined, true);
+  try {
+    expect(document.body.textContent).toContain('Task relations');
+    expect(document.querySelector('[data-testid="triage-job-picture"]')).toBeNull();
+    expect(ui.listReads()).toBe(1);
+    await ui.recoverHome();
+    expect(section('triage-job-sub-tasks').textContent).toContain(build.title);
+    expect(ui.listReads()).toBe(2);
+  } finally { await ui.dispose(); }
+});
+
+it('offers the containing phase choices when an opened Task has Sub-tasks of its own', async () => {
+  const child = task('review-child', 'Read feedback', { parentId: review.id });
+  const ui = await openStory(review, [job, build, review, empty, child]);
+  try {
+    expect(section('triage-job-sub-tasks').textContent).toContain(child.title);
+    const move = ui.getMenu().find(item => item.label === 'Move to another phase…');
+    expect(move).toBeDefined();
+    await act(async () => { move!.onPress(); });
+    const window = section('triage-job-move');
+    expect(window.textContent).toContain(empty.title);
+    expect(window.textContent).toContain('No phase');
   } finally { await ui.dispose(); }
 });

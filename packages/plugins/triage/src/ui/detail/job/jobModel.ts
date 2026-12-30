@@ -20,6 +20,10 @@ export type TriageJobTask = Readonly<{
   groupTask?: true;
   blockers: readonly TriageEntryRefV1[];
 }>;
+function isUnfinished(state: Task['state']): boolean {
+  return state !== 'completed' && state !== 'canceled';
+}
+
 type JobEdges = Readonly<{ after: readonly string[]; before: readonly string[]; waitsFor: readonly TriageJobWait[] }>;
 export type TriageJobPiece = TriageJobTask & JobEdges & Readonly<{
   group: PieceGroup;
@@ -46,6 +50,15 @@ export type TriageJobModel = Readonly<{
   counts: Readonly<Record<PieceGroup, number>>;
   complete: boolean;
 }>;
+/** The owner's order contains unfinished Tasks, so finished and synthetic phases cannot be anchors. */
+export function phaseNeighbours(model: TriageJobModel, phaseKey: string): { before: TriageJobPhase | null; after: TriageJobPhase | null } {
+  const reorderable = model.phases.filter(phase => phase.task !== null && isUnfinished(phase.task.state));
+  const index = reorderable.findIndex(phase => phase.key === phaseKey);
+  return index < 0 ? { before: null, after: null } : {
+    before: reorderable[index - 1] ?? null, after: reorderable[index + 1] ?? null,
+  };
+}
+
 type Row = { task: Task; ref: TriageEntryRefV1; key: string; group?: true; children: Row[]; parent?: Row };
 type Node = { row: Row; phaseKey: string; group: PieceGroup | null; column: number; after: string[]; before: string[]; waitsFor: TriageJobWait[]; blockers: TriageEntryRefV1[] };
 type ProjectedGraph = ReadonlyMap<string, { before: readonly string[]; after: readonly string[]; piece: boolean }>;
@@ -61,12 +74,12 @@ export type TriageJobContext = Readonly<{
   /** The whole job this Task is a piece of, for what waits for it; `null` for a job, a phase or a Task of its own. */
   job: TriageJobModel | null;
   path: readonly TriageJobTask[];
-  descendantKeys: ReadonlySet<string>;
+  readParentKeys: (() => ReadonlySet<string>) | null;
   unfinishedDescendantIds: readonly string[];
 }>;
 
 export const EMPTY_TRIAGE_JOB_CONTEXT: TriageJobContext = {
-  key: null, model: null, parent: null, job: null, path: [], descendantKeys: new Set(), unfinishedDescendantIds: [],
+  key: null, model: null, parent: null, job: null, path: [], readParentKeys: null, unfinishedDescendantIds: [],
 };
 
 /** So few Tasks, and no phase between them, that the list below already says everything at a glance. */
@@ -176,7 +189,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
     const child = descendants[cursor]!;
     if (child === root || descendantKeys.has(child.key)) continue;
     descendantKeys.add(child.key);
-    if (child.task.state !== 'completed' && child.task.state !== 'canceled') unfinishedDescendantIds.push(child.task.id);
+    if (isUnfinished(child.task.state)) unfinishedDescendantIds.push(child.task.id);
     for (const nested of child.children) descendants.push(nested);
   }
   const path: TriageJobTask[] = [];
@@ -186,6 +199,20 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
     seen.add(ancestor.key);
     path.push(projectRoot(ancestor, viewer));
     outermost = ancestor;
+  }
+  let parentKeys: Set<string> | undefined;
+  function readParentKeys(): ReadonlySet<string> {
+    if (parentKeys !== undefined) return parentKeys;
+    parentKeys = new Set();
+    // Start at known roots. Unreadable links and cycles have no known path from a root.
+    const candidates = [...rows.values()].filter(row => row.task.parentId === undefined);
+    for (let cursor = 0; cursor < candidates.length; cursor += 1) {
+      const candidate = candidates[cursor]!;
+      if (candidate === root) continue;
+      parentKeys.add(candidate.key);
+      for (const child of candidate.children) candidates.push(child);
+    }
+    return parentKeys;
   }
   return {
     key: root.key,
@@ -197,7 +224,7 @@ export function buildTriageJobContext(list: TaskList, opened: TriageEntryRefV1,
       ? projectJob(list, rows, outermost, { previous: options.previous?.job ?? undefined, activity: options.activity })
       : null,
     path: path.reverse(),
-    descendantKeys,
+    readParentKeys,
     unfinishedDescendantIds,
   };
 }

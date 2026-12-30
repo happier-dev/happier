@@ -63,13 +63,15 @@ export function TriageTaskStory(
     pause?(workingInside: number): React.ReactNode;
     /** An agent holds this Task or works in a linked Session. */
     agentAtWork?: boolean;
+    onJobMenu?: React.ComponentProps<typeof TriageJobStory>['onMenu'];
   }>,
 ): React.ReactElement {
   const { entryRef, sourceInstanceId } = props;
   if (entryRef === undefined || sourceInstanceId === undefined || props.jobRead === undefined || !isInternalTaskReferenceV1(entryRef)) return <TaskStoryBody {...props} job={null} />;
   return (
     <TriageJobStory entryRef={entryRef} sourceInstanceId={sourceInstanceId} read={props.jobRead}
-      canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH}>
+      canEdit={props.task.edit !== null} onApplied={props.onApplied ?? NO_REFRESH}
+      {...(props.onJobMenu === undefined ? {} : { onMenu: props.onJobMenu })}>
       {job => <TaskStoryBody {...props} job={job} />}
     </TriageJobStory>
   );
@@ -153,6 +155,7 @@ function TaskStoryBody(props: React.ComponentProps<typeof TriageTaskStory> & Rea
   return (
     <Stack gap="large" testID={TRIAGE_TASK_STORY_TEST_ID_V1}>
       {job?.path}
+      {job?.notice}
       {props.pause?.(workingInside)}
       {job?.top != null || task.relations.subTasks !== null || props.questionSessionId == null ? null
         : <SessionQuestion candidates={[{ sessionId: props.questionSessionId }]} />}

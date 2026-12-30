@@ -1187,7 +1187,7 @@ export function TriageEditTaskScope(props: Readonly<{
   /** `relationRows` is still being read: a relation picker opens and says so until its candidates arrive. */
   relationRowsLoading?: boolean;
   taskInventory?: TriageTaskInventory;
-  excludedParentKeys?: ReadonlySet<string>;
+  readParentKeys?: (() => ReadonlySet<string>) | null;
   children(placement: TriageEditTaskPlacementV1): React.ReactElement;
 }>): React.ReactElement {
   const context = useSurfaceContext();
@@ -1375,7 +1375,11 @@ export function TriageEditTaskScope(props: Readonly<{
     ...(props.assignedAgent === undefined ? {} : { assignedAgent: props.assignedAgent }),
     ...(labelTones === null ? {} : { labelTones }),
     ...(discussionDirectory === undefined ? {} : { discussionDirectory }),
-    parentChoicesLoading: taskInventory?.pending, excludedParentKeys: props.excludedParentKeys,
+    parentChoicesLoading: taskInventory?.pending,
+    ...(isInternalTaskReferenceV1(props.row.entryRef) ? {
+      // The window can name related Tasks but cannot establish their ancestry.
+      readParentKeys: taskInventory?.failed ? null : props.readParentKeys ?? null,
+    } : {}),
     finished: currentCategory === 'completed',
     action: fieldAction, text, locale: context.locale, busy: write.busy, readRelated });
   const canEditBlockers = editable.includes('blockedBy') && Object.hasOwn(propertyValues, 'blockedBy');

@@ -1,6 +1,9 @@
-import { usePluginHostApi } from '@happier-dev/plugin-ui';
+import { isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { usePluginHostApi, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { TriageTaskWriteResultV1Schema, type TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { TRIAGE_TASKS_EDIT_ACTION_LOCAL_ID_V1 } from '../../../actions/tasksProtocol.js';
+import { isPersonalTaskReferenceV1 } from '../../../internalTasks/identity.js';
+import { internalTaskWriteFailureV1 } from '../../../internalTasks/source.js';
 import { triageEntryRowKey } from '../../../projection/listWindow.js';
 import { deleteTriageTask } from '../taskGraphActions.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
@@ -8,6 +11,7 @@ import type { TriageJobModel, TriageJobTask } from './jobModel.js';
 
 export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId: string, onApplied: TriageDetailRefresh) {
   const host = usePluginHostApi();
+  const { accountScope } = useSurfaceContext();
   function refresh() {
     void Promise.resolve().then(() => onApplied()).catch(() => {
       host.diagnostic({ code: 'triage_task_reread_unavailable', severity: 'warning',
@@ -31,13 +35,25 @@ export function useTriageJobEdits(model: TriageJobModel | null, sourceInstanceId
   async function remove(task: TriageJobTask) {
     const result = await deleteTriageTask(host, task.ref);
     if (result.kind === 'deleted' || result.kind === 'uncertain') refresh();
-    return result.kind === 'deleted' || result.kind === 'cancelled' ? null : result;
+    return result;
   }
+  const placePhase = model === null || accountScope == null || !isPersonalTaskReferenceV1(model.root.ref, accountScope.accountId)
+    ? null
+    : async (phase: TriageJobTask, beside: TriageJobTask, placement: 'before' | 'after') => {
+      const result = await host.executeAction('tasks.internal.reorder', {
+        scope: accountScope, sourceId: phase.ref.entryId, position: { anchorId: beside.ref.entryId, placement },
+      });
+      if (isPluginActionApprovalRequestCreated(result)) return result;
+      if (result.status !== 'applied') return internalTaskWriteFailureV1(result);
+      refresh();
+      return result;
+    };
   return {
+    placePhase,
     addPhase: model === null ? null : (title: string, signal?: AbortSignal) => create(model.root, title, true, signal),
     addTask: (phase: TriageJobTask, title: string, signal?: AbortSignal) => create(phase, title, false, signal),
     rename: (task: TriageJobTask, title: string, signal?: AbortSignal) => edit(task, { title }, signal),
-    movePiece: (piece: TriageJobTask, phase: TriageJobTask, signal?: AbortSignal) => edit(piece, { parent: phase.ref }, signal),
+    movePiece: (piece: TriageJobTask, target: TriageJobTask, signal?: AbortSignal) => edit(piece, { parent: target.ref }, signal),
     /** Makes `task` wait for `blocker`, or no longer. */
     connect: (task: TriageJobTask, blocker: TriageJobTask, wait: boolean, signal?: AbortSignal) => edit(task, {
       blockedBy: [...task.blockers.filter(ref => triageEntryRowKey(ref) !== blocker.key), ...(wait ? [blocker.ref] : [])],

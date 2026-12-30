@@ -5,6 +5,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 
 import { TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, TriageDeleteTaskActionResultV1Schema } from '../../actions/tasksProtocol.js';
 import { triageTaskWriteInvocationFailureV1 } from '../../actions/taskWriteFailure.js';
+import type { TriagePluralCountV1 } from '../pluralCount.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { internalTaskActionAddress, internalTaskWriteFailure, isTaskConfirmationDeclined } from './useTaskPause.js';
 
@@ -48,6 +49,18 @@ export async function prepareTriageTaskMove(host: Pick<PluginUiHostApi, 'execute
   };
 }
 
+/** The row is gone, so the App says what went, where its Tasks are and what can begin. */
+export function sayTriageTaskDeleted(host: Pick<PluginUiHostApi, 'notify'>, text: PluginTranslate, count: TriagePluralCountV1, title: string,
+  deleted: Pick<Extract<Awaited<ReturnType<typeof deleteTriageTask>>, { kind: 'deleted' }>, 'children' | 'group' | 'released'>): void {
+  void host.notify([
+    text('plugins.triage.tasks.job.deleted', '“{name}” is deleted', { name: title }),
+    ...(deleted.group && deleted.children > 0 ? [count('tasks.job.deletedTasks', deleted.children,
+      { one: 'Its Task stands directly in the job.', other: 'Its {count} Tasks stand directly in the job.' })] : []),
+    ...(deleted.released.length === 0 ? [] : [text('plugins.triage.tasks.move.canStart', 'Can start now: {names}',
+      { names: deleted.released.map(task => task.title).join(', ') })]),
+  ].join('\n')).catch(() => undefined);
+}
+
 /** Each attempt reviews the current consequence. An outdated confirmation cannot authorize a different graph. */
 export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryRefV1) {
   const address = internalTaskActionAddress(entryRef);
@@ -58,7 +71,8 @@ export async function deleteTriageTask(host: TaskActions, entryRef: TriageEntryR
     const value = await host.executeAction(TRIAGE_TASKS_DELETE_ACTION_LOCAL_ID_V1, { v: 1, ...address, expected: preview.expected });
     if (isPluginActionApprovalRequestCreated(value)) return { kind: 'refused', reason: 'approvalRequired' } as const;
     const result = TriageDeleteTaskActionResultV1Schema.parse(value);
-    return result.status === 'deleted' ? { kind: 'deleted', parent: preview.expected.parent } as const : internalTaskWriteFailure(result);
+    return result.status === 'deleted' ? { kind: 'deleted', parent: preview.expected.parent, children: preview.expected.children,
+      group: preview.expected.group === true, released: preview.expected.released } as const : internalTaskWriteFailure(result);
   };
   try {
     const result = await attempt();

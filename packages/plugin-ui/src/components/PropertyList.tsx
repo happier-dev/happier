@@ -764,9 +764,12 @@ function PropertyChoiceMenu(
         disabled: continuation.loading, keepMenuOpen: true }]),
     ];
   }, [open, editor.choices, selection, multiple, clearable, clearLabel, directory, translate]);
-  const radioGroups = useMemo(() => multiple ? undefined
-    : [{ id: radioGroupId, accessibilityLabel: item.label, selectedId: selection === '' ? null : selection }],
-  [multiple, item.label, selection]);
+  const radioGroups = useMemo(() => {
+    const choices = items.filter(item => item.kind === 'radio');
+    if (choices.length === 0) return undefined;
+    const selectedId = choices.some(item => item.id === selection) ? selection : null;
+    return [{ id: radioGroupId, accessibilityLabel: item.label, selectedId }];
+  }, [items, item.label, selection]);
   return (
     <Stack gap="small"><Menu
       open={open && !props.disabled}

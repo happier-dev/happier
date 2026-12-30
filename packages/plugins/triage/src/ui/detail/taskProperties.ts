@@ -234,7 +234,8 @@ export type TriageTaskPropertyInputV1 = Readonly<{
   source?: TriageEntryRefV1['source'];
   candidates: ReadonlyMap<string, TriageTaskRelationCandidateV1>;
   parentChoicesLoading?: boolean;
-  excludedParentKeys?: ReadonlySet<string>;
+  /** Undefined for drafts and external sources; null while a saved Task's ancestry is unavailable. */
+  readParentKeys?: (() => ReadonlySet<string>) | null;
   readRelated?: ReadRelatedTask;
   /** Display names already resolved by the person owner; native ids remain the editor's values. */
   assigneeLabels?: ReadonlyMap<string, string | null>;
@@ -443,7 +444,8 @@ export function projectTriageTaskPropertiesV1(
       // A parent lives in the same source (a Linear issue's parent is a Linear issue). Without a known source nothing is
       // offered: the rule never lapses into "any entry".
       const own = input.self?.source ?? input.source ?? null;
-      const allowedParent = (key: string) => key !== self && !input.excludedParentKeys?.has(key);
+      const allowedParent = (key: string) => key !== self
+        && (input.readParentKeys === undefined || input.readParentKeys?.().has(key) === true);
       const internal = own !== null && sameTriageSourceIdentity(own, INTERNAL_TASK_SOURCE_V1);
       const eligible = (candidate: TriageTaskRelationCandidateV1) => allowedParent(candidate.key)
         && own !== null && sameTriageSourceIdentity(candidate.ref.source, own)

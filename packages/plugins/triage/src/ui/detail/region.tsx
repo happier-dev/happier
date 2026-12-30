@@ -139,6 +139,7 @@ import { TRIAGE_DETAIL_ACTIONS_PANEL_V1, describeTriageSourceFailureV1, formatTr
 import { TriageEditTaskScope, type TriageEditTaskPlacementV1 } from './taskFields.js';
 import type { TriageDetailRefresh } from './useTriagePostMutationRow.js';
 import { TriageTaskStory } from './taskStory.js';
+import type { TriageJobMenuItem } from './job/useJobStory.js';
 import { TriageTaskPauseBanner, TriageTaskPauseShareHint } from './taskPause.js';
 import { useTriageTaskPause } from './useTaskPause.js';
 import { useTriageTaskDeletion, TASK_ALLOW_ACTION, TASK_DELETE_ACTION, TASK_PAUSE_ACTION, taskLifecycleLabel, taskPauseSubtitle } from './useTaskLifecycle.js';
@@ -456,7 +457,8 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   editTask?: TriageEditTaskPlacementV1['edit'];
   pauseTaskId?: typeof TASK_ALLOW_ACTION | typeof TASK_PAUSE_ACTION;
   pauseTask?: { label: string; subtitle?: string; disabled: boolean; onPress(): void };
-  deleteTask?: { label: string; disabled: boolean; onPress(): void };
+  jobMenu?: readonly TriageJobMenuItem[];
+  deleteTask?: { label: string; subtitle?: string; disabled: boolean; onPress(): void };
   /** Publishes the row's agent Start/Send for the story's agent chapter (one start controller, two places). */
   onAgentEntry?: (entry: TriageAgentEntryV1 | null) => void;
   onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
@@ -808,6 +810,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
             disabled: props.editTask.disabled,
             onPress: props.editTask.open,
           }]),
+          ...(props.jobMenu ?? []),
           ...(shareSheet === null || shareRef === null ? [] : [{
             id: 'share-task',
             label: text('plugins.triage.tasks.share', 'Share…'),
@@ -1170,6 +1173,8 @@ function TriageDetailHeaderActions(props: Readonly<{ header: TriageDetailHeaderV
   );
 }
 
+const NO_JOB_MENU: readonly TriageJobMenuItem[] = [];
+
 type PublicationReport = NonNullable<TriageDetailPanelNavigationV1['publication']>['published'];
 
 export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactElement {
@@ -1422,7 +1427,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
     ...(snapshot?.version === undefined ? {} : { version: snapshot.version }),
     onApplied: async () => { await Promise.all([completePostMutation(), props.onTaskGraphChanged?.()]); },
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, async parent => {
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, snapshot?.title ?? '', async parent => {
     const opened = parent !== undefined
       && (await openTriageLinkedEntry(hostApi, { ...row.entryRef, entryId: parent.taskId })).kind === 'opened';
     if (!opened) props.onClose?.();
@@ -1614,6 +1619,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // Sub-tasks, then the agent's work, which the header's Session list therefore leaves to it.
   const isTask = declaredKind?.task === true;
   // The action row's agent Start/Send, published by its one start controller, offered again in the empty agent chapter.
+  const [jobMenu, setJobMenu] = React.useState<readonly TriageJobMenuItem[]>(NO_JOB_MENU);
   const [agentEntry, setAgentEntry] = React.useState<TriageAgentEntryV1 | null>(null);
   // The action row's manual Review start, lent to the source's Overview for a pull request whose Review was skipped.
   const [manualReviewStart, setManualReviewStart] = React.useState<Readonly<{ start(): void }> | null>(null);
@@ -1631,6 +1637,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         entryRef={row.entryRef}
         {...(selected === null ? {} : { sourceInstanceId: selected.sourceInstanceId })}
         jobRead={job}
+        onJobMenu={setJobMenu}
         onApplied={completePostMutation}
         review={taskReview}
         {...(pauseContent === undefined ? {} : { pause: pauseContent })}
@@ -1954,7 +1961,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {...(assignedAgent === undefined ? {} : { assignedAgent })}
       row={row} {...(detail?.kind === 'ready' ? { instance: detail.input.instance } : {})}
       linkedSessionIds={linkedSessionIds} relationRows={props.rows} relationRowsLoading={props.rowsLoading === true}
-      taskInventory={props.taskInventory} excludedParentKeys={job.descendantKeys}
+      taskInventory={props.taskInventory} readParentKeys={job.readParentKeys}
       disabled={detail?.kind !== 'ready'} reading={detail?.kind === 'reading'} onApplied={completePostMutation}>{(task) => {
       const detailBody = renderDetailBody(task);
       const inJobStart = (page: React.ReactNode) => (
@@ -2016,7 +2023,10 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
             : canAllowTask ? { pauseTaskId: TASK_ALLOW_ACTION,
               pauseTask: { label: taskLifecycleLabel(text, TASK_ALLOW_ACTION), disabled: taskPause.busy,
                 onPress: () => { void taskPause.apply({ hold: null }); } } } : {})}
-          {...(ownsTask ? { deleteTask: { label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy,
+          jobMenu={jobMenu}
+          {...(ownsTask ? { deleteTask: { ...(job.model?.root.groupTask === true || job.parent?.phases.some(phase => phase.task !== null && phase.key === job.key)
+            ? { label: text('plugins.triage.tasks.job.deletePhase', 'Delete the phase'), subtitle: text('plugins.triage.tasks.job.tasksStay', 'Its Tasks stay') }
+            : { label: taskLifecycleLabel(text, TASK_DELETE_ACTION) }), disabled: taskDeletion.busy,
             onPress: () => { void taskDeletion.remove(); } } } : {})}
           onAgentEntry={setAgentEntry}
           onReviewEntry={setManualReviewStart}

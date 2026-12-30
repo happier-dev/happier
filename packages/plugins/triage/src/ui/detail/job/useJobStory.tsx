@@ -6,7 +6,7 @@ import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import type { TriageTaskRelationInJobV1 } from '../taskFields.js';
 import type { TriageDetailRefresh } from '../useTriagePostMutationRow.js';
 import { openTriageLinkedEntry } from '../../navigation/openLinkedEntry.js';
-import type { TriageJobModel, TriageJobPiece, TriageJobTask } from './jobModel.js';
+import { phaseNeighbours, type TriageJobModel, type TriageJobPiece, type TriageJobTask } from './jobModel.js';
 import { useTriageJobEditing } from './JobEditing.js';
 import { useTriageJobEdits } from './useTriageJobEdits.js';
 import { TriageJobSubTasks, TriageJobViewSwitch, type TriageJobFilterV1, type TriageJobViewV1 } from './JobSubTasks.js';
@@ -26,6 +26,8 @@ export type TriageJobStoryParts = Readonly<{
   path: React.ReactNode;
   top: React.ReactNode;
   subTasks: React.ReactNode;
+  /** The opened Task's own name field, or what a change of its place did. */
+  notice: React.ReactNode;
   /** List, Board and Flow, beside the Sub-tasks' name. */
   subTasksView: React.ReactNode;
   /** What this Task of a job needs and what can start once it is finished, side by side; `null` for a whole job. */
@@ -36,6 +38,9 @@ export type TriageJobStoryParts = Readonly<{
   working: number;
 }>;
 
+/** What an opened Task's own menu offers because it stands in a job. */
+export type TriageJobMenuItem = Readonly<{ id: 'rename' | 'before' | 'move'; label: string; onPress: () => void }>;
+
 type StoryProps = Readonly<{
   entryRef: TriageEntryRefV1;
   sourceInstanceId: string;
@@ -43,6 +48,8 @@ type StoryProps = Readonly<{
   /** The Task's own page may be changed by this person. */
   canEdit: boolean;
   onApplied: TriageDetailRefresh;
+  /** Receives the menu entries of the opened Task; empty once it has none. */
+  onMenu?: (items: readonly TriageJobMenuItem[]) => void;
   children: (job: TriageJobStoryParts | null) => React.ReactNode;
 }>;
 
@@ -95,11 +102,36 @@ function JobStory(props: StoryProps & Readonly<{
     return brand === undefined ? null : <BrandMark pluginId={brand} size="small" />;
   }, [activity, nameOf]);
   const questionSessionId = React.useCallback((piece: TriageJobPiece) => activity?.get(piece.key)?.sessionId, [activity]);
-  const editing = useTriageJobEditing(useTriageJobEdits(model, sourceInstanceId, props.onApplied), words);
   const start = useTriageJobStartHere();
   const seeCanStart = React.useCallback(() => { setView('list'); setFilter('can_start'); }, []);
 
-  const whole = around ?? shown;
+  const whole = around ?? props.read.job ?? shown;
+  const edits = useTriageJobEdits(model, sourceInstanceId, props.onApplied);
+  const editing = useTriageJobEditing(edits, words, around ?? shown);
+  const openedPhase = whole.phases.find(candidate => candidate.key === entryKey)?.task ?? null;
+  const neighbour = openedPhase === null ? null : phaseNeighbours(whole, entryKey).before?.task ?? null;
+  const openedPiece = whole.pieces.find(candidate => candidate.key === entryKey);
+  const move = openedPhase === null && openedPiece !== undefined ? editing.move(openedPiece, whole) : null;
+  const menu = { rename: openedPhase !== null, before: neighbour !== null && editing.place !== null ? neighbour.title : null,
+    move: move !== null };
+  const press = React.useRef<(id: TriageJobMenuItem['id']) => void>(() => {});
+  React.useLayoutEffect(() => { press.current = id => {
+    if (id === 'move') move?.();
+    else if (openedPhase !== null && id === 'rename') editing.rename(openedPhase);
+    else if (openedPhase !== null && neighbour !== null) editing.place?.(openedPhase, neighbour, 'before');
+  }; });
+  const { canEdit, onMenu } = props;
+  React.useEffect(() => {
+    if (onMenu === undefined || !canEdit) return;
+    onMenu([
+      ...(menu.rename ? [{ id: 'rename' as const, label: text('plugins.triage.tasks.job.rename', 'Rename'), onPress: () => press.current('rename') }] : []),
+      ...(menu.before === null ? [] : [{ id: 'before' as const,
+        label: text('plugins.triage.tasks.job.moveBefore', 'Move before {name}', { name: menu.before }), onPress: () => press.current('before') }]),
+      ...(menu.move ? [{ id: 'move' as const,
+        label: `${text('plugins.triage.tasks.job.moveTitle', 'Move to another phase')}…`, onPress: () => press.current('move') }] : []),
+    ]);
+    return () => onMenu([]);
+  }, [canEdit, menu.before, menu.move, menu.rename, onMenu, text]);
   const here = model?.root ?? shown.pieces.find(piece => piece.key === entryKey);
   const pieceByKey = React.useMemo(() => new Map(whole.pieces.map(candidate => [candidate.key, candidate])), [whole]);
   const whoHas = React.useCallback((key: string) => {
@@ -111,8 +143,13 @@ function JobStory(props: StoryProps & Readonly<{
   const piece = model !== null ? undefined : shown.pieces.find(candidate => candidate.key === entryKey);
   const phase = piece === undefined ? undefined : shown.phases.find(candidate => candidate.key === piece.phaseKey);
   const phaseTally = phase === undefined ? null : triageJobPhaseTally(phase.pieces, shown.complete);
+  const inOrder = path.length > 0 && order !== null;
+  // What a write said stands under "Then can start" where that is shown, and otherwise at the top.
+  const footAbove = model === null && !inOrder ? editing.foot : null;
   return <>{props.children({
     working: model?.counts.working ?? 0,
+    notice: !props.canEdit || (editing.at?.key !== entryKey && footAbove === null) ? null
+      : <>{editing.at?.key === entryKey ? editing.at.content : null}{footAbove}</>,
     place: piece === undefined ? null : {
       ...(piece.heldCount === 0 ? {} : { waits: words.count('tasks.job.heldBy', piece.heldCount, { one: '{count} waits for it', other: '{count} wait for it' }) }),
       // Somebody who sees only part of the job never reads that this is the last one.
@@ -132,7 +169,7 @@ function JobStory(props: StoryProps & Readonly<{
       : <TriageJobSubTasks model={model} words={words} viewerAccountId={accountScope?.accountId} view={view}
         nameOf={nameOf} filter={filter} onFilterChange={setFilter} onOpen={open} renderWho={renderWho} isPhase={path.length > 0} editing={props.canEdit ? editing : null} />,
     subTasksView: model === null ? null : <TriageJobViewSwitch words={words} view={view} onViewChange={setView} />,
-    order: path.length === 0 || order === null ? null : {
+    order: !inOrder ? null : {
       needs: { whoHas, emptyLabel: text('plugins.triage.tasks.job.needsNothing', 'Nothing. It can start on its own.'),
         addLabel: text('plugins.triage.tasks.job.addNeed', 'Add what it needs') },
       then: (
@@ -155,7 +192,7 @@ function JobStory(props: StoryProps & Readonly<{
         </Stack>
       ),
     },
-  })}</>;
+  })}{props.canEdit ? editing.window : null}</>;
 }
 
 /** One Task or phase of a job: what comes after it, and what still could without closing a circle. */

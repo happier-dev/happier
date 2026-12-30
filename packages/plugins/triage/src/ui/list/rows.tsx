@@ -330,7 +330,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   const taskPause = useTriageTaskPause({
     entryRef: row.entryRef, taskId: holder, onApplied: onTaskApplied ?? NO_TASK_REREAD,
   });
-  const taskDeletion = useTriageTaskDeletion(row.entryRef, () => onTaskDeleted?.(row.key));
+  const taskDeletion = useTriageTaskDeletion(row.entryRef, row.title, () => onTaskDeleted?.(row.key));
   const onTake = take?.canTake(item) === true ? take.onTake : undefined;
   const takeDisabled = take?.disabled === true;
   // `{title}` interpolation is why these cannot go through `secondaryActions[].labelKey`: those resolve without
@@ -370,7 +370,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     }), ...(pauseAction === null ? [] : [{ id: pauseAction, label: taskLifecycleLabel(text, pauseAction), disabled: taskPause.busy,
       ...(pauseAction === TASK_PAUSE_ACTION ? { subtitle: taskPauseSubtitle(text) } : {}) }]),
       ...(!owner || onTaskDeleted === undefined ? [] : [{ id: TASK_DELETE_ACTION,
-        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy, destructive: true }])],
+        label: taskLifecycleLabel(text, TASK_DELETE_ACTION), disabled: taskDeletion.busy }])],
     // Kept as an explicit override: plugin-ui's default resolves against the MOUNTED plugin's catalog, which
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),

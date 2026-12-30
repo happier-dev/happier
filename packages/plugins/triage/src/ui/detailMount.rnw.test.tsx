@@ -5309,7 +5309,7 @@ it('pauses a job on the Tasks page, reopens its child, clears the pause and revi
         await pressGraphButton(child, 'Allow new work');
         await vi.waitFor(() => expect(graph.readStored('other').hold).toBeUndefined());
         await vi.waitFor(async () => expect(await child.queryByRole('button', { name: 'Allow new work' })).toBeUndefined());
-        await pressGraphMenu(child, 'Delete task…');
+        await pressGraphMenu(child, 'Delete');
         await vi.waitFor(() => expect(graph.rows.has('todo.old')).toBe(false));
         expect(graph.previews).toHaveLength(2);
         expect(graph.previews[0]).toMatchObject({ parent: { taskId: 'other', title: 'Existing job' } });
@@ -5367,7 +5367,7 @@ it('returns to the list after deleting a top-level Task from its detail', async 
         const page = await openGraphPage(graph, 'destination', {
             onOpenTaskGraphDestination: subPath => destinations.push(subPath),
         });
-        await pressGraphMenu(page, 'Delete task…');
+        await pressGraphMenu(page, 'Delete');
         await vi.waitFor(() => expect(graph.rows.has('todo.destination')).toBe(false));
         await vi.waitFor(() => expect(lastPageLocation?.subPath).toBe(buildTriageRouteSubPathV1(TRIAGE_MY_TASKS_ROUTE_LENS_V1)));
         expect(destinations).toEqual([]);
@@ -5480,7 +5480,7 @@ it('opens a child-only share without disclosing the paused job and presents a re
         expect(document.body.textContent).not.toContain('Existing job');
         expect(document.querySelector('[data-testid="triage-task-pause"]')).toBeNull();
         await pressGraphButton(child, 'More actions');
-        expect(await child.queryByRole('menuitem', { name: 'Delete task…' })).toBeUndefined();
+        expect(await child.queryByRole('menuitem', { name: 'Delete' })).toBeUndefined();
         expect(await child.queryByRole('menuitem', { name: 'Allow new work' })).toBeUndefined();
         await pressGraphButton(child, 'More actions');
         await pressGraphButton(child, 'Change status, To do');
