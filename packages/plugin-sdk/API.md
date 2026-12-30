@@ -1951,6 +1951,7 @@
 | `./connected-accounts` | `defineAuthMaterialization` | value | daemon |
 | `./connected-accounts` | `findConflictingConnectedAccountAlternative` | value | any |
 | `./connected-accounts` | `isConnectedServiceQuotaCreditMeter` | value | any |
+| `./connected-accounts` | `isLongProviderRateLimitWait` | value | any |
 | `./connected-accounts` | `normalizeClaudeOauthProfileEntitlement` | value | any |
 | `./connected-accounts` | `normalizeConnectedAccountAccessTokenFingerprint` | value | any |
 | `./connected-accounts` | `normalizeNonNegativeSafeMilliseconds` | value | any |

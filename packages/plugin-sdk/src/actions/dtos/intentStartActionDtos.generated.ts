@@ -117,8 +117,8 @@ export type IntentStartActionInputById = {
             attributionScope?: 'no_happier_checkpoint_overlap_observed' | 'shared_worktree' | 'unknown' | undefined;
         };
         comparisonCapture?: undefined | {
-            workspace?: unknown;
             cwd: string;
+            sessionId?: string | undefined;
             comparisonId?: string | undefined;
             commitSelection?: ActionDtoShape_352404a0da56eeca;
             projection?: undefined | ActionDtoShape_56665c050edd69d4;
@@ -127,7 +127,6 @@ export type IntentStartActionInputById = {
             turnId?: string | undefined;
             checkpointReceiptId?: string | undefined;
             turnEvidenceMode?: 'agent_reported' | 'checkpoint' | 'reconciled' | undefined;
-            sessionId?: string | undefined;
         };
         previousRoundContext?: unknown;
     };

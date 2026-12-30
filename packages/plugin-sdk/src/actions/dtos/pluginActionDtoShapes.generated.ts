@@ -24228,6 +24228,14 @@ export type ActionDtoShape_5be14af80b5bec03 = [
         status: ActionDtoShape_f217bbbd61dff1d2;
     }
 ][0];
+export type ActionDtoShape_5be2b20afe7d3b37 = [
+    {
+        kind: 'crew_member';
+        crewId: string;
+        crewRowId: string;
+        display: ActionDtoShape_bbb4762ce2d02ef7;
+    }
+][0];
 export type ActionDtoShape_5beca0ba2b714000 = [
     {
         signals: string[];
@@ -33274,15 +33282,6 @@ export type ActionDtoShape_7e04190be4c7ac98 = [
         name: string;
         kind: 'config' | 'secret';
         required: boolean;
-    }
-][0];
-export type ActionDtoShape_7e064707001b9c52 = [
-    {
-        participant: ActionDtoShape_af6e5f7add1347bd;
-        launch: ActionDtoShape_73e06c196aa3a22a;
-        sessionId: null | string;
-        answerPolicy: 'drafts_for_approval' | 'every_message' | 'reads_only' | 'watches_and_speaks_up' | 'when_addressed' | 'when_mentioned';
-        createdAt: number;
     }
 ][0];
 export type ActionDtoShape_7e06ef139de5a560 = [
@@ -49464,6 +49463,13 @@ export type ActionDtoShape_bbb39a42d73b4d3e = [
         removeItemKeys?: string[] | undefined;
     }
 ][0];
+export type ActionDtoShape_bbb4762ce2d02ef7 = [
+    {
+        name: string;
+        agentIdentity: ActionDtoShape_ced0351403049665;
+        modelId?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_bbb5d00ad9b1c2d5 = [
     undefined | ActionDtoShape_1afb6e8880d71268[]
 ][0];
@@ -61406,6 +61412,15 @@ export type ActionDtoShape_ebd01467c5edb278 = [
         groupIdField: string;
     }
 ][0];
+export type ActionDtoShape_ebd9b6e21a64e387 = [
+    {
+        participant: ActionDtoShape_af6e5f7add1347bd;
+        launch: ActionDtoShape_f137ed3a80914874;
+        sessionId: null | string;
+        answerPolicy: 'drafts_for_approval' | 'every_message' | 'reads_only' | 'watches_and_speaks_up' | 'when_addressed' | 'when_mentioned';
+        createdAt: number;
+    }
+][0];
 export type ActionDtoShape_ebef82ab79ba13ad = [
     {
         kind: 'managedService';
@@ -62740,6 +62755,9 @@ export type ActionDtoShape_f128fdfe98d3077a = [
 ][0];
 export type ActionDtoShape_f134b6c164c4d824 = [
     undefined | ActionDtoShape_7ad0da9387df302c
+][0];
+export type ActionDtoShape_f137ed3a80914874 = [
+    ActionDtoShape_73e06c196aa3a22a | ActionDtoShape_5be2b20afe7d3b37
 ][0];
 export type ActionDtoShape_f1436929c78e5d15 = [
     {

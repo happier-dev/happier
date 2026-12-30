@@ -21964,7 +21964,6 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `cwd` (text, required): Repository directory
 - `sessionId` (select): Session id
 - `source.kind` (text): Comparison source
-- `workspace` (json): Workspace
 - `comparisonId` (text): Comparison id
 - `commitSelection` (json): Commit selection
 - `projection` (json): Projection
@@ -21984,6 +21983,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 - `turnId` (text): Turn id
 - `checkpointReceiptId` (text): Checkpoint receipt id
 - `turnEvidenceMode` (select): Turn evidence mode
+- `workspace` (json): Workspace
 
 ## `scm.diffSummary.commitPlan.accept`
 
@@ -33046,7 +33046,7 @@ No field hints are published. Use the typed input accepted by `execute`.
 ### Input guidance
 
 - `runId` (text, required): Run id
-- `workCapacityShare` (integer, required): Work capacity share
+- `workCapacityShare` (json, required): Work capacity share
 
 ## `workflow.run.get`
 
