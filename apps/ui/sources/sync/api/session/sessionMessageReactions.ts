@@ -1,4 +1,7 @@
+import { answerReader } from '@happier-dev/protocol/json/storedReadSchema';
+import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import * as React from 'react';
+import { ActionFailureCauseV1Schema, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import {
     buildSessionMessageReactionsPathV1,
     MessageReactionMutationResponseV1Schema,
@@ -24,7 +27,6 @@ import {
     openReactionWithContentContext,
     sealReactionWithContentContext,
 } from '@/sync/encryption/messageReactionContent';
-import { ACCOUNT_MODE_DOWNGRADE_UNVERIFIED, isAccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { admitExactSessionMode } from '@/sync/domains/session/admitExactSessionMode';
 import { SESSION_OWNER_METADATA_PROJECTION } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { selectHomeQualifiedSession } from '@/sync/domains/session/selectHomeQualifiedSession';
@@ -35,6 +37,8 @@ import { serverAccountScopedResourceKey, serverAccountScopeKeySuffix, type Serve
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { runWithServerRequestAuthorityForServerAccountScope } from '@/sync/runtime/orchestration/serverScopedRpc/createServerRequestWithServerScope';
 import { readSessionSnapshotForAuthority, SessionSnapshotReadError } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionSnapshotForAuthority';
+
+const sessionMessagesPageAnswer = answerReader(SessionMessagesPageV1Schema);
 
 type SessionMessageReactionState = Readonly<{
     reactions: readonly OpenedMessageReactionV1[];
@@ -219,7 +223,7 @@ export type SessionMessageReactionMutationOutcome = Readonly<
         value: readonly OpenedMessageReactionV1[];
         wakeStatus?: 'fact_only' | 'queued' | 'removed' | 'already_delivered' | 'delivery_unknown';
     }
-    | { kind: 'failed'; errorCode: string }
+    | { kind: 'failed'; errorCode: string; failureCause?: ActionFailureCauseV1 }
 >;
 
 async function openSessionFacts(
@@ -376,11 +380,11 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             const admission = SessionInputAdmissionRejectionCodeV1Schema.safeParse(
                 'admissionRejectionCode' in failure ? failure.admissionRejectionCode : undefined,
             );
-            if (admission.success) return { kind: 'failed', errorCode: admission.data };
-            const code = 'error' in failure && typeof failure.error === 'string'
-                ? failure.error
-                : 'outcome_unknown';
-            return { kind: 'failed', errorCode: code };
+            const cause = ActionFailureCauseV1Schema.safeParse('failureCause' in failure ? failure.failureCause : undefined);
+            const errorCode = admission.success
+                ? admission.data
+                : 'error' in failure && typeof failure.error === 'string' ? failure.error : 'outcome_unknown';
+            return { kind: 'failed', errorCode, ...(cause.success ? { failureCause: cause.data } : {}) };
         }
         const parsed = MessageReactionMutationResponseV1Schema.safeParse(raw);
         if (!parsed.success) return { kind: 'failed', errorCode: 'outcome_unknown' };
@@ -404,7 +408,7 @@ export async function mutateSessionMessageReaction(input: Readonly<{
             try {
                 const exact = await request(buildSessionMessagesPath({ sessionId, messageId, scope: 'all' }), { method: 'GET', signal });
                 if (exact.ok) {
-                    const responsePage = SessionMessagesPageV1Schema.safeParse(await exact.json());
+                    const responsePage = sessionMessagesPageAnswer.safeParse(await exact.json());
                     const row = responsePage.success ? responsePage.data.messages.find(message => message.id === messageId) : undefined;
                     if (row) await publishSessionMessagePageReactions(accountLifetime, sessionId, [row], contentEncryption, page);
                 }

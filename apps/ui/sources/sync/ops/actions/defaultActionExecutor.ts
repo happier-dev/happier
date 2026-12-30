@@ -6787,7 +6787,10 @@ function deferActionPort<T>(create: () => T): () => T {
           accountLifetime, invalidateSnapshot: true,
         }), { tag: 'sessionMessageReactionMutate.fetchPendingMessages' });
       }
-      return outcome.kind === 'failed' ? { ok: false, errorCode: outcome.errorCode, error: outcome.errorCode } : outcome;
+      return outcome.kind === 'failed' ? {
+        ok: false, errorCode: outcome.errorCode, error: outcome.errorCode,
+        ...(outcome.failureCause ? { failureCause: outcome.failureCause } : {}),
+      } : outcome;
     },
     sessionMessageReply: async ({ sessionId, requestLocalId, reply, reviewDecision, context, serverId, signal }) => {
       if (!accountContext || (serverId && !areServerProfileIdentifiersEquivalent(serverId, accountContext.serverId))) {

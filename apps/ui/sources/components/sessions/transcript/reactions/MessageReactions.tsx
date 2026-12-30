@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type {
   MessageReactionChangeV1,
   MessageReactionV1,
@@ -26,6 +27,7 @@ import { EMOJI_TYPOGRAPHY } from '@/constants/Typography';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { resolveMachineAccessWithdrawalCopy } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { t } from '@/text';
 
 import {
@@ -40,6 +42,7 @@ export type MessageReactionChange = MessageReactionChangeV1;
 export type MessageReactionMutateOutcome = Readonly<{
   kind: string;
   errorCode?: string;
+  failureCause?: ActionFailureCauseV1;
   message?: string;
   wakeStatus?: 'fact_only' | 'queued' | 'removed' | 'already_delivered' | 'delivery_unknown';
 }>;
@@ -51,7 +54,7 @@ function presentReactionFailureNotice(
   messageId: string,
   outcome: MessageReactionMutateOutcome,
 ): Readonly<{ key: string; severity: 'warning' | 'error'; code?: string; message: string }> | null {
-  const code = outcome.errorCode;
+  const { errorCode: code, failureCause } = outcome;
   if (code === 'canceled') return null;
   if (code === 'outcome_unknown') {
     return {
@@ -63,6 +66,7 @@ function presentReactionFailureNotice(
   }
   const admissionLabel = getSessionInputFailureLabelKey({ code });
   const message = outcome.message
+    ?? resolveMachineAccessWithdrawalCopy(failureCause?.errorCode)
     ?? (admissionLabel ? t(admissionLabel)
       : code === 'discussion_content_unavailable' ? discussionFailureLabel(code)
       : code === 'session_content_unavailable' ? t('session.access.unavailable')

@@ -18,7 +18,11 @@ export async function executeSessionMessageReactionAction(input: Readonly<{
     const result = await executeReaction(SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1,
         { sessionId, messageId, change, targetPosition, ...(quote ? { quote } : {}) },
         { authority: 'present_user', surface: 'ui', serverId, ...(accountId ? { expectedAccountId: accountId } : {}) });
-    if (!result.ok) return { kind: 'failed' as const, errorCode: result.errorCode };
+    if (!result.ok) return {
+        kind: 'failed' as const,
+        errorCode: result.errorCode,
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
+    };
     const opened = SessionMessageReactionActionResultV1Schema.safeParse(result.result);
     return opened.success ? opened.data : { kind: 'failed' as const, errorCode: 'invalid_action_output' };
 }
