@@ -9,6 +9,7 @@ import { DISCORD_INVITE_URL } from '../../data/community';
 import { GITHUB_REPO_URL } from '../../data/downloads';
 import { facts } from '../scenes/markup.js';
 import { SAID, said } from '../shared/said.js';
+import * as balloons from '../scenes/community/balloons.js';
 import * as canteen from '../scenes/community/canteen.js';
 import * as dots from '../scenes/community/dots.js';
 import * as phone from '../scenes/community/phone.js';
@@ -116,9 +117,10 @@ export default {
     {
       type: 'custom',
       id: 'said',
-      title: 'What people say.<br>In&nbsp;their&nbsp;own&nbsp;words.',
-      lede: 'They wrote it in public, and every name leads to where it stands. If one of these is yours and you’d rather not be here, write to <a href="mailto:hello@happier.dev">hello@happier.dev</a> and it’s&nbsp;gone.',
-      html: `<div class="said-wall">${Object.keys(SAID).map((who) => said(who, { date: true })).join('')}</div>`,
+      title: 'Don’t ask us.<br>Ask&nbsp;them.',
+      lede: 'In every basket sits somebody who had something to say about Happier. Catch a balloon and read&nbsp;it.',
+      html: `${balloons.html}<div class="said-wall">${Object.keys(SAID).map((who) => said(who, { date: true })).join('')}</div><p class="said-out">They wrote it in public, and every name leads to where it stands. If one of these is yours and you’d rather not be here, write to <a href="mailto:hello@happier.dev">hello@happier.dev</a> and it’s&nbsp;gone.</p>`,
+      mount: balloons.mount,
       bleed: true,
     },
 

@@ -7,10 +7,11 @@
 .said .said__e { visibility: hidden; opacity: 0; }
 .said:has(input:checked) .said__e { visibility: visible; opacity: 1; }
 .said:has(input:checked) .said__o:not(:last-child) { visibility: hidden; opacity: 0; }
-.said figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 0 10px; margin: 0; font-size: 14px; line-height: 1.35; color: var(--fg-2); text-align: start; }
-.said figcaption > a { min-width: 0; padding: 8px 0; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.said figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 11px; margin: 0; font-size: 14px; line-height: 1.35; color: var(--fg-2); text-align: start; }
+.said figcaption > a { flex: 1 1 0; min-width: 0; padding: 8px 0; color: inherit; text-decoration: none; overflow-wrap: anywhere; }
 .said figcaption > a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .said figcaption b { font-weight: 500; color: var(--fg); }
+.said figcaption :is(em, i) { font-style: normal; }
 .said figcaption small { padding: 1px 7px; border-radius: 7px; font-size: 12px; line-height: 1.5; color: var(--fg-2); background: var(--fill-2); }
 .said__t { position: relative; display: grid; align-items: center; min-height: 40px; margin-inline-start: auto; padding: 0 10px; border-radius: 10px; font-size: 14px; font-weight: 500; color: var(--fg); cursor: pointer; }
 .said__t:hover { background: var(--fill-2); }
@@ -23,3 +24,21 @@
 /* Everybody (/community): columns, in the order they stand. */
 .said-wall { columns: 3 300px; column-gap: 16px; width: min(1160px, 100% - 2 * var(--gutter)); margin: 0 auto; padding: 0; list-style: none; }
 .said-wall .said { break-inside: avoid; margin-bottom: 16px; }
+.said__f { flex: none; display: grid; place-items: center; width: 40px; height: 40px; border-radius: 50%; object-fit: cover; font-size: 17px; font-weight: 500; line-height: 1; color: #1b140c; }
+.said-out { max-width: 60ch; margin: 34px auto 0; padding: 0 var(--gutter); font-size: 15px; line-height: 1.5; text-align: center; color: var(--fg-2); }
+/* The sky over the wall: speech balloons that really fly, with whoever said it in the basket. All of one kind; the further away, the smaller and paler. */
+.sbs { position: relative; height: 780px; margin: 0 0 56px; overflow: clip; background: linear-gradient(#2a3f78, #7a6bb0 38%, #e08f86 72%, #f6c98a); --h1: #35506b; --h2: #21354a; }
+:root[data-theme="light"] .sbs { background: linear-gradient(#a9d2f5, #d8e6f7 46%, #fbe3cf 78%, #ffd9a6); --h1: #6f9d86; --h2: #4f8068; }
+.sbs__h { position: absolute; left: 0; bottom: 0; width: 100%; height: 170px; }
+.sb { position: absolute; left: calc(50% + (var(--x) - .5) * max(100vw, 1250px)); top: 0; cursor: pointer; }
+.sb__in { width: max-content; max-width: 316px; text-align: center; transform: scale(var(--z)); transform-origin: 50% 35%; opacity: var(--a); transition: transform .32s cubic-bezier(.3, 1.35, .5, 1), opacity .2s; }
+.sb__in > blockquote { display: block; margin: 0; border: 0; padding: 17px 21px; border-radius: 32px; background: var(--c); color: #2a1c12; font-size: 16.500px; line-height: 1.4; text-align: start; box-shadow: 0 16px 36px -20px rgba(20, 10, 40, .55); }
+.sb__in > blockquote > span { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.sb__in > blockquote > span + span { display: none; }
+.sb__in > svg { display: block; width: 52%; height: 42px; margin: -1px auto 0; color: rgba(45, 28, 25, .7); }
+.sb__in .said__f { width: 66px; height: 66px; margin: -15px auto 0; font-size: 27px; box-shadow: 0 0 0 3px #fffaf0; }
+.sb__in > i { display: block; position: relative; width: 78px; height: 34px; margin: -18px auto 0; border-radius: 5px 5px 13px 13px; background: repeating-linear-gradient(90deg, #a8713c 0 7px, #925f30 7px 14px); box-shadow: inset 0 7px 0 #c48d54; }
+.sb__in > a { display: inline-block; margin-top: 7px; padding: 2px 11px; border-radius: 11px; font-size: 14px; color: #fff; background: rgba(35, 22, 60, .5); text-decoration: none; }
+.sb[data-on] { z-index: 9 !important; } .sb[data-on] .sb__in { transform: scale(1.04); opacity: 1; } .sb[data-on] blockquote > span { -webkit-line-clamp: 16; }
+.sb[data-on] blockquote > span:not(:last-child) { display: none; } .sb[data-on] blockquote > span:last-child { display: -webkit-box; }
+@media (max-width: 819px) { .sbs { height: 720px; } .sb__in { max-width: 264px; } }

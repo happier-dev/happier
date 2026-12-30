@@ -1,7 +1,7 @@
 // What people said about Happier in public, word for word, in the language they said it in. Used on Home, /community and beside the chapter a sentence is about.
 // The rules: only public posts and store reviews, each linked to where it stands (a store has no address for one review, so its link opens the store's page);
 // spelling as written, `[…]` where words inside or after a sentence are left out; the English is ours and marked as a translation; somebody who works on Happier's code is labelled;
-// nothing from Discord without a yes from the person who wrote it; no photos, no ratings, no invented names or roles. It is one person's opinion, never an
+// nothing from Discord, where nobody wrote for a website; no ratings, no invented names or roles. It is one person's opinion, never an
 // endorsement by a company. Compared with the live posts on 30 December 2026, except those from Reddit, which doesn't let a program read it.
 const APPLE = (country) => `https://apps.apple.com/${country}/app/id6758554297`, PLAY = 'https://play.google.com/store/apps/details?id=dev.happier.app';
 const X = (path) => `https://x.com/${path}`, GITHUB = (path) => `https://github.com/happier-dev/happier/${path}`;
@@ -61,9 +61,14 @@ export const SAID = {
   loveit: { by: 'hellocrazyinc-hue', on: 'GitHub', at: '2026-05', href: GITHUB('issues/174'), text: 'Love the app and updates! Great work team!' },
 };
 
-/** How many more people's words like these we found and don't quote: clear praise only, without the friendly "can't wait to try it", promotion, or anything
- *  mixed. 131 of them were said on our Discord, where nobody wrote for a website: they are counted, never shown. Counted on 30 December 2026. */
-export const MORE = 138;
+/** The picture each of them shows on their own public profile (media/said, 144 px), by name. Whoever has none, or none we can see (the App Store, Reddit, Hacker
+ *  News), gets their first letter. Somebody who asks to be taken out goes from both lists and from the folder. */
+const FACES = { '@Patata_HQ': 'approving', HandiYin: 'beyond', '@quanruzhuoxiu': 'camping', '@SilentHacks0': 'clean', '@recoast2002': 'commute', roedeske: 'daily', '@richwomanbtc': 'fellows', '@SmmQian': 'friction', hazem3500: 'hazem', '@x7WQdjpftT47013': 'hhh', 'Jacob-Lasky': 'jacob', 'hellocrazyinc-hue': 'loveit', saketsawrav: 'loveusing', '@ai2face': 'mcp', ed1pl1: 'messaging', minakoto00: 'minakoto', '@midroid5G': 'oneplace', eusip: 'onthego', Interfish: 'product', 'kittonmittens.bsky.social': 'selfhost', '@rosehexon': 'switching', '@49agents': 'tether', Mertixd: 'thanks', Theo: 'theo', '@SincySI': 'tinker', '@nuretriever1107': 'train', '@realfxw': 'treasure', '@king2sh': 'walking', '@willwangdev': 'will' };
+const COLOURS = ['#f2a65a', '#6fb7a5', '#9a95e6', '#e58a8a', '#6aaedd', '#d3b250', '#c08abd'];
+export const face = (by) => (FACES[by] ? `<img class="said__f" src="/r11/media/said/${FACES[by]}.webp" alt="" width="144" height="144" loading="lazy" decoding="async">`
+  : `<span class="said__f" style="background:${COLOURS[[...by].reduce((n, c) => (n * 31 + c.charCodeAt(0)) % 9973, 7) % COLOURS.length]}" aria-hidden="true">${by.replace(/^@/, '')[0].toUpperCase()}</span>`);
+/** Everybody who can be heard at the party on Home. */
+export const EVERYBODY = Object.keys(SAID);
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 const when = (at) => { const [year, month] = at.split('-'); return `${MONTHS[month - 1]} ${year}`; };
@@ -73,6 +78,6 @@ const when = (at) => { const [year, month] = at.split('-'); return `${MONTHS[mon
 export function said(id, { date = false, tag = 'figure', cls = '' } = {}) {
   const { by, role, worksOnIt, on, at, href, lang, text, en } = SAID[id];
   const words = `<p class="said__o"${lang ? ` lang="${lang}" dir="auto"` : ''}>${text}</p>${en ? `<p class="said__e">${en}</p>` : ''}`;
-  const who = `<a href="${href}" target="_blank" rel="noopener"><b dir="auto">${by}</b>${role ? `, ${role}` : ''} <span>· ${on}${date ? `, ${when(at)}` : ''}</span></a>${worksOnIt ? '<small>Contributor</small>' : ''}`;
-  return `<${tag} class="said${cls && ` ${cls}`}" data-said="${id}"><blockquote cite="${href}">${words}</blockquote><figcaption>${who}${en ? `<label class="said__t"><input type="checkbox" aria-label="Show ${by}’s words in English"><span>Translate</span><span>Original</span></label>` : ''}</figcaption></${tag}>`;
+  const who = `<a href="${href}" target="_blank" rel="noopener"><b dir="auto">${by}</b>${role ? `<em><i>, </i>${role}</em>` : ''} <span><i>· </i>${on}${date ? `, ${when(at)}` : ''}</span></a>${worksOnIt ? '<small>Contributor</small>' : ''}`;
+  return `<${tag} class="said${cls && ` ${cls}`}" data-said="${id}"><blockquote cite="${href}">${words}</blockquote><figcaption>${face(by)}${who}${en ? `<label class="said__t"><input type="checkbox" aria-label="Show ${by}’s words in English"><span>Translate</span><span>Original</span></label>` : ''}</figcaption></${tag}>`;
 }

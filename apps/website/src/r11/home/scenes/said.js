@@ -1,108 +1,67 @@
-// What people say, in their own words and languages. Three stay in front, side by side, one a little larger; the others you can read
-// drift by below, and behind them all stands a crowd: one small bubble for every other good word we found (said.js, MORE). Stop a row
-// with the mouse, a finger or the keyboard, pull it along, and read any of them in English. Quiet on purpose: these are real people, so no drawn ones.
+// A party, seen from behind the curtain, where somebody of ours is listening with a glass. Cards hang on two lines above the room and stay there: many, all
+// alike, so nobody is the star. Below, the guests talk; point at anybody and you hear one more. The words and the small pictures are real (shared/said.js);
+// the drawn guests are nobody in particular.
 import { head } from '../../scenes/markup.js';
-import { STILL, clamp, hash, isDark, outExpo, rgb, timeline } from '../../scenes/scene.js';
-import { MORE, SAID, said } from '../../shared/said.js';
+import { STILL, clamp, hash, outExpo, timeline } from '../../scenes/scene.js';
+import { EVERYBODY, said } from '../../shared/said.js';
+import { figure } from './crew/parts.js';
 
-/** The three that stay: a store review, somebody who makes such a tool, somebody on the way to work. */
-const FRONT = ['k394', 'theo', 'commute'];
-/** Everybody else, in four rows, each with a mix of languages and lengths. They come with this module, when the scene is near (like the larger drawings,
- *  html.js): the page keeps their place, and all of them stand in /community's own HTML, for search engines and for a page without JavaScript. */
-const ROWS = [
-  ['hhh', 'lantictac', 'brophion', 'serge', 'camping', 'hazem', 'approving', 'treasure', 'daily', 'haselmond', 'walking', 'thanks'],
-  ['louis', 'train', 'aplus', 'selfhost', 'romain', 'beyond', 'fellows', 'away', 'terminalwork', 'mcp', 'will', 'product'],
-  ['unraid', 'switching', 'heavy', 'krzysztof', 'yannik', 'tether', 'k394switch', 'oliver', 'friction', 'pete', 'loveit', 'naveen'],
-  ['oneplace', 'inception', 'hq', 'tinker', 'onthego', 'clean', 'best', 'messaging', 'theoAgain', 'minakoto', 'jacob', 'loveusing'],
-];
-const PAUSE = '<svg width="14" height="14" viewBox="0 0 14 14" fill="currentColor" aria-hidden="true"><path class="sd__ii" d="M3 2h3v10H3zM8 2h3v10H8z"/><path class="sd__go" d="M3 1.500l9 5.500-9 5.500z"/></svg>';
+const CUTS = ['short', 'bob', 'curls', 'bun', 'beanie', 'swoop', 'long', 'bald'], SKIN = ['#f3cfb3', '#e0a87e', '#b97a50', '#8a5636', '#f0c19c', '#cf946a'], HAIR = ['#3b2a20', '#1d1a1c', '#7a4a26', '#c98b3f', '#a63f2a', '#b9b3ad'];
+const COAT = ['#e8a13a', '#3f9b74', '#4a7fd6', '#e07a6a', '#8d6bd1', '#2f9aa8', '#c05f8a', '#f0e2c4', '#d8574b', '#6f8f4e'];
+const HEADS = CUTS.map((hair) => `<symbol id="pt-${hair}" viewBox="-60 -240 120 244" overflow="visible"><path d="M-34-104h68l5 200h-78z" fill="var(--c)"/><path d="M-31-134c-11 26-13 62-10 96M31-134c11 26 13 62 10 96" fill="none" stroke="var(--c)" stroke-width="17" stroke-linecap="round"/><circle cx="-41" cy="-34" r="8.500" fill="var(--s)"/><circle cx="41" cy="-34" r="8.500" fill="var(--s)"/>${figure({ hair, tint: 0, skin: 0, cloth: 'var(--c)' }, { legs: false }).replaceAll('#3b2a20', 'var(--k)').replaceAll('#f3cfb3', 'var(--s)')}<path d="M-31-112c-3 26-4 52-2 78M31-112c3 26 4 52 2 78" fill="none" stroke="#000" stroke-opacity=".16" stroke-width="3" stroke-linecap="round"/></symbol>`).join('');
+const cup = (fill) => `<path d="M44-96q-16-8-18-30" transform="translate(2 -4)" fill="none" stroke="var(--c)" stroke-width="15" stroke-linecap="round"/><path d="M18-150h26l-4 34H22z" fill="${fill}"/><path d="M18-150h26l-1 7H19z" fill="#fff" opacity=".55"/><circle cx="29" cy="-124" r="8" fill="var(--s)"/>`;
+/** What somebody has with them: a drink, a paper hat, a phone, a balloon. Most have nothing. */
+const HAS = [cup('#f4694f'), '', '<path d="M-24-222L2-276l22 56q-22-8-48 2z" fill="#58b7d6"/><path d="M-15-240l28-9M-6-258l15-5" stroke="#ffd75e" stroke-width="6"/><circle cx="2" cy="-277" r="8" fill="#ffd75e"/>', '', cup('#58b7d6'), '<path d="M40-108q14-40 2-96" fill="none" stroke="#fff" stroke-opacity=".5" stroke-width="2"/><path d="M42-288c26 0 32 22 28 42-4 22-18 36-28 40-10-4-24-18-28-40-4-20 2-42 28-42z" fill="#ef6b8a"/><path d="M30-266q2-10 10-12" stroke="#fff" stroke-width="5" stroke-linecap="round" fill="none" opacity=".7"/>', '', ''];
+/** From the back of the room to the front: where they stand, how large, how far apart. */
+const ROWS = [[344, 0.54, 66], [424, 0.7, 86], [530, 0.9, 114], [668, 1.14, 156]];
+const GUESTS = ROWS.flatMap(([y, k, gap], r) => { const n = Math.ceil(1050 / gap), all = []; for (let i = -n; i <= n; i++) all.push({ x: (i + (r % 2) / 2 + (hash(i + 40, r) - 0.5) * 0.26) * gap, y: y + (hash(i + 40, r + 9) - 0.5) * 16 * k, k, r, n: i + n + r * 31 }); return all; });
+const guest = ({ x, y, k, n }) => `<g class="pt__g" transform="translate(${x.toFixed(0)} ${y.toFixed(0)}) scale(${k})" style="--s:${SKIN[Math.floor(hash(n, 31) * 6)]};--k:${HAIR[Math.floor(hash(n, 32) * 6)]};--c:${COAT[(n * 3 + Math.floor(hash(n, 33) * 3)) % 10]};--i:${(hash(n, 3) * 6).toFixed(1)}"><g><use href="#pt-${CUTS[(n * 3 + (n >> 3)) % 8]}" x="-60" y="-240" width="120" height="244"/>${HAS[Math.floor(hash(n, 21) * 13)] ?? ''}</g></g>`;
+const ROOM = ROWS.map((_, r) => `<g class="pt__row pt__row--${r}">${GUESTS.filter((g) => g.r === r).map(guest).join('')}</g>`).join('');
+/** Ours, with a glass at its ear. The curtain hangs in front of it. */
+const SPY = '<svg class="pt__spy" viewBox="0 0 300 560" aria-hidden="true"><g class="pt__me"><path d="M96 300V262" stroke="#2c2f45" stroke-width="5"/><circle cx="96" cy="258" r="9" fill="#ffd34d"/><rect x="42" y="294" width="112" height="98" rx="32" fill="#ffd34d"/><rect x="54" y="308" width="88" height="70" rx="24" fill="#23263a"/><g class="pt__eye" fill="#fff"><circle cx="82" cy="338" r="7"/><circle cx="114" cy="338" r="7"/></g><path d="M86 356q12 10 24 0" fill="none" stroke="#fff" stroke-width="5" stroke-linecap="round"/><path d="M58 396h76q14 0 14 18v110H44V414q0-18 14-18z" fill="#ffd34d"/><path d="M140 420q38-8 30-60" fill="none" stroke="#e9b92f" stroke-width="17" stroke-linecap="round"/><path d="M152 322l44-9v46l-44-9z" fill="#dff1f5" opacity=".9"/><circle cx="170" cy="354" r="11" fill="#2c2f45"/></g><path d="M-40-1400H62c18 420 34 900 8 1390 26 150-22 300 26 580H-40z" fill="var(--cur)"/><path d="M-6-1400v1390c14 180-18 360 8 580M28-1400q8 700 2 1390c20 170-20 340 18 580M52-1400q12 700 6 1390c22 160-20 320 22 580" fill="none" stroke="#000" stroke-opacity=".2" stroke-width="9"/></svg>';
 
-export const html = ({ id, more }) => `${head({ id, more, h2: 'What people say.<br>In&nbsp;their&nbsp;own&nbsp;words.', p: `You can read ${Object.keys(SAID).length} of them here. The small bubbles behind are ${MORE} more, most of them from our&nbsp;Discord.` })}
-  <canvas class="sd__sky" aria-hidden="true"></canvas>
-  <div class="sd">
-    <div class="sd__front">${FRONT.map((who) => said(who)).join('')}</div>
-    ${ROWS.map(() => '<div class="sd__r"><ul class="sd__in"></ul></div>').join('')}
-  </div>
-  <div class="sd__do"><button type="button" class="sd__all" aria-pressed="false">Everything in English</button><button type="button" class="sd__stop" aria-pressed="false">${PAUSE}<span>Hold still</span></button></div>`;
+/** Who is heard first, from left to right; the rest follow in an order that mixes languages, places and people we can't name. */
+const FIRST = ['approving', 'haselmond', 'friction'];
+/** What hangs on the lines. A narrower screen shows the first four or five of each, and the rest of them are in the room. */
+const LINES = [['commute', 'theo', 'hazem', 'k394', 'selfhost', 'romain', 'beyond'], ['walking', 'mcp', 'will', 'onthego', 'tether', 'serge', 'minakoto']];
+const line = (cards, i) => `<div class="ln ln--${i}"><svg viewBox="0 0 100 10" preserveAspectRatio="none" aria-hidden="true"><path d="M0 1Q50 ${i ? 13 : 16} 100 1" fill="none" stroke="var(--wire)" stroke-width="2.500" vector-effect="non-scaling-stroke"/></svg><ul>${cards.map((who) => said(who, { tag: 'li' })).join('')}</ul></div>`;
+export const html = ({ id, more }) => `${head({ id, more, h2: 'Overheard<br>at&nbsp;the&nbsp;party.', p: 'People who run their agents from trains, tents and long walks, in their own words. Point at anybody in the room and listen&nbsp;in.' })}
+  ${LINES.map(line).join('\n  ')}
+  <div class="pt"><svg class="pt__room" viewBox="-1000 0 2000 560" aria-hidden="true"><defs>${HEADS}</defs>${ROOM}</svg>
+    ${FIRST.map((who, i) => `<div class="pt__b pt__b--${i}" data-on>${said(who)}</div>`).join('')}${SPY}</div>
+  <div class="pt__do"><button type="button" class="act pt__next">Who else?</button><button type="button" class="pt__en" aria-pressed="false">All in English</button></div>`;
 
-/** The crowd. Its bubbles stand as close to the three in front as there is room, never on the heading, and get smaller and paler the further back they are. */
-const COLOURS = ['#a9d8c4', '#ffd663', '#c9c0f2', '#f4b7a4', '#a5cdf0', '#e9e2d4'].map(rgb), NIGHT = rgb('#0d0c0b'), DAY = rgb('#ffffff'), INK = rgb('#141008');
-const mix = (a, b, k) => `rgb(${a.map((v, i) => Math.round(v + (b[i] - v) * clamp(k))).join()})`;
-function crowd(el) {
-  const canvas = el.querySelector('.sd__sky'), g = canvas.getContext?.('2d'); if (!g) return;
-  let all = [], W = 0, H = 0, step = 0, mouse = null;
-  const place = () => {
-    const at = el.getBoundingClientRect(), box = (r, pad) => [r.left - at.left - pad, r.top - at.top - pad, r.right - at.left + pad, r.bottom - at.top + pad];
-    const front = [...el.querySelectorAll('.sd__front .said')].map((s) => box(s.getBoundingClientRect(), -12)), range = document.createRange();
-    const words = [...el.querySelectorAll('.sc__h h2, .sc__h p')].map((n) => { range.selectNodeContents(n); return box(range.getBoundingClientRect(), 30); });
-    const inside = (x, y, [l, t, r, b]) => x > l && x < r && y > t && y < b, top = Math.min(...front.map((f) => f[1])), far = Math.max(150, top - 70), scale = Math.min(2, devicePixelRatio || 1);
-    W = at.width; H = Math.max(...(W < 1020 ? front.slice(0, 1) : front).map((f) => f[3])) + 26; canvas.width = W * scale; canvas.height = H * scale; canvas.style.height = `${H}px`; g.setTransform(scale, 0, 0, scale, 0, 0);
-    for (step = W > 1500 ? 66 : 54; step > 12; step -= 1.5) {
-      all = [];
-      for (let row = 0, y = H - step * 0.86; y > 74; y -= step * 0.8, row++) for (let k = 0, x = (row % 2) * step / 2; x < W + step / 2; x += step, k++) {
-        const n = row * 97 + k, px = x + (hash(n, 1) - 0.5) * step * 0.34, py = y + (hash(n, 2) - 0.5) * step * 0.26;
-        if (front.some((f) => inside(px, py, f)) || words.some((w) => inside(px, py, w))) continue;
-        const back = Math.hypot(Math.max(0, top - py), Math.max(0, Math.abs(px - W / 2) - W * 0.34) * 0.5) / far; if (back < 1) all.push({ x: px, y: py, back, n });
-      }
-      if (all.length >= MORE) break;
-    }
-    // From the back to the front, so whoever stands nearer is drawn over the others.
-    all = all.sort((a, b) => a.back - b.back).slice(0, MORE).map((b, i) => ({ ...b, i })).reverse();
-  };
-  const bubble = ({ x, y, back, n, i }, t) => {
-    const come = STILL ? 1 : clamp((t - 0.1 - (i / MORE) * 0.9) / 0.4); if (!come) return;
-    const near = mouse ? clamp(1 - Math.hypot(mouse[0] - x, mouse[1] - y) / 110) : 0, turn = Math.floor(t * 0.7 + hash(n, 6) * 9), talks = STILL ? 0 : hash(turn + n, 7) > 0.86 ? Math.sin(((t * 0.7 + hash(n, 6) * 9) % 1) * Math.PI) : 0;
-    const w = step * (0.98 - back * 0.42) * (0.86 + hash(n, 3) * 0.26) * outExpo(come) * (1 + near * 0.3 + talks * 0.12), h = w * 0.68, left = hash(n, 4) > 0.5 ? 1 : -1;
-    g.save(); g.translate(x, y + Math.sin(t * 0.9 + n) * step * 0.05); g.scale(left, 1); const pale = 1 - (isDark() ? 0.76 : 0.96) * (1 - back * 0.62) - (near + talks) * 0.22, colour = COLOURS[Math.floor(hash(n, 5) * COLOURS.length)], ground = isDark() ? NIGHT : DAY; g.fillStyle = mix(colour, ground, pale);
-    g.beginPath(); g.roundRect(-w / 2, -h / 2, w, h, h * 0.42); g.fill(); g.beginPath(); g.moveTo(-w * 0.26, h * 0.42); g.quadraticCurveTo(-w * 0.2, h * 0.7, -w * 0.38, h * 0.84); g.quadraticCurveTo(-w * 0.04, h * 0.74, w * 0.02, h * 0.42); g.fill();
-    g.fillStyle = mix(colour, INK, 0.45 + (isDark() ? pale * 0.6 : -pale * 0.25)); for (let l = 0, lines = hash(n, 8) > 0.45 ? 2 : 1; l < lines; l++) { g.beginPath(); g.roundRect(-w * 0.28, h * (lines > 1 ? l * 0.26 - 0.18 : -0.05), w * (l ? 0.34 : 0.56), h * 0.1, h * 0.05); g.fill(); }
-    g.restore();
-  };
-  const scene = timeline({ el: canvas, frame(t) { g.clearRect(0, 0, W, H); for (const b of all) bubble(b, t); } });
-  new ResizeObserver(() => { place(); scene.redraw(); }).observe(el); place();
-  el.addEventListener('pointermove', (e) => { const r = canvas.getBoundingClientRect(); mouse = e.pointerType === 'mouse' ? [e.clientX - r.left, e.clientY - r.top] : null; });
-  el.addEventListener('pointerleave', () => { mouse = null; });
-}
-
-/** Pixels a second, by row: neighbours go different ways. */
-const PACE = [26, -22, 24, -20];
+const STAY = 6.2;
 export function mount(el) {
-  crowd(el);
-  const box = el.querySelector('.sd'), all = el.querySelector('.sd__all'), stop = el.querySelector('.sd__stop'); let held = false;
-  const rows = [...box.querySelectorAll('.sd__r')].map((view, i) => {
-    const track = view.firstElementChild; track.innerHTML = ROWS[i].map((who) => said(who, { tag: 'li' })).join(''); const first = [...track.children];
-    if (STILL) return { view, track };
-    // The same people once more, so a row has no end: for the eye, the mouse and a finger; the keyboard and a screen reader meet everybody once.
-    for (const one of first) { const again = one.cloneNode(true); again.setAttribute('aria-hidden', 'true'); for (const part of again.querySelectorAll('a, input')) part.tabIndex = -1; track.append(again); }
-    const row = { view, track, pace: PACE[i], x: 0, speed: PACE[i], over: false, drag: null, len: 0, wait: 0 };
-    const measure = () => { row.len = track.children[first.length].offsetLeft - first[0].offsetLeft; };
-    new ResizeObserver(measure).observe(track); measure();
-    view.addEventListener('pointerenter', (e) => { if (e.pointerType === 'mouse') row.over = true; });
-    view.addEventListener('pointerleave', () => { row.over = false; });
-    // A finger can't rest on a row: touching it stops it long enough to read.
-    view.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'mouse') row.wait = 9; if (e.button === 0 && !e.target.closest('a, label')) { row.drag = { at: e.clientX, x: row.x }; view.setPointerCapture(e.pointerId); } });
-    view.addEventListener('pointermove', (e) => { if (row.drag) row.x = row.drag.x - (e.clientX - row.drag.at); });
-    for (const end of ['pointerup', 'pointercancel']) view.addEventListener(end, () => { row.drag = null; });
-    // Reached with the keyboard: the row stops and shows whoever it is.
-    view.addEventListener('focusin', (e) => {
-      if (!e.target.matches(':focus-visible')) return;
-      view.scrollLeft = 0; row.speed = 0; row.x = Math.max(0, e.target.closest('.said').offsetLeft - Math.max(16, (view.clientWidth - 340) / 2));
-    });
-    return row;
-  });
-  // Switched one by one or all at once; the copies follow, so nobody changes language at the seam.
-  box.addEventListener('change', (e) => { const who = e.target.closest('.said').dataset.said; for (const input of box.querySelectorAll(`[data-said="${who}"] input`)) input.checked = e.target.checked; tell(); });
-  const boxes = () => [...box.querySelectorAll('input')], tell = () => all.setAttribute('aria-pressed', String(boxes().every((b) => b.checked)));
-  all.onclick = () => { const on = all.getAttribute('aria-pressed') !== 'true'; for (const b of boxes()) b.checked = on; tell(); };
-  if (STILL) { stop.hidden = true; box.dataset.still = ''; return; }
-  stop.onclick = () => { held = !held; stop.setAttribute('aria-pressed', String(held)); };
-  timeline({ el: box, frame(_, dt) {
-    for (const row of rows) {
-      row.wait -= dt;
-      const rest = held || row.wait > 0 || row.over || row.drag || row.view.matches(':focus-within:has(:focus-visible)');
-      row.speed += ((rest ? 0 : row.pace) - row.speed) * Math.min(1, dt * 7);
-      if (!row.drag) row.x += row.speed * dt;
-      if (row.len) row.track.style.transform = `translate3d(${-(((row.x % row.len) + row.len) % row.len).toFixed(2)}px, 0, 0)`;
-    }
-  } });
+  const box = el.querySelector('.pt'), bubbles = [...box.querySelectorAll('.pt__b')], figures = [...box.querySelectorAll('.pt__g')], all = el.querySelector('.pt__en'), spy = box.querySelector('.pt__spy');
+  const hung = [...el.querySelectorAll('.ln [data-said]')].filter((card) => card.offsetParent !== null).map((card) => card.dataset.said);
+  const rest = EVERYBODY.filter((who) => !FIRST.includes(who) && !hung.includes(who)).map((who, i) => [hash(i, 11), who]).sort((a, b) => a[0] - b[0]).map((x) => x[1]), words = new Map(); let next = 0, english = false, W = 0, L = 0, u = 1, zones = 3, over = -1;
+  const slots = bubbles.map((node, i) => ({ node, i, guest: -1, left: STAY * (0.55 + i * 0.33), held: false }));
+  const place = () => { const r = box.getBoundingClientRect(); W = r.width; u = r.height / 560; zones = W < 700 ? 1 : W < 1020 ? 2 : 3; L = zones > 1 ? 186 * u : 0; slots.forEach((s) => { s.node.hidden = s.i >= zones; if (s.i < zones && s.guest >= 0) put(s); }); };
+  const at = (g) => ({ x: W / 2 + GUESTS[g].x * u, top: (GUESTS[g].y - 246 * GUESTS[g].k) * u }), zoneOf = (g) => Math.min(zones - 1, Math.max(0, Math.floor(((at(g).x - L) / (W - L)) * zones)));
+  function put(s) {
+    const { x, top } = at(s.guest), w = s.node.offsetWidth, part = (W - L) / zones, pad = zones > 1 ? 10 : 16, from = L + s.i * part + pad, to = L + (s.i + 1) * part - w - pad, left = Math.max(from, Math.min(to, x - w * 0.36));
+    s.node.style.cssText = `left:${left.toFixed(0)}px;top:auto;bottom:${Math.min(560 * u - top + 16, 560 * u - s.node.offsetHeight - 6).toFixed(0)}px;--tail:${Math.max(26, Math.min(w - 46, x - left)).toFixed(0)}px`;
+  }
+  const speak = (g, who) => {
+    const s = slots[zoneOf(g)], before = s.guest; if (before === g && !who) { s.left = STAY; return; }
+    if (!who) who = words.get(g) ?? rest[next++ % rest.length]; words.set(g, who);
+    if (before >= 0) figures[before].removeAttribute('data-says'); s.guest = g; s.left = STAY; figures[g].setAttribute('data-says', '');
+    s.node.innerHTML = said(who); const box_ = s.node.querySelector('input'); if (box_) box_.checked = english; put(s); s.node.removeAttribute('data-on'); void s.node.offsetWidth; s.node.setAttribute('data-on', '');
+  };
+  /** Somebody in this part of the room who can be seen well, and hasn't just spoken. */
+  const pick = (zone, row) => { const can = GUESTS.map((_, g) => g).filter((g) => { const { x } = at(g); return zoneOf(g) === zone && x > (zones > 1 ? L + 40 : 90) && x < W - 50 && (row === undefined ? GUESTS[g].r > 0 && (zones > 1 || GUESTS[g].r < 3) : GUESTS[g].r === row) && !figures[g].hasAttribute('data-says'); }); return can[Math.floor(Math.random() * can.length)] ?? 0; };
+  place(); FIRST.slice(0, zones).forEach((who, i) => { const spot = GUESTS.map((g, n) => n).filter((n) => GUESTS[n].r === (i === 1 || zones === 1 ? 2 : 3) && zoneOf(n) === i && at(n).x > 90).sort((a, b) => Math.abs(at(a).x - L - (i + 0.5) * ((W - L) / zones)) - Math.abs(at(b).x - L - (i + 0.5) * ((W - L) / zones)))[0]; speak(spot ?? pick(i), who); });
+  rest.unshift(...FIRST.slice(zones));
+  /** Whoever stands under the pointer; those in front come first. */
+  const under = (e) => { const r = box.getBoundingClientRect(), x = (e.clientX - r.left - W / 2) / u, y = (e.clientY - r.top) / u; let hit = -1; GUESTS.forEach((g, n) => { if (Math.abs(x - g.x) < 42 * g.k && y > g.y - 236 * g.k && y < g.y) hit = n; }); return hit; };
+  box.addEventListener('pointermove', (e) => { const inside = e.target.closest('.pt__b'); slots.forEach((s) => { s.held = s.node === inside; }); const g = inside || e.pointerType !== 'mouse' ? -1 : under(e); box.style.cursor = g >= 0 ? 'pointer' : ''; if (g === over) return; over = g; if (g >= 0) speak(g); });
+  box.addEventListener('pointerleave', () => { over = -1; slots.forEach((s) => { s.held = false; }); });
+  box.addEventListener('click', (e) => { if (e.target.closest('.pt__b')) return; const g = under(e); if (g >= 0) speak(g); });
+  spy.addEventListener('pointerenter', () => spy.setAttribute('data-hide', '')); spy.addEventListener('pointerleave', () => spy.removeAttribute('data-hide'));
+  let turn = 1; el.querySelector('.pt__next').onclick = () => { turn = (turn + 1) % zones; const g = pick(turn); words.delete(g); speak(g); slots[turn].node.setAttribute('role', 'status'); };
+  all.onclick = () => { english = !english; all.setAttribute('aria-pressed', String(english)); for (const b of el.querySelectorAll('input')) b.checked = english; };
+  addEventListener('resize', () => { clearTimeout(place.t); place.t = setTimeout(place, 120); });
+  if (STILL) return;
+  timeline({ el: box, frame(_, dt) { for (const s of slots.slice(0, zones)) { if (s.held || (over >= 0 && s.guest === over) || s.node.matches(':focus-within')) continue; s.left -= dt; if (s.left <= 0) { const g = pick(s.i); words.delete(g); speak(g); s.left = STAY + Math.random() * 1.5; } } } });
 }
