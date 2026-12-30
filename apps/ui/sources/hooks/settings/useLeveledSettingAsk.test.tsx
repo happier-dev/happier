@@ -191,7 +191,7 @@ describe('Leveled setting Ask', () => {
         });
         const scope = { serverId, accountId };
         const recipient = await selectAdmin(scope);
-        const request = { scope, teamId, settingId, recipient, message };
+        const request = { scope, teamId, settingId, recipient, message } satisfies Parameters<typeof askAboutLeveledSetting>[0];
         expect(await askAboutLeveledSetting({ ...request, teamId: otherTeamId })).toMatchObject({
             kind: 'failed', failure: { errorCode: 'leveled_setting_ask_recipient_mismatch' },
         });

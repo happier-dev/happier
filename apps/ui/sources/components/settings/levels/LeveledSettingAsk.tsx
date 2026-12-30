@@ -30,6 +30,23 @@ type Outcome = Awaited<ReturnType<typeof askAboutLeveledSetting>>;
 type Refused = Pick<Extract<Outcome, { kind: 'failed' }>, 'failure' | 'retry'> & Readonly<{ text: string }>;
 type Asked = Readonly<{ teamId: string; serverId: string; name: string; outcome: Exclude<Outcome, { kind: 'failed' }> }>;
 
+export type LeveledSettingAsk = Readonly<{
+    contact: Contact;
+    asked: Asked | null;
+    toggle: (recipient: Recipient) => void;
+    box: Readonly<{
+        serverId: string;
+        to: Recipient;
+        message: string;
+        sending: boolean;
+        refusal: Refused['failure'] | null;
+        settled: boolean;
+        write: React.Dispatch<React.SetStateAction<string | null>>;
+        send: () => Promise<void>;
+        cancel: () => void;
+    }> | null;
+}>;
+
 /**
  * Asking whoever can change a value the Team fixed. It lives with the setting's row, so what was written and that it
  * was sent stay while the sheets close and open; who can change it is looked up only while they are open.
@@ -41,7 +58,7 @@ export function useLeveledSettingAsk<Id extends LeveledSettingIdV1>(input: Reado
     /** Your own choice that waits: the question names it. */
     mine: LeveledSettingValueV1<Id> | undefined;
     open: boolean;
-}>) {
+}>): LeveledSettingAsk {
     const { mine, open, state, title, words } = input;
     const { counts, team = null } = state;
     const { openTeam } = React.useContext(LeveledSettingPlacesContext);
@@ -80,8 +97,6 @@ export function useLeveledSettingAsk<Id extends LeveledSettingIdV1>(input: Reado
         } : null,
     };
 }
-
-export type LeveledSettingAsk = ReturnType<typeof useLeveledSettingAsk>;
 
 /** What a person who can't change a fixed value may do: ask somebody by name, or get help where the company says. */
 export function LeveledSettingAskAction(props: Readonly<{ testID: string; ask: LeveledSettingAsk; organization: string }>) {
